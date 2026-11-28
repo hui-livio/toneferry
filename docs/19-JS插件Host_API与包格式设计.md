@@ -9,7 +9,7 @@
 
 本模块定义 QuickJS/QuickJS-NG Runtime 与 C++ ProviderHost 之间的边界。Provider 使用 Host API 完成搜索、详情、歌词、歌单、本地文件描述和受控认证动作。网络请求、账号凭证、本地文件、插件存储和播放解析都由宿主执行。
 
-本模块不定义平台的具体接口字段。平台协议字段由各 Provider 实现，结果必须转换成 17 规定的 Core DTO。
+本模块不定义平台的具体接口字段。平台协议字段由各 Provider 实现，结果必须转换成 17 规定的 Core DTO。TypeScript 作为构建期语言的规则见[25 TypeScript 插件开发与构建设计](./25-TypeScript插件开发与构建设计.md)。
 
 ## 2. 冻结决策
 
