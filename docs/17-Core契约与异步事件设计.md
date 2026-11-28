@@ -225,7 +225,6 @@ struct RemotePlayback {
     ProviderId provider;
     std::optional<AccountId> account;
     std::string streamRef;
-    std::vector<std::string> allowedHosts;
     StreamProtocol protocol;
     SeekPolicy seek;
     UtcTimePoint expiresAt;
