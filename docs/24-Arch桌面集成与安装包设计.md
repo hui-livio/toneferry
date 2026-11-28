@@ -7,9 +7,9 @@
 
 ## 1. 设计范围
 
-本模块覆盖 `platform/arch`、桌面组合根、用户会话 D-Bus、MPRIS、单实例转发、文件打开入口、图标安装和 Arch 软件包。
+本模块覆盖 `platform/arch`、桌面组合根、用户会话 D-Bus、MPRIS、单实例转发、文件打开入口、图标安装和 Arch 软件包。应用菜单使用 Qt Widgets 自身的菜单和 Action，不实现 D-Bus 菜单。
 
-Domain、Application Service 和 Core 不依赖 D-Bus、Qt Widgets、Desktop Entry、XDG 路径和 Arch 软件包工具。平台适配器把桌面命令转换成 23 规定的 UI 或 Application Command。
+Domain、Application Service 和 Core 不依赖 D-Bus、Qt Widgets、Desktop Entry、XDG 路径和 Arch 软件包工具。平台适配器把桌面命令转换成 23 规定的 UI 或 Application Command。D-Bus 只承担 MPRIS 和单实例服务。
 
 ## 2. 冻结决策
 
@@ -18,6 +18,7 @@ Domain、Application Service 和 Core 不依赖 D-Bus、Qt Widgets、Desktop Ent
 | 组合根 | `platform/arch` 创建 Core、Application、AudioRuntime、UI、MPRIS 和单实例服务 |
 | MPRIS | 使用用户会话 D-Bus，状态来自 PlaybackSnapshot，命令进入 PlayerService |
 | 单实例 | 使用用户会话 D-Bus 的应用服务名和 OpenFiles/Activate 方法转发第二次启动 |
+| 应用菜单 | 使用 Qt Widgets 菜单和 Action，不实现 `org.gtk.Menus`、`org.gtk.Actions` 或其他 D-Bus 菜单协议 |
 | 文件入口 | Desktop Entry 使用 `%U` 接收 URI，平台层转为一次性 OpenFilesCommand |
 | 目录 | 配置、数据、缓存、状态和运行时路径遵循 XDG 目录 |
 | 安装 | 首版提供 Arch PKGBUILD，安装入口、Desktop Entry、图标、本地插件和许可证 |
@@ -66,6 +67,8 @@ main()
 - PKGBUILD 安装包名称
 
 在身份确定前，设计文档使用 `<app-id>` 和 `<app-name>` 占位符。实现中禁止多个模块自行拼接不同名称。
+
+应用菜单、快捷键和设置入口由 Qt Widgets UI 提供。它们不通过 D-Bus 导出，也不依赖桌面环境的 D-Bus 菜单支持。
 
 ## 5. 单实例和命令转发
 
@@ -281,6 +284,7 @@ PKGBUILD 不在安装阶段下载插件、样例音频、Token 或外部脚本�
 - OpenFiles 转发超时时，第二进程报告主实例不可用，不删除用户数据。
 - Desktop Entry 不存在时，命令行和现有窗口仍可工作。
 - 图标缓存刷新失败不阻塞程序安装和播放。
+- D-Bus 菜单不可用不会影响应用菜单，因为应用菜单由 Qt Widgets 本地提供。
 
 ## 14. 契约验收
 

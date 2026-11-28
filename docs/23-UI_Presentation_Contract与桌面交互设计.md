@@ -228,9 +228,28 @@ struct AuthPageViewState {
 
 认证页面只渲染 AuthActionView。密码、验证码和 Cookie 通过受控输入控件提交，页面不保存明文副本，不提供复制到剪贴板的操作。
 
-### 6.8 设置和设备
+### 6.8 统一设置页面
 
-设置页面分为播放、设备、网络、插件、账号、外观和诊断。设备页面显示设备 ID 的用户友好名称、当前实际设备、选择策略和设备错误。
+设置是一个统一的顶层页面。页面内部使用左侧分类导航或窄型分段导航，分类包括播放、设备、网络、音源、账号、外观和诊断。分类切换只改变设置内容区域，不创建独立的顶层页面。
+
+```cpp
+struct SettingsViewState {
+    SettingsCategory selectedCategory;
+    PlaybackSettingsView playback;
+    DeviceSettingsView device;
+    NetworkSettingsView network;
+    ProviderSettingsView providers;
+    AccountSettingsView accounts;
+    AppearanceSettingsView appearance;
+    DiagnosticsSettingsView diagnostics;
+};
+```
+
+设置页共享一个保存状态、错误区域和恢复入口。每个分类的修改都通过 SettingsCommand 提交，保存成功后更新 settings revision。跨分类的设置变更按单个用户操作提交，避免页面之间出现临时不一致。
+
+设备分类显示设备 ID 的用户友好名称、当前实际设备、选择策略和设备错误。音源和账号分类分别显示 Provider 状态、登录状态、权限和注销入口。诊断分类显示脱敏日志导出、插件健康状态和数据库恢复入口。
+
+应用菜单只提供打开统一设置页的入口。播放、设备、网络、音源、账号、外观和诊断不作为顶层菜单页面导出。
 
 固定设备不可用时显示暂停状态和重新选择入口。平台不支持固定路由时隐藏不可用选项，保留系统默认策略。
 
