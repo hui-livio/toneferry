@@ -328,6 +328,13 @@ enum class ErrorCode {
     StorageFailure,
     PluginFailure,
     IntegrityFailure,
+    CredentialExpired,
+    ReauthRequired,
+    CredentialStoreUnavailable,
+    AuthMethodUnsupported,
+    AuthActionExpired,
+    AuthInputInvalid,
+    AuthProviderUnavailable,
     OutcomeUnknown,
     Internal,
 };
