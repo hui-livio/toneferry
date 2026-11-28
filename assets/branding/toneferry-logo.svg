@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" role="img" aria-labelledby="title desc">
+  <title id="title">音渡 ToneFerry logo</title>
+  <desc id="desc">A ferry carrying an audio waveform across a flowing path.</desc>
+
+  <defs>
+    <linearGradient id="wave" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2DD4BF"/>
+      <stop offset="1" stop-color="#22A7F0"/>
+    </linearGradient>
+  </defs>
+
+  <g transform="translate(36 36)">
+    <rect width="288" height="288" rx="72" fill="#101828"/>
+
+    <!-- Sound waveform becoming a crossing path. -->
+    <path d="M51 140 C78 113 95 113 120 140 S163 167 188 140 S231 113 257 140"
+          fill="none" stroke="url(#wave)" stroke-width="18" stroke-linecap="round"/>
+    <path d="M51 175 C79 148 97 148 121 175 S164 202 189 175 S232 148 257 175"
+          fill="none" stroke="#2DD4BF" stroke-opacity=".42" stroke-width="10" stroke-linecap="round"/>
+
+    <!-- Ferry hull and cabin. -->
+    <path d="M66 188 H222 L204 215 C198 224 188 230 177 230 H111 C100 230 90 224 84 215 Z"
+          fill="#FF7A59"/>
+    <path d="M103 186 V158 C103 151 108 146 115 146 H173 C180 146 185 151 185 158 V186"
+          fill="#F8FAFC"/>
+    <path d="M116 158 H172" stroke="#101828" stroke-width="10" stroke-linecap="round"/>
+    <path d="M144 146 V124" stroke="#F8FAFC" stroke-width="8" stroke-linecap="round"/>
+    <path d="M144 124 C168 129 181 125 194 114" fill="none" stroke="#F8FAFC" stroke-width="8" stroke-linecap="round"/>
+    <circle cx="198" cy="111" r="7" fill="#FF7A59"/>
+  </g>
+
+  <g transform="translate(382 106)" fill="#101828">
+    <text x="0" y="82" font-family="Noto Sans CJK SC, Source Han Sans SC, sans-serif" font-size="72" font-weight="700" letter-spacing="8">音渡</text>
+    <text x="5" y="143" font-family="Inter, Noto Sans, sans-serif" font-size="38" font-weight="700" letter-spacing="11">TONEFERRY</text>
+    <rect x="5" y="169" width="220" height="8" rx="4" fill="#2DD4BF"/>
+    <rect x="233" y="169" width="64" height="8" rx="4" fill="#FF7A59"/>
+  </g>
+</svg>
