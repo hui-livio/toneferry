@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">ToneFerry transparent application icon</title>
+  <desc id="desc">A colorful equalizer waveform with a play triangle.</desc>
+
+  <defs>
+    <linearGradient id="cyan" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#22D3EE"/>
+      <stop offset="1" stop-color="#2DD4BF"/>
+    </linearGradient>
+  </defs>
+
+  <g transform="translate(80 244)">
+    <rect x="0" y="196" width="84" height="144" rx="42" fill="url(#cyan)"/>
+    <rect x="116" y="116" width="84" height="304" rx="42" fill="url(#cyan)"/>
+    <rect x="232" y="0" width="84" height="536" rx="42" fill="#2DD4BF"/>
+    <path d="M410 116 L520 214 C544 235 544 269 520 290 L410 388 C384 411 344 393 344 358 V146 C344 111 384 93 410 116 Z" fill="#FF7A59"/>
+    <rect x="548" y="48" width="84" height="440" rx="42" fill="#2DD4BF"/>
+    <rect x="664" y="116" width="84" height="304" rx="42" fill="url(#cyan)"/>
+    <rect x="780" y="196" width="84" height="144" rx="42" fill="url(#cyan)"/>
+  </g>
+</svg>
