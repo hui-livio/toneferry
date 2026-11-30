@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" viewBox="0 0 1440 900" role="img" aria-labelledby="title desc">
+  <title id="title">ToneFerry full-screen 2D lyrics player</title>
+  <desc id="desc">A full-window lyrics playback scene with album-art visual treatment and minimal overlay controls.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#18253F"/><stop offset=".48" stop-color="#304A6E"/><stop offset="1" stop-color="#6D425C"/></linearGradient>
+    <linearGradient id="veil" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#07111F" stop-opacity=".74"/><stop offset=".48" stop-color="#07111F" stop-opacity=".26"/><stop offset="1" stop-color="#07111F" stop-opacity=".84"/></linearGradient>
+    <linearGradient id="cover" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#14B8A6"/><stop offset=".54" stop-color="#2563EB"/><stop offset="1" stop-color="#FF7A59"/></linearGradient>
+    <filter id="blur"><feGaussianBlur stdDeviation="34"/></filter>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="170%"><feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#000000" flood-opacity=".28"/></filter>
+  </defs>
+  <rect width="1440" height="900" fill="url(#bg)"/>
+  <circle cx="1030" cy="230" r="260" fill="#FF9278" opacity=".28" filter="url(#blur)"/>
+  <circle cx="370" cy="640" r="300" fill="#27D7C7" opacity=".18" filter="url(#blur)"/>
+  <rect width="1440" height="900" fill="url(#veil)"/>
+
+  <!-- top overlay -->
+  <text x="42" y="48" font-family="Inter, Noto Sans SC, sans-serif" font-size="20" fill="#FFFFFF">‹</text>
+  <text x="74" y="43" font-family="Inter, Noto Sans SC, sans-serif" font-size="13" fill="#FFFFFF">返回工作区</text>
+  <text x="720" y="42" text-anchor="middle" font-family="Inter, Noto Sans SC, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">晚风里的城市</text>
+  <text x="720" y="64" text-anchor="middle" font-family="Inter, Noto Sans SC, sans-serif" font-size="11" fill="#D7E1F1">ToneFerry Sessions · 本地音源</text>
+  <rect x="1180" y="24" width="192" height="38" rx="12" fill="#FFFFFF" fill-opacity=".10" stroke="#FFFFFF" stroke-opacity=".18"/>
+  <text x="1200" y="48" font-family="Inter, Noto Sans SC, sans-serif" font-size="12" font-weight="700" fill="#FFFFFF">2D 歌词</text>
+  <text x="1260" y="48" font-family="Inter, Noto Sans SC, sans-serif" font-size="12" fill="#AEBED3">3D 沉浸</text>
+  <text x="1340" y="48" font-family="Inter, sans-serif" font-size="14" fill="#FFFFFF">⋯</text>
+
+  <!-- album visual -->
+  <g filter="url(#shadow)"><rect x="108" y="184" width="270" height="270" rx="24" fill="url(#cover)"/><path d="M150 392c48-112 92-111 170-25" fill="none" stroke="#FFFFFF" stroke-width="6"/></g>
+  <text x="108" y="500" font-family="Inter, Noto Sans SC, sans-serif" font-size="20" font-weight="700" fill="#FFFFFF">晚风里的城市</text>
+  <text x="108" y="528" font-family="Inter, Noto Sans SC, sans-serif" font-size="13" fill="#D7E1F1">ToneFerry Sessions</text>
+  <text x="108" y="570" font-family="Inter, Noto Sans SC, sans-serif" font-size="13" fill="#FFFFFF">♡ 收藏</text>
+  <text x="208" y="570" font-family="Inter, Noto Sans SC, sans-serif" font-size="13" fill="#FFFFFF">⌁ 来源</text>
+  <text x="300" y="570" font-family="Inter, Noto Sans SC, sans-serif" font-size="13" fill="#FFFFFF">⋯ 更多</text>
+
+  <!-- lyrics -->
+  <text x="540" y="230" font-family="Inter, Noto Sans SC, sans-serif" font-size="22" font-weight="600" fill="#FFFFFF" fill-opacity=".34">城市的灯火，落在晚风里</text>
+  <text x="540" y="302" font-family="Inter, Noto Sans SC, sans-serif" font-size="29" font-weight="600" fill="#FFFFFF" fill-opacity=".48">你听见了吗，远处的回声</text>
+  <rect x="524" y="344" width="660" height="90" rx="22" fill="#FFFFFF" fill-opacity=".12" stroke="#FFFFFF" stroke-opacity=".18"/>
+  <text x="558" y="400" font-family="Inter, Noto Sans SC, sans-serif" font-size="42" font-weight="700" fill="#FFFFFF">把喜欢的声音带回桌面</text>
+  <text x="540" y="505" font-family="Inter, Noto Sans SC, sans-serif" font-size="28" font-weight="600" fill="#FFFFFF" fill-opacity=".48">让每一次播放都有自己的方向</text>
+  <text x="540" y="574" font-family="Inter, Noto Sans SC, sans-serif" font-size="22" font-weight="600" fill="#FFFFFF" fill-opacity=".30">再远的夜，也有一段旋律回应你</text>
+  <text x="540" y="650" font-family="Inter, Noto Sans SC, sans-serif" font-size="12" fill="#D7E1F1">普通 LRC · 已同步 98%</text>
+
+  <!-- side tools -->
+  <g transform="translate(1332 300)"><circle cy="0" r="22" fill="#FFFFFF" fill-opacity=".12"/><text x="-7" y="6" font-family="Inter, sans-serif" font-size="18" fill="#FFFFFF">☷</text><circle cy="76" r="22" fill="#FFFFFF" fill-opacity=".12"/><text x="-7" y="82" font-family="Inter, sans-serif" font-size="18" fill="#FFFFFF">Aa</text><circle cy="152" r="22" fill="#FFFFFF" fill-opacity=".12"/><text x="-6" y="158" font-family="Inter, sans-serif" font-size="18" fill="#FFFFFF">⌁</text></g>
+
+  <!-- bottom transport -->
+  <rect x="0" y="746" width="1440" height="154" fill="#07111F" fill-opacity=".68"/>
+  <text x="118" y="784" font-family="Inter, sans-serif" font-size="12" fill="#D7E1F1">01:35</text><text x="1322" y="784" text-anchor="end" font-family="Inter, sans-serif" font-size="12" fill="#D7E1F1">04:12</text>
+  <line x1="118" y1="806" x2="1322" y2="806" stroke="#FFFFFF" stroke-opacity=".25" stroke-width="4" stroke-linecap="round"/><line x1="118" y1="806" x2="574" y2="806" stroke="#43D6C5" stroke-width="4" stroke-linecap="round"/><circle cx="574" cy="806" r="7" fill="#FFFFFF" stroke="#43D6C5" stroke-width="3"/>
+  <text x="536" y="862" font-family="Inter, sans-serif" font-size="23" fill="#FFFFFF">↶</text><circle cx="720" cy="850" r="30" fill="#FFFFFF"/><path d="M712 836 L712 864 L734 850 Z" fill="#101828"/><text x="870" y="862" font-family="Inter, sans-serif" font-size="23" fill="#FFFFFF">↷</text>
+  <text x="1040" y="858" font-family="Inter, sans-serif" font-size="20" fill="#FFFFFF">⌁</text><text x="1090" y="858" font-family="Inter, sans-serif" font-size="20" fill="#FFFFFF">♧</text><text x="1140" y="858" font-family="Inter, sans-serif" font-size="20" fill="#FFFFFF">🔊</text><text x="1232" y="858" font-family="Inter, Noto Sans SC, sans-serif" font-size="13" fill="#FFFFFF">☷ 播放列表</text>
+</svg>
