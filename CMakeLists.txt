@@ -3,8 +3,13 @@ cmake_minimum_required(VERSION 3.24)
 project(toneferry VERSION 0.1.0 LANGUAGES CXX)
 
 option(TONEFERRY_BUILD_TESTS "Build ToneFerry tests" ON)
+option(TONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE "Fail if FIRST-01 or LOCAL-01 is not wired" OFF)
 option(TONEFERRY_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(TONEFERRY_ENABLE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
+
+if(TONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE AND NOT TONEFERRY_BUILD_TESTS)
+    message(FATAL_ERROR "TONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE requires TONEFERRY_BUILD_TESTS=ON.")
+endif()
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -105,6 +110,7 @@ if(TONEFERRY_BUILD_TESTS)
     add_test(NAME toneferry.core.host COMMAND toneferry_core_test_host)
 
     add_executable(toneferry_tests
+        tests/e2e/offline_playback_acceptance.cpp
         tests/unit/core_smoke.cpp
         tests/unit/composition_root.cpp
         tests/unit/core_contracts.cpp
@@ -122,6 +128,26 @@ if(TONEFERRY_BUILD_TESTS)
     )
     toneferry_enable_warnings(toneferry_tests)
 
+    # Keep both required IDs visible even while their scenarios are only placeholders.
+    add_test(NAME toneferry.FIRST-01 COMMAND toneferry_tests FIRST-01 --warn NoAssertions)
+    add_test(NAME toneferry.LOCAL-01 COMMAND toneferry_tests LOCAL-01 --warn NoAssertions)
+    if(TONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE)
+        # The nested CTest run must not overwrite the outer run's test logs.
+        set(offline_acceptance_runner "${CMAKE_CURRENT_BINARY_DIR}/offline-acceptance-runner")
+        file(GENERATE OUTPUT "${offline_acceptance_runner}/CTestTestfile.cmake"
+            CONTENT "subdirs([==[${CMAKE_CURRENT_BINARY_DIR}]==])\n")
+        add_test(NAME toneferry.offline-acceptance
+            COMMAND "${CMAKE_COMMAND}"
+                "-DCTEST_COMMAND=${CMAKE_CTEST_COMMAND}"
+                "-DTEST_CONFIG=$<CONFIG>"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/RunOfflineAcceptance.cmake"
+            WORKING_DIRECTORY "${offline_acceptance_runner}")
+    else()
+        # Enable each case in development once it is wired; do not reinterpret Catch2 failures as skips.
+        set_tests_properties(toneferry.FIRST-01 toneferry.LOCAL-01 PROPERTIES DISABLED TRUE)
+    endif()
+
     include(Catch)
-    catch_discover_tests(toneferry_tests TEST_PREFIX "toneferry." DISCOVERY_MODE PRE_TEST)
+    catch_discover_tests(toneferry_tests TEST_SPEC "~[offline-acceptance]" TEST_PREFIX "toneferry."
+                        DISCOVERY_MODE PRE_TEST)
 endif()

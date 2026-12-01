@@ -34,6 +34,15 @@
       "cacheVariables": {
         "TONEFERRY_ENABLE_SANITIZERS": "ON"
       }
+    },
+    {
+      "name": "offline-acceptance",
+      "displayName": "Strict offline acceptance",
+      "inherits": "debug",
+      "binaryDir": "${sourceDir}/build/offline-acceptance",
+      "cacheVariables": {
+        "TONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -48,6 +57,10 @@
     {
       "name": "asan",
       "configurePreset": "asan"
+    },
+    {
+      "name": "offline-acceptance",
+      "configurePreset": "offline-acceptance"
     }
   ],
   "testPresets": [
@@ -70,6 +83,21 @@
       "configurePreset": "asan",
       "output": {
         "outputOnFailure": true
+      }
+    },
+    {
+      "name": "offline-acceptance",
+      "configurePreset": "offline-acceptance",
+      "filter": {
+        "include": {
+          "name": "^toneferry[.]offline-acceptance$"
+        }
+      },
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
       }
     }
   ]
