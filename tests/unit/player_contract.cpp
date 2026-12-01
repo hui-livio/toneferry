@@ -191,7 +191,11 @@ TEST_CASE("player service reports play capability for active states", "[applicat
     const app::PlaybackEventContext context{.session = *service.snapshot().session, .generation = 1};
     REQUIRE(service.handle(app::PlaybackStarted{.context = context})->canPlay);
     REQUIRE(service.handle(app::PlaybackEnded{.context = context}));
-    REQUIRE_FALSE(service.snapshot().canPlay);
+    REQUIRE(service.snapshot().state == app::PlaybackState::Stopped);
+    REQUIRE(service.snapshot().canPlay);
+    REQUIRE_FALSE(service.snapshot().session.has_value());
+    REQUIRE(service.snapshot().positionMs == 0);
+    REQUIRE(service.snapshot().generation == context.generation + 1);
 }
 
 TEST_CASE("player service retries a failed session with a new generation", "[application][playback]") {
@@ -251,6 +255,66 @@ TEST_CASE("player service clamps seek beyond a known duration to the track end",
     REQUIRE(result.has_value());
     REQUIRE(result->positionMs == 180000);
     REQUIRE(result->state == app::PlaybackState::Seeking);
+}
+
+TEST_CASE("player service advances generation when seek invalidates a retained pipeline", "[application][playback]") {
+    app::PlayerService      service;
+    const app::PlaybackItem item{
+        .queueItem  = domain::QueueItemId{domain::Uuid::randomV4()},
+        .track      = domain::TrackId{domain::Uuid::randomV4()},
+        .durationMs = 180000,
+    };
+
+    REQUIRE(service.handle(app::LoadCommand{.item = item, .playImmediately = true}).has_value());
+    const app::PlaybackEventContext context{.session = *service.snapshot().session, .generation = 1};
+    REQUIRE(service.handle(app::PlaybackStarted{.context = context}).has_value());
+
+    const auto result = service.handle(app::SeekCommand{.positionMs = 1200});
+
+    REQUIRE(result.has_value());
+    REQUIRE(result->state == app::PlaybackState::Seeking);
+    REQUIRE(result->session == context.session);
+    REQUIRE(result->generation == context.generation + 1);
+    const auto stale = service.handle(app::PlaybackEnded{.context = context});
+    REQUIRE(stale.has_value());
+    REQUIRE(stale->state == app::PlaybackState::Seeking);
+    REQUIRE(stale->revision == result->revision);
+}
+
+TEST_CASE("player service seeks a retained paused pipeline with a new generation", "[application][playback]") {
+    app::PlayerService      service;
+    const app::PlaybackItem item{
+        .queueItem  = domain::QueueItemId{domain::Uuid::randomV4()},
+        .track      = domain::TrackId{domain::Uuid::randomV4()},
+        .durationMs = 180000,
+    };
+
+    REQUIRE(service.handle(app::LoadCommand{.item = item, .playImmediately = true}).has_value());
+    const app::PlaybackEventContext context{.session = *service.snapshot().session, .generation = 1};
+    REQUIRE(service.handle(app::PlaybackStarted{.context = context}).has_value());
+    REQUIRE(service.handle(app::PauseCommand{})->state == app::PlaybackState::Paused);
+    const auto result = service.handle(app::SeekCommand{.positionMs = 1200});
+
+    REQUIRE(result.has_value());
+    REQUIRE(result->state == app::PlaybackState::Seeking);
+    REQUIRE(result->generation == context.generation + 1);
+}
+
+TEST_CASE("player service returns the current snapshot for invalid duration input", "[application][playback]") {
+    app::PlayerService      service;
+    const app::PlaybackItem item{
+        .queueItem  = domain::QueueItemId{domain::Uuid::randomV4()},
+        .track      = domain::TrackId{domain::Uuid::randomV4()},
+        .durationMs = 0,
+    };
+
+    const auto result = service.handle(app::LoadCommand{.item = item, .playImmediately = false});
+
+    REQUIRE_FALSE(result.has_value());
+    REQUIRE(result.error().error.code == domain::ErrorCode::InvalidArgument);
+    REQUIRE(result.error().snapshot.state == service.snapshot().state);
+    REQUIRE(result.error().snapshot.revision == service.snapshot().revision);
+    REQUIRE(result.error().snapshot.generation == service.snapshot().generation);
 }
 
 }  // namespace

@@ -172,8 +172,10 @@ PlayerResult PlayerService::handle(const PlayerCommand& command) {
                 if (!seekAllowed) {
                     return invalidState(snapshot_, "player.seek_unavailable");
                 }
-                snapshot_.positionMs = std::min(value.positionMs, *snapshot_.durationMs);
-                if (!(snapshot_.state == PlaybackState::Paused && !snapshot_.session)) {
+                snapshot_.positionMs      = std::min(value.positionMs, *snapshot_.durationMs);
+                const bool releasedPaused = snapshot_.state == PlaybackState::Paused && !snapshot_.session;
+                if (!releasedPaused) {
+                    ++snapshot_.generation;
                     snapshot_.state = PlaybackState::Seeking;
                 }
                 snapshot_.userInitiated = true;
@@ -218,13 +220,18 @@ PlayerResult PlayerService::handle(const PlayerEvent& event) {
                 snapshot_.state  = PlaybackState::Stopped;
                 snapshot_.intent = PlaybackIntent::Pause;
                 snapshot_.session.reset();
+                ++snapshot_.generation;
                 snapshot_.positionMs = 0;
                 snapshot_.bufferedMs = 0;
             } else if constexpr (std::is_same_v<Event, PlaybackEnded>) {
                 if (!isCurrent(snapshot_, value.context)) {
                     return snapshot_;
                 }
-                snapshot_.state = PlaybackState::Ended;
+                snapshot_.state  = PlaybackState::Stopped;
+                snapshot_.intent = PlaybackIntent::Pause;
+                snapshot_.session.reset();
+                snapshot_.positionMs = 0;
+                snapshot_.bufferedMs = 0;
             } else if constexpr (std::is_same_v<Event, PlaybackFailed>) {
                 if (!isCurrent(snapshot_, value.context)) {
                     return snapshot_;
