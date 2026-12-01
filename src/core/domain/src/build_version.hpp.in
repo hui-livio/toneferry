@@ -3,8 +3,10 @@
 
 namespace toneferry::core::domain::detail {
 
+// 配置时使用 PROJECT_VERSION 生成，避免维护另一份版本号。
+// Generated from PROJECT_VERSION at configure time to keep a single source of version truth.
 inline constexpr char build_version[] = "@PROJECT_VERSION@";
 
-} // namespace toneferry::core::domain::detail
+}  // namespace toneferry::core::domain::detail
 
-#endif // TONEFERRY_CORE_DOMAIN_BUILD_VERSION_HPP
+#endif  // TONEFERRY_CORE_DOMAIN_BUILD_VERSION_HPP

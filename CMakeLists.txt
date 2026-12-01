@@ -13,6 +13,16 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(ToneFerryWarnings)
+
+if(TONEFERRY_ENABLE_SANITIZERS AND
+   (TONEFERRY_CXX_MSVC_FRONTEND OR NOT CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$"))
+    message(FATAL_ERROR
+        "TONEFERRY_ENABLE_SANITIZERS enables combined ASan/UBSan with GNU-style GCC or Clang. "
+        "MSVC-style drivers (including clang-cl) are not supported by this sanitizer configuration; "
+        "use Debug/Release with -DTONEFERRY_ENABLE_SANITIZERS=OFF."
+    )
+endif()
+
 include(ToneFerryUuidBackend)
 find_package(Threads REQUIRED)
 
@@ -31,6 +41,10 @@ add_library(toneferry_core_domain STATIC
 add_library(toneferry::core_domain ALIAS toneferry_core_domain)
 
 target_compile_features(toneferry_core_domain PUBLIC cxx_std_${CMAKE_CXX_STANDARD})
+if(TONEFERRY_CXX_MSVC_FRONTEND)
+    # Public C++ headers also contain UTF-8, so consumers need the same source encoding.
+    target_compile_options(toneferry_core_domain PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:/utf-8>")
+endif()
 target_include_directories(toneferry_core_domain
     PUBLIC
         "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/core/domain/include>"
@@ -44,10 +58,6 @@ toneferry_configure_uuid_backend(toneferry_core_domain)
 toneferry_enable_warnings(toneferry_core_domain)
 
 if(TONEFERRY_ENABLE_SANITIZERS)
-    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-        message(FATAL_ERROR "TONEFERRY_ENABLE_SANITIZERS requires GCC or Clang")
-    endif()
-
     target_compile_options(toneferry_core_domain
         PUBLIC
             -fsanitize=address,undefined
@@ -60,6 +70,14 @@ if(TONEFERRY_ENABLE_SANITIZERS)
     )
 endif()
 
+add_library(toneferry_core_audio STATIC src/core/audio/src/null_audio_output.cpp)
+add_library(toneferry::core_audio ALIAS toneferry_core_audio)
+target_include_directories(toneferry_core_audio
+    PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/core/audio/include>"
+)
+target_link_libraries(toneferry_core_audio PUBLIC toneferry::core_domain)
+toneferry_enable_warnings(toneferry_core_audio)
+
 add_executable(toneferry_core_test_host
     tools/core_test_host/main.cpp
 )
@@ -67,21 +85,34 @@ target_link_libraries(toneferry_core_test_host PRIVATE toneferry::core_domain)
 toneferry_enable_warnings(toneferry_core_test_host)
 
 if(TONEFERRY_BUILD_TESTS)
-    enable_testing()
+    find_package(Catch2 3 CONFIG QUIET)
+    if(NOT Catch2_FOUND OR NOT TARGET Catch2::Catch2WithMain)
+        message(FATAL_ERROR
+            "ToneFerry tests require Catch2 v3. Install the system catch2 package, "
+            "provide Catch2_DIR, or configure with -DTONEFERRY_BUILD_TESTS=OFF."
+        )
+    endif()
 
+    enable_testing()
     add_test(NAME toneferry.core.host COMMAND toneferry_core_test_host)
 
-    add_executable(toneferry_core_smoke_test
+    add_executable(toneferry_tests
         tests/unit/core_smoke.cpp
+        tests/unit/core_contracts.cpp
+        tests/unit/audio_output.cpp
+        tests/support/mock_audio_output.cpp
     )
-    target_link_libraries(toneferry_core_smoke_test PRIVATE toneferry::core_domain)
-    toneferry_enable_warnings(toneferry_core_smoke_test)
+    target_include_directories(toneferry_tests PRIVATE tests/support src/core/audio/src)
+    target_compile_definitions(toneferry_tests
+        PRIVATE TONEFERRY_TEST_EXPECTED_VERSION="${PROJECT_VERSION}"
+    )
+    target_link_libraries(toneferry_tests PRIVATE
+        toneferry::core_audio
+        Threads::Threads
+        Catch2::Catch2WithMain
+    )
+    toneferry_enable_warnings(toneferry_tests)
 
-    add_test(NAME toneferry.core.smoke COMMAND toneferry_core_smoke_test "${PROJECT_VERSION}")
-
-    add_executable(toneferry_core_contracts_test tests/unit/core_contracts.cpp)
-    target_link_libraries(toneferry_core_contracts_test PRIVATE toneferry::core_domain Threads::Threads)
-    toneferry_enable_warnings(toneferry_core_contracts_test)
-
-    add_test(NAME toneferry.core.contracts COMMAND toneferry_core_contracts_test)
+    include(Catch)
+    catch_discover_tests(toneferry_tests TEST_PREFIX "toneferry." DISCOVERY_MODE PRE_TEST)
 endif()

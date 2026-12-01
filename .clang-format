@@ -2,9 +2,54 @@ BasedOnStyle: LLVM
 Language: Cpp
 # Use the newest syntax supported by the formatter; CMake enforces C++23.
 Standard: Latest
+ColumnLimit: 120
+
+# Use four spaces for indentation and continuation; never insert tabs.
+UseTab: Never
+TabWidth: 4
 IndentWidth: 4
-ColumnLimit: 100
+ContinuationIndentWidth: 4
+AccessModifierOffset: -4
+
 DerivePointerAlignment: false
 PointerAlignment: Left
 ReferenceAlignment: Left
+
+# Keep the matching header first, then project, dependency, and standard headers.
 SortIncludes: CaseSensitive
+IncludeBlocks: Regroup
+IncludeCategories:
+  - Regex: '^"'
+    Priority: 1
+  - Regex: '^<(catch2/|uuid\.h>|uuid/|Q[A-Z])'
+    Priority: 2
+  - Regex: '^<'
+    Priority: 3
+  - Regex: '.*'
+    Priority: 4
+
+# Format braced aggregate initializers and align tables with the same fields per row.
+Cpp11BracedListStyle: true
+BracedInitializerIndentWidth: 4
+AlignArrayOfStructures: Left
+
+# Align only consecutive lines; blank lines and standalone comments separate groups.
+AlignConsecutiveAssignments:
+  Enabled: true
+  AcrossEmptyLines: false
+  AcrossComments: false
+  AlignCompound: true
+  PadOperators: true
+AlignConsecutiveDeclarations:
+  Enabled: true
+  AcrossEmptyLines: false
+  AcrossComments: false
+  AlignFunctionDeclarations: false
+AlignConsecutiveMacros: Consecutive
+AlignConsecutiveBitFields: Consecutive
+AlignTrailingComments:
+  Kind: Always
+  OverEmptyLines: 0
+SpacesBeforeTrailingComments: 2
+# Keep the line boundaries of Chinese/English comment pairs.
+ReflowComments: false
