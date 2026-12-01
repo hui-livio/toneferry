@@ -196,6 +196,10 @@ TEST_CASE("player service reports play capability for active states", "[applicat
     REQUIRE_FALSE(service.snapshot().session.has_value());
     REQUIRE(service.snapshot().positionMs == 0);
     REQUIRE(service.snapshot().generation == context.generation + 1);
+    const auto stale = service.handle(app::PlaybackEnded{.context = context});
+    REQUIRE(stale.has_value());
+    REQUIRE(stale->state == app::PlaybackState::Stopped);
+    REQUIRE(stale->generation == context.generation + 1);
 }
 
 TEST_CASE("player service retries a failed session with a new generation", "[application][playback]") {
@@ -312,9 +316,28 @@ TEST_CASE("player service returns the current snapshot for invalid duration inpu
 
     REQUIRE_FALSE(result.has_value());
     REQUIRE(result.error().error.code == domain::ErrorCode::InvalidArgument);
-    REQUIRE(result.error().snapshot.state == service.snapshot().state);
-    REQUIRE(result.error().snapshot.revision == service.snapshot().revision);
-    REQUIRE(result.error().snapshot.generation == service.snapshot().generation);
+    const auto& rejected = result.error().snapshot;
+    const auto& current  = service.snapshot();
+    REQUIRE(rejected.revision == current.revision);
+    REQUIRE(rejected.session == current.session);
+    REQUIRE(rejected.generation == current.generation);
+    REQUIRE(rejected.state == current.state);
+    REQUIRE(rejected.intent == current.intent);
+    REQUIRE(rejected.currentItem == current.currentItem);
+    REQUIRE(rejected.track == current.track);
+    REQUIRE(rejected.source == current.source);
+    REQUIRE(rejected.positionMs == current.positionMs);
+    REQUIRE(rejected.durationMs == current.durationMs);
+    REQUIRE(rejected.bufferedMs == current.bufferedMs);
+    REQUIRE(rejected.volume == current.volume);
+    REQUIRE(rejected.muted == current.muted);
+    REQUIRE(rejected.canPlay == current.canPlay);
+    REQUIRE(rejected.canSeek == current.canSeek);
+    REQUIRE(rejected.canGoNext == current.canGoNext);
+    REQUIRE(rejected.canGoPrevious == current.canGoPrevious);
+    REQUIRE(rejected.userInitiated == current.userInitiated);
+    REQUIRE_FALSE(rejected.error.has_value());
+    REQUIRE_FALSE(current.error.has_value());
 }
 
 }  // namespace

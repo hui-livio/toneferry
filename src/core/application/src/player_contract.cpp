@@ -230,6 +230,7 @@ PlayerResult PlayerService::handle(const PlayerEvent& event) {
                 snapshot_.state  = PlaybackState::Stopped;
                 snapshot_.intent = PlaybackIntent::Pause;
                 snapshot_.session.reset();
+                ++snapshot_.generation;
                 snapshot_.positionMs = 0;
                 snapshot_.bufferedMs = 0;
             } else if constexpr (std::is_same_v<Event, PlaybackFailed>) {
