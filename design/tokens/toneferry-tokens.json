@@ -1,0 +1,84 @@
+{
+  "version": "1.0",
+  "typeScale": {
+    "caption": 12,
+    "body": 14,
+    "subtitle": 16,
+    "title": 20,
+    "headline": 28
+  },
+  "spacingUnit": 4,
+  "radius": {
+    "small": 6,
+    "medium": 10,
+    "large": 16
+  },
+  "themes": {
+    "light": {
+      "background": "#F6F8FC",
+      "surface": "#FFFFFF",
+      "elevatedSurface": "#F0F4FA",
+      "border": "#E3EAF3",
+      "textPrimary": "#10233D",
+      "textSecondary": "#60738D",
+      "textMuted": "#8A98AA",
+      "accent": "#0F9F93",
+      "accentText": "#0F766E",
+      "onAccent": "#FFFFFF",
+      "info": "#2563EB",
+      "warning": "#C98A16",
+      "error": "#E45F45",
+      "success": "#0F9F93",
+      "focusRing": "#2563EB",
+      "scrim": "#10233D99"
+    },
+    "dark": {
+      "background": "#0E1524",
+      "surface": "#162033",
+      "elevatedSurface": "#1B273A",
+      "border": "#27364B",
+      "textPrimary": "#F2F6FC",
+      "textSecondary": "#B5C2D4",
+      "textMuted": "#8F9DB1",
+      "accent": "#43D6C5",
+      "accentText": "#43D6C5",
+      "onAccent": "#0E1524",
+      "info": "#5A9BFF",
+      "warning": "#E5B74A",
+      "error": "#FF9278",
+      "success": "#43D6C5",
+      "focusRing": "#5A9BFF",
+      "scrim": "#00000099"
+    },
+    "highContrast": {
+      "background": "#000000",
+      "surface": "#000000",
+      "elevatedSurface": "#111111",
+      "border": "#FFFFFF",
+      "textPrimary": "#FFFFFF",
+      "textSecondary": "#FFFFFF",
+      "textMuted": "#E6E6E6",
+      "accent": "#00FFFF",
+      "accentText": "#00FFFF",
+      "onAccent": "#000000",
+      "info": "#66B3FF",
+      "warning": "#FFFF00",
+      "error": "#FF7F7F",
+      "success": "#00FFFF",
+      "focusRing": "#FFFF00",
+      "scrim": "#000000CC"
+    }
+  },
+  "stage": {
+    "background": "#0E1524",
+    "overlaySurface": "#0E1524CC",
+    "lyricsPrimary": "#FFFFFF",
+    "lyricsSecondary": "#FFFFFF80",
+    "lyricsHighlight": "#43D6C566",
+    "transportSurface": "#0E1524CC"
+  },
+  "motion": {
+    "durationMs": 200,
+    "reducedDurationMs": 0
+  }
+}
