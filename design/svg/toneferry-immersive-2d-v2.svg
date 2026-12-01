@@ -45,8 +45,14 @@
 
   <!-- bottom transport -->
   <rect x="0" y="746" width="1440" height="154" fill="#07111F" fill-opacity=".68"/>
-  <text x="118" y="784" font-family="Inter, sans-serif" font-size="12" fill="#D7E1F1">01:35</text><text x="1322" y="784" text-anchor="end" font-family="Inter, sans-serif" font-size="12" fill="#D7E1F1">04:12</text>
-  <line x1="118" y1="806" x2="1322" y2="806" stroke="#FFFFFF" stroke-opacity=".25" stroke-width="4" stroke-linecap="round"/><line x1="118" y1="806" x2="574" y2="806" stroke="#43D6C5" stroke-width="4" stroke-linecap="round"/><circle cx="574" cy="806" r="7" fill="#FFFFFF" stroke="#43D6C5" stroke-width="3"/>
-  <text x="536" y="862" font-family="Inter, sans-serif" font-size="23" fill="#FFFFFF">↶</text><circle cx="720" cy="850" r="30" fill="#FFFFFF"/><path d="M712 836 L712 864 L734 850 Z" fill="#101828"/><text x="870" y="862" font-family="Inter, sans-serif" font-size="23" fill="#FFFFFF">↷</text>
-  <text x="1040" y="858" font-family="Inter, sans-serif" font-size="20" fill="#FFFFFF">⌁</text><text x="1090" y="858" font-family="Inter, sans-serif" font-size="20" fill="#FFFFFF">♧</text><text x="1140" y="858" font-family="Inter, sans-serif" font-size="20" fill="#FFFFFF">🔊</text><text x="1232" y="858" font-family="Inter, Noto Sans SC, sans-serif" font-size="13" fill="#FFFFFF">☷ 播放列表</text>
+  <text x="108" y="784" font-family="Inter, sans-serif" font-size="12" fill="#D7E1F1">01:35</text><text x="1130" y="784" text-anchor="end" font-family="Inter, sans-serif" font-size="12" fill="#D7E1F1">04:12</text>
+  <line x1="118" y1="806" x2="1130" y2="806" stroke="#FFFFFF" stroke-opacity=".25" stroke-width="4" stroke-linecap="round"/><line x1="118" y1="806" x2="500" y2="806" stroke="#43D6C5" stroke-width="4" stroke-linecap="round"/><circle cx="500" cy="806" r="7" fill="#07111F" stroke="#43D6C5" stroke-width="3"/>
+  <g fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M554 846h5c4 0 7 8 12 8h5M567 850l4 4-4 4M554 858h5c2 0 3-2 5-5M566 842c2-2 3-3 5-3h5M567 838l4 4-4 4"/>
+    <path d="M648 842l-9 8 9 8M639 850h17M664 842l9 8-9 8M673 842v16"/>
+    <path d="M808 842l-9 8 9 8M799 850h17M815 842l9 8-9 8M824 842v16"/>
+    <path d="M872 844h16l-4-4M888 844l-4 4M888 856h-16l4 4M872 856l4-4"/>
+  </g>
+  <circle cx="736" cy="850" r="29" fill="#D8F4EF"/><path d="M728 837 L728 863 L749 850 Z" fill="#0D6D68"/>
+  <g fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1174 848h4l6-5v14l-6-5h-4z" fill="#FFFFFF" stroke="none"/><path d="M1190 847c2 2 2 5 0 7M1194 844c4 4 4 9 0 13"/><line x1="1214" y1="850" x2="1310" y2="850" stroke="#FFFFFF" stroke-opacity=".25" stroke-width="6"/><line x1="1214" y1="850" x2="1282" y2="850" stroke="#43D6C5" stroke-width="6"/><circle cx="1282" cy="850" r="8" fill="#07111F" stroke="#43D6C5" stroke-width="2"/><path d="M1344 850l7-7 4 4-7 7h-4zM1351 854l3 3"/><path d="M1380 845h12M1380 850h12M1380 855h7M1394 854v7M1391 857h6"/></g>
 </svg>

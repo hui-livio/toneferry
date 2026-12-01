@@ -6,7 +6,7 @@
 - [搜索结果页深色主题](./svg/toneferry-search-dark-v1.svg)
 - [统一设置页深色主题](./svg/toneferry-settings-dark-v1.svg)
 - [外观分类深色主题](./svg/toneferry-appearance-dark-v1.svg)
-- [音量 Popover 深色主题](./svg/toneferry-volume-popover-dark-v1.svg)
+- [漫游模式深色主题](./svg/toneferry-roaming-dark-v1.svg)
 
 ## 设计原则
 
@@ -33,4 +33,4 @@
 
 ## 当前决策
 
-深色主题沿用浅色主题的三段式壳层、五项主导航和统一设置页，因此用户切换主题时不需要重新学习导航和播放器。底部播放器的控制全部使用 SVG 图标。音量图标打开独立 Popover，Popover 复用深色表面和焦点环 Token。
+深色主题沿用浅色主题的三段式壳层、六项主导航和统一设置页，因此用户切换主题时不需要重新学习导航和播放器。底部播放器的控制全部使用 SVG 图标，音量图标右侧直接显示内嵌滑块。
