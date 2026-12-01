@@ -11,7 +11,7 @@ permissions:
 jobs:
   build-and-test:
     name: Build and test (${{ matrix.preset }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04 # libuuid >= 2.41 provides UUID v7
     strategy:
       fail-fast: false
       matrix:
@@ -24,7 +24,7 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y ninja-build clang-format clang-tidy
+          sudo apt-get install --no-install-recommends -y ninja-build clang-format clang-tidy pkg-config uuid-dev
 
       - name: Configure
         run: cmake --preset "${{ matrix.preset }}"

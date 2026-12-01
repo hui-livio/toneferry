@@ -13,6 +13,8 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(ToneFerryWarnings)
+include(ToneFerryUuidBackend)
+find_package(Threads REQUIRED)
 
 configure_file(
     src/core/domain/src/build_version.hpp.in
@@ -22,6 +24,8 @@ configure_file(
 
 add_library(toneferry_core_domain STATIC
     src/core/domain/src/build_info.cpp
+    src/core/domain/src/identity.cpp
+    src/core/domain/src/operation_context.cpp
 )
 
 add_library(toneferry::core_domain ALIAS toneferry_core_domain)
@@ -35,6 +39,8 @@ target_include_directories(toneferry_core_domain
         "${CMAKE_CURRENT_BINARY_DIR}/generated"
 )
 
+target_link_libraries(toneferry_core_domain PRIVATE Threads::Threads)
+toneferry_configure_uuid_backend(toneferry_core_domain)
 toneferry_enable_warnings(toneferry_core_domain)
 
 if(TONEFERRY_ENABLE_SANITIZERS)
@@ -63,6 +69,8 @@ toneferry_enable_warnings(toneferry_core_test_host)
 if(TONEFERRY_BUILD_TESTS)
     enable_testing()
 
+    add_test(NAME toneferry.core.host COMMAND toneferry_core_test_host)
+
     add_executable(toneferry_core_smoke_test
         tests/unit/core_smoke.cpp
     )
@@ -70,4 +78,10 @@ if(TONEFERRY_BUILD_TESTS)
     toneferry_enable_warnings(toneferry_core_smoke_test)
 
     add_test(NAME toneferry.core.smoke COMMAND toneferry_core_smoke_test "${PROJECT_VERSION}")
+
+    add_executable(toneferry_core_contracts_test tests/unit/core_contracts.cpp)
+    target_link_libraries(toneferry_core_contracts_test PRIVATE toneferry::core_domain Threads::Threads)
+    toneferry_enable_warnings(toneferry_core_contracts_test)
+
+    add_test(NAME toneferry.core.contracts COMMAND toneferry_core_contracts_test)
 endif()
