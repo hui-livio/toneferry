@@ -4,6 +4,7 @@
 #include "toneferry/core/domain/service_error.hpp"
 
 #include <cstdint>
+#include <expected>
 #include <optional>
 #include <variant>
 
@@ -104,6 +105,15 @@ struct PlaybackFailed {
 using PlayerEvent = std::variant<ResolutionStarted, BufferingStarted, PlaybackStarted, PlaybackPaused, PlaybackStopped,
                                  PlaybackEnded, PlaybackFailed>;
 
+/// 播放命令失败时同时返回稳定错误和失败前的当前快照。
+/// A player failure carries both the stable error and the snapshot observed before rejection.
+struct PlayerError {
+    domain::ServiceError error;
+    PlaybackSnapshot     snapshot;
+};
+
+using PlayerResult = std::expected<PlaybackSnapshot, PlayerError>;
+
 /// 单曲播放阶段的最小状态服务；异步音频结果通过 PlayerEvent 回送。
 /// Minimal single-item playback state service; asynchronous audio results return as PlayerEvent values.
 class PlayerService {
@@ -111,8 +121,8 @@ public:
     PlayerService() = default;
 
     [[nodiscard]] PlaybackSnapshot snapshot() const noexcept { return snapshot_; }
-    [[nodiscard]] domain::Result<PlaybackSnapshot> handle(const PlayerCommand& command);
-    [[nodiscard]] domain::Result<PlaybackSnapshot> handle(const PlayerEvent& event);
+    [[nodiscard]] PlayerResult handle(const PlayerCommand& command);
+    [[nodiscard]] PlayerResult handle(const PlayerEvent& event);
 
 private:
     void refreshCapabilities() noexcept;

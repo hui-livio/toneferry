@@ -92,8 +92,9 @@ TEST_CASE("player service rejects play without a loaded item", "[application][pl
     const auto result = service.handle(app::PlayCommand{});
 
     REQUIRE_FALSE(result.has_value());
-    REQUIRE(result.error().code == domain::ErrorCode::InvalidState);
-    REQUIRE(result.error().messageKey == "player.no_current_item");
+    REQUIRE(result.error().error.code == domain::ErrorCode::InvalidState);
+    REQUIRE(result.error().error.messageKey == "player.no_current_item");
+    REQUIRE(result.error().snapshot.state == app::PlaybackState::Idle);
     REQUIRE(service.snapshot().state == app::PlaybackState::Idle);
 }
 
@@ -229,8 +230,27 @@ TEST_CASE("player service rejects seek while stopped", "[application][playback]"
     const auto result = service.handle(app::SeekCommand{.positionMs = 1000});
 
     REQUIRE_FALSE(result.has_value());
-    REQUIRE(result.error().messageKey == "player.seek_unavailable");
+    REQUIRE(result.error().error.messageKey == "player.seek_unavailable");
     REQUIRE(service.snapshot().state == app::PlaybackState::Stopped);
+}
+
+TEST_CASE("player service clamps seek beyond a known duration to the track end", "[application][playback]") {
+    app::PlayerService      service;
+    const app::PlaybackItem item{
+        .queueItem  = domain::QueueItemId{domain::Uuid::randomV4()},
+        .track      = domain::TrackId{domain::Uuid::randomV4()},
+        .durationMs = 180000,
+    };
+
+    REQUIRE(service.handle(app::LoadCommand{.item = item, .playImmediately = true}).has_value());
+    const app::PlaybackEventContext context{.session = *service.snapshot().session, .generation = 1};
+    REQUIRE(service.handle(app::BufferingStarted{.context = context}).has_value());
+
+    const auto result = service.handle(app::SeekCommand{.positionMs = 200000});
+
+    REQUIRE(result.has_value());
+    REQUIRE(result->positionMs == 180000);
+    REQUIRE(result->state == app::PlaybackState::Seeking);
 }
 
 }  // namespace

@@ -1,19 +1,27 @@
 #include "toneferry/core/application/player_contract.hpp"
 
+#include <algorithm>
 #include <type_traits>
 #include <utility>
 
 namespace toneferry::core::application {
 namespace {
 
-domain::Result<PlaybackSnapshot> invalidState(const char* messageKey) {
-    return std::unexpected(
-        domain::ServiceError{.code = domain::ErrorCode::InvalidState, .messageKey = messageKey, .safeDetails = {}});
+PlayerResult invalidState(const PlaybackSnapshot& snapshot, const char* messageKey) {
+    return std::unexpected(PlayerError{
+        .error =
+            domain::ServiceError{.code = domain::ErrorCode::InvalidState, .messageKey = messageKey, .safeDetails = {}},
+        .snapshot = snapshot,
+    });
 }
 
-domain::Result<PlaybackSnapshot> invalidArgument(const char* messageKey) {
-    return std::unexpected(
-        domain::ServiceError{.code = domain::ErrorCode::InvalidArgument, .messageKey = messageKey, .safeDetails = {}});
+PlayerResult invalidArgument(const PlaybackSnapshot& snapshot, const char* messageKey) {
+    return std::unexpected(PlayerError{
+        .error    = domain::ServiceError{.code        = domain::ErrorCode::InvalidArgument,
+                                         .messageKey  = messageKey,
+                                         .safeDetails = {}},
+        .snapshot = snapshot,
+    });
 }
 
 bool isCurrent(const PlaybackSnapshot& snapshot, const PlaybackEventContext& context) noexcept {
@@ -23,14 +31,14 @@ bool isCurrent(const PlaybackSnapshot& snapshot, const PlaybackEventContext& con
 
 }  // namespace
 
-domain::Result<PlaybackSnapshot> PlayerService::handle(const PlayerCommand& command) {
+PlayerResult PlayerService::handle(const PlayerCommand& command) {
     return std::visit(
-        [this](const auto& value) -> domain::Result<PlaybackSnapshot> {
+        [this](const auto& value) -> PlayerResult {
             using Command = std::decay_t<decltype(value)>;
 
             if constexpr (std::is_same_v<Command, LoadCommand>) {
                 if (value.item.durationMs && *value.item.durationMs == 0) {
-                    return invalidArgument("player.invalid_duration");
+                    return invalidArgument(snapshot_, "player.invalid_duration");
                 }
                 item_ = value.item;
                 snapshot_.session.reset();
@@ -52,10 +60,10 @@ domain::Result<PlaybackSnapshot> PlayerService::handle(const PlayerCommand& comm
                 return snapshot_;
             } else if constexpr (std::is_same_v<Command, PlayCommand>) {
                 if (!item_) {
-                    return invalidState("player.no_current_item");
+                    return invalidState(snapshot_, "player.no_current_item");
                 }
                 if (snapshot_.state == PlaybackState::Ended) {
-                    return invalidState("player.play_invalid_state");
+                    return invalidState(snapshot_, "player.play_invalid_state");
                 }
                 const auto previousIntent = snapshot_.intent;
                 snapshot_.intent          = PlaybackIntent::Play;
@@ -83,13 +91,13 @@ domain::Result<PlaybackSnapshot> PlayerService::handle(const PlayerCommand& comm
                     }
                     return snapshot_;
                 } else {
-                    return invalidState("player.play_invalid_state");
+                    return invalidState(snapshot_, "player.play_invalid_state");
                 }
                 commitChange();
                 return snapshot_;
             } else if constexpr (std::is_same_v<Command, PauseCommand>) {
                 if (!item_) {
-                    return invalidState("player.no_current_item");
+                    return invalidState(snapshot_, "player.no_current_item");
                 }
                 if (snapshot_.state == PlaybackState::Playing) {
                     snapshot_.state         = PlaybackState::Paused;
@@ -109,10 +117,10 @@ domain::Result<PlaybackSnapshot> PlayerService::handle(const PlayerCommand& comm
                     commitChange();
                     return snapshot_;
                 }
-                return invalidState("player.pause_invalid_state");
+                return invalidState(snapshot_, "player.pause_invalid_state");
             } else if constexpr (std::is_same_v<Command, ResumeCommand>) {
                 if (!item_) {
-                    return invalidState("player.no_current_item");
+                    return invalidState(snapshot_, "player.no_current_item");
                 }
                 if (snapshot_.state == PlaybackState::Resolving || snapshot_.state == PlaybackState::Buffering ||
                     snapshot_.state == PlaybackState::Seeking || snapshot_.state == PlaybackState::Switching) {
@@ -127,7 +135,7 @@ domain::Result<PlaybackSnapshot> PlayerService::handle(const PlayerCommand& comm
                     return snapshot_;
                 }
                 if (snapshot_.state != PlaybackState::Paused) {
-                    return invalidState("player.resume_invalid_state");
+                    return invalidState(snapshot_, "player.resume_invalid_state");
                 }
                 snapshot_.intent        = PlaybackIntent::Play;
                 snapshot_.userInitiated = true;
@@ -143,7 +151,7 @@ domain::Result<PlaybackSnapshot> PlayerService::handle(const PlayerCommand& comm
                 return snapshot_;
             } else if constexpr (std::is_same_v<Command, StopCommand>) {
                 if (!item_) {
-                    return invalidState("player.no_current_item");
+                    return invalidState(snapshot_, "player.no_current_item");
                 }
                 snapshot_.state  = PlaybackState::Stopped;
                 snapshot_.intent = PlaybackIntent::Pause;
@@ -156,18 +164,15 @@ domain::Result<PlaybackSnapshot> PlayerService::handle(const PlayerCommand& comm
                 return snapshot_;
             } else if constexpr (std::is_same_v<Command, SeekCommand>) {
                 if (!item_ || !snapshot_.durationMs) {
-                    return invalidState("player.seek_unavailable");
+                    return invalidState(snapshot_, "player.seek_unavailable");
                 }
                 const bool seekAllowed =
                     snapshot_.state == PlaybackState::Buffering || snapshot_.state == PlaybackState::Playing ||
                     snapshot_.state == PlaybackState::Paused || snapshot_.state == PlaybackState::Seeking;
                 if (!seekAllowed) {
-                    return invalidState("player.seek_unavailable");
+                    return invalidState(snapshot_, "player.seek_unavailable");
                 }
-                if (value.positionMs > *snapshot_.durationMs) {
-                    return invalidArgument("player.seek_out_of_range");
-                }
-                snapshot_.positionMs = value.positionMs;
+                snapshot_.positionMs = std::min(value.positionMs, *snapshot_.durationMs);
                 if (!(snapshot_.state == PlaybackState::Paused && !snapshot_.session)) {
                     snapshot_.state = PlaybackState::Seeking;
                 }
@@ -179,9 +184,9 @@ domain::Result<PlaybackSnapshot> PlayerService::handle(const PlayerCommand& comm
         command);
 }
 
-domain::Result<PlaybackSnapshot> PlayerService::handle(const PlayerEvent& event) {
+PlayerResult PlayerService::handle(const PlayerEvent& event) {
     return std::visit(
-        [this](const auto& value) -> domain::Result<PlaybackSnapshot> {
+        [this](const auto& value) -> PlayerResult {
             using Event = std::decay_t<decltype(value)>;
 
             if constexpr (std::is_same_v<Event, ResolutionStarted>) {
