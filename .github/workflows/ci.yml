@@ -50,8 +50,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Spikes use a separate CMake project and are absent from build/debug/compile_commands.json.
-          mapfile -t files < <(git ls-files -- '*.cpp' ':(exclude)tools/spikes/**')
+          # Spikes and the optional sample preview are absent from the default build's database.
+          mapfile -t files < <(git ls-files -- '*.cpp' ':(exclude)tools/spikes/**' \
+            ':(exclude)src/core/audio/src/sample_decoder.cpp' ':(exclude)tests/component/sample_decoder.cpp' \
+            ':(exclude)src/platform/arch/src/sample_playback.cpp' ':(exclude)src/ui/desktop/src/sample_preview_main.cpp')
           if (( ${#files[@]} > 0 )); then
             clang-tidy -p build/debug "${files[@]}" --quiet
           fi

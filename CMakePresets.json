@@ -36,6 +36,15 @@
       }
     },
     {
+      "name": "sample-preview",
+      "displayName": "Offline sample preview",
+      "inherits": "debug",
+      "binaryDir": "${sourceDir}/build/sample-preview",
+      "cacheVariables": {
+        "TONEFERRY_BUILD_SAMPLE_PREVIEW": "ON"
+      }
+    },
+    {
       "name": "offline-acceptance",
       "displayName": "Strict offline acceptance",
       "inherits": "debug",
@@ -57,6 +66,10 @@
     {
       "name": "asan",
       "configurePreset": "asan"
+    },
+    {
+      "name": "sample-preview",
+      "configurePreset": "sample-preview"
     },
     {
       "name": "offline-acceptance",
@@ -81,6 +94,13 @@
     {
       "name": "asan",
       "configurePreset": "asan",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "sample-preview",
+      "configurePreset": "sample-preview",
       "output": {
         "outputOnFailure": true
       }

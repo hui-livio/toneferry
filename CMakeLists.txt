@@ -3,6 +3,7 @@ cmake_minimum_required(VERSION 3.24)
 project(toneferry VERSION 0.1.0 LANGUAGES CXX)
 
 option(TONEFERRY_BUILD_TESTS "Build ToneFerry tests" ON)
+option(TONEFERRY_BUILD_SAMPLE_PREVIEW "Build the opt-in Qt/FFmpeg bundled sample preview" OFF)
 option(TONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE "Fail if FIRST-01 or LOCAL-01 is not wired" OFF)
 option(TONEFERRY_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(TONEFERRY_ENABLE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
@@ -97,6 +98,29 @@ add_executable(toneferry_core_test_host
 target_link_libraries(toneferry_core_test_host PRIVATE toneferry::core_application)
 toneferry_enable_warnings(toneferry_core_test_host)
 
+if(TONEFERRY_BUILD_SAMPLE_PREVIEW)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(TONEFERRY_FFMPEG REQUIRED IMPORTED_TARGET
+        "libavformat>=59.16.100" "libavcodec>=59.24.100" "libavutil>=57.24.100")
+    find_package(Qt6 6.2 REQUIRED COMPONENTS Concurrent Multimedia Widgets)
+
+    set(toneferry_sample_asset "${CMAKE_CURRENT_SOURCE_DIR}/assets/audio/sample.flac")
+    add_library(toneferry_sample_decoder STATIC src/core/audio/src/sample_decoder.cpp)
+    target_link_libraries(toneferry_sample_decoder PUBLIC toneferry::core_audio PRIVATE PkgConfig::TONEFERRY_FFMPEG)
+    toneferry_enable_warnings(toneferry_sample_decoder)
+
+    add_executable(toneferry_sample_preview
+        src/platform/arch/src/sample_playback.cpp
+        src/ui/desktop/src/sample_preview_main.cpp
+    )
+    target_include_directories(toneferry_sample_preview PRIVATE src/platform/arch/include)
+    target_link_libraries(toneferry_sample_preview PRIVATE
+        toneferry_sample_decoder Qt6::Concurrent Qt6::Multimedia Qt6::Widgets)
+    qt_add_resources(toneferry_sample_preview toneferry_sample_asset
+        PREFIX "/toneferry" BASE "${CMAKE_CURRENT_SOURCE_DIR}/assets/audio" FILES "${toneferry_sample_asset}")
+    toneferry_enable_warnings(toneferry_sample_preview)
+endif()
+
 if(TONEFERRY_BUILD_TESTS)
     find_package(Catch2 3 CONFIG QUIET)
     if(NOT Catch2_FOUND OR NOT TARGET Catch2::Catch2WithMain)
@@ -127,6 +151,13 @@ if(TONEFERRY_BUILD_TESTS)
         Catch2::Catch2WithMain
     )
     toneferry_enable_warnings(toneferry_tests)
+    if(TONEFERRY_BUILD_SAMPLE_PREVIEW)
+        target_sources(toneferry_tests PRIVATE tests/component/sample_decoder.cpp)
+        target_compile_definitions(toneferry_tests PRIVATE "TONEFERRY_SAMPLE_ASSET=\"${toneferry_sample_asset}\"")
+        target_link_libraries(toneferry_tests PRIVATE toneferry_sample_decoder)
+        add_test(NAME toneferry.sample.embedded_resource COMMAND toneferry_sample_preview --check-sample)
+        set_tests_properties(toneferry.sample.embedded_resource PROPERTIES TIMEOUT 15)
+    endif()
 
     # Keep both required IDs visible even while their scenarios are only placeholders.
     add_test(NAME toneferry.FIRST-01 COMMAND toneferry_tests FIRST-01 --warn NoAssertions)
