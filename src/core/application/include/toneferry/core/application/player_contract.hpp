@@ -48,14 +48,15 @@ struct PlaybackSnapshot {
     std::optional<domain::SourceId>          source;
     std::uint32_t                            positionMs = 0;
     std::optional<std::uint32_t>             durationMs;
-    std::uint32_t                            bufferedMs    = 0;
-    float                                    volume        = 1.0F;
-    bool                                     muted         = false;
-    bool                                     canPlay       = false;
-    bool                                     canSeek       = false;
-    bool                                     canGoNext     = false;
-    bool                                     canGoPrevious = false;
-    bool                                     userInitiated = false;
+    std::uint32_t                            bufferedMs       = 0;
+    float                                    volume           = 1.0F;
+    bool                                     muted            = false;
+    bool                                     pipelineRetained = false;
+    bool                                     canPlay          = false;
+    bool                                     canSeek          = false;
+    bool                                     canGoNext        = false;
+    bool                                     canGoPrevious    = false;
+    bool                                     userInitiated    = false;
     std::optional<domain::ServiceError>      error;
 
     [[nodiscard]] static constexpr PlaybackSnapshot idle() noexcept { return {}; }
@@ -90,6 +91,7 @@ struct PlaybackStarted {
 };
 struct PlaybackPaused {
     PlaybackEventContext context;
+    bool                 pipelineRetained = true;
 };
 struct PlaybackStopped {
     PlaybackEventContext context;

@@ -29,6 +29,11 @@ bool isCurrent(const PlaybackSnapshot& snapshot, const PlaybackEventContext& con
            *snapshot.session == context.session && snapshot.generation == context.generation;
 }
 
+bool isActiveState(PlaybackState state) noexcept {
+    return state == PlaybackState::Resolving || state == PlaybackState::Buffering || state == PlaybackState::Playing ||
+           state == PlaybackState::Paused || state == PlaybackState::Seeking || state == PlaybackState::Switching;
+}
+
 }  // namespace
 
 PlayerResult PlayerService::handle(const PlayerCommand& command) {
@@ -40,9 +45,11 @@ PlayerResult PlayerService::handle(const PlayerCommand& command) {
                 if (value.item.durationMs && *value.item.durationMs == 0) {
                     return invalidArgument(snapshot_, "player.invalid_duration");
                 }
-                item_ = value.item;
+                item_                         = value.item;
+                const auto previousGeneration = snapshot_.generation;
+                const bool invalidatesSession = snapshot_.session.has_value() || snapshot_.state != PlaybackState::Idle;
                 snapshot_.session.reset();
-                snapshot_.generation  = 0;
+                snapshot_.generation  = previousGeneration + (invalidatesSession ? 1U : 0U);
                 snapshot_.currentItem = value.item.queueItem;
                 snapshot_.track       = value.item.track;
                 snapshot_.durationMs  = value.item.durationMs;
@@ -53,9 +60,12 @@ PlayerResult PlayerService::handle(const PlayerCommand& command) {
                 snapshot_.state         = value.playImmediately ? PlaybackState::Resolving : PlaybackState::Stopped;
                 snapshot_.userInitiated = value.playImmediately;
                 if (value.playImmediately) {
-                    snapshot_.session    = domain::PlaybackSessionId{domain::Uuid::randomV4()};
-                    snapshot_.generation = 1;
+                    snapshot_.session = domain::PlaybackSessionId{domain::Uuid::randomV4()};
+                    if (snapshot_.generation == 0) {
+                        snapshot_.generation = 1;
+                    }
                 }
+                snapshot_.pipelineRetained = false;
                 commitChange();
                 return snapshot_;
             } else if constexpr (std::is_same_v<Command, PlayCommand>) {
@@ -68,13 +78,14 @@ PlayerResult PlayerService::handle(const PlayerCommand& command) {
                 const auto previousIntent = snapshot_.intent;
                 snapshot_.intent          = PlaybackIntent::Play;
                 snapshot_.userInitiated   = true;
-                if (snapshot_.state == PlaybackState::Paused && snapshot_.session) {
+                if (snapshot_.state == PlaybackState::Paused && snapshot_.session && snapshot_.pipelineRetained) {
                     snapshot_.state = PlaybackState::Playing;
                 } else if (snapshot_.state == PlaybackState::Paused || snapshot_.state == PlaybackState::Stopped) {
                     snapshot_.state   = PlaybackState::Resolving;
                     snapshot_.session = domain::PlaybackSessionId{domain::Uuid::randomV4()};
                     ++snapshot_.generation;
                     snapshot_.error.reset();
+                    snapshot_.pipelineRetained = false;
                 } else if (snapshot_.state == PlaybackState::Failed) {
                     snapshot_.state = PlaybackState::Resolving;
                     if (!snapshot_.session) {
@@ -82,6 +93,7 @@ PlayerResult PlayerService::handle(const PlayerCommand& command) {
                     }
                     ++snapshot_.generation;
                     snapshot_.error.reset();
+                    snapshot_.pipelineRetained = false;
                 } else if (snapshot_.state == PlaybackState::Playing) {
                     return snapshot_;
                 } else if (snapshot_.state == PlaybackState::Resolving || snapshot_.state == PlaybackState::Buffering ||
@@ -139,13 +151,15 @@ PlayerResult PlayerService::handle(const PlayerCommand& command) {
                 }
                 snapshot_.intent        = PlaybackIntent::Play;
                 snapshot_.userInitiated = true;
-                if (snapshot_.session) {
+                if (snapshot_.session && snapshot_.pipelineRetained) {
                     snapshot_.state = PlaybackState::Playing;
                 } else {
+                    snapshot_.session.reset();
                     snapshot_.state   = PlaybackState::Resolving;
                     snapshot_.session = domain::PlaybackSessionId{domain::Uuid::randomV4()};
                     ++snapshot_.generation;
                     snapshot_.error.reset();
+                    snapshot_.pipelineRetained = false;
                 }
                 commitChange();
                 return snapshot_;
@@ -157,9 +171,10 @@ PlayerResult PlayerService::handle(const PlayerCommand& command) {
                 snapshot_.intent = PlaybackIntent::Pause;
                 snapshot_.session.reset();
                 ++snapshot_.generation;
-                snapshot_.positionMs    = 0;
-                snapshot_.bufferedMs    = 0;
-                snapshot_.userInitiated = true;
+                snapshot_.pipelineRetained = false;
+                snapshot_.positionMs       = 0;
+                snapshot_.bufferedMs       = 0;
+                snapshot_.userInitiated    = true;
                 commitChange();
                 return snapshot_;
             } else if constexpr (std::is_same_v<Command, SeekCommand>) {
@@ -176,7 +191,8 @@ PlayerResult PlayerService::handle(const PlayerCommand& command) {
                 const bool releasedPaused = snapshot_.state == PlaybackState::Paused && !snapshot_.session;
                 if (!releasedPaused) {
                     ++snapshot_.generation;
-                    snapshot_.state = PlaybackState::Seeking;
+                    snapshot_.state            = PlaybackState::Seeking;
+                    snapshot_.pipelineRetained = false;
                 }
                 snapshot_.userInitiated = true;
                 commitChange();
@@ -195,50 +211,83 @@ PlayerResult PlayerService::handle(const PlayerEvent& event) {
                 if (!isCurrent(snapshot_, value.context)) {
                     return snapshot_;
                 }
+                if (snapshot_.state != PlaybackState::Resolving) {
+                    return invalidState(snapshot_, "player.resolution_started_invalid_state");
+                }
                 snapshot_.state = PlaybackState::Resolving;
             } else if constexpr (std::is_same_v<Event, BufferingStarted>) {
                 if (!isCurrent(snapshot_, value.context)) {
                     return snapshot_;
+                }
+                if (snapshot_.state != PlaybackState::Resolving && snapshot_.state != PlaybackState::Seeking &&
+                    snapshot_.state != PlaybackState::Switching) {
+                    return invalidState(snapshot_, "player.buffering_started_invalid_state");
                 }
                 snapshot_.state = PlaybackState::Buffering;
             } else if constexpr (std::is_same_v<Event, PlaybackStarted>) {
                 if (!isCurrent(snapshot_, value.context)) {
                     return snapshot_;
                 }
+                if (snapshot_.state != PlaybackState::Buffering) {
+                    return invalidState(snapshot_, "player.playback_started_invalid_state");
+                }
                 snapshot_.state =
                     snapshot_.intent == PlaybackIntent::Play ? PlaybackState::Playing : PlaybackState::Paused;
+                snapshot_.pipelineRetained = true;
             } else if constexpr (std::is_same_v<Event, PlaybackPaused>) {
                 if (!isCurrent(snapshot_, value.context)) {
                     return snapshot_;
                 }
-                snapshot_.state  = PlaybackState::Paused;
-                snapshot_.intent = PlaybackIntent::Pause;
+                if (snapshot_.state != PlaybackState::Playing && snapshot_.state != PlaybackState::Buffering &&
+                    snapshot_.state != PlaybackState::Seeking && snapshot_.state != PlaybackState::Switching) {
+                    return invalidState(snapshot_, "player.playback_paused_invalid_state");
+                }
+                snapshot_.state            = PlaybackState::Paused;
+                snapshot_.intent           = PlaybackIntent::Pause;
+                snapshot_.pipelineRetained = value.pipelineRetained;
+                if (!value.pipelineRetained) {
+                    snapshot_.session.reset();
+                }
             } else if constexpr (std::is_same_v<Event, PlaybackStopped>) {
                 if (!isCurrent(snapshot_, value.context)) {
                     return snapshot_;
                 }
+                if (!isActiveState(snapshot_.state)) {
+                    return invalidState(snapshot_, "player.playback_stopped_invalid_state");
+                }
                 snapshot_.state  = PlaybackState::Stopped;
                 snapshot_.intent = PlaybackIntent::Pause;
                 snapshot_.session.reset();
                 ++snapshot_.generation;
-                snapshot_.positionMs = 0;
-                snapshot_.bufferedMs = 0;
+                snapshot_.pipelineRetained = false;
+                snapshot_.positionMs       = 0;
+                snapshot_.bufferedMs       = 0;
             } else if constexpr (std::is_same_v<Event, PlaybackEnded>) {
                 if (!isCurrent(snapshot_, value.context)) {
                     return snapshot_;
                 }
+                if (snapshot_.state != PlaybackState::Playing) {
+                    return invalidState(snapshot_, "player.playback_ended_invalid_state");
+                }
                 snapshot_.state  = PlaybackState::Stopped;
                 snapshot_.intent = PlaybackIntent::Pause;
                 snapshot_.session.reset();
                 ++snapshot_.generation;
-                snapshot_.positionMs = 0;
-                snapshot_.bufferedMs = 0;
+                snapshot_.pipelineRetained = false;
+                snapshot_.positionMs       = 0;
+                snapshot_.bufferedMs       = 0;
             } else if constexpr (std::is_same_v<Event, PlaybackFailed>) {
                 if (!isCurrent(snapshot_, value.context)) {
                     return snapshot_;
                 }
-                snapshot_.state = PlaybackState::Failed;
-                snapshot_.error = value.error;
+                if (snapshot_.state != PlaybackState::Resolving && snapshot_.state != PlaybackState::Buffering &&
+                    snapshot_.state != PlaybackState::Playing && snapshot_.state != PlaybackState::Seeking &&
+                    snapshot_.state != PlaybackState::Switching) {
+                    return invalidState(snapshot_, "player.playback_failed_invalid_state");
+                }
+                snapshot_.state            = PlaybackState::Failed;
+                snapshot_.error            = value.error;
+                snapshot_.pipelineRetained = false;
             }
             commitChange();
             return snapshot_;
