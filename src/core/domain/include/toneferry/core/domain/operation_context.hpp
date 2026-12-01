@@ -47,6 +47,7 @@ private:
 /// Owning, read-only cancellation view that does not expose control of its parent token.
 class CancellationView {
 public:
+    CancellationView() noexcept = default;
     [[nodiscard]] bool isCancelled() const noexcept { return token_.isCancelled(); }
     /// 子任务可单独取消；不会影响该视图或其他子任务。
     /// A child task can cancel itself without affecting this view or sibling tasks.
