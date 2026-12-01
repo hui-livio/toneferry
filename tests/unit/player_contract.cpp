@@ -63,7 +63,7 @@ TEST_CASE("player service loads one item without starting playback", "[applicati
     REQUIRE(result->track == item.track);
     REQUIRE(result->durationMs == item.durationMs);
     REQUIRE(result->canPlay);
-    REQUIRE(result->canSeek);
+    REQUIRE_FALSE(result->canSeek);
     REQUIRE_FALSE(result->session.has_value());
 }
 
@@ -83,6 +83,7 @@ TEST_CASE("player service starts resolving when an item is loaded for immediate 
     REQUIRE(result->session.has_value());
     REQUIRE(result->generation == 1);
     REQUIRE(result->userInitiated);
+    REQUIRE_FALSE(result->canSeek);
 }
 
 TEST_CASE("player service rejects play without a loaded item", "[application][playback]") {
@@ -130,9 +131,106 @@ TEST_CASE("player service drops events from an older playback generation", "[app
 
     const auto result = service.handle(app::BufferingStarted{.context = stale});
 
-    REQUIRE_FALSE(result.has_value());
-    REQUIRE(result.error().messageKey == "player.stale_buffering");
+    REQUIRE(result.has_value());
+    REQUIRE(result->revision == 1);
     REQUIRE(service.snapshot().state == app::PlaybackState::Resolving);
+}
+
+TEST_CASE("player service keeps a paused pipeline on play and makes pause idempotent", "[application][playback]") {
+    app::PlayerService      service;
+    const app::PlaybackItem item{
+        .queueItem  = domain::QueueItemId{domain::Uuid::randomV4()},
+        .track      = domain::TrackId{domain::Uuid::randomV4()},
+        .durationMs = 180000,
+    };
+
+    REQUIRE(service.handle(app::LoadCommand{.item = item, .playImmediately = true}).has_value());
+    const app::PlaybackEventContext context{.session = *service.snapshot().session, .generation = 1};
+    REQUIRE(service.handle(app::PlaybackStarted{.context = context})->state == app::PlaybackState::Playing);
+    REQUIRE(service.handle(app::PauseCommand{})->state == app::PlaybackState::Paused);
+    const auto revision = service.snapshot().revision;
+    REQUIRE(service.handle(app::PauseCommand{})->revision == revision);
+    REQUIRE(service.handle(app::PlayCommand{})->state == app::PlaybackState::Playing);
+    REQUIRE(service.snapshot().session == context.session);
+    REQUIRE(service.snapshot().generation == context.generation);
+    REQUIRE(service.handle(app::StopCommand{})->generation == context.generation + 1);
+}
+
+TEST_CASE("player service changes intent during preparation without restarting the session",
+          "[application][playback]") {
+    app::PlayerService      service;
+    const app::PlaybackItem item{
+        .queueItem  = domain::QueueItemId{domain::Uuid::randomV4()},
+        .track      = domain::TrackId{domain::Uuid::randomV4()},
+        .durationMs = 180000,
+    };
+
+    REQUIRE(service.handle(app::LoadCommand{.item = item, .playImmediately = true}).has_value());
+    const auto session = service.snapshot().session;
+    REQUIRE(service.handle(app::PauseCommand{})->intent == app::PlaybackIntent::Pause);
+    const auto revision = service.snapshot().revision;
+    const auto resumed  = service.handle(app::ResumeCommand{});
+
+    REQUIRE(resumed->state == app::PlaybackState::Resolving);
+    REQUIRE(resumed->intent == app::PlaybackIntent::Play);
+    REQUIRE(resumed->session == session);
+    REQUIRE(resumed->generation == 1);
+    REQUIRE(resumed->revision > revision);
+}
+
+TEST_CASE("player service reports play capability for active states", "[application][playback]") {
+    app::PlayerService      service;
+    const app::PlaybackItem item{
+        .queueItem  = domain::QueueItemId{domain::Uuid::randomV4()},
+        .track      = domain::TrackId{domain::Uuid::randomV4()},
+        .durationMs = 180000,
+    };
+
+    REQUIRE(service.handle(app::LoadCommand{.item = item, .playImmediately = true})->canPlay);
+    const app::PlaybackEventContext context{.session = *service.snapshot().session, .generation = 1};
+    REQUIRE(service.handle(app::PlaybackStarted{.context = context})->canPlay);
+    REQUIRE(service.handle(app::PlaybackEnded{.context = context}));
+    REQUIRE_FALSE(service.snapshot().canPlay);
+}
+
+TEST_CASE("player service retries a failed session with a new generation", "[application][playback]") {
+    app::PlayerService      service;
+    const app::PlaybackItem item{
+        .queueItem  = domain::QueueItemId{domain::Uuid::randomV4()},
+        .track      = domain::TrackId{domain::Uuid::randomV4()},
+        .durationMs = 180000,
+    };
+
+    REQUIRE(service.handle(app::LoadCommand{.item = item, .playImmediately = true}).has_value());
+    const auto                      session = *service.snapshot().session;
+    const app::PlaybackEventContext context{.session = session, .generation = 1};
+    const domain::ServiceError      failure{
+        .code = domain::ErrorCode::DecodeFailed, .messageKey = "player.decode_failed", .safeDetails = {}};
+    REQUIRE(service.handle(app::PlaybackFailed{.context = context, .error = failure})->state ==
+            app::PlaybackState::Failed);
+
+    const auto retry = service.handle(app::PlayCommand{});
+
+    REQUIRE(retry->state == app::PlaybackState::Resolving);
+    REQUIRE(retry->session == session);
+    REQUIRE(retry->generation == 2);
+    REQUIRE_FALSE(retry->error.has_value());
+}
+
+TEST_CASE("player service rejects seek while stopped", "[application][playback]") {
+    app::PlayerService      service;
+    const app::PlaybackItem item{
+        .queueItem  = domain::QueueItemId{domain::Uuid::randomV4()},
+        .track      = domain::TrackId{domain::Uuid::randomV4()},
+        .durationMs = 180000,
+    };
+
+    REQUIRE(service.handle(app::LoadCommand{.item = item, .playImmediately = false}).has_value());
+    const auto result = service.handle(app::SeekCommand{.positionMs = 1000});
+
+    REQUIRE_FALSE(result.has_value());
+    REQUIRE(result.error().messageKey == "player.seek_unavailable");
+    REQUIRE(service.snapshot().state == app::PlaybackState::Stopped);
 }
 
 }  // namespace
