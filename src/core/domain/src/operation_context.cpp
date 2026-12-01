@@ -34,6 +34,8 @@ bool CancellationToken::isCancelled() const noexcept {
 
 CancellationToken CancellationToken::child() const { return CancellationToken{std::make_shared<State>(state_)}; }
 
+CancellationView CancellationToken::observe() const noexcept { return CancellationView{*this}; }
+
 struct RetryBudget::State {
     explicit State(RetryLimits limits) : available(limits) {
         // 负的初始退避额度按零处理，保证后续扣减不进入负值。

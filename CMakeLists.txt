@@ -78,10 +78,18 @@ target_include_directories(toneferry_core_audio
 target_link_libraries(toneferry_core_audio PUBLIC toneferry::core_domain)
 toneferry_enable_warnings(toneferry_core_audio)
 
+add_library(toneferry_core_application STATIC src/core/application/src/composition_root.cpp)
+add_library(toneferry::core_application ALIAS toneferry_core_application)
+target_include_directories(toneferry_core_application
+    PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/core/application/include>"
+)
+target_link_libraries(toneferry_core_application PUBLIC toneferry::core_audio)
+toneferry_enable_warnings(toneferry_core_application)
+
 add_executable(toneferry_core_test_host
     tools/core_test_host/main.cpp
 )
-target_link_libraries(toneferry_core_test_host PRIVATE toneferry::core_domain)
+target_link_libraries(toneferry_core_test_host PRIVATE toneferry::core_application)
 toneferry_enable_warnings(toneferry_core_test_host)
 
 if(TONEFERRY_BUILD_TESTS)
@@ -98,6 +106,7 @@ if(TONEFERRY_BUILD_TESTS)
 
     add_executable(toneferry_tests
         tests/unit/core_smoke.cpp
+        tests/unit/composition_root.cpp
         tests/unit/core_contracts.cpp
         tests/unit/audio_output.cpp
         tests/support/mock_audio_output.cpp
@@ -107,7 +116,7 @@ if(TONEFERRY_BUILD_TESTS)
         PRIVATE TONEFERRY_TEST_EXPECTED_VERSION="${PROJECT_VERSION}"
     )
     target_link_libraries(toneferry_tests PRIVATE
-        toneferry::core_audio
+        toneferry::core_application
         Threads::Threads
         Catch2::Catch2WithMain
     )

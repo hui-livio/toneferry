@@ -13,6 +13,8 @@ using SteadyTimePoint = std::chrono::steady_clock::time_point;
 using SteadyDuration  = std::chrono::steady_clock::duration;
 using UtcTimePoint    = std::chrono::system_clock::time_point;
 
+class CancellationView;
+
 /// 取消令牌的副本共享状态，子令牌还会查询所有祖先的状态。
 /// Token copies share state; a child also observes cancellation of any ancestor.
 class CancellationToken {
@@ -30,12 +32,31 @@ public:
     /// 创建独立的子取消范围；取消它不会影响父令牌或兄弟令牌。
     /// Creates a child scope whose cancellation does not affect its parent or siblings.
     [[nodiscard]] CancellationToken child() const;
+    /// 共享对取消状态的观察权，不授予取消当前范围的权限。
+    /// Shares observation of cancellation without granting authority to cancel this scope.
+    [[nodiscard]] CancellationView observe() const noexcept;
 
 private:
     struct State;
     explicit CancellationToken(std::shared_ptr<State> state) noexcept;
 
     std::shared_ptr<State> state_;
+};
+
+/// 可持有的只读取消视图；保留共享状态，不暴露父令牌控制权。
+/// Owning, read-only cancellation view that does not expose control of its parent token.
+class CancellationView {
+public:
+    [[nodiscard]] bool isCancelled() const noexcept { return token_.isCancelled(); }
+    /// 子任务可单独取消；不会影响该视图或其他子任务。
+    /// A child task can cancel itself without affecting this view or sibling tasks.
+    [[nodiscard]] CancellationToken child() const { return token_.child(); }
+
+private:
+    friend class CancellationToken;
+    explicit CancellationView(const CancellationToken& token) noexcept : token_(token) {}
+
+    CancellationToken token_;
 };
 
 /// 重试额度的值快照，分别记录尝试、重定向和退避时长。
