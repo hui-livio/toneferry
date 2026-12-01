@@ -1,0 +1,10 @@
+#ifndef TONEFERRY_CORE_DOMAIN_BUILD_VERSION_HPP
+#define TONEFERRY_CORE_DOMAIN_BUILD_VERSION_HPP
+
+namespace toneferry::core::domain::detail {
+
+inline constexpr char build_version[] = "@PROJECT_VERSION@";
+
+} // namespace toneferry::core::domain::detail
+
+#endif // TONEFERRY_CORE_DOMAIN_BUILD_VERSION_HPP

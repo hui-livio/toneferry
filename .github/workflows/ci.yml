@@ -1,0 +1,56 @@
+name: ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build and test (${{ matrix.preset }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [debug, release, asan]
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y ninja-build clang-format clang-tidy
+
+      - name: Configure
+        run: cmake --preset "${{ matrix.preset }}"
+
+      - name: Build
+        run: cmake --build --preset "${{ matrix.preset }}" --parallel
+
+      - name: Run tests
+        run: ctest --preset "${{ matrix.preset }}"
+
+      - name: Check formatting
+        if: matrix.preset == 'debug'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(git ls-files '*.cpp' '*.hpp')
+          if (( ${#files[@]} > 0 )); then
+            clang-format --dry-run --Werror "${files[@]}"
+          fi
+
+      - name: Run clang-tidy
+        if: matrix.preset == 'debug'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(git ls-files '*.cpp')
+          if (( ${#files[@]} > 0 )); then
+            clang-tidy -p build/debug "${files[@]}" --quiet
+          fi
