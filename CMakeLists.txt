@@ -84,7 +84,10 @@ target_include_directories(toneferry_core_audio
 target_link_libraries(toneferry_core_audio PUBLIC toneferry::core_domain)
 toneferry_enable_warnings(toneferry_core_audio)
 
-add_library(toneferry_core_application STATIC src/core/application/src/composition_root.cpp)
+add_library(toneferry_core_application STATIC
+    src/core/application/src/composition_root.cpp
+    src/core/application/src/player_contract.cpp
+)
 add_library(toneferry::core_application ALIAS toneferry_core_application)
 target_include_directories(toneferry_core_application
     PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/core/application/include>"
@@ -139,6 +142,7 @@ if(TONEFERRY_BUILD_TESTS)
         tests/unit/composition_root.cpp
         tests/unit/core_contracts.cpp
         tests/unit/audio_output.cpp
+        tests/unit/player_contract.cpp
         tests/support/mock_audio_output.cpp
     )
     target_include_directories(toneferry_tests PRIVATE tests/support src/core/audio/src)
