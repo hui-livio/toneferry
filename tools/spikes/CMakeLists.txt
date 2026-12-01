@@ -1,0 +1,42 @@
+cmake_minimum_required(VERSION 3.24)
+project(ToneFerryDependencySpikes LANGUAGES CXX)
+
+option(TONEFERRY_SPIKE_FFMPEG "Build the FFmpeg decode probe" OFF)
+option(TONEFERRY_SPIKE_QUICKJS "Build the QuickJS-NG module probe" OFF)
+option(TONEFERRY_SPIKE_QT_AUDIO "Build the Qt Multimedia output probe" OFF)
+option(TONEFERRY_ENABLE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/ToneFerryWarnings.cmake")
+if(TONEFERRY_CXX_MSVC_FRONTEND)
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8>")
+endif()
+enable_testing()
+
+if(TONEFERRY_SPIKE_FFMPEG)
+    find_package(PkgConfig REQUIRED)
+    # AVCodecContext/AVFrame::ch_layout and the AVChannelLayout API.
+    pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET "libavcodec>=59.24.100" "libavutil>=57.24.100")
+    add_executable(toneferry_ffmpeg_spike ffmpeg_decode.cpp)
+    target_link_libraries(toneferry_ffmpeg_spike PRIVATE PkgConfig::FFMPEG)
+    toneferry_enable_warnings(toneferry_ffmpeg_spike)
+    add_test(NAME toneferry.spike.ffmpeg COMMAND toneferry_ffmpeg_spike)
+endif()
+
+if(TONEFERRY_SPIKE_QUICKJS)
+    find_package(qjs CONFIG REQUIRED)
+    add_executable(toneferry_quickjs_spike quickjs_module.cpp)
+    target_link_libraries(toneferry_quickjs_spike PRIVATE qjs)
+    toneferry_enable_warnings(toneferry_quickjs_spike)
+    add_test(NAME toneferry.spike.quickjs COMMAND toneferry_quickjs_spike)
+endif()
+
+if(TONEFERRY_SPIKE_QT_AUDIO)
+    find_package(Qt6 6.2 REQUIRED COMPONENTS Core Multimedia)
+    add_executable(toneferry_qt_audio_spike qt_audio.cpp)
+    target_link_libraries(toneferry_qt_audio_spike PRIVATE Qt6::Core Qt6::Multimedia)
+    toneferry_enable_warnings(toneferry_qt_audio_spike)
+endif()

@@ -50,7 +50,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -t files < <(git ls-files '*.cpp')
+          # Spikes use a separate CMake project and are absent from build/debug/compile_commands.json.
+          mapfile -t files < <(git ls-files -- '*.cpp' ':(exclude)tools/spikes/**')
           if (( ${#files[@]} > 0 )); then
             clang-tidy -p build/debug "${files[@]}" --quiet
           fi
