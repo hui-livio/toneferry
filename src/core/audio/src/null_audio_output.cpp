@@ -11,8 +11,7 @@ public:
     [[nodiscard]] DeviceList enumerateDevices() const override { return {device()}; }
     [[nodiscard]] OptionalDevice defaultDevice() const override { return device(); }
 
-    [[nodiscard]] domain::Result<PcmFormat> open(DeviceSelection selection,
-                                                 PcmFormat       requested) override {
+    [[nodiscard]] domain::Result<PcmFormat> open(DeviceSelection selection, PcmFormat requested) override {
         // 无声输出没有真实设备，不把固定路由请求伪装成成功。
         // The silent backend has no physical device and cannot honor a fixed route.
         if (selection.mode != DeviceRouteMode::FollowSystemDefault) {

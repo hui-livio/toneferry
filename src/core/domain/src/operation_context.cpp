@@ -17,8 +17,7 @@ struct CancellationToken::State {
 
 CancellationToken::CancellationToken() : state_(std::make_shared<State>()) {}
 
-CancellationToken::CancellationToken(std::shared_ptr<State> state) noexcept
-    : state_(std::move(state)) {}
+CancellationToken::CancellationToken(std::shared_ptr<State> state) noexcept : state_(std::move(state)) {}
 
 void CancellationToken::cancel() const noexcept { state_->cancelled.store(true); }
 
@@ -33,9 +32,7 @@ bool CancellationToken::isCancelled() const noexcept {
     return false;
 }
 
-CancellationToken CancellationToken::child() const {
-    return CancellationToken{std::make_shared<State>(state_)};
-}
+CancellationToken CancellationToken::child() const { return CancellationToken{std::make_shared<State>(state_)}; }
 
 struct RetryBudget::State {
     explicit State(RetryLimits limits) : available(limits) {
@@ -88,8 +85,7 @@ bool RetryBudget::takeBackoff(SteadyDuration duration) const {
     return true;
 }
 
-OperationContext OperationContext::makeChild(OperationId     childId,
-                                             SteadyTimePoint requestedDeadline) const {
+OperationContext OperationContext::makeChild(OperationId childId, SteadyTimePoint requestedDeadline) const {
     // 拷贝保留上下文和共享预算，只替换子操作的身份、截止时间和取消范围。
     // Copy the scope and shared budget, then replace the child identity, deadline, and token.
     auto child              = *this;

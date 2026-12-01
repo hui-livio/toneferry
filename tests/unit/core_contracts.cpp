@@ -28,8 +28,7 @@ TEST_CASE("core.contracts.identity", "[core][uuid]") {
     const auto parsed = Uuid::parse("00112233-4455-6677-8899-AABBCCDDEEFF");
     REQUIRE(parsed.has_value());
     constexpr Uuid::Bytes expectedBytes{
-        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
-        0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
     };
     REQUIRE(parsed->bytes() == expectedBytes);
     REQUIRE(Uuid{expectedBytes}.toString() == "00112233-4455-6677-8899-aabbccddeeff");
@@ -79,7 +78,7 @@ TEST_CASE("core.contracts.identity", "[core][uuid]") {
 
 TEST_CASE("core.contracts.result", "[core][result]") {
     constexpr int expectedValue = 42;
-    auto          data = Result<std::unique_ptr<int>>{std::make_unique<int>(expectedValue)};
+    auto          data          = Result<std::unique_ptr<int>>{std::make_unique<int>(expectedValue)};
     REQUIRE((data.has_value() && **data == expectedValue));
 
     const Result<int> failure = std::unexpected(ServiceError{
@@ -88,8 +87,8 @@ TEST_CASE("core.contracts.result", "[core][result]") {
         .userActionRequired = true,
         .safeDetails        = {},
     });
-    REQUIRE((!failure && failure.error().code == ErrorCode::OutcomeUnknown &&
-             failure.error().userActionRequired && !failure.error().retryable));
+    REQUIRE((!failure && failure.error().code == ErrorCode::OutcomeUnknown && failure.error().userActionRequired &&
+             !failure.error().retryable));
 }
 
 TEST_CASE("core.contracts.cancellation", "[core][cancellation]") {
@@ -134,12 +133,10 @@ TEST_CASE("core.contracts.operation_context", "[core][operation]") {
     REQUIRE(child.deadline == parent.deadline);
     REQUIRE(parent.makeChild(childId, start + 1s).deadline == start + 1s);
     REQUIRE((child.playbackSessionId == parent.playbackSessionId &&
-             child.playbackGeneration == parent.playbackGeneration &&
-             child.provider == parent.provider && child.account == parent.account &&
-             child.authEpoch == parent.authEpoch));
+             child.playbackGeneration == parent.playbackGeneration && child.provider == parent.provider &&
+             child.account == parent.account && child.authEpoch == parent.authEpoch));
 
-    REQUIRE((child.retryBudget.takeAttempt() && parent.retryBudget.takeAttempt() &&
-             !child.retryBudget.takeAttempt()));
+    REQUIRE((child.retryBudget.takeAttempt() && parent.retryBudget.takeAttempt() && !child.retryBudget.takeAttempt()));
     REQUIRE((parent.retryBudget.takeRedirect() && !child.retryBudget.takeRedirect()));
     REQUIRE((!child.retryBudget.takeBackoff(-1ms) && !child.retryBudget.takeBackoff(51ms) &&
              parent.retryBudget.remaining().backoffRemaining == 50ms));
@@ -148,13 +145,12 @@ TEST_CASE("core.contracts.operation_context", "[core][operation]") {
 
     const auto expired = child.checkActive(parent.deadline);
     REQUIRE((!expired && expired.error().code == ErrorCode::DeadlineExceeded &&
-             expired.error().messageKey == "operation.deadline_exceeded" &&
-             expired.error().operation == childId && expired.error().provider == parent.provider));
+             expired.error().messageKey == "operation.deadline_exceeded" && expired.error().operation == childId &&
+             expired.error().provider == parent.provider));
     parent.cancellation.cancel();
     const auto cancelled = child.checkActive(start);
     REQUIRE((!cancelled && cancelled.error().code == ErrorCode::Cancelled &&
-             cancelled.error().messageKey == "operation.cancelled" &&
-             cancelled.error().operation == childId));
+             cancelled.error().messageKey == "operation.cancelled" && cancelled.error().operation == childId));
 }
 
 TEST_CASE("core.contracts.concurrent_budget", "[core][retry]") {

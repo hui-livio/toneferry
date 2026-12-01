@@ -1,5 +1,4 @@
-#ifndef TONEFERRY_CORE_DOMAIN_BUILD_VERSION_HPP
-#define TONEFERRY_CORE_DOMAIN_BUILD_VERSION_HPP
+#pragma once
 
 namespace toneferry::core::domain::detail {
 
@@ -8,5 +7,3 @@ namespace toneferry::core::domain::detail {
 inline constexpr char build_version[] = "@PROJECT_VERSION@";
 
 }  // namespace toneferry::core::domain::detail
-
-#endif  // TONEFERRY_CORE_DOMAIN_BUILD_VERSION_HPP

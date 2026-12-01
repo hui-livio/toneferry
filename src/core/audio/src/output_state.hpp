@@ -1,5 +1,4 @@
-#ifndef TONEFERRY_CORE_AUDIO_OUTPUT_STATE_HPP
-#define TONEFERRY_CORE_AUDIO_OUTPUT_STATE_HPP
+#pragma once
 
 #include "toneferry/core/audio/audio_output.hpp"
 
@@ -10,8 +9,7 @@ namespace toneferry::core::audio::detail {
 // 记录稳定的错误码和本地化键，不把后端异常文本带出。
 // Carries a stable error code and localization key, not raw backend diagnostics.
 inline std::unexpected<domain::ServiceError> error(domain::ErrorCode code, const char* key) {
-    return std::unexpected(
-        domain::ServiceError{.code = code, .messageKey = key, .safeDetails = {}});
+    return std::unexpected(domain::ServiceError{.code = code, .messageKey = key, .safeDetails = {}});
 }
 
 // Null 和 Mock 共用的生命周期校验；状态由音频执行域串行维护。
@@ -93,5 +91,3 @@ private:
 };
 
 }  // namespace toneferry::core::audio::detail
-
-#endif  // TONEFERRY_CORE_AUDIO_OUTPUT_STATE_HPP

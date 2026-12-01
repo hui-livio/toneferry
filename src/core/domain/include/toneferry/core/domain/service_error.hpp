@@ -1,5 +1,4 @@
-#ifndef TONEFERRY_CORE_DOMAIN_SERVICE_ERROR_HPP
-#define TONEFERRY_CORE_DOMAIN_SERVICE_ERROR_HPP
+#pragma once
 
 #include "toneferry/core/domain/identity.hpp"
 
@@ -74,5 +73,3 @@ struct ServiceError {
 template <typename T> using Result = std::expected<T, ServiceError>;
 
 }  // namespace toneferry::core::domain
-
-#endif  // TONEFERRY_CORE_DOMAIN_SERVICE_ERROR_HPP

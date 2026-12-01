@@ -22,8 +22,7 @@ constexpr PcmFormat monoFormat{
 };
 constexpr std::array<std::byte, 2> oneFrame{};
 
-template <typename T>
-bool hasError(const toneferry::core::domain::Result<T>& result, ErrorCode code) {
+template <typename T> bool hasError(const toneferry::core::domain::Result<T>& result, ErrorCode code) {
     return !result && result.error().code == code;
 }
 
@@ -61,8 +60,8 @@ TEST_CASE("audio.output.short_writes_and_timing", "[audio][mock]") {
 
     REQUIRE(output.advanceFrames(1) == 1);
     const auto timing = output.queryTiming();
-    REQUIRE((timing && timing->precise && timing->renderedFrames == 1 &&
-             timing->queuedFrames == frameCount - 1 && timing->latencyMs == frameCount - 1));
+    REQUIRE((timing && timing->precise && timing->renderedFrames == 1 && timing->queuedFrames == frameCount - 1 &&
+             timing->latencyMs == frameCount - 1));
     REQUIRE((output.pause().has_value() && output.advanceFrames(frameCount) == 0));
     REQUIRE(output.submitPcm({oneFrame, 1}).status == WriteStatus::InvalidState);
     const auto paused = output.queryTiming();
@@ -84,16 +83,14 @@ TEST_CASE("audio.output.device_routing", "[audio][mock]") {
     };
     const auto initial = output.defaultDevice();
     REQUIRE((initial && initial->deviceId == "speaker" && output.enumerateDevices().size() == 2));
-    REQUIRE((output.open(DeviceSelection{}, monoFormat).has_value() &&
-             output.activeDeviceId() == "speaker"));
+    REQUIRE((output.open(DeviceSelection{}, monoFormat).has_value() && output.activeDeviceId() == "speaker"));
     output.setDevices({
         {"speaker", "Speaker", false},
         {"headset", "Headset", true }
     });
     REQUIRE(output.activeDeviceId() == "speaker");
     output.close();
-    REQUIRE((output.open(DeviceSelection{}, monoFormat).has_value() &&
-             output.activeDeviceId() == "headset"));
+    REQUIRE((output.open(DeviceSelection{}, monoFormat).has_value() && output.activeDeviceId() == "headset"));
     output.close();
 
     const DeviceSelection fixed{.mode = DeviceRouteMode::Fixed, .deviceId = "headset"};
@@ -124,15 +121,12 @@ TEST_CASE("audio.output.null_output", "[audio][null]") {
     const auto valid = output->submitPcm({oneFrame, 1});
     REQUIRE((valid.status == WriteStatus::Ok && valid.acceptedFrames == 1));
     const auto timing = output->queryTiming();
-    REQUIRE((timing && timing->precise && timing->renderedFrames == 1 &&
-             timing->queuedFrames == 0 && timing->latencyMs == 0));
+    REQUIRE((timing && timing->precise && timing->renderedFrames == 1 && timing->queuedFrames == 0 &&
+             timing->latencyMs == 0));
     REQUIRE((output->setVolume(1.0F).has_value() && output->setVolume(0.0F).has_value() &&
-             hasError(output->setVolume(std::numeric_limits<float>::quiet_NaN()),
-                      ErrorCode::InvalidArgument) &&
-             hasError(output->setVolume(std::numeric_limits<float>::infinity()),
-                      ErrorCode::InvalidArgument)));
-    REQUIRE((output->pause().has_value() &&
-             output->submitPcm({oneFrame, 1}).status == WriteStatus::InvalidState));
+             hasError(output->setVolume(std::numeric_limits<float>::quiet_NaN()), ErrorCode::InvalidArgument) &&
+             hasError(output->setVolume(std::numeric_limits<float>::infinity()), ErrorCode::InvalidArgument)));
+    REQUIRE((output->pause().has_value() && output->submitPcm({oneFrame, 1}).status == WriteStatus::InvalidState));
     REQUIRE(output->stop().has_value());
     const auto stopped = output->queryTiming();
     REQUIRE((stopped && stopped->renderedFrames == 0));

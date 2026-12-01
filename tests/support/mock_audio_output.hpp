@@ -1,5 +1,4 @@
-#ifndef TONEFERRY_TESTS_SUPPORT_MOCK_AUDIO_OUTPUT_HPP
-#define TONEFERRY_TESTS_SUPPORT_MOCK_AUDIO_OUTPUT_HPP
+#pragma once
 
 #include "output_state.hpp"
 
@@ -21,8 +20,7 @@ public:
 
     [[nodiscard]] DeviceList enumerateDevices() const override;
     [[nodiscard]] OptionalDevice defaultDevice() const override;
-    [[nodiscard]] domain::Result<PcmFormat> open(DeviceSelection selection,
-                                                 PcmFormat       requested) override;
+    [[nodiscard]] domain::Result<PcmFormat> open(DeviceSelection selection, PcmFormat requested) override;
     [[nodiscard]] domain::Result<OutputTiming> queryTiming() const override;
     [[nodiscard]] Status start() override;
     [[nodiscard]] WriteResult submitPcm(PcmView pcm) noexcept override;
@@ -61,5 +59,3 @@ private:
 };
 
 }  // namespace toneferry::core::audio::test
-
-#endif  // TONEFERRY_TESTS_SUPPORT_MOCK_AUDIO_OUTPUT_HPP

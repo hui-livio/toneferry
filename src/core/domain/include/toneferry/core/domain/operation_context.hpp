@@ -1,5 +1,4 @@
-#ifndef TONEFERRY_CORE_DOMAIN_OPERATION_CONTEXT_HPP
-#define TONEFERRY_CORE_DOMAIN_OPERATION_CONTEXT_HPP
+#pragma once
 
 #include "toneferry/core/domain/service_error.hpp"
 
@@ -94,8 +93,7 @@ struct OperationContext {
 
     /// 保留业务作用域，共享预算，独立取消；子 deadline 不得晚于父 deadline。
     /// Inherits scope and budget, with child cancellation and a deadline no later than the parent.
-    [[nodiscard]] OperationContext makeChild(OperationId     childId,
-                                             SteadyTimePoint requestedDeadline) const;
+    [[nodiscard]] OperationContext makeChild(OperationId childId, SteadyTimePoint requestedDeadline) const;
 
     /// 开始新工作前检查；优先报取消，达到 deadline 即到期。
     /// Preflight for new work: cancellation takes precedence; now >= deadline means expired.
@@ -105,5 +103,3 @@ struct OperationContext {
 };
 
 }  // namespace toneferry::core::domain
-
-#endif  // TONEFERRY_CORE_DOMAIN_OPERATION_CONTEXT_HPP

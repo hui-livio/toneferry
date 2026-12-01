@@ -13,10 +13,8 @@ std::unexpected<domain::ServiceError> deviceUnavailable() {
 
 }  // namespace
 
-MockAudioOutput::MockAudioOutput(std::size_t captureLimit, std::vector<std::size_t> writeLimits,
-                                 DeviceList devices)
-    : captureLimit_(captureLimit), writeLimits_(std::move(writeLimits)),
-      devices_(std::move(devices)) {}
+MockAudioOutput::MockAudioOutput(std::size_t captureLimit, std::vector<std::size_t> writeLimits, DeviceList devices)
+    : captureLimit_(captureLimit), writeLimits_(std::move(writeLimits)), devices_(std::move(devices)) {}
 
 DeviceList MockAudioOutput::enumerateDevices() const { return devices_; }
 
@@ -48,8 +46,7 @@ domain::Result<PcmFormat> MockAudioOutput::open(DeviceSelection selection, PcmFo
         if (selection.deviceId.empty()) {
             return detail::error(domain::ErrorCode::InvalidArgument, "audio.missing_device_id");
         }
-        if (std::ranges::find(devices_, selection.deviceId, &OutputDeviceView::deviceId) ==
-            devices_.end()) {
+        if (std::ranges::find(devices_, selection.deviceId, &OutputDeviceView::deviceId) == devices_.end()) {
             return deviceUnavailable();
         }
         deviceId = std::move(selection.deviceId);
@@ -82,9 +79,9 @@ domain::Result<OutputTiming> MockAudioOutput::queryTiming() const {
     constexpr long double millisPerSecond = 1000.0L;
     // 延迟只由待消费帧数和采样率决定，不依赖墙上时钟或线程休眠。
     // Derive latency from queued frames and sample rate, not wall-clock time or thread sleeps.
-    const auto queued  = capturedFrames_ - renderedFrames_;
-    const auto latency = millisPerSecond * static_cast<long double>(queued) /
-                         static_cast<long double>(state_.format().sampleRate);
+    const auto queued = capturedFrames_ - renderedFrames_;
+    const auto latency =
+        millisPerSecond * static_cast<long double>(queued) / static_cast<long double>(state_.format().sampleRate);
     return OutputTiming{
         .renderedFrames = renderedFrames_,
         .queuedFrames   = queued,
@@ -113,10 +110,8 @@ WriteResult MockAudioOutput::submitPcm(PcmView pcm) noexcept {
     }
     // 脚本与捕获容量共同限制接收前缀；只复制已接收帧，不保存调用方指针。
     // Bound the accepted prefix by the script and capacity; copy it without retaining PCM pointers.
-    const auto scriptedLimit =
-        nextLimit_ < writeLimits_.size() ? writeLimits_[nextLimit_++] : pcm.frameCount;
-    const auto accepted =
-        std::min({pcm.frameCount, scriptedLimit, captureLimit_ - capturedFrames_});
+    const auto scriptedLimit = nextLimit_ < writeLimits_.size() ? writeLimits_[nextLimit_++] : pcm.frameCount;
+    const auto accepted      = std::min({pcm.frameCount, scriptedLimit, captureLimit_ - capturedFrames_});
     if (accepted != 0) {
         const auto stride = state_.format().bytesPerFrame();
         const auto offset = capturedFrames_ * stride;
@@ -144,14 +139,12 @@ void MockAudioOutput::close() noexcept {
     resetCapture();
 }
 
-Status MockAudioOutput::setVolume(float linearGain) {
-    return detail::OutputState::validateVolume(linearGain);
-}
+Status MockAudioOutput::setVolume(float linearGain) { return detail::OutputState::validateVolume(linearGain); }
 
 void MockAudioOutput::setDevices(DeviceList devices) {
     devices_ = std::move(devices);
-    if (state_.isOpen() && std::ranges::find(devices_, activeDeviceId_,
-                                             &OutputDeviceView::deviceId) == devices_.end()) {
+    if (state_.isOpen() &&
+        std::ranges::find(devices_, activeDeviceId_, &OutputDeviceView::deviceId) == devices_.end()) {
         // 丢失状态保持到 close，防止设备重现后未经重开就恢复输出。
         // Latch device loss until close so reappearance cannot resume the old route by itself.
         deviceLost_ = true;

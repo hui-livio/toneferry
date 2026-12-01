@@ -1,5 +1,4 @@
-#ifndef TONEFERRY_CORE_DOMAIN_IDENTITY_HPP
-#define TONEFERRY_CORE_DOMAIN_IDENTITY_HPP
+#pragma once
 
 #include <array>
 #include <cstddef>
@@ -94,5 +93,3 @@ using PlaybackGeneration = std::uint64_t;
 using SnapshotRevision = std::uint64_t;
 
 }  // namespace toneferry::core::domain
-
-#endif  // TONEFERRY_CORE_DOMAIN_IDENTITY_HPP

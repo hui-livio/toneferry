@@ -1,5 +1,4 @@
-#ifndef TONEFERRY_CORE_AUDIO_AUDIO_OUTPUT_HPP
-#define TONEFERRY_CORE_AUDIO_AUDIO_OUTPUT_HPP
+#pragma once
 
 #include "toneferry/core/domain/service_error.hpp"
 
@@ -122,8 +121,7 @@ public:
     [[nodiscard]] virtual OptionalDevice defaultDevice() const = 0;
     /// 打开指定路由并返回实际协商的 PCM 格式；固定设备不可用时不回退。
     /// Opens the requested route and returns the actual PCM format; never falls back from Fixed.
-    [[nodiscard]] virtual domain::Result<PcmFormat> open(DeviceSelection selection,
-                                                         PcmFormat       requested) = 0;
+    [[nodiscard]] virtual domain::Result<PcmFormat> open(DeviceSelection selection, PcmFormat requested) = 0;
     /// 查询已打开输出的时钟；不会推进消费。
     /// Samples timing for the open output without advancing consumption.
     [[nodiscard]] virtual domain::Result<OutputTiming> queryTiming() const = 0;
@@ -152,5 +150,3 @@ public:
 [[nodiscard]] std::unique_ptr<IAudioOutput> makeNullAudioOutput();
 
 }  // namespace toneferry::core::audio
-
-#endif  // TONEFERRY_CORE_AUDIO_AUDIO_OUTPUT_HPP

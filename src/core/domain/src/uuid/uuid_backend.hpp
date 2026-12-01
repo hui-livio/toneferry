@@ -1,5 +1,4 @@
-#ifndef TONEFERRY_CORE_DOMAIN_UUID_BACKEND_HPP
-#define TONEFERRY_CORE_DOMAIN_UUID_BACKEND_HPP
+#pragma once
 
 #include "toneferry/core/domain/identity.hpp"
 
@@ -28,5 +27,3 @@ using Text                            = std::array<char, textSize + 1>;
 [[nodiscard]] Text format(const Uuid::Bytes& bytes) noexcept;
 
 }  // namespace toneferry::core::domain::detail::uuid_backend
-
-#endif  // TONEFERRY_CORE_DOMAIN_UUID_BACKEND_HPP

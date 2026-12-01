@@ -16,7 +16,6 @@ int main() {
         return EXIT_FAILURE;
     }
 
-    std::cout << toneferry::core::domain::project_name() << ' '
-              << toneferry::core::domain::project_version() << '\n';
+    std::cout << toneferry::core::domain::project_name() << ' ' << toneferry::core::domain::project_version() << '\n';
     return EXIT_SUCCESS;
 }
