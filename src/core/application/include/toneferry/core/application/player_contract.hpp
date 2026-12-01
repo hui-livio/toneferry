@@ -1,6 +1,7 @@
 #pragma once
 
 #include "toneferry/core/domain/identity.hpp"
+#include "toneferry/core/domain/operation_context.hpp"
 #include "toneferry/core/domain/service_error.hpp"
 
 #include <cstdint>
@@ -38,7 +39,8 @@ struct PlaybackItem {
 /// UI、MPRIS 和诊断读取的不可变值快照。
 /// Immutable value snapshot consumed by UI, MPRIS, and diagnostics.
 struct PlaybackSnapshot {
-    domain::AggregateRevision                revision = 0;
+    domain::AggregateRevision                revision  = 0;
+    std::optional<domain::OperationId>       operation = std::nullopt;
     std::optional<domain::PlaybackSessionId> session;
     domain::PlaybackGeneration               generation = 0;
     PlaybackState                            state      = PlaybackState::Idle;
@@ -77,8 +79,11 @@ struct SeekCommand {
 using PlayerCommand = std::variant<LoadCommand, PlayCommand, PauseCommand, ResumeCommand, StopCommand, SeekCommand>;
 
 struct PlaybackEventContext {
-    domain::PlaybackSessionId  session;
-    domain::PlaybackGeneration generation = 0;
+    std::optional<domain::OperationId> operation = std::nullopt;
+    domain::PlaybackSessionId          session;
+    domain::PlaybackGeneration         generation = 0;
+    domain::CancellationView           cancellation;
+    domain::SteadyTimePoint            deadline = domain::SteadyTimePoint::max();
 };
 struct ResolutionStarted {
     PlaybackEventContext context;
@@ -123,6 +128,7 @@ public:
     PlayerService() = default;
 
     [[nodiscard]] PlaybackSnapshot snapshot() const noexcept { return snapshot_; }
+    [[nodiscard]] PlaybackEventContext eventContext() const noexcept;
     [[nodiscard]] PlayerResult handle(const PlayerCommand& command);
     [[nodiscard]] PlayerResult handle(const PlayerEvent& event);
 
@@ -132,6 +138,8 @@ private:
 
     PlaybackSnapshot            snapshot_ = PlaybackSnapshot::idle();
     std::optional<PlaybackItem> item_;
+    domain::CancellationToken   operationCancellation_;
+    domain::SteadyTimePoint     operationDeadline_ = domain::SteadyTimePoint::max();
 };
 
 }  // namespace toneferry::core::application

@@ -108,10 +108,14 @@ TEST_CASE("player service follows resolution and output events", "[application][
     };
 
     REQUIRE(service.handle(app::LoadCommand{.item = item, .playImmediately = true}).has_value());
-    const auto                      session = *service.snapshot().session;
-    const app::PlaybackEventContext context{.session = session, .generation = 1};
-    REQUIRE(service.handle(app::ResolutionStarted{.context = context}).has_value());
+    const auto context   = service.eventContext();
+    const auto resolving = service.handle(app::ResolutionStarted{.context = context});
+    REQUIRE(resolving.has_value());
+    const auto resolvingRevision = resolving->revision;
+    REQUIRE(service.handle(app::ResolutionStarted{.context = context})->revision == resolvingRevision);
     REQUIRE(service.handle(app::BufferingStarted{.context = context})->state == app::PlaybackState::Buffering);
+    const auto bufferingRevision = service.snapshot().revision;
+    REQUIRE(service.handle(app::BufferingStarted{.context = context})->revision == bufferingRevision);
     REQUIRE(service.handle(app::PlaybackStarted{.context = context})->state == app::PlaybackState::Playing);
     REQUIRE(service.handle(app::PlaybackPaused{.context = context})->state == app::PlaybackState::Paused);
     REQUIRE(service.handle(app::PlaybackStopped{.context = context})->state == app::PlaybackState::Stopped);
@@ -126,16 +130,54 @@ TEST_CASE("player service drops events from an older playback generation", "[app
     };
 
     REQUIRE(service.handle(app::LoadCommand{.item = item, .playImmediately = true}).has_value());
-    const app::PlaybackEventContext stale{
-        .session    = *service.snapshot().session,
-        .generation = service.snapshot().generation - 1,
-    };
+    auto stale       = service.eventContext();
+    stale.generation = service.snapshot().generation - 1;
 
     const auto result = service.handle(app::BufferingStarted{.context = stale});
 
     REQUIRE(result.has_value());
     REQUIRE(result->revision == 1);
     REQUIRE(service.snapshot().state == app::PlaybackState::Resolving);
+}
+
+TEST_CASE("player service drops events from a cancelled operation", "[application][playback]") {
+    app::PlayerService      service;
+    const app::PlaybackItem item{
+        .queueItem  = domain::QueueItemId{domain::Uuid::randomV4()},
+        .track      = domain::TrackId{domain::Uuid::randomV4()},
+        .durationMs = 180000,
+    };
+
+    REQUIRE(service.handle(app::LoadCommand{.item = item, .playImmediately = true}).has_value());
+    auto                            context = service.eventContext();
+    const domain::CancellationToken cancellation;
+    context.cancellation = cancellation.observe();
+    cancellation.cancel();
+
+    const auto result = service.handle(app::BufferingStarted{.context = context});
+
+    REQUIRE(result.has_value());
+    REQUIRE(result->revision == service.snapshot().revision);
+    REQUIRE(result->state == app::PlaybackState::Resolving);
+}
+
+TEST_CASE("player service drops events after their deadline", "[application][playback]") {
+    app::PlayerService      service;
+    const app::PlaybackItem item{
+        .queueItem  = domain::QueueItemId{domain::Uuid::randomV4()},
+        .track      = domain::TrackId{domain::Uuid::randomV4()},
+        .durationMs = 180000,
+    };
+
+    REQUIRE(service.handle(app::LoadCommand{.item = item, .playImmediately = true}).has_value());
+    auto context     = service.eventContext();
+    context.deadline = domain::SteadyTimePoint::min();
+
+    const auto result = service.handle(app::BufferingStarted{.context = context});
+
+    REQUIRE(result.has_value());
+    REQUIRE(result->revision == service.snapshot().revision);
+    REQUIRE(result->state == app::PlaybackState::Resolving);
 }
 
 TEST_CASE("player service keeps a paused pipeline on play and makes pause idempotent", "[application][playback]") {
@@ -147,7 +189,7 @@ TEST_CASE("player service keeps a paused pipeline on play and makes pause idempo
     };
 
     REQUIRE(service.handle(app::LoadCommand{.item = item, .playImmediately = true}).has_value());
-    const app::PlaybackEventContext context{.session = *service.snapshot().session, .generation = 1};
+    const auto context = service.eventContext();
     REQUIRE(service.handle(app::BufferingStarted{.context = context}).has_value());
     REQUIRE(service.handle(app::PlaybackStarted{.context = context})->state == app::PlaybackState::Playing);
     REQUIRE(service.handle(app::PauseCommand{})->state == app::PlaybackState::Paused);
@@ -160,6 +202,52 @@ TEST_CASE("player service keeps a paused pipeline on play and makes pause idempo
     REQUIRE(service.handle(app::StopCommand{})->generation == context.generation + 1);
 }
 
+TEST_CASE("player service creates a fresh cancellation scope when restarting", "[application][playback]") {
+    app::PlayerService      service;
+    const app::PlaybackItem item{
+        .queueItem  = domain::QueueItemId{domain::Uuid::randomV4()},
+        .track      = domain::TrackId{domain::Uuid::randomV4()},
+        .durationMs = 180000,
+    };
+
+    REQUIRE(service.handle(app::LoadCommand{.item = item, .playImmediately = true}).has_value());
+    const auto first = service.eventContext();
+    REQUIRE(service.handle(app::BufferingStarted{.context = first}).has_value());
+    REQUIRE(service.handle(app::PlaybackStarted{.context = first}).has_value());
+    REQUIRE(service.handle(app::PlaybackPaused{.context = first, .pipelineRetained = false}).has_value());
+
+    const auto resumed = service.handle(app::ResumeCommand{});
+
+    REQUIRE(resumed.has_value());
+    REQUIRE(resumed->state == app::PlaybackState::Resolving);
+    const auto second = service.eventContext();
+    REQUIRE(second.operation != first.operation);
+    REQUIRE_FALSE(second.cancellation.isCancelled());
+    REQUIRE(service.handle(app::BufferingStarted{.context = second})->state == app::PlaybackState::Buffering);
+}
+
+TEST_CASE("player service can play again after stop with a new cancellation scope", "[application][playback]") {
+    app::PlayerService      service;
+    const app::PlaybackItem item{
+        .queueItem  = domain::QueueItemId{domain::Uuid::randomV4()},
+        .track      = domain::TrackId{domain::Uuid::randomV4()},
+        .durationMs = 180000,
+    };
+
+    REQUIRE(service.handle(app::LoadCommand{.item = item, .playImmediately = true}).has_value());
+    const auto first = service.eventContext();
+    REQUIRE(service.handle(app::StopCommand{}).has_value());
+
+    const auto restarted = service.handle(app::PlayCommand{});
+
+    REQUIRE(restarted.has_value());
+    REQUIRE(restarted->state == app::PlaybackState::Resolving);
+    const auto second = service.eventContext();
+    REQUIRE(second.operation != first.operation);
+    REQUIRE_FALSE(second.cancellation.isCancelled());
+    REQUIRE(service.handle(app::BufferingStarted{.context = second})->state == app::PlaybackState::Buffering);
+}
+
 TEST_CASE("player service resumes a released paused pipeline by resolving a new session", "[application][playback]") {
     app::PlayerService      service;
     const app::PlaybackItem item{
@@ -169,7 +257,7 @@ TEST_CASE("player service resumes a released paused pipeline by resolving a new 
     };
 
     REQUIRE(service.handle(app::LoadCommand{.item = item, .playImmediately = true}).has_value());
-    const app::PlaybackEventContext context{.session = *service.snapshot().session, .generation = 1};
+    const auto context = service.eventContext();
     REQUIRE(service.handle(app::BufferingStarted{.context = context}).has_value());
     REQUIRE(service.handle(app::PlaybackStarted{.context = context}).has_value());
     REQUIRE(service.handle(app::PlaybackPaused{.context = context, .pipelineRetained = false}).has_value());
@@ -194,7 +282,7 @@ TEST_CASE("player service rejects events that are invalid for the current state"
     };
 
     REQUIRE(service.handle(app::LoadCommand{.item = item, .playImmediately = true}).has_value());
-    const app::PlaybackEventContext context{.session = *service.snapshot().session, .generation = 1};
+    const auto context = service.eventContext();
 
     const auto result = service.handle(app::PlaybackStarted{.context = context});
 
@@ -258,7 +346,7 @@ TEST_CASE("player service reports play capability for active states", "[applicat
     };
 
     REQUIRE(service.handle(app::LoadCommand{.item = item, .playImmediately = true})->canPlay);
-    const app::PlaybackEventContext context{.session = *service.snapshot().session, .generation = 1};
+    const auto context = service.eventContext();
     REQUIRE(service.handle(app::BufferingStarted{.context = context}).has_value());
     REQUIRE(service.handle(app::PlaybackStarted{.context = context})->canPlay);
     REQUIRE(service.handle(app::PlaybackEnded{.context = context}));
@@ -282,15 +370,17 @@ TEST_CASE("player service retries a failed session with a new generation", "[app
     };
 
     REQUIRE(service.handle(app::LoadCommand{.item = item, .playImmediately = true}).has_value());
-    const auto                      session = *service.snapshot().session;
-    const app::PlaybackEventContext context{.session = session, .generation = 1};
-    const domain::ServiceError      failure{
+    const auto session = service.snapshot().session;
+    REQUIRE(session.has_value());
+    const auto                 context = service.eventContext();
+    const domain::ServiceError failure{
         .code = domain::ErrorCode::DecodeFailed, .messageKey = "player.decode_failed", .safeDetails = {}};
     REQUIRE(service.handle(app::PlaybackFailed{.context = context, .error = failure})->state ==
             app::PlaybackState::Failed);
 
     const auto retry = service.handle(app::PlayCommand{});
 
+    REQUIRE(retry.has_value());
     REQUIRE(retry->state == app::PlaybackState::Resolving);
     REQUIRE(retry->session == session);
     REQUIRE(retry->generation == 2);
@@ -322,7 +412,7 @@ TEST_CASE("player service clamps seek beyond a known duration to the track end",
     };
 
     REQUIRE(service.handle(app::LoadCommand{.item = item, .playImmediately = true}).has_value());
-    const app::PlaybackEventContext context{.session = *service.snapshot().session, .generation = 1};
+    const auto context = service.eventContext();
     REQUIRE(service.handle(app::BufferingStarted{.context = context}).has_value());
 
     const auto result = service.handle(app::SeekCommand{.positionMs = 200000});
@@ -341,7 +431,7 @@ TEST_CASE("player service advances generation when seek invalidates a retained p
     };
 
     REQUIRE(service.handle(app::LoadCommand{.item = item, .playImmediately = true}).has_value());
-    const app::PlaybackEventContext context{.session = *service.snapshot().session, .generation = 1};
+    const auto context = service.eventContext();
     REQUIRE(service.handle(app::BufferingStarted{.context = context}).has_value());
     REQUIRE(service.handle(app::PlaybackStarted{.context = context}).has_value());
 
@@ -366,7 +456,7 @@ TEST_CASE("player service seeks a retained paused pipeline with a new generation
     };
 
     REQUIRE(service.handle(app::LoadCommand{.item = item, .playImmediately = true}).has_value());
-    const app::PlaybackEventContext context{.session = *service.snapshot().session, .generation = 1};
+    const auto context = service.eventContext();
     REQUIRE(service.handle(app::BufferingStarted{.context = context}).has_value());
     REQUIRE(service.handle(app::PlaybackStarted{.context = context}).has_value());
     REQUIRE(service.handle(app::PauseCommand{})->state == app::PlaybackState::Paused);
