@@ -205,3 +205,9 @@ if(TONEFERRY_BUILD_TESTS)
     catch_discover_tests(toneferry_tests TEST_SPEC "~[offline-acceptance]" TEST_PREFIX "toneferry."
                         DISCOVERY_MODE PRE_TEST)
 endif()
+
+option(TONEFERRY_EXPORT_DEPENDENCY_AUDIT "Export link metadata for the Core dependency check" OFF)
+if(TONEFERRY_EXPORT_DEPENDENCY_AUDIT)
+    include(ToneFerryDependencyAudit)
+    toneferry_export_dependency_metadata()
+endif()

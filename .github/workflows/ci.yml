@@ -26,10 +26,20 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y ninja-build clang-format clang-tidy pkg-config uuid-dev catch2
+          sudo apt-get install --no-install-recommends -y cmake ninja-build clang-format clang-tidy pkg-config uuid-dev catch2
 
       - name: Configure
-        run: cmake --preset "${{ matrix.preset }}"
+        run: |
+          mkdir -p "build/${{ matrix.preset }}"
+          cmake --preset "${{ matrix.preset }}" -DTONEFERRY_EXPORT_DEPENDENCY_AUDIT=ON \
+            --trace-expand --trace-format=json-v1 --trace-redirect="build/${{ matrix.preset }}/core-audit-trace.jsonl"
+
+      - name: Check Core target dependencies
+        run: python3 tools/check_core_dependencies.py "build/${{ matrix.preset }}"
+
+      - name: Test dependency checks
+        if: matrix.preset == 'debug'
+        run: python3 tests/architecture/test_core_dependencies.py
 
       - name: Build
         run: cmake --build --preset "${{ matrix.preset }}" --parallel
