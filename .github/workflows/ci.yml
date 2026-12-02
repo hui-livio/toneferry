@@ -24,7 +24,7 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y ninja-build clang-format clang-tidy pkg-config uuid-dev catch2
+          sudo apt-get install --no-install-recommends -y ninja-build clang-format clang-tidy pkg-config uuid-dev catch2 libsimdjson-dev
 
       - name: Configure
         run: cmake --preset "${{ matrix.preset }}"

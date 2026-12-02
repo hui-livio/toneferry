@@ -50,6 +50,8 @@
 | SQLite | 3.54.1 | 系统包 `sqlite 3.54.1-1` |
 | QuickJS-NG | 探针记录为 0.18.0；当前 shell 未发现 `qjs`/`qjs-ng` 命令或已安装包 | S0 必须重新确认安装来源、CMake 前缀和版本 |
 
+Manifest 编解码目标还需要可由 `pkg-config` 找到的 `simdjson` 开发文件（Ubuntu CI 安装 `libsimdjson-dev`）。
+
 依赖获取遵循 D-035：系统包优先；需要项目自建的源码依赖使用锁定的 Git submodule；常规 CMake 配置不自动下载。
 
 ## 5. V0.2 验收环境待补齐

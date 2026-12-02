@@ -95,6 +95,21 @@ target_include_directories(toneferry_core_application
 target_link_libraries(toneferry_core_application PUBLIC toneferry::core_audio)
 toneferry_enable_warnings(toneferry_core_application)
 
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(TONEFERRY_SIMDJSON REQUIRED IMPORTED_TARGET simdjson)
+
+add_library(toneferry_core_plugin STATIC
+    src/core/plugin/src/local_media_host.cpp
+    src/core/plugin/src/manifest_json.cpp
+    src/core/plugin/src/provider_manifest.cpp
+)
+add_library(toneferry::core_plugin ALIAS toneferry_core_plugin)
+target_include_directories(toneferry_core_plugin
+    PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/core/plugin/include>"
+)
+target_link_libraries(toneferry_core_plugin PUBLIC toneferry::core_audio PRIVATE PkgConfig::TONEFERRY_SIMDJSON)
+toneferry_enable_warnings(toneferry_core_plugin)
+
 add_executable(toneferry_core_test_host
     tools/core_test_host/main.cpp
 )
@@ -143,6 +158,7 @@ if(TONEFERRY_BUILD_TESTS)
         tests/unit/core_contracts.cpp
         tests/unit/audio_output.cpp
         tests/unit/player_contract.cpp
+        tests/unit/plugin_contract.cpp
         tests/support/mock_audio_output.cpp
     )
     target_include_directories(toneferry_tests PRIVATE tests/support src/core/audio/src)
@@ -151,6 +167,7 @@ if(TONEFERRY_BUILD_TESTS)
     )
     target_link_libraries(toneferry_tests PRIVATE
         toneferry::core_application
+        toneferry::core_plugin
         Threads::Threads
         Catch2::Catch2WithMain
     )
