@@ -1,13 +1,16 @@
 #include "toneferry/core/application/composition_root.hpp"
 
 #include "mock_audio_output.hpp"
+#include "toneferry/core/application/execution_domain.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 
 #include <algorithm>
 #include <array>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string_view>
@@ -56,18 +59,20 @@ struct Trace {
 };
 
 struct FixtureState {
-    Trace                 trace;
-    app::CompositionRoot* root                      = nullptr;
-    bool                  failPluginStart           = false;
-    bool                  failSave                  = false;
-    bool                  failStop                  = false;
-    bool                  failCheckpoint            = false;
-    bool                  throwOnSave               = false;
-    bool                  storageOpen               = false;
-    bool                  admissionClosedAtNotice   = false;
-    bool                  cancellationSeenAtQuiesce = false;
-    bool                  snapshotAvailableAtSave   = false;
-    bool                  commandRejectedDuringSave = false;
+    Trace                            trace;
+    domain::SteadyTimePoint          quiesceDeadline{}, saveDeadline{}, checkpointDeadline{};
+    app::CompositionRoot*            root            = nullptr;
+    bool                             failPluginStart = false;
+    std::optional<domain::ErrorCode> quiesceError;
+    std::optional<domain::ErrorCode> saveError;
+    bool                             failStop = false;
+    std::optional<domain::ErrorCode> checkpointError;
+    bool                             throwOnSave               = false;
+    bool                             storageOpen               = false;
+    bool                             admissionClosedAtNotice   = false;
+    bool                             cancellationSeenAtQuiesce = false;
+    bool                             snapshotAvailableAtSave   = false;
+    bool                             commandRejectedDuringSave = false;
 };
 
 app::Status failure(domain::ErrorCode code, const char* messageKey) {
@@ -94,11 +99,18 @@ public:
         state_.trace.record(Step::NotifyClosing);
         state_.admissionClosedAtNotice = !state_.root->acceptsCommands();
     }
-    void quiesceWork() noexcept override {
+    app::Status quiesceWork(domain::SteadyTimePoint deadline) noexcept override {
+        state_.quiesceDeadline = deadline;
         state_.trace.record(Step::Quiesce);
         state_.cancellationSeenAtQuiesce = state_.root->workCancellation().isCancelled();
+        if (state_.quiesceError) {
+            return failure(*state_.quiesceError, "test.quiesce");
+        }
+        return {};
     }
-    [[nodiscard]] app::Status savePlaybackState(const audio::IAudioOutput& output) override {
+    [[nodiscard]] app::Status savePlaybackState(const audio::IAudioOutput& output,
+                                                domain::SteadyTimePoint    deadline) override {
+        state_.saveDeadline = deadline;
         state_.trace.record(Step::Save);
         state_.snapshotAvailableAtSave   = state_.storageOpen && output.queryTiming().has_value();
         bool       called                = false;
@@ -110,15 +122,16 @@ public:
         if (state_.throwOnSave) {
             throw std::runtime_error("test.save_exception");
         }
-        if (state_.failSave) {
-            return failure(domain::ErrorCode::StorageFailure, "test.save");
+        if (state_.saveError) {
+            return failure(*state_.saveError, "test.save");
         }
         return {};
     }
-    [[nodiscard]] app::Status checkpointStorage() override {
+    [[nodiscard]] app::Status checkpointStorage(domain::SteadyTimePoint deadline) override {
+        state_.checkpointDeadline = deadline;
         state_.trace.record(Step::Checkpoint);
-        if (state_.failCheckpoint) {
-            return failure(domain::ErrorCode::StorageFailure, "test.checkpoint");
+        if (state_.checkpointError) {
+            return failure(*state_.checkpointError, "test.checkpoint");
         }
         return {};
     }
@@ -218,6 +231,98 @@ TEST_CASE("composition_root.admission_and_shutdown_order", "[core][lifecycle]") 
     REQUIRE(std::ranges::equal(fixture.state.trace.view(), normalOrder));
 }
 
+TEST_CASE("composition_root.expired_deadline_still_joins_and_cleans_up", "[core][lifecycle]") {
+    Fixture fixture;
+    REQUIRE(fixture.root.start(format));
+    const auto deadline = domain::SteadyTimePoint::min();
+    const auto result   = fixture.root.shutdown(deadline);
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().code == domain::ErrorCode::DeadlineExceeded);
+    REQUIRE(result.error().safeDetails.at("phase") == "quiesce");
+    REQUIRE(fixture.state.quiesceDeadline == deadline);
+    REQUIRE(fixture.state.saveDeadline == deadline);
+    REQUIRE(fixture.state.checkpointDeadline == deadline);
+    REQUIRE(fixture.state.cancellationSeenAtQuiesce);
+    REQUIRE(std::ranges::equal(fixture.state.trace.view(), normalOrder));
+    const auto repeated = fixture.root.shutdown();
+    REQUIRE_FALSE(repeated);
+    REQUIRE(repeated.error().code == domain::ErrorCode::DeadlineExceeded);
+    REQUIRE(std::ranges::equal(fixture.state.trace.view(), normalOrder));
+}
+
+TEST_CASE("composition_root.shutdown_before_start_honors_deadline", "[core][lifecycle]") {
+    Fixture    fixture;
+    const auto deadline = GENERATE(domain::SteadyTimePoint::min(), domain::SteadyTimePoint::max());
+    const auto result   = fixture.root.shutdown(deadline);
+    const bool expired  = deadline == domain::SteadyTimePoint::min();
+    REQUIRE(result.has_value() == !expired);
+    if (expired) {
+        REQUIRE(result.error().code == domain::ErrorCode::DeadlineExceeded);
+        REQUIRE(result.error().safeDetails.at("phase") == "quiesce");
+    }
+    REQUIRE(fixture.root.workCancellation().isCancelled());
+    REQUIRE_FALSE(fixture.root.acceptsCommands());
+    constexpr std::array expected{Step::ReleasePlatform};
+    REQUIRE(std::ranges::equal(fixture.state.trace.view(), expected));
+    const auto repeated = fixture.root.shutdown();
+    REQUIRE(repeated.has_value() == result.has_value());
+    if (expired) {
+        REQUIRE(repeated.error().code == domain::ErrorCode::DeadlineExceeded);
+        REQUIRE(repeated.error().safeDetails == result.error().safeDetails);
+    }
+    REQUIRE(std::ranges::equal(fixture.state.trace.view(), expected));
+}
+
+TEST_CASE("composition_root.adapter_deadline_reports_phase", "[core][lifecycle]") {
+    Fixture fixture;
+    REQUIRE(fixture.root.start(format));
+    const auto phase = GENERATE(std::string_view{"save"}, std::string_view{"checkpoint"});
+    if (phase == "save") {
+        fixture.state.saveError = domain::ErrorCode::DeadlineExceeded;
+    } else {
+        fixture.state.checkpointError = domain::ErrorCode::DeadlineExceeded;
+    }
+    const auto result = fixture.root.shutdown(domain::SteadyTimePoint::max());
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().code == domain::ErrorCode::DeadlineExceeded);
+    REQUIRE(result.error().messageKey == (phase == "save" ? "test.save" : "test.checkpoint"));
+    REQUIRE(result.error().safeDetails.contains("phase"));
+    REQUIRE(result.error().safeDetails.at("phase") == phase);
+    REQUIRE(std::ranges::equal(fixture.state.trace.view(), normalOrder));
+    const auto repeated = fixture.root.shutdown();
+    REQUIRE_FALSE(repeated);
+    REQUIRE(repeated.error().safeDetails == result.error().safeDetails);
+    REQUIRE(std::ranges::equal(fixture.state.trace.view(), normalOrder));
+}
+
+TEST_CASE("execution_domain.bounded_admission", "[core][execution]") {
+    const domain::SteadyTimePoint now{};
+    domain::OperationContext      context{.operationId  = domain::OperationId{domain::Uuid::timeV7()},
+                                          .deadline     = now + std::chrono::seconds{1},
+                                          .cancellation = {},
+                                          .retryBudget  = {}};
+    const auto                    policy =
+        GENERATE(app::uiDomain, app::musicDomain, app::audioDomain, app::databaseDomain, app::pluginDomain);
+    CAPTURE(policy.name);
+    REQUIRE(policy.checkAdmission(context, now, policy.queueCapacity - 1, true));
+    const auto full = policy.checkAdmission(context, now, policy.queueCapacity, true);
+    REQUIRE_FALSE(full);
+    REQUIRE(full.error().code == domain::ErrorCode::Busy);
+    REQUIRE(full.error().operation == context.operationId);
+    REQUIRE(full.error().safeDetails.at("domain") == policy.name);
+    REQUIRE(full.error().safeDetails.at("queueDepth") == std::to_string(policy.queueCapacity));
+    const auto closed = policy.checkAdmission(context, now, 0, false);
+    REQUIRE_FALSE(closed);
+    REQUIRE(closed.error().code == domain::ErrorCode::InvalidState);
+    const auto expired = policy.checkAdmission(context, context.deadline, 0, true);
+    REQUIRE_FALSE(expired);
+    REQUIRE(expired.error().code == domain::ErrorCode::DeadlineExceeded);
+    context.cancellation.cancel();
+    const auto cancelled = policy.checkAdmission(context, now, 0, true);
+    REQUIRE_FALSE(cancelled);
+    REQUIRE(cancelled.error().code == domain::ErrorCode::Cancelled);
+}
+
 TEST_CASE("composition_root.cancellation_authority_is_scoped", "[core][lifecycle]") {
     Fixture fixture;
     REQUIRE(fixture.root.start(format).has_value());
@@ -264,10 +369,10 @@ TEST_CASE("composition_root.partial_startup_unwinds", "[core][lifecycle]") {
 TEST_CASE("composition_root.shutdown_errors_preserve_cleanup", "[core][lifecycle]") {
     Fixture fixture;
     REQUIRE(fixture.root.start(format).has_value());
-    fixture.state.failSave       = true;
-    fixture.state.failStop       = true;
-    fixture.state.failCheckpoint = true;
-    const auto result            = fixture.root.shutdown();
+    fixture.state.saveError       = domain::ErrorCode::StorageFailure;
+    fixture.state.failStop        = true;
+    fixture.state.checkpointError = domain::ErrorCode::StorageFailure;
+    const auto result             = fixture.root.shutdown();
     REQUIRE_FALSE(result.has_value());
     REQUIRE(result.error().code == domain::ErrorCode::StorageFailure);
     REQUIRE(result.error().messageKey == "test.save");
@@ -277,6 +382,31 @@ TEST_CASE("composition_root.shutdown_errors_preserve_cleanup", "[core][lifecycle
     REQUIRE(repeated.error().messageKey == result.error().messageKey);
     REQUIRE(std::ranges::equal(fixture.state.trace.view(), normalOrder));
     REQUIRE_FALSE(fixture.state.storageOpen);
+}
+
+TEST_CASE("composition_root.unreconciled_transaction_skips_final_save", "[core][lifecycle]") {
+    Fixture fixture;
+    REQUIRE(fixture.root.start(format));
+    fixture.state.quiesceError    = GENERATE(domain::ErrorCode::OutcomeUnknown, domain::ErrorCode::DeadlineExceeded);
+    fixture.state.checkpointError = domain::ErrorCode::StorageFailure;
+    const auto deadline           = domain::SteadyTimePoint::max();
+    const auto result             = fixture.root.shutdown(deadline);
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().code == *fixture.state.quiesceError);
+    REQUIRE(result.error().messageKey == "test.quiesce");
+    REQUIRE(fixture.state.cancellationSeenAtQuiesce);
+    REQUIRE(fixture.state.quiesceDeadline == deadline);
+    REQUIRE(fixture.state.checkpointDeadline == deadline);
+    constexpr std::array expected{Step::OpenStorage,  Step::StartPlugin,    Step::OpenAudio,  Step::NotifyClosing,
+                                  Step::Quiesce,      Step::StopAudio,      Step::CloseAudio, Step::Checkpoint,
+                                  Step::CloseStorage, Step::ReleasePlatform};
+    REQUIRE(std::ranges::equal(fixture.state.trace.view(), expected));
+    REQUIRE_FALSE(fixture.state.storageOpen);
+    const auto repeated = fixture.root.shutdown();
+    REQUIRE_FALSE(repeated);
+    REQUIRE(repeated.error().code == result.error().code);
+    REQUIRE(repeated.error().safeDetails == result.error().safeDetails);
+    REQUIRE(std::ranges::equal(fixture.state.trace.view(), expected));
 }
 
 TEST_CASE("composition_root.shutdown_exception_releases_resources", "[core][lifecycle]") {

@@ -24,13 +24,18 @@ public:
     /// Joins background work, PCM producers, and in-flight writes without closing audio or storage.
     /// 启动中途失败也可能调用，返回时不得继续有在途工作。
     /// Also valid after partial startup; must not return while work is still in flight.
-    virtual void quiesceWork() noexcept = 0;
+    /// 所有已接收的普通业务操作都须结束并消费终态；返回成功前必须同步最终快照。
+    /// Drain every accepted ordinary operation and consume its terminal result. Success requires snapshot reconciliation.
+    /// 即使失败也必须等候在途工作退出；无法确认快照一致性时返回错误，禁止最终保存。
+    /// On failure, still join all work. Return an error if snapshot consistency cannot be established.
+    [[nodiscard]] virtual Status quiesceWork(domain::SteadyTimePoint deadline) noexcept = 0;
     /// 关闭前的唯一最终状态保存入口；音频和数据库此时均可用。
     /// Saves the final snapshot while audio timing and storage are still available.
-    [[nodiscard]] virtual Status savePlaybackState(const audio::IAudioOutput& output) = 0;
-    /// 完成剩余事务及 checkpoint；调用时已经停止提交新写入。
-    /// Completes pending transactions and checkpoint after write admission has closed.
-    [[nodiscard]] virtual Status checkpointStorage() = 0;
+    [[nodiscard]] virtual Status savePlaybackState(const audio::IAudioOutput& output,
+                                                   domain::SteadyTimePoint    deadline) = 0;
+    /// 确认最终保存相关事务结束并执行 checkpoint；调用时已经停止提交新写入。
+    /// Completes final-save transactions (if any) and checkpoints after write admission has closed.
+    [[nodiscard]] virtual Status checkpointStorage(domain::SteadyTimePoint deadline) = 0;
     /// 在尝试打开数据库后即可安全调用，包括打开失败的情况。
     /// Safe after any open attempt, including failure.
     virtual void closeStorage() noexcept = 0;
@@ -65,11 +70,13 @@ public:
     /// 意外异常会触发资源释放，并在后续关闭调用中重新抛出。
     /// Unexpected exceptions trigger resource release and are rethrown on later shutdown calls.
     [[nodiscard]] Status shutdown();
+    /// Shares one absolute deadline across all shutdown stages. Required teardown may outlast it.
+    [[nodiscard]] Status shutdown(domain::SteadyTimePoint deadline);
 
 private:
     enum class State : std::uint8_t { Created, Starting, Running, Closing, Closed };
 
-    void quiesce(bool notify) noexcept;
+    [[nodiscard]] Status quiesce(bool notify, domain::SteadyTimePoint deadline) noexcept;
     void closeOutput() noexcept;
     void releaseResources() noexcept;
     void abandon() noexcept;

@@ -10,7 +10,8 @@
 namespace {
 
 namespace application = toneferry::core::application;
-namespace audio       = toneferry::core::audio;
+using toneferry::core::domain::SteadyTimePoint;
+namespace audio = toneferry::core::audio;
 
 // 无 UI 宿主没有数据库、插件线程或平台句柄，只验证生命周期边界。
 // The headless host has no database, plugin thread, or platform handles; it exercises the lifecycle boundary.
@@ -19,15 +20,16 @@ public:
     [[nodiscard]] application::Status openStorage() override { return {}; }
     [[nodiscard]] application::Status startPluginWorker() override { return {}; }
     void notifyClosing() noexcept override {}
-    void quiesceWork() noexcept override {}
-    [[nodiscard]] application::Status savePlaybackState(const audio::IAudioOutput& output) override {
+    [[nodiscard]] application::Status quiesceWork(SteadyTimePoint /*deadline*/) noexcept override { return {}; }
+    [[nodiscard]] application::Status savePlaybackState(const audio::IAudioOutput& output,
+                                                        SteadyTimePoint /*deadline*/) override {
         auto timing = output.queryTiming();
         if (!timing) {
             return std::unexpected(std::move(timing.error()));
         }
         return {};
     }
-    [[nodiscard]] application::Status checkpointStorage() override { return {}; }
+    [[nodiscard]] application::Status checkpointStorage(SteadyTimePoint /*deadline*/) override { return {}; }
     void closeStorage() noexcept override {}
     void releasePlatform() noexcept override {}
 };

@@ -1,5 +1,7 @@
 #include "toneferry/core/application/composition_root.hpp"
 
+#include "toneferry/core/application/execution_domain.hpp"
+
 #include <stdexcept>
 #include <utility>
 
@@ -76,51 +78,67 @@ Status CompositionRoot::dispatch(const std::function<Status()>& command) {
 
 domain::CancellationView CompositionRoot::workCancellation() const noexcept { return cancellation_.observe(); }
 
-Status CompositionRoot::shutdown() {
+Status CompositionRoot::shutdown() { return shutdown(domain::SteadyTimePoint::clock::now() + defaultShutdownBudget); }
+
+Status CompositionRoot::shutdown(domain::SteadyTimePoint deadline) {
     if (state_ == State::Closed) {
         if (shutdownException_) {
             std::rethrow_exception(shutdownException_);
         }
         return shutdownResult_;
     }
-    if (state_ == State::Created) {
-        abandon();
-        return {};
-    }
-    if (state_ != State::Running) {
+    const bool wasRunning = state_ == State::Running;
+    if (!wasRunning && state_ != State::Created) {
         return error(domain::ErrorCode::InvalidState, "composition.shutdown_invalid_state");
     }
 
     if (dispatching_) {
         return error(domain::ErrorCode::Busy, "composition.command_in_flight");
     }
-    quiesce(true);
-    try {
-        // 在设备、数据库都可用时保存状态；记录首个失败，但继续执行清理。
-        // Save while device timing and storage remain available; keep the first failure and continue cleanup.
-        auto result  = services_->savePlaybackState(*output_);
-        auto stopped = output_->stop();
-        closeOutput();
-        auto checkpointed = services_->checkpointStorage();
-        if (!result) {
-            shutdownResult_ = std::move(result);
-        } else if (!stopped) {
-            shutdownResult_ = std::move(stopped);
-        } else {
-            shutdownResult_ = std::move(checkpointed);
+    // Preserve the first failure while continuing to join workers and release their resources.
+    const auto finishStage = [&](Status status, const char* phase) {
+        if (!shutdownResult_) {
+            return;
         }
+        if (!status) {
+            if (status.error().code == domain::ErrorCode::DeadlineExceeded) {
+                status.error().safeDetails.insert_or_assign("phase", phase);
+            }
+            shutdownResult_ = std::move(status);
+        } else if (domain::SteadyTimePoint::clock::now() >= deadline) {
+            shutdownResult_ = std::unexpected(domain::ServiceError{
+                .code        = domain::ErrorCode::DeadlineExceeded,
+                .messageKey  = "composition.shutdown_deadline_exceeded",
+                .safeDetails = {{"phase", phase}},
+            });
+        }
+    };
+    auto quiesced = quiesce(wasRunning, deadline);
+    try {
+        const bool snapshotReady = quiesced.has_value();
+        finishStage(std::move(quiesced), "quiesce");
+        if (wasRunning) {
+            if (snapshotReady) {
+                finishStage(services_->savePlaybackState(*output_, deadline), "save");
+            }
+            finishStage(output_->stop(), "stop_audio");
+            closeOutput();
+            finishStage({}, "close_audio");
+            finishStage(services_->checkpointStorage(deadline), "checkpoint");
+        }
+        releaseResources();
+        finishStage({}, "release");
     } catch (...) {
         shutdownException_ = std::current_exception();
-        releaseResources();
+        if (state_ != State::Closed) {
+            releaseResources();
+        }
         throw;
     }
-    // 返回值拷贝可能分配内存；在清理异常处理范围之外返回，避免重复释放。
-    // Return outside the cleanup handler so a failed result copy cannot repeat cleanup.
-    releaseResources();
     return shutdownResult_;
 }
 
-void CompositionRoot::quiesce(bool notify) noexcept {
+Status CompositionRoot::quiesce(bool notify, domain::SteadyTimePoint deadline) noexcept {
     // 先收口所有入口，再通知外部并取消工作；防止关闭通知重入提交命令。
     // Close admission before notifying or cancelling so callbacks cannot submit new commands.
     state_ = State::Closing;
@@ -129,8 +147,9 @@ void CompositionRoot::quiesce(bool notify) noexcept {
     }
     cancellation_.cancel();
     if (pluginsAttempted_) {
-        services_->quiesceWork();
+        return services_->quiesceWork(deadline);
     }
+    return {};
 }
 
 void CompositionRoot::closeOutput() noexcept {
@@ -154,7 +173,7 @@ void CompositionRoot::abandon() noexcept {
     if (state_ == State::Closed) {
         return;
     }
-    quiesce(false);
+    static_cast<void>(quiesce(false, domain::SteadyTimePoint::clock::now() + defaultShutdownBudget));
     releaseResources();
 }
 
