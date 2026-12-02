@@ -1,127 +1,95 @@
+#include "manifest_json_reader.hpp"
 #include "toneferry/core/plugin/provider_manifest.hpp"
 
 #include <algorithm>
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
-#include <simdjson.h>
 #include <string>
 #include <string_view>
-#include <unordered_set>
 #include <utility>
 
 namespace toneferry::core::plugin {
 namespace {
 
-using simdjson::dom::element;
-using simdjson::dom::object;
+using iguana::jarray;
+using iguana::jobject;
+using iguana::jvalue;
 
-domain::Result<void> jsonInvalid(std::string detail = {}) {
+template <typename T> domain::Result<T> jsonValueInvalid(std::string detail) {
     domain::ServiceError error{
         .code        = domain::ErrorCode::InvalidArgument,
         .messageKey  = "plugin.manifest_json_invalid",
-        .safeDetails = {},
+        .safeDetails = {{"reason", std::move(detail)}},
     };
-    if (!detail.empty()) {
-        error.safeDetails.emplace("reason", std::move(detail));
-    }
     return std::unexpected(std::move(error));
 }
 
-template <typename T> domain::Result<T> jsonValueInvalid(std::string detail = {}) {
-    const auto result = jsonInvalid(std::move(detail));
-    return std::unexpected(result.error());
+bool validObjectKeys(const jobject& value, std::initializer_list<std::string_view> allowed) {
+    return std::ranges::all_of(value, [&](const auto& field) {
+        return !field.second.is_undefined() && std::ranges::find(allowed, field.first) != allowed.end();
+    });
 }
 
-bool containsKey(std::initializer_list<std::string_view> allowed, std::string_view key) {
-    return std::ranges::find(allowed, key) != allowed.end();
+template <typename T> const T* field(const jobject& value, const char* key) {
+    const auto member = value.find(key);
+    return member == value.end() ? nullptr : std::get_if<T>(&member->second);
 }
 
-domain::Result<void> validateObjectKeys(object value, std::initializer_list<std::string_view> allowed) {
-    std::unordered_set<std::string_view> keys;
-    for (const auto field : value) {
-        const std::string_view key = field.key;
-        if (!keys.insert(key).second || !containsKey(allowed, key)) {
-            return jsonInvalid("duplicate_or_unknown_field");
-        }
-    }
-    return {};
+domain::Result<std::string> requiredString(const jobject& value, const char* key) {
+    if (const auto* text = field<std::string>(value, key))
+        return *text;
+    return jsonValueInvalid<std::string>("missing_or_invalid_string_field");
 }
 
-domain::Result<std::string> requiredString(object value, std::string_view key) {
-    std::string_view text;
-    const auto       error = value[key].get_string().get(text);
-    if (error != simdjson::SUCCESS) {
-        return jsonValueInvalid<std::string>("missing_or_invalid_string_field");
-    }
-    return std::string{text};
-}
-
-domain::Result<std::optional<std::string>> optionalString(object value, std::string_view key) {
-    std::string_view text;
-    const auto       error = value[key].get_string().get(text);
-    if (error == simdjson::NO_SUCH_FIELD) {
+domain::Result<std::optional<std::string>> optionalString(const jobject& value, const char* key) {
+    if (!value.contains(key))
         return std::nullopt;
-    }
-    if (error != simdjson::SUCCESS) {
-        return jsonValueInvalid<std::optional<std::string>>("optional_string_field");
-    }
-    return std::optional<std::string>{std::string{text}};
+    if (const auto* text = field<std::string>(value, key))
+        return std::optional{*text};
+    return jsonValueInvalid<std::optional<std::string>>("optional_string_field");
 }
 
-domain::Result<object> requiredObject(object value, std::string_view key) {
-    object     result;
-    const auto error = value[key].get_object().get(result);
-    if (error != simdjson::SUCCESS) {
-        return jsonValueInvalid<object>("missing_or_invalid_object_field");
-    }
-    return result;
+domain::Result<const jobject*> optionalObject(const jobject& value, const char* key) {
+    if (const auto* result = field<jobject>(value, key))
+        return result;
+    if (!value.contains(key))
+        return nullptr;
+    return jsonValueInvalid<const jobject*>("optional_object_field");
 }
 
-domain::Result<std::optional<object>> optionalObject(object value, std::string_view key) {
-    object     result;
-    const auto error = value[key].get_object().get(result);
-    if (error == simdjson::NO_SUCH_FIELD) {
-        return std::nullopt;
+domain::Result<std::uint64_t> requiredUInt(const jobject& value, const char* key) {
+    if (const auto* number = field<double>(value, key)) {
+        // The lexer already checked uint64 range. Values near UINT64_MAX can
+        // round up to 2^64 in the DOM; all are outside the v1 field limits.
+        constexpr auto maximum = std::numeric_limits<std::uint64_t>::max();
+        if (*number >= static_cast<double>(maximum))
+            return maximum;
+        return static_cast<std::uint64_t>(*number);
     }
-    if (error != simdjson::SUCCESS) {
-        return jsonValueInvalid<std::optional<object>>("optional_object_field");
-    }
-    return std::optional<object>{result};
+    return jsonValueInvalid<std::uint64_t>("unsigned_integer_field");
 }
 
-domain::Result<std::uint64_t> requiredUInt(object value, std::string_view key) {
-    std::uint64_t result = 0;
-    if (value[key].get(result) != simdjson::SUCCESS) {
-        return jsonValueInvalid<std::uint64_t>("unsigned_integer_field");
-    }
-    return result;
-}
-
-domain::Result<bool> requiredBool(object value, std::string_view key) {
-    bool result = false;
-    if (value[key].get(result) != simdjson::SUCCESS) {
-        return jsonValueInvalid<bool>("boolean_field");
-    }
-    return result;
+domain::Result<bool> requiredBool(const jobject& value, const char* key) {
+    if (const auto* flag = field<bool>(value, key))
+        return *flag;
+    return jsonValueInvalid<bool>("boolean_field");
 }
 
 template <typename T, typename Converter>
-domain::Result<std::vector<T>> stringArray(object value, std::string_view key, Converter converter) {
-    simdjson::dom::array array;
-    if (value[key].get_array().get(array) != simdjson::SUCCESS) {
+domain::Result<std::vector<T>> stringArray(const jobject& value, const char* key, Converter converter) {
+    const auto* array = field<jarray>(value, key);
+    if (!array)
         return jsonValueInvalid<std::vector<T>>("array_field_type");
-    }
     std::vector<T> result;
-    for (const element item : array) {
-        std::string_view text;
-        if (item.get_string().get(text) != simdjson::SUCCESS) {
+    result.reserve(array->size());
+    for (const auto& item : *array) {
+        const auto* text = std::get_if<std::string>(&item);
+        if (!text)
             return jsonValueInvalid<std::vector<T>>("array_item_type");
-        }
-        auto converted = converter(text);
-        if (!converted.has_value()) {
+        auto converted = converter(*text);
+        if (!converted)
             return std::unexpected(converted.error());
-        }
         result.push_back(std::move(*converted));
     }
     return result;
@@ -200,90 +168,44 @@ std::string escapeJson(std::string_view value) {
 
 // All admitted object keys are ASCII, so byte order is also JCS UTF-16 order.
 // The v1 schema admits only small unsigned integers, not floating-point numbers.
-bool appendCanonicalJson(element value, std::string& output) {
-    using simdjson::dom::element_type;
-    switch (value.type()) {
-    case element_type::OBJECT: {
-        object fields;
-        if (value.get_object().get(fields) != simdjson::SUCCESS) {
-            return false;
-        }
-        std::vector<std::pair<std::string_view, element>> ordered;
-        for (const auto field : fields) {
-            ordered.emplace_back(field.key, field.value);
-        }
-        std::ranges::sort(ordered, {}, [](const auto& field) { return field.first; });
+void appendCanonicalJson(const jvalue& value, std::string& output) {
+    if (const auto* fields = std::get_if<jobject>(&value)) {
         output.push_back('{');
-        for (std::size_t index = 0; index < ordered.size(); ++index) {
-            if (index != 0) {
+        bool first = true;
+        for (const auto& [key, child] : *fields) {
+            if (!first)
                 output.push_back(',');
-            }
-            output += escapeJson(ordered[index].first);
+            first   = false;
+            output += escapeJson(key);
             output.push_back(':');
-            if (!appendCanonicalJson(ordered[index].second, output)) {
-                return false;
-            }
+            appendCanonicalJson(child, output);
         }
         output.push_back('}');
-        return true;
-    }
-    case element_type::ARRAY: {
-        simdjson::dom::array items;
-        if (value.get_array().get(items) != simdjson::SUCCESS) {
-            return false;
-        }
+    } else if (const auto* items = std::get_if<jarray>(&value)) {
         output.push_back('[');
-        bool first = true;
-        for (const auto item : items) {
-            if (!first) {
+        for (std::size_t index = 0; index < items->size(); ++index) {
+            if (index != 0)
                 output.push_back(',');
-            }
-            first = false;
-            if (!appendCanonicalJson(item, output)) {
-                return false;
-            }
+            appendCanonicalJson((*items)[index], output);
         }
         output.push_back(']');
-        return true;
-    }
-    case element_type::STRING: {
-        std::string_view text;
-        if (value.get_string().get(text) != simdjson::SUCCESS) {
-            return false;
-        }
-        output += escapeJson(text);
-        return true;
-    }
-    case element_type::INT64:
-    case element_type::UINT64: {
-        std::uint64_t integer = 0;
-        if (value.get_uint64().get(integer) != simdjson::SUCCESS ||
-            integer > std::numeric_limits<std::uint32_t>::max()) {
-            return false;
-        }
-        output += std::to_string(integer);
-        return true;
-    }
-    case element_type::BOOL: {
-        bool flag = false;
-        if (value.get_bool().get(flag) != simdjson::SUCCESS) {
-            return false;
-        }
-        output += flag ? "true" : "false";
-        return true;
-    }
-    default:
-        return false;
+    } else if (const auto* text = std::get_if<std::string>(&value)) {
+        output += escapeJson(*text);
+    } else if (const auto* number = std::get_if<double>(&value)) {
+        output += std::to_string(static_cast<std::uint64_t>(*number));
+    } else {
+        output += std::get<bool>(value) ? "true" : "false";
     }
 }
 
-domain::Result<ProviderManifest> parseManifestElement(element root) {
-    object value;
-    if (root.get_object().get(value) != simdjson::SUCCESS ||
-        !validateObjectKeys(value, {"manifestVersion", "id", "version", "displayName", "mode", "license", "runtime",
-                                    "api", "entry", "authEntry", "capabilities", "permissions", "auth", "signer",
-                                    "language", "typeDefinitions"})
-             .has_value()) {
+domain::Result<ProviderManifest> parseManifestElement(const jvalue& root) {
+    const auto* object = std::get_if<jobject>(&root);
+    if (!object)
+        return jsonValueInvalid<ProviderManifest>("manifest_object");
+    const auto& value = *object;
+    if (!validObjectKeys(value, {"manifestVersion", "id", "version", "displayName", "mode", "license", "runtime", "api",
+                                 "entry", "authEntry", "capabilities", "permissions", "auth", "signer", "language",
+                                 "typeDefinitions"})) {
         return jsonValueInvalid<ProviderManifest>("manifest_object");
     }
 
@@ -293,11 +215,11 @@ domain::Result<ProviderManifest> parseManifestElement(element root) {
     const auto       packageVersion = requiredString(value, "version");
     const auto       displayName    = requiredString(value, "displayName");
     const auto       modeText       = requiredString(value, "mode");
-    const auto       runtime        = requiredObject(value, "runtime");
-    const auto       api            = requiredObject(value, "api");
+    const auto       runtime        = field<jobject>(value, "runtime");
+    const auto       api            = field<jobject>(value, "api");
     const auto       entry          = requiredString(value, "entry");
     const auto       authEntry      = optionalString(value, "authEntry");
-    const auto       signer         = requiredObject(value, "signer");
+    const auto       signer         = field<jobject>(value, "signer");
     if (!version || !id || !packageVersion || !displayName || !modeText || !runtime || !api || !entry || !authEntry ||
         !signer) {
         return jsonValueInvalid<ProviderManifest>("required_field");
@@ -317,14 +239,14 @@ domain::Result<ProviderManifest> parseManifestElement(element root) {
     manifest.entry           = *entry;
     manifest.authEntry       = *authEntry;
 
-    const auto runtimeKeys    = validateObjectKeys(*runtime, {"name", "version"});
+    const auto runtimeKeys    = validObjectKeys(*runtime, {"name", "version"});
     const auto runtimeName    = requiredString(*runtime, "name");
     const auto runtimeVersion = requiredString(*runtime, "version");
-    const auto apiKeys        = validateObjectKeys(*api, {"host", "provider", "auth"});
+    const auto apiKeys        = validObjectKeys(*api, {"host", "provider", "auth"});
     const auto hostApi        = requiredString(*api, "host");
     const auto providerApi    = requiredString(*api, "provider");
     const auto authApi        = optionalString(*api, "auth");
-    const auto signerKeys     = validateObjectKeys(*signer, {"keyId"});
+    const auto signerKeys     = validObjectKeys(*signer, {"keyId"});
     const auto signerKeyId    = requiredString(*signer, "keyId");
     if (!runtimeKeys || !runtimeName || !runtimeVersion || !apiKeys || !hostApi || !providerApi || !authApi ||
         !signerKeys || !signerKeyId) {
@@ -346,9 +268,8 @@ domain::Result<ProviderManifest> parseManifestElement(element root) {
     }
     manifest.capabilities = *capabilities;
 
-    const auto permissions = requiredObject(value, "permissions");
-    if (!permissions ||
-        !validateObjectKeys(*permissions, {"network", "storage", "account", "localMedia"}).has_value()) {
+    const auto permissions = field<jobject>(value, "permissions");
+    if (!permissions || !validObjectKeys(*permissions, {"network", "storage", "account", "localMedia"})) {
         return jsonValueInvalid<ProviderManifest>("permissions_object");
     }
     const auto localMedia = requiredBool(*permissions, "localMedia");
@@ -362,8 +283,8 @@ domain::Result<ProviderManifest> parseManifestElement(element root) {
     if (!network || !storage || !account) {
         return jsonValueInvalid<ProviderManifest>("permission_object");
     }
-    if (network->has_value()) {
-        const auto networkKeys = validateObjectKeys(**network, {"hosts", "methods", "maxResponseBytes"});
+    if (*network) {
+        const auto networkKeys = validObjectKeys(**network, {"hosts", "methods", "maxResponseBytes"});
         if (!networkKeys)
             return jsonValueInvalid<ProviderManifest>("network_permission_keys");
         const auto hosts = stringArray<std::string>(
@@ -376,8 +297,8 @@ domain::Result<ProviderManifest> parseManifestElement(element root) {
         manifest.permissions.network =
             NetworkPermission{.hosts = *hosts, .methods = *methods, .maxResponseBytes = *maxBytes};
     }
-    if (storage->has_value()) {
-        const auto storageKeys = validateObjectKeys(**storage, {"quotaBytes", "maxKeys"});
+    if (*storage) {
+        const auto storageKeys = validObjectKeys(**storage, {"quotaBytes", "maxKeys"});
         if (!storageKeys)
             return jsonValueInvalid<ProviderManifest>("storage_permission_keys");
         const auto quota = requiredUInt(**storage, "quotaBytes");
@@ -387,8 +308,8 @@ domain::Result<ProviderManifest> parseManifestElement(element root) {
         manifest.permissions.storage =
             StoragePermission{.quotaBytes = *quota, .maxKeys = static_cast<std::uint32_t>(*keys)};
     }
-    if (account->has_value()) {
-        const auto accountKeys = validateObjectKeys(**account, {"profile", "refresh", "signing"});
+    if (*account) {
+        const auto accountKeys = validObjectKeys(**account, {"profile", "refresh", "signing"});
         if (!accountKeys)
             return jsonValueInvalid<ProviderManifest>("account_permission_keys");
         const auto profile = requiredBool(**account, "profile");
@@ -411,8 +332,8 @@ domain::Result<ProviderManifest> parseManifestElement(element root) {
     const auto auth          = optionalObject(value, "auth");
     if (!auth)
         return jsonValueInvalid<ProviderManifest>("auth_object");
-    if (auth->has_value()) {
-        const auto authKeys = validateObjectKeys(**auth, {"methods"});
+    if (*auth) {
+        const auto authKeys = validObjectKeys(**auth, {"methods"});
         if (!authKeys)
             return jsonValueInvalid<ProviderManifest>("auth_keys");
         const auto methods = stringArray<std::string>(
@@ -432,28 +353,21 @@ domain::Result<ProviderManifest> parseManifestElement(element root) {
 }  // namespace
 
 domain::Result<ProviderManifest> parseManifestJson(std::string_view json) {
-    simdjson::dom::parser parser;
-    element               root;
-    if (parser.parse(json).get(root) != simdjson::SUCCESS) {
+    const auto root = readManifestDocument(json);
+    if (!root)
         return jsonValueInvalid<ProviderManifest>("json_parse");
-    }
-    return parseManifestElement(root);
+    return parseManifestElement(*root);
 }
 
 domain::Result<std::string> canonicalManifestJson(std::string_view json) {
-    simdjson::dom::parser parser;
-    element               root;
-    if (parser.parse(json).get(root) != simdjson::SUCCESS) {
+    const auto root = readManifestDocument(json);
+    if (!root)
         return jsonValueInvalid<std::string>("json_parse");
-    }
-    const auto manifest = parseManifestElement(root);
-    if (!manifest) {
+    const auto manifest = parseManifestElement(*root);
+    if (!manifest)
         return std::unexpected(manifest.error());
-    }
     std::string output;
-    if (!appendCanonicalJson(root, output)) {
-        return jsonValueInvalid<std::string>("canonicalization");
-    }
+    appendCanonicalJson(*root, output);
     return output;
 }
 

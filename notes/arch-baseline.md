@@ -50,7 +50,7 @@
 | SQLite | 3.54.1 | 系统包 `sqlite 3.54.1-1` |
 | QuickJS-NG | 探针记录为 0.18.0；当前 shell 未发现 `qjs`/`qjs-ng` 命令或已安装包 | S0 必须重新确认安装来源、CMake 前缀和版本 |
 
-Manifest 编解码目标还需要可由 `pkg-config` 找到的 `simdjson` 开发文件（Ubuntu CI 安装 `libsimdjson-dev`）。
+插件 Manifest 使用 Iguana 头文件。CMake 优先查找系统头文件，也可通过 `TONEFERRY_IGUANA_INCLUDE_DIR` 指定包含 `iguana/json_reader.hpp` 的目录。配置时会用候选头文件试编译 Manifest 读取器；缺少所需 API 时，自动使用已初始化的锁定子模块。使用仓库锁定版本时，先执行 `git submodule update --init third_party/iguana`，再运行 `cmake --preset debug`。
 
 依赖获取遵循 D-035：系统包优先；需要项目自建的源码依赖使用锁定的 Git submodule；常规 CMake 配置不自动下载。
 

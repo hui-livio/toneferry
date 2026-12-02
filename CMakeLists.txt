@@ -95,19 +95,21 @@ target_include_directories(toneferry_core_application
 target_link_libraries(toneferry_core_application PUBLIC toneferry::core_audio)
 toneferry_enable_warnings(toneferry_core_application)
 
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(TONEFERRY_SIMDJSON REQUIRED IMPORTED_TARGET simdjson)
+include(ToneFerryIguana)
+toneferry_find_iguana(toneferry_iguana_include)
 
 add_library(toneferry_core_plugin STATIC
     src/core/plugin/src/local_media_host.cpp
     src/core/plugin/src/manifest_json.cpp
+    src/core/plugin/src/manifest_json_reader.cpp
     src/core/plugin/src/provider_manifest.cpp
 )
 add_library(toneferry::core_plugin ALIAS toneferry_core_plugin)
 target_include_directories(toneferry_core_plugin
     PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/core/plugin/include>"
 )
-target_link_libraries(toneferry_core_plugin PUBLIC toneferry::core_audio PRIVATE PkgConfig::TONEFERRY_SIMDJSON)
+target_include_directories(toneferry_core_plugin SYSTEM PRIVATE "${toneferry_iguana_include}")
+target_link_libraries(toneferry_core_plugin PUBLIC toneferry::core_audio)
 toneferry_enable_warnings(toneferry_core_plugin)
 
 add_executable(toneferry_core_test_host

@@ -1041,6 +1041,24 @@ TEST_CASE("manifest JSON parsing validates schema and canonicalizes fields", "[p
     CHECK(parsed->language == "typescript");
     CHECK(parsed->typeDefinitions == "toneferry-plugin-sdk-1");
 
+    SECTION("a single leading UTF-8 BOM preserves the parsed manifest and signing bytes") {
+        const auto marked       = std::string{"\xef\xbb\xbf"} + std::string{json};
+        const auto parsedMarked = plugin::parseManifestJson(marked);
+        REQUIRE(parsedMarked);
+        CHECK(parsedMarked->id == parsed->id);
+        CHECK(plugin::canonicalManifestJson(marked) == expected);
+    }
+
+    SECTION("JSON whitespace and Unicode escapes preserve signing bytes") {
+        auto equivalent = std::string{json};
+        equivalent.replace(equivalent.find(R"("methods": [])"), std::string_view{R"("methods": [])"}.size(),
+                           R"("methods" : [  ])");
+        equivalent.replace(equivalent.find("例"), std::string_view{"例"}.size(), R"(\u4f8b\uD83C\uDFB5)");
+        auto expectedUnicode = std::string{expected};
+        expectedUnicode.insert(expectedUnicode.find("例") + std::string_view{"例"}.size(), "🎵");
+        REQUIRE(plugin::canonicalManifestJson(equivalent) == expectedUnicode);
+    }
+
     auto       overflow = std::string{json};
     const auto digit    = overflow.find("1,");
     REQUIRE(digit != std::string::npos);
@@ -1048,7 +1066,17 @@ TEST_CASE("manifest JSON parsing validates schema and canonicalizes fields", "[p
     const auto overflowResult = plugin::parseManifestJson(overflow);
     REQUIRE_FALSE(overflowResult);
     CHECK(overflowResult.error().messageKey == "plugin.manifest_json_invalid");
+    CHECK(overflowResult.error().safeDetails.at("reason") == "manifest_version_range");
     CHECK_FALSE(plugin::canonicalManifestJson(overflow));
+
+    SECTION("out-of-policy uint64 sizes retain the network permission error") {
+        auto oversized = std::string{json};
+        oversized.replace(oversized.find("1024"), 4, "18446744073709551615");
+        const auto result = plugin::parseManifestJson(oversized);
+        REQUIRE_FALSE(result);
+        CHECK(result.error().messageKey == "plugin.manifest_network_permission_invalid");
+        CHECK_FALSE(plugin::canonicalManifestJson(oversized));
+    }
 
     const auto reparsed = plugin::parseManifestJson(*canonical);
     REQUIRE(reparsed.has_value());
@@ -1057,26 +1085,96 @@ TEST_CASE("manifest JSON parsing validates schema and canonicalizes fields", "[p
 }
 
 TEST_CASE("signed Manifest parser rejects ambiguous documents before canonicalization", "[plugin][manifest]") {
-    std::string json = R"json({"manifestVersion":1,"id":"example.provider","version":"1.0.0",
+    std::string                     json = R"json({"manifestVersion":1,"id":"example.provider","version":"1.0.0",
         "displayName":"Example","mode":"local_only","runtime":{"name":"quickjs-ng","version":"0.18.0"},
         "api":{"host":"1.0","provider":"1.0"},"entry":"index.js","capabilities":["importLocal"],
         "permissions":{"localMedia":true},"signer":{"keyId":"toneferry.release.2026"}})json";
-    SECTION("floating point notation cannot supply an integer field") { json.replace(json.find(":1"), 2, ":1.0"); }
-    SECTION("scientific notation cannot supply an integer field") { json.replace(json.find(":1"), 2, ":1e0"); }
+    std::optional<std::string_view> reason;
+    SECTION("floating point notation cannot supply an integer field") {
+        json.replace(json.find(":1"), 2, ":1.0");
+        reason = "required_field";
+    }
+    SECTION("scientific notation cannot supply an integer field") {
+        json.replace(json.find(":1"), 2, ":1e0");
+        reason = "required_field";
+    }
+    SECTION("a negative integer cannot supply an unsigned field") {
+        json.replace(json.find(":1"), 2, ":-1");
+        reason = "required_field";
+    }
+    SECTION("a required object cannot be null") {
+        const std::string_view signer = R"({"keyId":"toneferry.release.2026"})";
+        json.replace(json.find(signer), signer.size(), "null");
+        reason = "required_field";
+    }
+    SECTION("null has the wrong type for a permission flag") {
+        json.replace(json.find("true"), 4, "null");
+        reason = "local_media_permission";
+    }
+    SECTION("a non-object root has the wrong type") {
+        json   = "[]";
+        reason = "manifest_object";
+    }
+    SECTION("a malformed decimal is a syntax error") {
+        reason = "json_parse";
+        json.replace(json.find(":1"), 2, ":1.");
+    }
+    SECTION("a malformed exponent is a syntax error") {
+        reason = "json_parse";
+        json.replace(json.find(":1"), 2, ":1e+");
+    }
+    SECTION("a repeated BOM is a syntax error") { json.insert(0, "\xef\xbb\xbf\xef\xbb\xbf"); }
+    SECTION("a BOM after whitespace is a syntax error") { json.insert(0, " \xef\xbb\xbf"); }
+    SECTION("leading zero is rejected") { json.replace(json.find(":1"), 2, ":01"); }
+    SECTION("whitespace cannot join two numbers") { json.replace(json.find(":1"), 2, ":0 1"); }
+    SECTION("comments are rejected") { json.insert(1, "/*comment*/"); }
+    SECTION("non-JSON whitespace is rejected") { json.insert(1, 1, '\v'); }
+    SECTION("missing required key is rejected") {
+        reason = "required_field";
+        json.erase(1, std::string_view{R"("manifestVersion":1,)"}.size());
+    }
+    SECTION("invalid UTF-8 is rejected") { json.insert(json.find("Example"), 1, static_cast<char>(0xff)); }
+    SECTION("an unpaired surrogate is rejected") { json.insert(json.find("Example"), R"(\uD800)"); }
+    SECTION("an invalid escape is rejected") { json.insert(json.find("Example"), R"(\q)"); }
+    SECTION("an unescaped control is rejected") { json.insert(json.find("Example"), 1, '\t'); }
+    SECTION("an incomplete document is rejected") { json.pop_back(); }
     SECTION("a second top-level value is rejected") { json += " {}"; }
-    SECTION("a Unicode-escaped duplicate key is still a duplicate") { json.insert(1, R"("manifest\u0056ersion":1,)"); }
+    SECTION("a Unicode-escaped duplicate key is still a duplicate") {
+        json.insert(1, R"("manifest\u0056ersion":1,)");
+        reason = "manifest_object";
+    }
     SECTION("duplicate nested keys are rejected") {
         const auto start = json.find(R"("localMedia":true)");
         REQUIRE(start != std::string::npos);
         json.insert(start, R"("localMedia":false,)");
+        reason = "permissions_object";
+    }
+    SECTION("duplicate runtime keys report the nested field error") {
+        json.insert(json.find(R"("name":"quickjs-ng")"), R"("name":"quickjs-ng",)");
+        reason = "nested_field";
+    }
+    SECTION("duplicate keys in a specific permission retain that permission's error") {
+        json.insert(json.find(R"("localMedia":true)"), R"("storage":{"quotaBytes":1,"quotaBytes":2,"maxKeys":3},)");
+        reason = "storage_permission_keys";
+    }
+    SECTION("a malformed value following a duplicate key is still a JSON syntax error") {
+        json.insert(1, R"("id":"example.provider","id":,)");
+        reason = "json_parse";
     }
     SECTION("unknown nested keys are rejected") {
         const auto start = json.find(R"("localMedia":true)");
         REQUIRE(start != std::string::npos);
         json.insert(start, R"("extra":false,)");
+        reason = "permissions_object";
     }
-    CHECK_FALSE(plugin::parseManifestJson(json));
-    CHECK_FALSE(plugin::canonicalManifestJson(json));
+    const auto parsed    = plugin::parseManifestJson(json);
+    const auto canonical = plugin::canonicalManifestJson(json);
+    REQUIRE_FALSE(parsed);
+    REQUIRE_FALSE(canonical);
+    if (reason) {
+        CHECK(parsed.error().safeDetails.at("reason") == *reason);
+        CHECK(canonical.error().safeDetails.at("reason") == *reason);
+    }
 }
 
 TEST_CASE("manifest JSON parsing rejects duplicate fields and unsafe network permissions", "[plugin][manifest]") {
