@@ -190,7 +190,7 @@ domain::Result<void> checkOfficialPluginStartup(const std::filesystem::path&    
     if (archive.empty() || archive.size() > plugin::officialPluginArchiveMaxBytes) {
         return wait.fail(domain::ErrorCode::IntegrityFailure, "plugin.package_size_invalid");
     }
-    if (!trustedWorker.is_absolute() || trustedWorker.native().find('\0') != std::string::npos) {
+    if (!trustedWorker.is_absolute() || trustedWorker.native().contains('\0')) {
         return wait.fail(domain::ErrorCode::InvalidArgument, "plugin.runtime_worker_path_invalid");
     }
 

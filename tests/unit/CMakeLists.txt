@@ -7,6 +7,7 @@ target_sources(toneferry_tests PRIVATE
     core_smoke.cpp
     host_operation_log.cpp
     pcm_ring_buffer.cpp
+    player_clock.cpp
     player_contract.cpp
     plugin_contract.cpp
     plugin_package.cpp

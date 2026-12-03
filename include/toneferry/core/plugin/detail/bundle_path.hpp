@@ -10,8 +10,7 @@ namespace toneferry::core::plugin {
  * zh_CN: 仅接受用斜杠分隔的相对路径；拒绝空路径、空段、点段、冒号、反斜杠和 NUL。
  */
 inline bool isSafeBundlePath(std::string_view path) {
-    if (path.empty() || path.front() == '/' || path.back() == '/' || path.find('\\') != std::string_view::npos ||
-        path.find('\0') != std::string_view::npos) {
+    if (path.empty() || path.starts_with('/') || path.ends_with('/') || path.contains('\\') || path.contains('\0')) {
         return false;
     }
 
@@ -20,7 +19,7 @@ inline bool isSafeBundlePath(std::string_view path) {
         const auto separator  = path.find('/', segmentStart);
         const auto segmentEnd = separator == std::string_view::npos ? path.size() : separator;
         const auto segment    = path.substr(segmentStart, segmentEnd - segmentStart);
-        if (segment.empty() || segment == "." || segment == ".." || segment.find(':') != std::string_view::npos) {
+        if (segment.empty() || segment == "." || segment == ".." || segment.contains(':')) {
             return false;
         }
         if (separator == std::string_view::npos) {

@@ -3,6 +3,7 @@
 #include "toneferry/core/plugin/detail/bundle_path.hpp"
 
 #include <algorithm>
+#include <span>
 #include <string_view>
 #include <utility>
 
@@ -18,11 +19,11 @@ domain::Result<void> invalid(std::string key) {
 }
 
 bool contains(const ProviderManifest& manifest, ProviderCapability capability) {
-    return std::ranges::find(manifest.capabilities, capability) != manifest.capabilities.end();
+    return std::ranges::contains(manifest.capabilities, capability);
 }
 
 bool isIdentifier(std::string_view value) {
-    if (value.empty() || value.front() == '.' || value.back() == '.' || value.find("..") != std::string_view::npos) {
+    if (value.empty() || value.starts_with('.') || value.ends_with('.') || value.contains("..")) {
         return false;
     }
     bool hasAlphaNumeric = false;
@@ -111,10 +112,9 @@ bool isApiVersion(std::string_view value) {
 }
 
 bool hasDuplicateCapabilities(const ProviderManifest& manifest) {
-    for (std::size_t i = 0; i < manifest.capabilities.size(); ++i) {
-        if (std::ranges::find(
-                manifest.capabilities.begin(), manifest.capabilities.begin() + static_cast<std::ptrdiff_t>(i),
-                manifest.capabilities[i]) != manifest.capabilities.begin() + static_cast<std::ptrdiff_t>(i)) {
+    const auto capabilities = std::span{manifest.capabilities};
+    for (std::size_t i = 1; i < capabilities.size(); ++i) {
+        if (std::ranges::contains(capabilities.first(i), capabilities[i])) {
             return true;
         }
     }
@@ -149,10 +149,10 @@ bool isValidNetworkHost(std::string_view host) {
     }
     auto       name = host.substr(0, colon);
     const auto port = host.substr(colon + 1);
-    if (name.back() == '.') {
+    if (name.ends_with('.')) {
         name.remove_suffix(1);
     }
-    if (name.empty() || name.back() == '.' || name.size() > 253) {
+    if (name.empty() || name.ends_with('.') || name.size() > 253) {
         return false;
     }
     // Numeric final labels could be parsed as IP addresses by URL clients, not as DNS names.
@@ -189,7 +189,7 @@ bool isValidNetworkHost(std::string_view host) {
         const auto separator = name.find('.', start);
         const auto end       = separator == std::string_view::npos ? name.size() : separator;
         const auto label     = name.substr(start, end - start);
-        if (label.empty() || label.size() > 63 || label.front() == '-' || label.back() == '-' ||
+        if (label.empty() || label.size() > 63 || label.starts_with('-') || label.ends_with('-') ||
             !std::ranges::all_of(label, [](unsigned char character) {
                 return (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') ||
                        (character >= '0' && character <= '9') || character == '-';

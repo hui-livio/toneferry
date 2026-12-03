@@ -1,12 +1,15 @@
 #pragma once
 
+#include "toneferry/core/audio/audio_clock.hpp"
 #include "toneferry/core/domain/identity.hpp"
 #include "toneferry/core/domain/operation_context.hpp"
 #include "toneferry/core/domain/service_error.hpp"
 
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <optional>
+#include <utility>
 #include <variant>
 
 namespace toneferry::core::application {
@@ -95,8 +98,16 @@ struct ResolutionStarted {
 struct BufferingStarted {
     PlaybackEventContext context;
 };
+/**
+ * @brief Marks the start of an output interval on the audio domain's monotonic clock.
+ * zh_CN: 必须在音频端记录实际起播时刻；事件在播放器队列中的等待时间不改变它。
+ */
 struct PlaybackStarted {
-    PlaybackEventContext context;
+    PlaybackEventContext    context;
+    domain::SteadyTimePoint startedAt;
+
+    PlaybackStarted(PlaybackEventContext eventContext, domain::SteadyTimePoint outputStartedAt)
+        : context(std::move(eventContext)), startedAt(outputStartedAt) {}
 };
 struct PlaybackPaused {
     PlaybackEventContext context;
@@ -113,8 +124,17 @@ struct PlaybackFailed {
     domain::ServiceError error;
 };
 
+/**
+ * @brief Carries a completed clock observation from the audio domain. No device access on the player thread.
+ * zh_CN: 音频域交付带采样时刻的只读快照，播放服务只投影可听位置，不查询设备或重算帧数。
+ */
+struct PlaybackClockUpdated {
+    PlaybackEventContext      context;
+    audio::AudioClockSnapshot clock;
+};
+
 using PlayerEvent = std::variant<ResolutionStarted, BufferingStarted, PlaybackStarted, PlaybackPaused, PlaybackStopped,
-                                 PlaybackEnded, PlaybackFailed>;
+                                 PlaybackEnded, PlaybackFailed, PlaybackClockUpdated>;
 
 /**
  * @brief A player failure carries both the stable error and the snapshot observed before rejection.
@@ -133,7 +153,13 @@ using PlayerResult = std::expected<PlaybackSnapshot, PlayerError>;
  */
 class PlayerService {
 public:
+    using Clock     = std::function<domain::SteadyTimePoint()>;
     PlayerService() = default;
+    /**
+     * @brief Use the same monotonic time base as the audio samples; an empty clock is invalid.
+     * zh_CN: 默认使用进程单调时钟；测试可注入同一时间基准验证迟到采样和超时。
+     */
+    explicit PlayerService(Clock clock);
 
     [[nodiscard]] PlaybackSnapshot snapshot() const noexcept { return snapshot_; }
     [[nodiscard]] PlaybackEventContext eventContext() const noexcept;
@@ -141,10 +167,14 @@ public:
     [[nodiscard]] PlayerResult handle(const PlayerEvent& event);
 
 private:
+    [[nodiscard]] PlayerResult resumeRetainedPipeline();
+    void beginPlaying(domain::SteadyTimePoint at) noexcept;
     void refreshCapabilities() noexcept;
     void commitChange() noexcept;
 
-    PlaybackSnapshot            snapshot_ = PlaybackSnapshot::idle();
+    Clock                       clock_            = domain::SteadyTimePoint::clock::now;
+    domain::SteadyTimePoint     clockSampleFloor_ = domain::SteadyTimePoint::min();
+    PlaybackSnapshot            snapshot_         = PlaybackSnapshot::idle();
     std::optional<PlaybackItem> item_;
     domain::CancellationToken   operationCancellation_;
     domain::SteadyTimePoint     operationDeadline_ = domain::SteadyTimePoint::max();

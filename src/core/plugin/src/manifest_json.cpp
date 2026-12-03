@@ -27,7 +27,7 @@ template <typename T> domain::Result<T> jsonValueInvalid(std::string detail) {
 
 bool validObjectKeys(const jobject& value, std::initializer_list<std::string_view> allowed) {
     return std::ranges::all_of(value, [&](const auto& field) {
-        return !field.second.is_undefined() && std::ranges::find(allowed, field.first) != allowed.end();
+        return !field.second.is_undefined() && std::ranges::contains(allowed, field.first);
     });
 }
 

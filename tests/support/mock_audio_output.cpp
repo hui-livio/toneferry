@@ -46,7 +46,7 @@ domain::Result<PcmFormat> MockAudioOutput::open(DeviceSelection selection, PcmFo
         if (selection.deviceId.empty()) {
             return detail::error(domain::ErrorCode::InvalidArgument, "audio.missing_device_id");
         }
-        if (std::ranges::find(devices_, selection.deviceId, &OutputDeviceView::deviceId) == devices_.end()) {
+        if (!std::ranges::contains(devices_, selection.deviceId, &OutputDeviceView::deviceId)) {
             return deviceUnavailable();
         }
         deviceId = std::move(selection.deviceId);
@@ -143,8 +143,7 @@ Status MockAudioOutput::setVolume(float linearGain) { return detail::OutputState
 
 void MockAudioOutput::setDevices(DeviceList devices) {
     devices_ = std::move(devices);
-    if (state_.isOpen() &&
-        std::ranges::find(devices_, activeDeviceId_, &OutputDeviceView::deviceId) == devices_.end()) {
+    if (state_.isOpen() && !std::ranges::contains(devices_, activeDeviceId_, &OutputDeviceView::deviceId)) {
         // 丢失状态保持到 close，防止设备重现后未经重开就恢复输出。
         // Latch device loss until close so reappearance cannot resume the old route by itself.
         deviceLost_ = true;

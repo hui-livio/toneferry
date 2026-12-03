@@ -178,7 +178,7 @@ TrustState verify(BundleView bundle, const DetachedSignature* signature, std::sp
         return TrustState::Rejected;
     }
 
-    const bool trusted = std::ranges::find(trustStore, record.publicKey) != trustStore.end();
+    const bool trusted = std::ranges::contains(trustStore, record.publicKey);
     // 通用发布者信任不授权接管已有插件；官方保留 ID 即使未安装也受保护。
     // Publisher trust does not authorize replacing an installed ID; official IDs are protected before install.
     for (const auto& binding : bindings) {

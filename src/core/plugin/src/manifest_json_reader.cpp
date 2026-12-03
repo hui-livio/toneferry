@@ -21,7 +21,7 @@ bool appendEscape(std::string_view& input, InputBuffer& buffer) {
         return false;
     }
     if (input[1] != 'u') {
-        if (std::string_view{R"("\/bfnrt)"}.find(input[1]) == std::string_view::npos) {
+        if (!std::string_view{R"("\/bfnrt)"}.contains(input[1])) {
             return false;
         }
         buffer.insert(buffer.end(), input.begin(), input.begin() + 2);

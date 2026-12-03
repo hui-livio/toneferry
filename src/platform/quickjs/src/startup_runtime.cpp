@@ -231,7 +231,7 @@ void denyImport(JSContext* context, Startup& startup) noexcept {
 // Conservatively reject raw NUL and NUL-producing escape spellings anywhere in module source,
 // rather than trying to identify import strings with a second JavaScript parser.
 [[nodiscard]] bool mayProduceNul(std::string_view source) noexcept {
-    if (source.find('\0') != std::string_view::npos) {
+    if (source.contains('\0')) {
         return true;
     }
     for (auto slash = source.find('\\'); slash != std::string_view::npos; slash = source.find('\\')) {

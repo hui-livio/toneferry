@@ -165,7 +165,7 @@ TEST_CASE("PCM ring publishes ordered frames without per-batch synchronization",
     constexpr std::size_t frames = 65537;
     static_assert(sizeof(std::uint32_t) == format.bytesPerFrame());
     std::vector<std::uint32_t> sequence(frames);
-    std::iota(sequence.begin(), sequence.end(), std::uint32_t{0});
+    std::ranges::iota(sequence, std::uint32_t{0});
     const auto    source = std::span<const std::uint32_t>{sequence};
     PcmRingBuffer ring{format, capacity};
     const auto    deadline = Clock::now() + std::chrono::seconds{10};
