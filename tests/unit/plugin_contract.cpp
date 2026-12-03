@@ -1,6 +1,7 @@
 #include "toneferry/core/audio/byte_stream.hpp"
 #include "toneferry/core/plugin/local_media_host.hpp"
 #include "toneferry/core/plugin/provider_manifest.hpp"
+#include "virtual_clock.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -58,8 +59,6 @@ TEST_CASE("validated byte stream reads reject invalid adapter results", "[plugin
     CHECK(result.error().messageKey == "stream.invalid_read_result");
 }
 
-thread_local domain::SteadyTimePoint hostTime{};
-
 class HostProbe final : public plugin::LocalMediaHost {
 public:
     enum class Authorization { Staged, Active, CleanupPending, Revoked };
@@ -72,10 +71,10 @@ public:
     using Assets = std::vector<StoredAsset>;
     explicit HostProbe(std::shared_ptr<Assets>           saved = std::make_shared<Assets>(),
                        plugin::LocalMediaCapabilityStore store = plugin::LocalMediaCapabilityStore{})
-        : LocalMediaHost([]() noexcept { return hostTime; }, std::move(store)), saved_(std::move(saved)),
-          assets(*saved_) {
-        hostTime = {};
-    }
+        : LocalMediaHost([this]() noexcept { return clock.now(); }, std::move(store)), saved_(std::move(saved)),
+          assets(*saved_) {}
+
+    toneferry::test::VirtualClock clock;
 
 private:
     std::shared_ptr<Assets> saved_;
@@ -134,7 +133,7 @@ private:
         };
         assets.emplace_back(std::move(description), *context.provider);
         if (advanceDuringAuthorize) {
-            hostTime += std::chrono::seconds{1};
+            clock.advanceBy(std::chrono::seconds{1});
         }
         return assets.back().description;
     }
@@ -340,11 +339,11 @@ TEST_CASE("LocalMediaHost routes each validated reference to its own asset", "[p
 
 TEST_CASE("LocalMediaHost issues new references from saved authorization", "[plugin][local-media]") {
     HostProbe  host;
-    const auto import  = hostContext(hostTime + std::chrono::seconds{1});
+    const auto import  = hostContext(host.clock.now() + std::chrono::seconds{1});
     const auto granted = host.authorize({.path = "a.flac", .displayName = "a"}, import);
     REQUIRE(granted);
-    hostTime        += std::chrono::seconds{2};
-    const auto play  = hostContext();
+    host.clock.advanceBy(std::chrono::seconds{2});
+    const auto play = hostContext();
     CHECK_FALSE(host.createPlaybackRef(granted->assetRef, play));
     auto other        = play;
     other.provider    = domain::ProviderId{"other.provider"};
@@ -363,7 +362,7 @@ TEST_CASE("LocalMediaHost issues new references from saved authorization", "[plu
 
 TEST_CASE("LocalMediaHost does not hand off streams after an operation becomes invalid", "[plugin][local-media]") {
     HostProbe  host;
-    const auto context = hostContext(hostTime + std::chrono::seconds{1});
+    const auto context = hostContext(host.clock.now() + std::chrono::seconds{1});
     const auto grant   = host.authorize({.path = "a.flac", .displayName = "a"}, context);
     REQUIRE(grant);
     const auto playback = host.createPlaybackRef(grant->assetRef, context);
@@ -374,7 +373,7 @@ TEST_CASE("LocalMediaHost does not hand off streams after an operation becomes i
     }
     SECTION("deadline during file I/O") {
         expected       = domain::ErrorCode::DeadlineExceeded;
-        host.afterOpen = [&] { hostTime = context.deadline; };
+        host.afterOpen = [&] { host.clock.advanceTo(context.deadline); };
     }
     SECTION("revocation while file I/O is outstanding") {
         expected       = domain::ErrorCode::Forbidden;
@@ -398,7 +397,7 @@ TEST_CASE("LocalMediaHost does not hand off streams after an operation becomes i
 
 TEST_CASE("LocalMediaHost retries failed revocation without reactivating references", "[plugin][local-media]") {
     HostProbe  host;
-    const auto context = hostContext(hostTime + std::chrono::seconds{1});
+    const auto context = hostContext(host.clock.now() + std::chrono::seconds{1});
     const auto grant   = host.authorize({.path = "a.flac", .displayName = "a"}, context);
     REQUIRE(grant);
     const auto next    = hostContext();
@@ -419,7 +418,7 @@ TEST_CASE("LocalMediaHost retries failed revocation without reactivating referen
     REQUIRE_FALSE(renewal);
     CHECK(renewal.error().code == domain::ErrorCode::Forbidden);
 
-    hostTime       = context.deadline;
+    host.clock.advanceTo(context.deadline);
     auto other     = next;
     other.provider = domain::ProviderId{"other.provider"};
     CHECK_FALSE(host.revoke(grant->assetRef, other));
@@ -436,12 +435,12 @@ TEST_CASE("LocalMediaHost retries failed revocation without reactivating referen
 
 TEST_CASE("trusted Core can revoke an unavailable asset after its reference expires", "[plugin][local-media]") {
     HostProbe  host;
-    const auto initial = hostContext(hostTime + std::chrono::seconds{1});
+    const auto initial = hostContext(host.clock.now() + std::chrono::seconds{1});
     const auto grant   = host.authorize({.path = "a.flac", .displayName = "a"}, initial);
     REQUIRE(grant);
     host.assets.front().identityMatches = false;
-    hostTime                            = initial.deadline;
-    const auto management               = hostContext();
+    host.clock.advanceTo(initial.deadline);
+    const auto management = hostContext();
     CHECK_FALSE(host.reissueAssetRef(grant->asset, management));
     auto other        = management;
     other.provider    = domain::ProviderId{"other.provider"};
@@ -493,7 +492,7 @@ TEST_CASE("stable-ID cleanup retries do not repeat a committed denial write", "[
 
 TEST_CASE("revocation checks saved denial before starting a persistence write", "[plugin][local-media]") {
     HostProbe  host;
-    const auto context = hostContext(hostTime + std::chrono::seconds{1});
+    const auto context = hostContext(host.clock.now() + std::chrono::seconds{1});
     const auto grant   = host.authorize({.path = "a.flac", .displayName = "a"}, context);
     REQUIRE(grant);
     SECTION("a saved-state read fails") { host.failRevocationRead = true; }
@@ -501,7 +500,7 @@ TEST_CASE("revocation checks saved denial before starting a persistence write", 
         host.afterRevocationRead = [&] { context.cancellation.cancel(); };
     }
     SECTION("deadline during the read") {
-        host.afterRevocationRead = [&] { hostTime = context.deadline; };
+        host.afterRevocationRead = [&] { host.clock.advanceTo(context.deadline); };
     }
     const auto result = host.revokeAsset(grant->asset, context);
     REQUIRE_FALSE(result);
@@ -564,7 +563,7 @@ TEST_CASE("revocation durability and cleanup are distinguished across host resta
 
 TEST_CASE("LocalMediaHost discards metadata returned after its operation becomes invalid", "[plugin][local-media]") {
     HostProbe  host;
-    const auto context = hostContext(hostTime + std::chrono::seconds{1});
+    const auto context = hostContext(host.clock.now() + std::chrono::seconds{1});
     const auto grant   = host.authorize({.path = "a.flac", .displayName = "a"}, context);
     REQUIRE(grant);
     auto expected = domain::ErrorCode::Cancelled;
@@ -573,7 +572,7 @@ TEST_CASE("LocalMediaHost discards metadata returned after its operation becomes
     }
     SECTION("expired") {
         expected           = domain::ErrorCode::DeadlineExceeded;
-        host.afterDescribe = [&] { hostTime = context.deadline; };
+        host.afterDescribe = [&] { host.clock.advanceTo(context.deadline); };
     }
     SECTION("revoked") {
         expected           = domain::ErrorCode::NotFound;
@@ -590,7 +589,7 @@ TEST_CASE("failed authorization leaves no active record even when rollback fails
     HostProbe  host(saved);
     host.advanceDuringAuthorize = true;
     host.failRollback           = true;
-    const auto context          = hostContext(hostTime + std::chrono::seconds{1});
+    const auto context          = hostContext(host.clock.now() + std::chrono::seconds{1});
     SECTION("preparation timeout") {
         host.failRollback = false;
         const auto result = host.authorize({.path = "a.flac", .displayName = "a"}, context);
@@ -620,18 +619,18 @@ TEST_CASE("committed authorization is preserved without delivering an unusable r
     using namespace std::chrono_literals;
     // A single live slot also verifies that the unpublished reference is discarded.
     HostProbe host(std::make_shared<HostProbe::Assets>(), plugin::LocalMediaCapabilityStore{1s, 1s, 1});
-    auto      context  = hostContext(hostTime + 1s);
+    auto      context  = hostContext(host.clock.now() + 1s);
     auto      expected = domain::ErrorCode::DeadlineExceeded;
     SECTION("activation finishes at the deadline") {
-        host.afterActivation = [&] { hostTime = context.deadline; };
+        host.afterActivation = [&] { host.clock.advanceTo(context.deadline); };
     }
     SECTION("operation is cancelled during activation") {
         expected             = domain::ErrorCode::Cancelled;
         host.afterActivation = [&] { context.cancellation.cancel(); };
     }
     SECTION("reference TTL expires before the operation deadline") {
-        context.deadline     = hostTime + 2s;
-        host.afterActivation = [&] { hostTime += 1s; };
+        context.deadline     = host.clock.now() + 2s;
+        host.afterActivation = [&] { host.clock.advanceBy(1s); };
     }
     const auto result = host.authorize({.path = "a.flac", .displayName = "a"}, context);
     REQUIRE_FALSE(result);

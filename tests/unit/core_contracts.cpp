@@ -1,4 +1,5 @@
 #include "toneferry/core/domain/operation_context.hpp"
+#include "virtual_clock.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -23,6 +24,27 @@ static_assert(!std::is_convertible_v<Uuid, TrackId>);
 static_assert(!std::is_convertible_v<PluginId, ProviderId>);
 static_assert(!std::is_default_constructible_v<OperationId>);
 static_assert(!std::is_same_v<SteadyTimePoint, UtcTimePoint>);
+
+TEST_CASE("virtual clock advances across threads without affecting other fixtures", "[core][clock]") {
+    toneferry::test::VirtualClock clock;
+    toneferry::test::VirtualClock other;
+    clock.advanceBy(1s);
+    SteadyTimePoint observed;
+    std::jthread    worker{[&] {
+        observed = clock.now();
+        clock.advanceBy(2s);
+    }};
+    worker.join();
+    CHECK(observed == SteadyTimePoint{} + 1s);
+    CHECK(clock.now() == SteadyTimePoint{} + 3s);
+    CHECK(other.now() == SteadyTimePoint{});
+    CHECK_THROWS_AS(clock.advanceTo(observed), std::invalid_argument);
+    CHECK_THROWS_AS(clock.advanceBy(-1ms), std::invalid_argument);
+    CHECK(clock.now() == SteadyTimePoint{} + 3s);
+    clock.advanceTo(SteadyTimePoint::max());
+    CHECK_THROWS_AS(clock.advanceBy(1ms), std::overflow_error);
+    CHECK(clock.now() == SteadyTimePoint::max());
+}
 
 TEST_CASE("core.contracts.identity", "[core][uuid]") {
     const auto parsed = Uuid::parse("00112233-4455-6677-8899-AABBCCDDEEFF");

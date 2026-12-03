@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -285,10 +286,10 @@ protected:
      * @brief Provides a monotonic clock for host checks.
      * zh_CN: 测试可替换时钟，但不得放宽公开接口的校验。
      */
-    using Clock = domain::SteadyTimePoint (*)() noexcept;
+    using Clock = std::move_only_function<domain::SteadyTimePoint() const noexcept>;
     explicit LocalMediaHost(Clock                     clock = domain::SteadyTimePoint::clock::now,
                             LocalMediaCapabilityStore store = LocalMediaCapabilityStore{})
-        : clock_(clock), capabilityStore_(std::move(store)) {}
+        : clock_(std::move(clock)), capabilityStore_(std::move(store)) {}
 
     /**
      * @brief Stages a new inactive authorization record.
