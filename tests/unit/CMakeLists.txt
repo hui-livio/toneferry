@@ -1,0 +1,12 @@
+target_sources(toneferry_tests PRIVATE
+    audio_output.cpp
+    byte_stream.cpp
+    composition_root.cpp
+    core_contracts.cpp
+    core_smoke.cpp
+    host_operation_log.cpp
+    pcm_ring_buffer.cpp
+    player_contract.cpp
+    plugin_contract.cpp
+    plugin_package.cpp
+)

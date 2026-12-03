@@ -1,0 +1,4 @@
+add_executable(toneferry_sample_preview src/sample_preview_main.cpp)
+target_link_libraries(toneferry_sample_preview PRIVATE
+    toneferry_platform_arch_sample_playback toneferry_sample_resource Qt6::Widgets)
+toneferry_enable_warnings(toneferry_sample_preview)

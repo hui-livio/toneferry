@@ -1,0 +1,21 @@
+if(TONEFERRY_BUILD_SAMPLE_PREVIEW)
+    target_sources(toneferry_tests PRIVATE sample_decoder.cpp)
+    target_compile_definitions(toneferry_tests PRIVATE "TONEFERRY_SAMPLE_ASSET=\"${toneferry_sample_asset}\"")
+    target_link_libraries(toneferry_tests PRIVATE toneferry_sample_decoder)
+    add_test(NAME toneferry.sample.embedded_resource COMMAND toneferry_sample_preview --check-sample)
+    set_tests_properties(toneferry.sample.embedded_resource PROPERTIES TIMEOUT 15)
+endif()
+
+if(TONEFERRY_BUILD_QUICKJS_ADAPTER)
+    add_executable(toneferry_quickjs_tests official_plugin_startup.cpp)
+    target_link_libraries(toneferry_quickjs_tests PRIVATE
+        toneferry_test_support toneferry::quickjs_adapter Threads::Threads Catch2::Catch2WithMain)
+    add_dependencies(toneferry_quickjs_tests toneferry_quickjs_startup_worker toneferry_quickjs_blocking_worker_fixture)
+    target_link_options(toneferry_quickjs_tests PRIVATE "LINKER:--wrap=kill" "LINKER:--wrap=posix_spawn")
+    target_compile_definitions(toneferry_quickjs_tests PRIVATE
+        "TONEFERRY_QUICKJS_STARTUP_WORKER=\"$<TARGET_FILE:toneferry_quickjs_startup_worker>\""
+        "TONEFERRY_QUICKJS_BLOCKING_WORKER_FIXTURE=\"$<TARGET_FILE:toneferry_quickjs_blocking_worker_fixture>\"")
+    toneferry_enable_warnings(toneferry_quickjs_tests)
+    catch_discover_tests(toneferry_quickjs_tests TEST_PREFIX "toneferry.quickjs." DISCOVERY_MODE PRE_TEST
+                        PROPERTIES TIMEOUT 15)
+endif()

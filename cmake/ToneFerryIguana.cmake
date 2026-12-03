@@ -14,6 +14,7 @@ function(toneferry_find_iguana result)
         # Compile the production reader so this check tracks its exact API and
         # DOM requirements. No target executable is linked or run for cross builds.
         add_library(toneferry_iguana_candidate INTERFACE IMPORTED)
+        target_include_directories(toneferry_iguana_candidate INTERFACE "${PROJECT_SOURCE_DIR}/include")
         target_include_directories(toneferry_iguana_candidate SYSTEM INTERFACE "${candidate}")
         set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
         try_compile(iguana_compatible "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/probe-iguana"

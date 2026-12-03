@@ -33,7 +33,7 @@ function(toneferry_configure_uuid_backend target)
             message(FATAL_ERROR "The custom UUID backend requires TONEFERRY_UUID_BACKEND_SOURCE.")
         endif()
         get_filename_component(backend_source "${TONEFERRY_UUID_BACKEND_SOURCE}" ABSOLUTE
-                               BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+                               BASE_DIR "${PROJECT_SOURCE_DIR}")
         if(NOT EXISTS "${backend_source}" OR IS_DIRECTORY "${backend_source}")
             message(FATAL_ERROR "Custom UUID backend source does not exist: ${backend_source}")
         endif()

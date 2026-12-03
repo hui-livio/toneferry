@@ -1,0 +1,22 @@
+find_package(Catch2 3 CONFIG QUIET)
+if(NOT Catch2_FOUND OR NOT TARGET Catch2::Catch2WithMain)
+    message(FATAL_ERROR
+        "ToneFerry tests require Catch2 v3. Install the system catch2 package, "
+        "provide Catch2_DIR, or configure with -DTONEFERRY_BUILD_TESTS=OFF.")
+endif()
+include(Catch)
+add_subdirectory(support)
+
+add_executable(toneferry_tests)
+target_compile_definitions(toneferry_tests PRIVATE TONEFERRY_TEST_EXPECTED_VERSION="${PROJECT_VERSION}")
+target_link_libraries(toneferry_tests PRIVATE toneferry_test_support toneferry::core_application
+    Threads::Threads Catch2::Catch2WithMain)
+toneferry_enable_warnings(toneferry_tests)
+
+add_subdirectory(unit)
+add_subdirectory(component)
+add_subdirectory(e2e)
+
+add_test(NAME toneferry.core.host COMMAND toneferry_core_test_host)
+catch_discover_tests(toneferry_tests TEST_SPEC "~[offline-acceptance]" TEST_PREFIX "toneferry."
+                    DISCOVERY_MODE PRE_TEST)

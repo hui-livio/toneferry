@@ -1,0 +1,3 @@
+add_executable(toneferry_core_test_host main.cpp)
+target_link_libraries(toneferry_core_test_host PRIVATE toneferry::core_application)
+toneferry_enable_warnings(toneferry_core_test_host)
