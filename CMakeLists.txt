@@ -83,6 +83,7 @@ target_link_libraries(toneferry_core_audio PUBLIC toneferry::core_domain)
 toneferry_enable_warnings(toneferry_core_audio)
 
 add_library(toneferry_core_application STATIC
+    src/core/application/src/host_operation_log.cpp
     src/core/application/src/composition_root.cpp
     src/core/application/src/player_contract.cpp
 )
@@ -182,6 +183,7 @@ if(TONEFERRY_BUILD_TESTS)
         tests/unit/core_smoke.cpp
         tests/unit/composition_root.cpp
         tests/unit/core_contracts.cpp
+        tests/unit/host_operation_log.cpp
         tests/unit/audio_output.cpp
         tests/unit/player_contract.cpp
         tests/unit/plugin_contract.cpp

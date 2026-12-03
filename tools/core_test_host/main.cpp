@@ -1,4 +1,5 @@
 #include "toneferry/core/application/composition_root.hpp"
+#include "toneferry/core/application/host_operation_log.hpp"
 #include "toneferry/core/domain/build_info.hpp"
 #include "toneferry/core/domain/identity.hpp"
 
@@ -49,16 +50,12 @@ int main() {
 
     application::CompositionRoot root{std::make_unique<HeadlessServices>(), audio::makeNullAudioOutput()};
     constexpr std::uint32_t      sampleRate = 48000;
-    if (const auto startup = root.start(audio::PcmFormat{.sampleRate = sampleRate}); !startup) {
-        std::cerr << "Headless startup failed: " << startup.error().messageKey << '\n';
-        return EXIT_FAILURE;
-    }
-    if (const auto command = root.dispatch([] { return application::Status{}; }); !command) {
-        std::cerr << "Headless command failed: " << command.error().messageKey << '\n';
-        return EXIT_FAILURE;
-    }
-    if (const auto shutdown = root.shutdown(); !shutdown) {
-        std::cerr << "Headless shutdown failed: " << shutdown.error().messageKey << '\n';
+    using enum application::HostOperation;
+    if (!application::runLoggedHostOperation(std::clog, Start,
+                                             [&] { return root.start(audio::PcmFormat{.sampleRate = sampleRate}); }) ||
+        !application::runLoggedHostOperation(std::clog, Dispatch,
+                                             [&] { return root.dispatch([] { return application::Status{}; }); }) ||
+        !application::runLoggedHostOperation(std::clog, Shutdown, [&] { return root.shutdown(); })) {
         return EXIT_FAILURE;
     }
 

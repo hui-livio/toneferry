@@ -1,0 +1,33 @@
+#pragma once
+
+#include "toneferry/core/domain/operation_context.hpp"
+
+#include <cstdint>
+#include <functional>
+#include <iosfwd>
+#include <string>
+
+namespace toneferry::core::application {
+
+/**
+ * @brief Allowlisted operations at the host lifecycle boundary.
+ * zh_CN: 宿主生命周期日志只接受预定义操作，不接受自由文本。
+ */
+enum class HostOperation : std::uint8_t { Start, Dispatch, Shutdown };
+
+/**
+ * @brief Formats one JSON object without a line terminator, for the caller's diagnostic sink.
+ * zh_CN: 时间戳为 UTC Unix 毫秒，耗时来自单调时钟；失败时仅保留稳定错误码，不序列化错误详情。
+ */
+[[nodiscard]] std::string formatHostOperationLog(HostOperation operation, domain::OperationId requestId,
+                                                 domain::UtcTimePoint finishedAt, domain::SteadyDuration elapsed,
+                                                 const domain::Result<void>& result);
+
+/**
+ * @brief Runs a host action and writes one completion record; action exceptions are reported as Internal.
+ * zh_CN: 在宿主边界执行操作并记录一次终态；操作抛异常时不读取异常文本，返回失败。
+ */
+[[nodiscard]] bool runLoggedHostOperation(std::ostream& sink, HostOperation operation,
+                                          const std::function<domain::Result<void>()>& action);
+
+}  // namespace toneferry::core::application

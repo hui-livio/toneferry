@@ -2,6 +2,7 @@
 
 #include "mock_audio_output.hpp"
 #include "toneferry/core/application/execution_domain.hpp"
+#include "toneferry/core/application/host_operation_log.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -12,6 +13,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -420,6 +422,20 @@ TEST_CASE("composition_root.shutdown_exception_releases_resources", "[core][life
     REQUIRE_FALSE(fixture.root.acceptsCommands());
     REQUIRE_THROWS_WITH(fixture.root.shutdown(), "test.save_exception");
     REQUIRE(std::ranges::equal(fixture.state.trace.view(), expected));
+}
+
+TEST_CASE("host logs one sanitized failure when shutdown throws", "[core][lifecycle][log]") {
+    Fixture fixture;
+    REQUIRE(fixture.root.start(format).has_value());
+    fixture.state.throwOnSave = true;
+    std::ostringstream diagnostics;
+    REQUIRE_FALSE(app::runLoggedHostOperation(diagnostics, app::HostOperation::Shutdown,
+                                              [&] { return fixture.root.shutdown(domain::SteadyTimePoint::max()); }));
+    const auto record = diagnostics.str();
+    CHECK(record.ends_with("}\n"));
+    CHECK(std::ranges::count(record, '\n') == 1);
+    CHECK(record.contains(R"("operation":"host.shutdown","resultCode":"Internal")"));
+    CHECK_FALSE(record.contains("test.save_exception"));
 }
 
 }  // namespace
