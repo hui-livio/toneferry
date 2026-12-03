@@ -200,6 +200,25 @@ TEST_CASE("verified file retains its bytes after the package is destroyed", "[pl
     CHECK(*file == "export default {};\n");
 }
 
+TEST_CASE("official package gate rejects unsupported compression before reading entries", "[plugin][package]") {
+    const FixtureKey     key{1};
+    auto                 bytes = archiveBytes(signedFiles(key));
+    constexpr std::array localHeader{std::byte{'P'}, std::byte{'K'}, std::byte{3}, std::byte{4}};
+    constexpr std::array centralHeader{std::byte{'P'}, std::byte{'K'}, std::byte{1}, std::byte{2}};
+    const auto           local   = std::ranges::search(bytes, localHeader);
+    const auto           central = std::ranges::search(bytes, centralHeader);
+    REQUIRE_FALSE(local.empty());
+    REQUIRE_FALSE(central.empty());
+    REQUIRE(bytes.end() - local.begin() >= 30);
+    REQUIRE(bytes.end() - central.begin() >= 46);
+    // Mark a small stored entry as LZMA without requiring the libzip build to support that codec.
+    local.begin()[8]    = std::byte{ZIP_CM_LZMA};
+    central.begin()[10] = std::byte{ZIP_CM_LZMA};
+    const auto rejected = plugin::verifyOfficialLocalPlugin(bytes, key.publicKey);
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().messageKey == "plugin.package_entry_invalid");
+}
+
 TEST_CASE("official package gate requires a host-owned publisher key", "[plugin][package]") {
     const FixtureKey official{1};
     const FixtureKey other{2};
@@ -298,6 +317,54 @@ TEST_CASE("official package gate treats a nested ZIP64 as ordinary signed conten
     CHECK(*file == resource);
 }
 
+TEST_CASE("official package gate ignores a nested ZIP footer outside the footer search window", "[plugin][package]") {
+    const FixtureKey key{1};
+    Files            nestedFiles;
+    for (int index = 0; index < 257; ++index) {
+        nestedFiles.emplace_back("notes/" + std::to_string(index) + ".txt", "Sample resource\n");
+    }
+    const auto        nestedBytes = archiveBytes(nestedFiles);
+    const std::string resource{reinterpret_cast<const char*>(nestedBytes.data()), nestedBytes.size()};
+    Files             files{
+        {"index.js",            "export default {};\n"},
+        {"resources/notes.zip", resource              }
+    };
+    const auto record = signatureRecord(key, files);
+    files.emplace_back("manifest.json", manifest);
+    files.emplace_back("signature.json", record);
+
+    // On a full tail buffer, legacy libzip scans the final 65536 + 22 bytes for footers.
+    constexpr std::size_t footerSize           = 22;
+    constexpr std::size_t scanSize             = 65536 + footerSize;
+    const auto            withFooterAtDistance = [&](std::size_t distance) {
+        auto       bytes  = archiveBytes(files);
+        const auto nested = std::ranges::search(bytes, nestedBytes);
+        REQUIRE_FALSE(nested.empty());
+        const auto trailingSize = static_cast<std::size_t>(bytes.end() - nested.end()) + footerSize;
+        REQUIRE(distance > trailingSize);
+        const auto commentSize = distance - trailingSize;
+        REQUIRE(commentSize <= 65535);
+        const auto footerOffset  = bytes.size() - footerSize;
+        bytes[footerOffset + 20] = static_cast<std::byte>(commentSize & 0xffU);
+        bytes[footerOffset + 21] = static_cast<std::byte>(commentSize >> 8U);
+        bytes.resize(bytes.size() + commentSize, std::byte{'a'});
+        return bytes;
+    };
+
+    SECTION("just outside the search window") {
+        const auto verified = plugin::verifyOfficialLocalPlugin(withFooterAtDistance(scanSize + 1), key.publicKey);
+        REQUIRE(verified);
+        const auto file = verified->file("resources/notes.zip");
+        REQUIRE(file);
+        CHECK(*file == resource);
+    }
+    SECTION("at the start of the search window") {
+        const auto rejected = plugin::verifyOfficialLocalPlugin(withFooterAtDistance(scanSize), key.publicKey);
+        REQUIRE_FALSE(rejected);
+        CHECK(rejected.error().messageKey == "plugin.package_entry_count_invalid");
+    }
+}
+
 TEST_CASE("official package gate limits ZIP header metadata", "[plugin][package]") {
     const FixtureKey key{1};
     zip_flags_t      location   = ZIP_FL_LOCAL;
@@ -372,6 +439,39 @@ TEST_CASE("official package gate checks raw entry paths before opening the ZIP",
     const auto rejected = plugin::verifyOfficialLocalPlugin(bytes, key.publicKey);
     REQUIRE_FALSE(rejected);
     CHECK(rejected.error().messageKey == "plugin.package_path_invalid");
+}
+
+TEST_CASE("official package gate accepts an ordinary comment but rejects competing footers", "[plugin][package]") {
+    const FixtureKey      key{1};
+    auto                  bytes      = archiveBytes(signedFiles(key));
+    constexpr std::size_t footerSize = 22;
+    REQUIRE(bytes.size() >= footerSize);
+    const auto             footerOffset = bytes.size() - footerSize;
+    std::vector<std::byte> footer{bytes.end() - footerSize, bytes.end()};
+    bytes[footerOffset + 20] = std::byte{footerSize};
+
+    SECTION("ordinary comment") {
+        bytes.resize(bytes.size() + footerSize, std::byte{'a'});
+        CHECK(plugin::verifyOfficialLocalPlugin(bytes, key.publicKey));
+    }
+    SECTION("comment with a second footer pointing to the same directory") {
+        bytes.insert(bytes.end(), footer.begin(), footer.end());
+        const auto rejected = plugin::verifyOfficialLocalPlugin(bytes, key.publicKey);
+        REQUIRE_FALSE(rejected);
+        CHECK(rejected.error().messageKey == "plugin.package_open_failed");
+    }
+    SECTION("a non-final footer still counts against the entry limit") {
+        constexpr std::byte lowByte{1};  // 257 entries, one above the limit.
+        constexpr std::byte highByte{1};
+        footer[8] = footer[10] = lowByte;
+        footer[9] = footer[11]   = highByte;
+        bytes[footerOffset + 20] = std::byte{footerSize + 1};
+        bytes.insert(bytes.end(), footer.begin(), footer.end());
+        bytes.push_back(std::byte{'a'});
+        const auto rejected = plugin::verifyOfficialLocalPlugin(bytes, key.publicKey);
+        REQUIRE_FALSE(rejected);
+        CHECK(rejected.error().messageKey == "plugin.package_entry_count_invalid");
+    }
 }
 
 TEST_CASE("official package gate enforces container limits", "[plugin][package]") {

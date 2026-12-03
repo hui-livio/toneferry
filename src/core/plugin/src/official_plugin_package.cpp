@@ -58,9 +58,13 @@ bool validEntryType(zip_t* archive, zip_uint64_t index, bool directory) {
     return false;
 }
 
-bool validSize(const zip_stat_t& entry, std::uint64_t expanded) {
-    constexpr zip_uint64_t required = ZIP_STAT_SIZE | ZIP_STAT_COMP_SIZE | ZIP_STAT_ENCRYPTION_METHOD;
-    if ((entry.valid & required) != required || entry.encryption_method != ZIP_EM_NONE || entry.size > maxFileBytes ||
+bool validEntry(const zip_stat_t& entry, std::uint64_t expanded) {
+    constexpr zip_uint64_t required =
+        ZIP_STAT_SIZE | ZIP_STAT_COMP_SIZE | ZIP_STAT_COMP_METHOD | ZIP_STAT_ENCRYPTION_METHOD;
+    // Output and ratio limits do not bound the memory used by every decoder.
+    if ((entry.valid & required) != required ||
+        (entry.comp_method != ZIP_CM_STORE && entry.comp_method != ZIP_CM_DEFLATE) ||
+        entry.encryption_method != ZIP_EM_NONE || entry.size > maxFileBytes ||
         entry.size > maxExpandedBytes - expanded) {
         return false;
     }
@@ -124,7 +128,7 @@ domain::Result<Files> readPackage(std::span<const std::byte> bytes) {
         const auto path = directory ? name.substr(0, name.size() - 1) : name;
 
         zip_stat_t entry{};
-        if (zip_stat_index(archive.get(), entryIndex, 0, &entry) != 0 || !validSize(entry, expanded) ||
+        if (zip_stat_index(archive.get(), entryIndex, 0, &entry) != 0 || !validEntry(entry, expanded) ||
             (directory && entry.size != 0)) {
             return reject<Files>("plugin.package_entry_invalid");
         }

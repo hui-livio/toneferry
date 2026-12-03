@@ -52,15 +52,14 @@ std::uint64_t read64(std::string_view record, std::size_t offset) {
 }
 
 // A nested resource also has a locator, but its offsets are relative to the resource.
-bool locatesZip64Directory(std::string_view archive, std::size_t locatorOffset) {
+// Do not require the ZIP64 record to be adjacent to the locator: libzip may inspect it anyway.
+bool pointsToZip64End(std::string_view archive, std::size_t locatorOffset) {
     const auto locator   = archive.substr(locatorOffset, zip64LocatorSize);
     const auto endOffset = read64(locator, 8);
     if (endOffset > locatorOffset || locatorOffset - endOffset < zip64EndMinSize) {
         return false;
     }
-    const auto            end              = archive.substr(static_cast<std::size_t>(endOffset));
-    constexpr std::size_t recordPrefixSize = 12;  // Signature and record size field.
-    return end.starts_with(zip64EndSignature) && read64(end, 4) == locatorOffset - endOffset - recordPrefixSize;
+    return archive.substr(static_cast<std::size_t>(endOffset)).starts_with(zip64EndSignature);
 }
 
 struct Directory {
@@ -74,38 +73,50 @@ std::expected<Directory, const char*> findDirectory(std::string_view archive) {
         return std::unexpected(invalidDirectory);
     }
 
-    const auto               windowSize = maxCommentSize + endSize + zip64LocatorSize;
-    const auto               start      = archive.size() > windowSize ? archive.size() - windowSize : 0;
+    // libzip's tail buffer allows one byte more than the largest ZIP comment.
+    constexpr auto footerWindow   = maxCommentSize + 1 + endSize;
+    constexpr auto tailBufferSize = footerWindow + zip64LocatorSize;
+    // When the buffer is full, legacy libzip skips the locator-sized prefix. Newer
+    // versions can scan it, but no footer there has a preceding locator in the buffer
+    // or can satisfy ZIP_CHECKCONS's comment-length check before directory allocation.
+    const auto               start = archive.size() >= tailBufferSize ? archive.size() - footerWindow : 0;
     std::optional<Directory> directory;
     for (auto position = archive.find(endSignature, start);
          position != std::string_view::npos && position <= archive.size() - endSize;
          position = archive.find(endSignature, position + 1)) {
-        const auto end = archive.substr(position, endSize);
-        if (position >= zip64LocatorSize &&
-            archive.substr(position - zip64LocatorSize).starts_with(zip64LocatorSignature)) {
-            if (locatesZip64Directory(archive, position - zip64LocatorSize)) {
-                return std::unexpected(invalidDirectory);
-            }
-            continue;
+        const auto end             = archive.substr(position, endSize);
+        const bool hasZip64Locator = position >= zip64LocatorSize &&
+                                     archive.substr(position - zip64LocatorSize).starts_with(zip64LocatorSignature);
+        if (hasZip64Locator && pointsToZip64End(archive, position - zip64LocatorSize)) {
+            return std::unexpected(invalidDirectory);
         }
         if (read32(end, 4) != 0) {
             continue;  // Only single-disk ZIPs can describe this archive.
         }
         const auto offset = read32(end, 16);
         const auto size   = read32(end, 12);
-        if (offset > position || size != position - offset) {
+        if (offset > position || size > position - offset) {
             continue;
         }
-        // Older libzip releases can allocate from a candidate before checking its comment length.
+        const bool adjacent              = size == position - offset;
         const auto count                 = read16(end, 10);
         const bool endsAtArchiveBoundary = read16(end, 20) == archive.size() - position - endSize;
         if (read16(end, 8) != count) {
-            if (endsAtArchiveBoundary) {
+            if (adjacent && endsAtArchiveBoundary) {
                 return std::unexpected(invalidCount);
             }
             continue;
         }
-        if (directory || !endsAtArchiveBoundary) {
+        // Older libzip releases may allocate an entry table for non-adjacent candidates,
+        // before checking whether their comment reaches the end of the archive.
+        if (count > maxEntries) {
+            return std::unexpected(invalidCount);
+        }
+        if (!adjacent && !endsAtArchiveBoundary) {
+            continue;
+        }
+        // Never let libzip parse a second directory whose record count we did not validate.
+        if (directory || !adjacent || !endsAtArchiveBoundary || hasZip64Locator) {
             return std::unexpected(invalidDirectory);
         }
         directory = Directory{offset, size, count};
@@ -113,7 +124,7 @@ std::expected<Directory, const char*> findDirectory(std::string_view archive) {
     if (!directory) {
         return std::unexpected(invalidDirectory);
     }
-    if (directory->count == 0 || directory->count > maxEntries) {
+    if (directory->count == 0) {
         return std::unexpected(invalidCount);
     }
     return *directory;
