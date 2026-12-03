@@ -1,4 +1,5 @@
 target_sources(toneferry_tests PRIVATE
+    audio_clock.cpp
     audio_output.cpp
     byte_stream.cpp
     composition_root.cpp

@@ -1,4 +1,5 @@
 add_library(toneferry_core_audio STATIC
+    src/audio_clock.cpp
     src/null_audio_output.cpp
     src/pcm_ring_buffer.cpp
 )
