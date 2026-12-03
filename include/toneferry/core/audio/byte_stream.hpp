@@ -9,8 +9,10 @@
 
 namespace toneferry::core::audio {
 
-/// Outcome of a read that may make progress without reaching EOF.
-/// A short read is not EOF; callers must inspect the status as well.
+/**
+ * @brief Reports byte-stream read progress.
+ * zh_CN: 短读不等于已到流末尾；调用方还必须检查读取状态。
+ */
 enum class ReadStatus : std::uint8_t {
     Progress,
     WouldBlock,
@@ -58,13 +60,18 @@ struct StreamCapabilities {
     std::optional<std::uint64_t> size;
 };
 
-/// Controlled byte input consumed by the demuxer.
-/// Implementations own their resources and must not retain the caller's buffer.
+/**
+ * @brief Provides controlled byte input to a demuxer.
+ * zh_CN: 实现自行管理底层资源，不得保留调用方的缓冲区。
+ */
 class IByteStream {
 public:
     virtual ~IByteStream() = default;
 
-    /// The public read path always validates adapter output before returning it.
+    /**
+     * @brief Reads bytes and validates the adapter result.
+     * zh_CN: 公开读取入口在返回前始终校验适配器的读取结果。
+     */
     [[nodiscard]] domain::Result<ReadResult> read(std::span<std::byte> buffer) {
         const auto result = readRaw(buffer);
         if (!result.has_value()) {
@@ -84,11 +91,17 @@ public:
     [[nodiscard]] virtual domain::Result<void> cancel()                      = 0;
 
 protected:
-    /// Adapter implementations provide raw results; consumers cannot bypass read validation.
+    /**
+     * @brief Reads bytes in the adapter before validation.
+     * zh_CN: 适配器实现返回原始结果；调用方不能绕过公开入口的校验。
+     */
     [[nodiscard]] virtual domain::Result<ReadResult> readRaw(std::span<std::byte> buffer) = 0;
 };
 
-/// Single checked read entry point for demuxer/AVIO adapters.
+/**
+ * @brief Reads bytes through the checked entry point.
+ * zh_CN: 解复用器和 AVIO 适配器统一通过此入口读取并校验结果。
+ */
 [[nodiscard]] inline domain::Result<ReadResult> readValidated(IByteStream& stream, std::span<std::byte> buffer) {
     return stream.read(buffer);
 }

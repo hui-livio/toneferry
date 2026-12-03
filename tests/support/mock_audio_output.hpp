@@ -6,13 +6,16 @@
 
 namespace toneferry::core::audio::test {
 
-/// 确定性测试替身，支持有界捕获、脚本化写入限制和手动推进时钟。
-/// Deterministic fake with bounded capture, scripted write limits, and an explicit clock.
+/**
+ * @brief Deterministic fake with bounded capture, scripted write limits, and an explicit clock.
+ * zh_CN: 确定性测试替身，支持有界捕获、脚本化写入限制和手动推进时钟。
+ */
 class MockAudioOutput final : public IAudioOutput {
 public:
-    /// captureLimit 限制自打开或停止以来捕获的总帧数；脚本耗尽后只受容量限制。
-    /// captureLimit bounds total frames since open or stop; capacity alone applies after the
-    /// script.
+    /**
+     * @brief Creates a deterministic mock audio output.
+     * zh_CN: captureLimit 限制自打开或停止以来捕获的总帧数；脚本耗尽后只受容量限制。
+     */
     MockAudioOutput(std::size_t captureLimit, std::vector<std::size_t> writeLimits,
                     DeviceList devices = {
                         {"mock-default", "Mock output", true}
@@ -29,18 +32,25 @@ public:
     void close() noexcept override;
     [[nodiscard]] Status setVolume(float linearGain) override;
 
-    /// 替换模拟设备列表；活动设备消失后不能自动切换，须关闭并重开。
-    /// Replaces the device list; losing the active device requires a close and reopen.
+    /**
+     * @brief Replaces the mock device list.
+     * zh_CN: 替换模拟设备列表；活动设备消失后不能自动切换，须关闭并重开。
+     */
     void setDevices(DeviceList devices);
-    /// 仅消费运行中且设备仍可用时的待播帧；不会用静音补足短队列。
-    /// Consumes queued frames only while running and connected; never pads a short queue.
+    /**
+     * @brief Consumes queued frames without inserting silence.
+     * zh_CN: 仅消费运行中且设备仍可用时的待播帧；不会用静音补足短队列。
+     */
     std::size_t advanceFrames(std::size_t frames) noexcept;
-    /// 借用已接收的全部 PCM（包含已消费帧）；重置或销毁后不可继续使用。
-    /// Borrows accepted PCM, including rendered frames; do not retain it across reset or
-    /// destruction.
+    /**
+     * @brief Borrows all PCM frames accepted by the mock.
+     * zh_CN: 借用已接收的全部 PCM（包含已消费帧）；重置或销毁后不可继续使用。
+     */
     [[nodiscard]] std::span<const std::byte> capturedBytes() const noexcept;
-    /// 借用本次打开的设备 ID，即使设备断开也保留到 close。
-    /// Borrows the opened device ID, retained after loss until close.
+    /**
+     * @brief Borrows the ID of the opened mock device.
+     * zh_CN: 借用本次打开的设备 ID，即使设备断开也保留到 close。
+     */
     [[nodiscard]] std::string_view activeDeviceId() const noexcept { return activeDeviceId_; }
 
 private:

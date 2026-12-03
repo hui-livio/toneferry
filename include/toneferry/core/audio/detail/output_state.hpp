@@ -6,14 +6,18 @@
 
 namespace toneferry::core::audio::detail {
 
-// 记录稳定的错误码和本地化键，不把后端异常文本带出。
-// Carries a stable error code and localization key, not raw backend diagnostics.
+/**
+ * @brief Creates a structured audio error.
+ * zh_CN: 记录稳定的错误码和本地化键，不把后端异常文本带出。
+ */
 inline std::unexpected<domain::ServiceError> error(domain::ErrorCode code, const char* key) {
     return std::unexpected(domain::ServiceError{.code = code, .messageKey = key, .safeDetails = {}});
 }
 
-// Null 和 Mock 共用的生命周期校验；状态由音频执行域串行维护。
-// Shared lifecycle checks for Null and Mock; state is owned by the serial audio execution domain.
+/**
+ * @brief Validates the audio output lifecycle for Null and Mock backends.
+ * zh_CN: Null 和 Mock 共用的生命周期校验；状态由音频执行域串行维护。
+ */
 class OutputState {
 public:
     [[nodiscard]] bool isOpen() const noexcept { return state_ != State::Closed; }
@@ -48,8 +52,10 @@ public:
         return {};
     }
 
-    // 仅切换状态；调用后端负责丢弃待播帧、重置计数。
-    // Transitions state only; the backend discards pending frames and resets its counters.
+    /**
+     * @brief Returns the open output to the ready state.
+     * zh_CN: 仅切换状态，不关闭输出；调用后端负责丢弃待播帧、重置计数。
+     */
     [[nodiscard]] Status stop() {
         if (!isOpen()) {
             return invalidState();
@@ -72,8 +78,10 @@ public:
             return WriteStatus::InvalidState;
         }
         const auto stride = format_.bytesPerFrame();
-        // 先按帧大小做除法，避免畸形帧数导致乘法溢出。
-        // Divide first to avoid overflow when the caller reports a malformed frame count.
+        /**
+         * @brief Checks the frame count without multiplying it by the frame size.
+         * zh_CN: 先按帧大小做除法，避免畸形帧数导致乘法溢出。
+         */
         if (pcm.bytes.size() % stride != 0 || pcm.bytes.size() / stride != pcm.frameCount) {
             return WriteStatus::InvalidArgument;
         }

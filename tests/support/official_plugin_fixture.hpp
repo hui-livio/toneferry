@@ -44,6 +44,10 @@ inline constexpr std::string_view canonicalManifest =
     R"("mode":"local_only","permissions":{"localMedia":true},"runtime":{"name":"quickjs-ng","version":"0.18.0"},)"
     R"("signer":{"keyId":"toneferry.test"},"version":"1.0.0"})";
 
+/**
+ * @brief Creates a deterministic signing key for tests.
+ * zh_CN: 用重复的种子字节派生测试密钥；不得作为生产签名密钥使用。
+ */
 struct FixtureKey {
     explicit FixtureKey(unsigned char seedByte) {
         REQUIRE(sodium_init() >= 0);
@@ -121,6 +125,10 @@ struct FixtureManifest {
     std::string_view canonical = canonicalManifest;
 };
 
+/**
+ * @brief Adds the Manifest and detached signature record to a test payload.
+ * zh_CN: 使用测试密钥为内存中的载荷生成签名记录，并将 Manifest 与签名记录加入文件集合。
+ */
 inline Files signFiles(const FixtureKey& key, Files files, FixtureManifest fixture = {}) {
     const auto record = signatureRecord(key, files, fixture.raw, fixture.canonical);
     files.emplace_back("manifest.json", fixture.raw);
@@ -137,6 +145,10 @@ inline Files signedFiles(const FixtureKey& key, FixtureManifest fixture = {}) {
                      fixture);
 }
 
+/**
+ * @brief Builds an in-memory ZIP archive for a plugin test.
+ * zh_CN: 按指定压缩方式写入文件；可通过回调调整条目，用于构造测试场景。
+ */
 inline std::vector<std::byte> archiveBytes(const Files& files, zip_int32_t compression = ZIP_CM_STORE,
                                            const std::function<void(zip_t*, zip_uint64_t)>& configureEntry = {}) {
     std::unique_ptr<zip_source_t, decltype(&zip_source_free)> memory{zip_source_buffer_create(nullptr, 0, 0, nullptr),

@@ -9,7 +9,10 @@ namespace toneferry::platform::quickjs::detail {
 
 inline constexpr std::uint32_t startupProtocolVersion = 1;
 
-// Private protocol between the app and the worker built with it; native byte order.
+/**
+ * @brief Carries a request over the private startup worker protocol.
+ * zh_CN: 协议仅在应用与同时构建的 Worker 之间使用，按本机字节序传输。
+ */
 struct StartupRequest {
     std::uint32_t                  version;
     std::uint32_t                  archiveSize;
@@ -17,7 +20,10 @@ struct StartupRequest {
     core::plugin::Ed25519PublicKey key;
 };
 
-// Do not transmit raw JS errors or use domain enum ordinals on the wire.
+/**
+ * @brief Defines stable startup status values on the wire.
+ * zh_CN: 不得传输原始 JS 错误或直接使用领域错误枚举的整数值。
+ */
 enum class StartupStatus : std::uint8_t {
     Ok = 0,
     IntegrityFailure,

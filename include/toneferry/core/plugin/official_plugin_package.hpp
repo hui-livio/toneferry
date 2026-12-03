@@ -16,12 +16,18 @@ using PluginPackageDigest                                       = std::array<uns
 inline constexpr std::string_view officialLocalPluginId         = "toneferry.local-file";
 inline constexpr std::size_t      officialPluginArchiveMaxBytes = 128ULL * 1024 * 1024;
 
-/// Owns the verified payload bytes. The runtime consumes these bytes directly.
+/**
+ * @brief Owns the verified plugin payload.
+ * zh_CN: 运行时直接使用已经验签的载荷字节。
+ */
 class VerifiedOfficialPlugin {
 public:
     [[nodiscard]] ProviderManifest manifest() const { return manifest_; }
     [[nodiscard]] PluginPackageDigest packageDigest() const noexcept { return digest_; }
-    /// Shares immutable bytes and remains valid independently of the package.
+    /**
+     * @brief Shares the immutable bytes of a verified file.
+     * zh_CN: 返回的字节共享不可变存储，包对象销毁后仍然有效。
+     */
     [[nodiscard]] std::shared_ptr<const std::string> file(std::string_view path) const noexcept {
         if (!payload_) {
             return {};
@@ -46,7 +52,10 @@ private:
     std::shared_ptr<const Files> payload_;
 };
 
-/// The key is supplied by trusted host configuration. An absent pin denies loading.
+/**
+ * @brief Verifies an official local plugin against the pinned key.
+ * zh_CN: 公钥由可信宿主配置提供；未配置固定公钥时拒绝加载。
+ */
 [[nodiscard]] domain::Result<VerifiedOfficialPlugin>
 verifyOfficialLocalPlugin(std::span<const std::byte> archive, const std::optional<Ed25519PublicKey>& officialKey);
 

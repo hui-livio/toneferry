@@ -61,8 +61,10 @@ struct ProviderPermissions {
     bool                             localMedia = false;
 };
 
-/// In-memory form of the signed Manifest fields required before runtime loading.
-/// JSON parsing and signature verification remain PluginManager responsibilities.
+/**
+ * @brief Represents the signed Manifest fields required for loading.
+ * zh_CN: 保存运行时加载前所需的已签名 Manifest 字段；JSON 解析和验签由 PluginManager 负责。
+ */
 struct ProviderManifest {
     std::uint32_t                   manifestVersion = 1;
     std::string                     id;
@@ -84,7 +86,10 @@ struct ProviderManifest {
 
 [[nodiscard]] domain::Result<void> validateManifest(const ProviderManifest& manifest);
 [[nodiscard]] domain::Result<ProviderManifest> parseManifestJson(std::string_view json);
-/// JCS bytes for a valid v1 manifest. Canonicalize the original JSON, not a projected DTO.
+/**
+ * @brief Produces JCS bytes for a valid v1 Manifest.
+ * zh_CN: 对原始 JSON 做规范化，不以投影后的 DTO 为输入。
+ */
 [[nodiscard]] domain::Result<std::string> canonicalManifestJson(std::string_view json);
 
 }  // namespace toneferry::core::plugin

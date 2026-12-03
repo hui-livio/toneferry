@@ -26,8 +26,10 @@ enum class PlaybackState : std::uint8_t {
 
 enum class PlaybackIntent : std::uint8_t { Play, Pause };
 
-/// 当前队列项的最小播放身份；临时地址和平台句柄不进入该值对象。
-/// Minimal playback identity for a queue item; temporary URLs and platform handles stay out.
+/**
+ * @brief Minimal playback identity for a queue item; temporary URLs and platform handles stay out.
+ * zh_CN: 当前队列项的最小播放身份；临时地址和平台句柄不进入该值对象。
+ */
 struct PlaybackItem {
     domain::QueueItemId          queueItem;
     domain::TrackId              track;
@@ -36,8 +38,10 @@ struct PlaybackItem {
     bool operator==(const PlaybackItem&) const = default;
 };
 
-/// UI、MPRIS 和诊断读取的不可变值快照。
-/// Immutable value snapshot consumed by UI, MPRIS, and diagnostics.
+/**
+ * @brief Immutable value snapshot consumed by UI, MPRIS, and diagnostics.
+ * zh_CN: UI、MPRIS 和诊断读取的不可变值快照。
+ */
 struct PlaybackSnapshot {
     domain::AggregateRevision                revision  = 0;
     std::optional<domain::OperationId>       operation = std::nullopt;
@@ -112,8 +116,10 @@ struct PlaybackFailed {
 using PlayerEvent = std::variant<ResolutionStarted, BufferingStarted, PlaybackStarted, PlaybackPaused, PlaybackStopped,
                                  PlaybackEnded, PlaybackFailed>;
 
-/// 播放命令失败时同时返回稳定错误和失败前的当前快照。
-/// A player failure carries both the stable error and the snapshot observed before rejection.
+/**
+ * @brief A player failure carries both the stable error and the snapshot observed before rejection.
+ * zh_CN: 播放命令失败时同时返回稳定错误和失败前的当前快照。
+ */
 struct PlayerError {
     domain::ServiceError error;
     PlaybackSnapshot     snapshot;
@@ -121,8 +127,10 @@ struct PlayerError {
 
 using PlayerResult = std::expected<PlaybackSnapshot, PlayerError>;
 
-/// 单曲播放阶段的最小状态服务；异步音频结果通过 PlayerEvent 回送。
-/// Minimal single-item playback state service; asynchronous audio results return as PlayerEvent values.
+/**
+ * @brief Minimal single-item playback state service; asynchronous audio results return as PlayerEvent values.
+ * zh_CN: 单曲播放阶段的最小状态服务；异步音频结果通过 PlayerEvent 回送。
+ */
 class PlayerService {
 public:
     PlayerService() = default;

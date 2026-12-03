@@ -7,8 +7,10 @@
 
 namespace toneferry::core::domain {
 
-/// 稳定的错误分类；对外使用名称，不依赖枚举整数。
-/// Stable error categories; external contracts use names, not numeric enum values.
+/**
+ * @brief Stable error categories; external contracts use names, not numeric enum values.
+ * zh_CN: 稳定的错误分类；对外使用名称，不依赖枚举整数。
+ */
 enum class ErrorCode : std::uint8_t {
     InvalidArgument,
     InvalidState,
@@ -41,35 +43,53 @@ enum class ErrorCode : std::uint8_t {
     AuthBrowserCallbackRejected,
     AuthCredentialRejected,
     AuthProviderUnavailable,
-    // 外部系统可能已接受操作，本地无法确认结果。 / External outcome could not be confirmed.
+    /**
+     * @brief External outcome could not be confirmed.
+     * zh_CN: 外部系统可能已接受操作，本地无法确认结果。
+     */
     OutcomeUnknown,
     Internal,
 };
 
-/// 可跨模块传递的结构化错误，不携带原始异常或敏感数据。
-/// Structured error for module boundaries; carries no raw exception or sensitive payload.
+/**
+ * @brief Structured error for module boundaries; carries no raw exception or sensitive payload.
+ * zh_CN: 可跨模块传递的结构化错误，不携带原始异常或敏感数据。
+ */
 struct ServiceError {
     ErrorCode code = ErrorCode::Internal;
-    /// 本地化键，不是用于控制流程的自由文本。
-    /// Localization key, not free-form text for control flow.
+    /**
+     * @brief Identifies the user-facing message to localize.
+     * zh_CN: 本地化键，不是用于控制流程的自由文本。
+     */
     std::string messageKey;
-    /// 允许考虑重试；实际重试仍受操作语义和预算约束。
-    /// A retry may be considered, subject to operation semantics and remaining budget.
+    /**
+     * @brief Indicates whether a retry may be considered.
+     * zh_CN: 允许考虑重试；实际重试仍受操作语义和预算约束。
+     */
     bool retryable = false;
-    /// 需要用户操作才能处理或继续。 / User action is required to resolve or continue.
+    /**
+     * @brief User action is required to resolve or continue.
+     * zh_CN: 需要用户操作才能处理或继续。
+     */
     bool userActionRequired = false;
-    // 可选的错误关联 ID，不放令牌、临时 URL 或响应内容。
-    // Optional correlation IDs, not tokens, temporary URLs, or response contents.
+    /**
+     * @brief Correlates the error with relevant operation identifiers.
+     * zh_CN: 可选的错误关联 ID，不放令牌、临时 URL 或响应内容。
+     */
     std::optional<ProviderId>  provider  = std::nullopt;
     std::optional<SourceId>    source    = std::nullopt;
     std::optional<OperationId> operation = std::nullopt;
-    /// 生产方只填允许列表中的字段，不写入原始诊断或凭证。
-    /// Producers must allowlist these fields; never include raw diagnostics or secrets.
+    /**
+     * @brief Carries allowlisted diagnostic details.
+     * zh_CN: 生产方只填允许列表中的字段，不写入原始诊断或凭证。
+     */
     std::map<std::string, std::string> safeDetails;
 };
 
-/// 成功时携带 T，失败时携带结构化错误；无载荷成功使用 Result<void>。
-/// Holds T on success or a structured error on failure; use Result<void> for payload-free success.
+/**
+ * @brief Represents success or a structured service error.
+ * zh_CN: 成功时携带 T，失败时携带结构化错误；无载荷成功使用 Result<void>。
+ */
 template <typename T> using Result = std::expected<T, ServiceError>;
 
 }  // namespace toneferry::core::domain

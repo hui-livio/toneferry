@@ -9,6 +9,10 @@
 
 namespace toneferry::platform::quickjs::detail {
 
+/**
+ * @brief Owns a POSIX file descriptor.
+ * zh_CN: 描述符只可转移所有权，不可复制；关闭或销毁后不再持有描述符。
+ */
 class Fd {
 public:
     explicit Fd(int fd) noexcept : fd_(fd) {}
@@ -32,6 +36,10 @@ enum class Launch { Pending, Started, Failed };
 enum class Exit { Pending, Success, Failed };
 enum class Cleanup { Done, PendingLaunch, PendingReap, SignalFailed };
 
+/**
+ * @brief Supervises the startup worker process.
+ * zh_CN: 在有容量限制的后台监督器中创建进程，并在调用方无法等待退出时安排延后回收。
+ */
 class WorkerProcess {
 public:
     WorkerProcess()                                = default;
@@ -42,6 +50,10 @@ public:
     [[nodiscard]] Dispatch start(const std::string& executable, Fd channel);
     [[nodiscard]] Launch waitForLaunch(std::chrono::milliseconds interval) noexcept;
     [[nodiscard]] Exit pollExit() noexcept;
+    /**
+     * @brief Requests termination without waiting for process exit.
+     * zh_CN: 可能放弃尚未完成的启动，或把已启动但尚未退出的子进程交给后台回收。
+     */
     [[nodiscard]] Cleanup stop() noexcept;
 
 private:

@@ -8,10 +8,16 @@
 
 namespace toneferry::core::plugin {
 
-// Canonicalization iterates members in key order.
+/**
+ * @brief Stores JSON object members in key order.
+ * zh_CN: 规范化时按键顺序遍历对象成员。
+ */
 static_assert(std::same_as<iguana::jobject, std::map<std::string, iguana::jvalue>>);
 
-// Reads exactly one v1 Manifest document, retaining the fields present on the wire.
+/**
+ * @brief Reads a single v1 Manifest document.
+ * zh_CN: 只读取一个 v1 Manifest 文档，并保留原始输入中实际存在的字段。
+ */
 std::optional<iguana::jvalue> readManifestDocument(std::string_view input);
 
 }  // namespace toneferry::core::plugin

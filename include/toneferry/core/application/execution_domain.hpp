@@ -9,15 +9,20 @@
 
 namespace toneferry::core::application {
 
-/// Limits apply to ordinary pending work owned by ToneFerry, excluding the running operation.
+/**
+ * @brief Limits queued ordinary work.
+ * zh_CN: 限额只统计 ToneFerry 管理的待执行普通工作，不包括正在运行的操作。
+ */
 struct ExecutionDomainPolicy {
     std::string_view name;
     std::size_t      queueCapacity;
 
-    /// Producer must check and enqueue ordinary work under the same queue lock.
-    /// Check context again before starting the work. Every accepted operation must reserve capacity
-    /// for its terminal result; that result must reach the owner even after cancellation, expiry,
-    /// or ordinary admission closure and bypasses this check.
+    /**
+     * @brief Checks admission for ordinary work.
+     * zh_CN: 生产者必须在同一把队列锁内检查准入并入队，真正执行前再检查一次操作上下文。
+     * zh_CN: 每个已接收操作都须预留终态结果的交付容量。
+     * zh_CN: 即使取消、到期或关闭普通工作入口，终态仍须交给拥有者，不受此准入检查限制。
+     */
     [[nodiscard]] domain::Result<void> checkAdmission(const domain::OperationContext& context,
                                                       domain::SteadyTimePoint now, std::size_t queueDepth,
                                                       bool accepting) const {
