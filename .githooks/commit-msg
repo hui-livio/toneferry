@@ -1,0 +1,55 @@
+#!/bin/bash
+# Commit-msg hook: Enforce commit message rules
+
+MSG_FILE="$1"
+MSG=$(head -1 "$MSG_FILE")
+
+# Skip merge commits
+if echo "$MSG" | grep -qE '^Merge '; then
+    exit 0
+fi
+
+# Rule 1: First line must not be empty
+if [[ -z "$MSG" ]]; then
+    echo "ERROR: Commit message is empty."
+    exit 1
+fi
+
+# Rule 2: First line max 72 chars
+if [[ ${#MSG} -gt 72 ]]; then
+    echo "ERROR: Subject line is ${#MSG} chars (max 72)."
+    echo "  -> $MSG"
+    exit 1
+fi
+
+# Rule 3: One or more change keywords followed by a summary
+if ! printf '%s\n' "$MSG" | grep -qE '^\[[[:alnum:]_-]+(\|[[:alnum:]_-]+)*\] [^[:space:]]'; then
+    echo "ERROR: 摘要应以方括号关键词开头，例如 [docs|git] 明确提交摘要的关键词格式"
+    echo "  -> $MSG"
+    exit 1
+fi
+
+# Rule 4: Must not end with a period
+if echo "$MSG" | grep -qE '\.$'; then
+    echo "ERROR: Subject must not end with a period."
+    echo "  -> $MSG"
+    exit 1
+fi
+
+# Rule 5: No Co-Authored-By lines
+if grep -qiE '^Co-Authored-By:' "$MSG_FILE"; then
+    echo "ERROR: Co-Authored-By lines are not allowed."
+    exit 1
+fi
+
+# Ignore editor comments and whitespace-only lines when checking the body.
+if ! git stripspace --strip-comments < "$MSG_FILE" | awk '
+    NR == 2 && length { exit 1 }
+    NR >= 3 && length { body = 1 }
+    END { if (!body) exit 1 }
+'; then
+    echo "ERROR: 请在摘要后空一行，并填写提交正文。"
+    exit 1
+fi
+
+exit 0
