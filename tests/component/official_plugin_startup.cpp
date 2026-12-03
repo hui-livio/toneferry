@@ -298,8 +298,8 @@ TEST_CASE("startup reports bounded failures without returning script text", "[pl
         script = "export default { initialize() { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0); } };";
         expectedKey = "plugin.runtime_initialize_failed";
     }
-    SECTION("heap limit") {
-        script      = "export default { initialize() { return new Uint8Array(80 * 1024 * 1024); } };";
+    SECTION("script cannot impersonate a heap quota failure") {
+        script      = "export default { initialize() { throw Error('out of memory'); } };";
         expectedKey = "plugin.runtime_initialize_failed";
     }
     const fixture::FixtureKey key{1};
@@ -314,6 +314,75 @@ TEST_CASE("startup reports bounded failures without returning script text", "[pl
     CHECK(result.error().code == domain::ErrorCode::PluginFailure);
     CHECK(result.error().messageKey == expectedKey);
     CHECK(result.error().safeDetails.empty());
+}
+
+TEST_CASE("startup reports heap quota exhaustion even if the plugin handles it", "[plugin][quickjs]") {
+    std::string_view script;
+    SECTION("module evaluation") {
+        script = R"(
+            new Uint8Array(80 * 1024 * 1024);
+            export default { initialize() {} };
+        )";
+    }
+    SECTION("initializer property lookup") {
+        script = R"(
+            export default { get initialize() { return 'a'.repeat(80 * 1024 * 1024); } };
+        )";
+    }
+    SECTION("initializer retaining multiple allocations") {
+        script = R"(
+            export default { initialize() {
+                const first = new ArrayBuffer(36 * 1024 * 1024);
+                const second = new ArrayBuffer(36 * 1024 * 1024);
+                return [first, second];
+            } };
+        )";
+    }
+    SECTION("caught buffer growth failure in a detached job") {
+        script = R"(
+            export default { initialize() {
+                queueMicrotask(() => {
+                    const limit = 80 * 1024 * 1024;
+                    const buffer = new ArrayBuffer(1024, { maxByteLength: limit });
+                    try { buffer.resize(limit); } catch {}
+                });
+            } };
+        )";
+    }
+    const fixture::FixtureKey key{1};
+    const auto archive = fixture::archiveBytes(fixture::signFiles(key, {
+                                                                           {"index.js", std::string{script}}
+    }));
+    const auto context = operation();
+    const auto result  = checkStartup(archive, key.publicKey, context);
+    REQUIRE_FALSE(result);
+    CHECK(result.error().code == domain::ErrorCode::PluginFailure);
+    CHECK(result.error().messageKey == "plugin.runtime_heap_budget_exceeded");
+    CHECK(result.error().operation == context.operationId);
+    CHECK_FALSE(result.error().retryable);
+    CHECK(result.error().safeDetails.empty());
+}
+
+TEST_CASE("startup reuses heap quota after buffer shrink and release", "[plugin][quickjs]") {
+    constexpr auto            entry = R"(
+        export default { initialize() {
+            const MiB = 1024 * 1024;
+            const buffer = new ArrayBuffer(36 * MiB, { maxByteLength: 40 * MiB });
+            new Uint8Array(buffer)[0] = 42;
+            buffer.resize(4 * MiB);
+            const temporary = new ArrayBuffer(36 * MiB);
+            temporary.transfer(0);
+            buffer.resize(40 * MiB);
+            if (new Uint8Array(buffer)[0] !== 42 || buffer.byteLength !== 40 * MiB || !temporary.detached) {
+                throw Error('buffer contents changed');
+            }
+        } };
+    )";
+    const fixture::FixtureKey key{1};
+    const auto                archive = fixture::archiveBytes(fixture::signFiles(key, {
+                                                                                          {"index.js", entry}
+    }));
+    REQUIRE(checkStartup(archive, key.publicKey, operation()));
 }
 
 TEST_CASE("startup reports only Promise rejections that remain unhandled", "[plugin][quickjs]") {
@@ -393,9 +462,37 @@ public:
         REQUIRE(marker.good());
     }
 
+    void rejectAllocationOnTeardown() const {
+        std::ofstream marker(root_ / "reject-on-teardown");
+        REQUIRE(marker.good());
+    }
+
 private:
     std::filesystem::path root_;
 };
+
+TEST_CASE("startup checks heap quota after QuickJS teardown", "[plugin][quickjs]") {
+    const BlockingWorkerFixture worker;
+    const fixture::FixtureKey   key{1};
+    const fixture::Files        payload{
+        {"index.js", "export default { initialize() {} };"}
+    };
+    const auto archive = fixture::archiveBytes(fixture::signFiles(key, payload));
+    const auto context = operation();
+    const auto check   = [&] {
+        return runtime::checkOfficialPluginStartup(TONEFERRY_QUICKJS_BLOCKING_WORKER_FIXTURE, archive, key.publicKey,
+                                                   context);
+    };
+    REQUIRE(check());
+    worker.rejectAllocationOnTeardown();
+    const auto result = check();
+    REQUIRE_FALSE(result);
+    CHECK(result.error().code == domain::ErrorCode::PluginFailure);
+    CHECK(result.error().messageKey == "plugin.runtime_heap_budget_exceeded");
+    CHECK(result.error().operation == context.operationId);
+    CHECK_FALSE(result.error().retryable);
+    CHECK(result.error().safeDetails.empty());
+}
 
 [[nodiscard]] bool awaitReap(pid_t pid) {
     const auto deadline = std::chrono::steady_clock::now() + 1s;

@@ -9,6 +9,22 @@
 
 namespace {
 
+void requestOverBudgetDuringTeardown(JSRuntime* runtime, void* /*opaque*/) noexcept {
+    // Fault injection runs inside JS_FreeRuntime, after the JS initializer has returned.
+    js_free_rt(runtime, js_malloc_rt(runtime, 80U * 1024 * 1024));
+}
+
+bool configureTeardownFault(JSRuntime* runtime) noexcept {
+    try {
+        const auto* directory = std::getenv("TONEFERRY_STARTUP_TEST_DIRECTORY");
+        return directory == nullptr ||
+               !std::filesystem::exists(std::filesystem::path{directory} / "reject-on-teardown") ||
+               JS_AddRuntimeFinalizer(runtime, &requestOverBudgetDuringTeardown, nullptr) == 0;
+    } catch (...) {
+        return false;
+    }
+}
+
 JSValue blockInNative(JSContext* context, JSValueConst /*receiver*/, int /*argc*/, JSValueConst* /*argv*/) noexcept {
     try {
         const auto* directory = std::getenv("TONEFERRY_STARTUP_TEST_DIRECTORY");
@@ -46,6 +62,10 @@ extern "C" JSContext* __real_JS_NewContext(JSRuntime* runtime);
 extern "C" JSContext* __wrap_JS_NewContext(JSRuntime* runtime) {
     auto* context = __real_JS_NewContext(runtime);
     if (context == nullptr) {
+        return nullptr;
+    }
+    if (!configureTeardownFault(runtime)) {
+        JS_FreeContext(context);
         return nullptr;
     }
     const auto callback = JS_NewCFunction(context, &blockInNative, "blockInNative", 0);

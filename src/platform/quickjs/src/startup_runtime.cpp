@@ -4,6 +4,8 @@
 #include <quickjs.h>
 
 #include <array>
+#include <cstddef>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -26,6 +28,101 @@ constexpr std::size_t stackLimit     = 512 * kibibyte;
 constexpr std::size_t interruptLimit = 512;
 constexpr std::size_t jobLimit       = 4096;
 constexpr std::size_t rejectionLimit = 256;
+
+// Account for the backing allocations QuickJS requests, including whole engine arenas.
+// JS_SetMemoryLimit would reject before reaching these callbacks, losing the reason for the failure.
+class HeapBudget {
+public:
+    [[nodiscard]] bool exceeded() const noexcept { return exceeded_; }
+
+    static const JSMallocFunctions functions;
+
+private:
+    struct alignas(std::max_align_t) Block {
+        std::size_t size;  // Payload size requested by QuickJS, not libc's padded usable size.
+    };
+
+    static Block* blockFor(void* ptr) noexcept { return static_cast<Block*>(ptr) - 1; }
+
+    [[nodiscard]] bool fits(std::size_t size, std::size_t replaced = 0) noexcept {
+        const auto remaining = heapLimit - (used_ - replaced);
+        if (remaining < sizeof(Block) || size > remaining - sizeof(Block)) {
+            exceeded_ = true;  // Sticky even if JS catches the exception. Allow small cleanup allocations.
+            return false;
+        }
+        return true;
+    }
+
+    [[nodiscard]] void* allocate(std::size_t size, bool zeroFill) noexcept {
+        if (!fits(size)) {
+            return nullptr;
+        }
+        const auto total = sizeof(Block) + size;
+        auto*      block = static_cast<Block*>(zeroFill ? std::calloc(1, total) : std::malloc(total));
+        if (block == nullptr) {
+            return nullptr;  // System allocation failure, not a quota rejection.
+        }
+        block->size  = size;
+        used_       += total;
+        return block + 1;
+    }
+
+    static void* calloc(void* opaque, std::size_t count, std::size_t size) noexcept {
+        auto& budget = *static_cast<HeapBudget*>(opaque);
+        if (size != 0 && count > heapLimit / size) {
+            budget.exceeded_ = true;
+            return nullptr;
+        }
+        return budget.allocate(count * size, true);
+    }
+
+    static void* malloc(void* opaque, std::size_t size) noexcept {
+        return static_cast<HeapBudget*>(opaque)->allocate(size, false);
+    }
+
+    static void free(void* opaque, void* ptr) noexcept {
+        if (ptr == nullptr) {
+            return;
+        }
+        auto& budget  = *static_cast<HeapBudget*>(opaque);
+        auto* block   = blockFor(ptr);
+        budget.used_ -= sizeof(Block) + block->size;
+        std::free(block);
+    }
+
+    static void* realloc(void* opaque, void* ptr, std::size_t size) noexcept {
+        if (ptr == nullptr) {
+            return malloc(opaque, size);
+        }
+        if (size == 0) {
+            free(opaque, ptr);
+            return nullptr;
+        }
+        auto&      budget   = *static_cast<HeapBudget*>(opaque);
+        auto*      block    = blockFor(ptr);
+        const auto replaced = sizeof(Block) + block->size;
+        if (!budget.fits(size, replaced)) {
+            return nullptr;
+        }
+        const auto total = sizeof(Block) + size;
+        auto*      next  = static_cast<Block*>(std::realloc(block, total));
+        if (next == nullptr) {
+            return nullptr;  // The original allocation and its charge are still live.
+        }
+        next->size   = size;
+        budget.used_ = budget.used_ - replaced + total;
+        return next + 1;
+    }
+
+    static std::size_t usableSize(const void* ptr) noexcept {
+        return ptr == nullptr ? 0 : (static_cast<const Block*>(ptr) - 1)->size;
+    }
+
+    std::size_t used_     = 0;
+    bool        exceeded_ = false;
+};
+
+const JSMallocFunctions HeapBudget::functions{&calloc, &malloc, &free, &realloc, &usableSize};
 
 class JsValue {
 public:
@@ -90,11 +187,10 @@ private:
 
 struct Startup {
     const plugin::OfficialLocalPluginLoadPlan& plan;
+    HeapBudget                                 heap{};
     std::size_t                                pollsRemaining = interruptLimit;
     std::size_t                                jobsRemaining  = jobLimit;
     bool                                       deniedImport   = false;
-
-    [[nodiscard]] bool stopped() const noexcept { return pollsRemaining == 0; }
 
     [[nodiscard]] std::unexpected<domain::ServiceError> fail(domain::ErrorCode code, const char* key) const {
         return std::unexpected(domain::ServiceError{
@@ -105,6 +201,9 @@ struct Startup {
     }
 
     [[nodiscard]] domain::Result<void> check() const {
+        if (heap.exceeded()) {
+            return fail(domain::ErrorCode::PluginFailure, "plugin.runtime_heap_budget_exceeded");
+        }
         if (pollsRemaining == 0) {
             return fail(domain::ErrorCode::PluginFailure, "plugin.runtime_interrupt_budget_exceeded");
         }
@@ -120,7 +219,7 @@ int interrupt(JSContext* /*context*/, void* opaque) noexcept {
     if (startup.pollsRemaining > 0) {
         --startup.pollsRemaining;
     }
-    return startup.stopped() ? 1 : 0;
+    return (startup.heap.exceeded() || startup.pollsRemaining == 0) ? 1 : 0;
 }
 
 void denyImport(JSContext* context, Startup& startup) noexcept {
@@ -290,10 +389,13 @@ void denyDynamicImport(JSContext* context, const char* /*importer*/, const char*
 
     auto*         definition = static_cast<JSModuleDef*>(JS_VALUE_GET_PTR(module.get()));
     const JsValue exports{context, JS_GetModuleNamespace(context, definition)};
-    if (JS_IsException(exports.get())) {
-        return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_exports_unavailable");
+    if (auto status = checkStep(exports.get(), startup, "plugin.runtime_exports_unavailable"); !status) {
+        return status;
     }
     const JsValue provider{context, JS_GetPropertyStr(context, exports.get(), "default")};
+    if (auto status = startup.check(); !status) {
+        return status;
+    }
     if (!JS_IsObject(provider.get())) {
         return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_provider_missing");
     }
@@ -305,7 +407,12 @@ void denyDynamicImport(JSContext* context, const char* /*importer*/, const char*
         return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_initialize_missing");
     }
     const JsValue startupContext{context, JS_NewObjectProto(context, JS_NULL)};
-    if (JS_IsException(startupContext.get()) || JS_PreventExtensions(context, startupContext.get()) < 0) {
+    const bool    contextReady =
+        !JS_IsException(startupContext.get()) && JS_PreventExtensions(context, startupContext.get()) >= 0;
+    if (auto status = startup.check(); !status) {
+        return status;
+    }
+    if (!contextReady) {
         return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_context_failed");
     }
     JSValue        argument = startupContext.get();
@@ -325,6 +432,31 @@ void denyDynamicImport(JSContext* context, const char* /*importer*/, const char*
     return {};
 }
 
+[[nodiscard]] domain::Result<void> runWithRuntime(Startup& startup) {
+    const std::unique_ptr<JSRuntime, decltype(&JS_FreeRuntime)> runtime{
+        JS_NewRuntime2(&HeapBudget::functions, &startup.heap), &JS_FreeRuntime};
+    if (auto status = startup.check(); !status) {
+        return status;
+    }
+    if (!runtime) {
+        return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_create_failed");
+    }
+    JS_SetMaxStackSize(runtime.get(), stackLimit);
+    JS_SetCanBlock(runtime.get(), false);
+    JS_SetInterruptHandler(runtime.get(), &interrupt, &startup);
+    JS_SetModuleLoaderFunc2(runtime.get(), &normalizeModule, &loadModule, &denyImportAttributes, &startup);
+    JS_SetDynamicImportFunc(runtime.get(), &denyDynamicImport, &startup);
+
+    const std::unique_ptr<JSContext, decltype(&JS_FreeContext)> context{JS_NewContext(runtime.get()), &JS_FreeContext};
+    if (auto status = startup.check(); !status) {
+        return status;
+    }
+    if (!context) {
+        return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_context_failed");
+    }
+    return runStartup(startup, context.get());
+}
+
 }  // namespace
 
 domain::Result<void> detail::runOfficialPluginStartup(std::span<const std::byte>      archive,
@@ -338,23 +470,13 @@ domain::Result<void> detail::runOfficialPluginStartup(std::span<const std::byte>
         return std::unexpected(std::move(plan.error()));
     }
 
-    Startup                                                     startup{.plan = *plan};
-    const std::unique_ptr<JSRuntime, decltype(&JS_FreeRuntime)> runtime{JS_NewRuntime(), &JS_FreeRuntime};
-    if (!runtime) {
-        return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_create_failed");
+    Startup startup{.plan = *plan};
+    auto    result = runWithRuntime(startup);
+    if (!result) {
+        return result;  // Preserve the failure that already stopped startup.
     }
-    JS_SetMemoryLimit(runtime.get(), heapLimit);
-    JS_SetMaxStackSize(runtime.get(), stackLimit);
-    JS_SetCanBlock(runtime.get(), false);
-    JS_SetInterruptHandler(runtime.get(), &interrupt, &startup);
-    JS_SetModuleLoaderFunc2(runtime.get(), &normalizeModule, &loadModule, &denyImportAttributes, &startup);
-    JS_SetDynamicImportFunc(runtime.get(), &denyDynamicImport, &startup);
-
-    const std::unique_ptr<JSContext, decltype(&JS_FreeContext)> context{JS_NewContext(runtime.get()), &JS_FreeContext};
-    if (!context) {
-        return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_context_failed");
-    }
-    return runStartup(startup, context.get());
+    // Releasing JS values or the engine can allocate. Do not report success until teardown completes.
+    return startup.check();
 }
 
 }  // namespace toneferry::platform::quickjs

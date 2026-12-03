@@ -22,7 +22,7 @@
 | 网络 | V0.2 不提供 | 启动适配器不注入网络 API，拒绝 URL 导入 |
 | 账号 | V0.2 不提供 | 启动适配器不注入任何账号 API |
 | Promise | 等待模块求值和 `initialize()` 的返回值（含 thenable），成功前处理剩余微任务并核对未处理拒绝 | 已测返回值拒绝、独立 Promise 拒绝、稍后捕获、无任务可推进及队列预算；最多保留 256 个未处理拒绝 |
-| 内存预算 | 启动检查限制 QuickJS 堆 64 MiB、栈 512 KiB | 超限无法完成启动；专门的内存超限错误分类待接入 |
+| 内存预算 | 启动检查限制 QuickJS 堆 64 MiB、栈 512 KiB | 超过堆配额返回 `PluginFailure` / `plugin.runtime_heap_budget_exceeded`；栈上限不使用此消息键 |
 | 执行预算 | 512 次引擎中断检查、4096 个 Promise job | 已测死循环和过量 job；中断检查次数不是精确指令计数 |
 | 取消 | 宿主从发起时起监控取消和 deadline，等待响应最多 5 s；超时或取消时请求终止，未退出的进程交后台回收 | 已测预取消、过期、同步到进程创建或原生函数阻塞阶段后的取消/超时，以及发送终止信号失败 |
 | 异常映射 | JS 异常映射为脱敏的 `PluginFailure` | 已测编译、模块求值及初始化失败 |
@@ -31,6 +31,8 @@
 ## 3. 已知验证结果
 
 `src/platform/quickjs` 的 `checkOfficialPluginStartup` 使用宿主配置的绝对路径启动 `toneferry_quickjs_startup_worker`，不继承宿主进程的环境变量。父进程用私有 socket 发送内存包和公钥，在等待期间检查 `OperationContext` 的取消与 deadline；整个检查另有 5 秒上限，不依赖 QuickJS 的原生函数主动轮询。后台监督线程执行进程创建，不让调用线程卡在 `posix_spawn()` 中。如果取消或超时时尚未拿到 PID，调用返回后由监督线程清理迟到的子进程，且不会向它发送包。已启动的子进程会收到 `SIGKILL`；调用不阻塞等待其退出。错误可带 `workerCleanup=pending_launch`、`workerCleanup=pending_reap` 或 `workerCleanup=signal_failed`。后台监督为在途启动检查和待回收子进程共享预留 8 个槽，容量用尽时返回 `Busy`，且不会创建新子进程。只有子进程链接 QuickJS，且先验签、用 `JS_GetVersion()` 检查兼容性，再创建 Runtime/Context。JS 值、异常原文和 Host API 不穿过进程边界。`ctx` 暂为空对象，启动结果不创建可供业务调用的 Provider 实例。
+
+64 MiB 堆配额在 QuickJS 的底层分配回调中记账，包含引擎向宿主申请的 arena 和分配头。它不是子进程 RSS 上限，不涵盖签名包缓冲区、libc 开销等其他内存。配额拒绝一旦发生，本次启动即失败，即使 JS 捕获异常或拒绝发生在清理阶段；不会根据异常文本猜测，也不把系统分配失败当成配额超限。签名夹具覆盖模块求值、初始化属性读取、累计分配、微任务中捕获的扩容失败，以及缩小和释放缓冲区后复用配额。
 
 这个边界用于限制一次性启动检查的阻塞时间，不是第三方插件沙箱。应用不得自动回收子进程，也不得从其他线程回收启动检查持有的 PID。进程创建、调度和内核回收不是实时保证；未来的持久 Plugin Worker 和权限隔离仍待接入。
 
