@@ -36,6 +36,15 @@
       }
     },
     {
+      "name": "quickjs",
+      "displayName": "QuickJS-NG official plugin startup",
+      "inherits": "debug",
+      "binaryDir": "${sourceDir}/build/quickjs",
+      "cacheVariables": {
+        "TONEFERRY_BUILD_QUICKJS_ADAPTER": "ON"
+      }
+    },
+    {
       "name": "sample-preview",
       "displayName": "Offline sample preview",
       "inherits": "debug",
@@ -68,6 +77,10 @@
       "configurePreset": "asan"
     },
     {
+      "name": "quickjs",
+      "configurePreset": "quickjs"
+    },
+    {
       "name": "sample-preview",
       "configurePreset": "sample-preview"
     },
@@ -94,6 +107,13 @@
     {
       "name": "asan",
       "configurePreset": "asan",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "quickjs",
+      "configurePreset": "quickjs",
       "output": {
         "outputOnFailure": true
       }

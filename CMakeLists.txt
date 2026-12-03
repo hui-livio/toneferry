@@ -3,6 +3,7 @@ cmake_minimum_required(VERSION 3.24)
 project(toneferry VERSION 0.1.0 LANGUAGES CXX)
 
 option(TONEFERRY_BUILD_TESTS "Build ToneFerry tests" ON)
+option(TONEFERRY_BUILD_QUICKJS_ADAPTER "Build the opt-in QuickJS-NG official plugin startup adapter" OFF)
 option(TONEFERRY_BUILD_SAMPLE_PREVIEW "Build the opt-in Qt/FFmpeg bundled sample preview" OFF)
 option(TONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE "Fail if FIRST-01 or LOCAL-01 is not wired" OFF)
 option(TONEFERRY_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
@@ -106,6 +107,7 @@ add_library(toneferry_core_plugin STATIC
     src/core/plugin/src/local_media_host.cpp
     src/core/plugin/src/manifest_json.cpp
     src/core/plugin/src/manifest_json_reader.cpp
+    src/core/plugin/src/official_plugin_load.cpp
     src/core/plugin/src/provider_manifest.cpp
     src/core/plugin/src/official_plugin_package.cpp
     src/core/plugin/src/zip_directory.cpp
@@ -118,6 +120,35 @@ target_include_directories(toneferry_core_plugin SYSTEM PRIVATE "${toneferry_igu
 target_link_libraries(toneferry_core_plugin PUBLIC toneferry::core_audio
     PRIVATE PkgConfig::TONEFERRY_SODIUM PkgConfig::TONEFERRY_ZIP)
 toneferry_enable_warnings(toneferry_core_plugin)
+
+if(TONEFERRY_BUILD_QUICKJS_ADAPTER)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        message(FATAL_ERROR "The QuickJS startup adapter currently requires Linux.")
+    endif()
+    include(CheckCXXSymbolExists)
+    check_cxx_symbol_exists(posix_spawn_file_actions_addclosefrom_np "spawn.h" TONEFERRY_HAVE_SPAWN_CLOSEFROM)
+    if(NOT TONEFERRY_HAVE_SPAWN_CLOSEFROM)
+        message(FATAL_ERROR "The QuickJS startup adapter requires posix_spawn_file_actions_addclosefrom_np (glibc 2.34+).")
+    endif()
+    find_package(qjs CONFIG REQUIRED)
+    add_library(toneferry_quickjs_adapter STATIC
+        src/platform/quickjs/src/official_plugin_startup.cpp
+        src/platform/quickjs/src/startup_process.cpp
+    )
+    add_library(toneferry::quickjs_adapter ALIAS toneferry_quickjs_adapter)
+    target_include_directories(toneferry_quickjs_adapter
+        PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/platform/quickjs/include>"
+    )
+    target_link_libraries(toneferry_quickjs_adapter PUBLIC toneferry::core_plugin PRIVATE Threads::Threads)
+    toneferry_enable_warnings(toneferry_quickjs_adapter)
+
+    add_executable(toneferry_quickjs_startup_worker
+        src/platform/quickjs/src/startup_worker.cpp
+        src/platform/quickjs/src/startup_runtime.cpp
+    )
+    target_link_libraries(toneferry_quickjs_startup_worker PRIVATE toneferry::core_plugin qjs)
+    toneferry_enable_warnings(toneferry_quickjs_startup_worker)
+endif()
 
 add_executable(toneferry_core_test_host
     tools/core_test_host/main.cpp
@@ -211,6 +242,29 @@ if(TONEFERRY_BUILD_TESTS)
     endif()
 
     include(Catch)
+    if(TONEFERRY_BUILD_QUICKJS_ADAPTER)
+        add_executable(toneferry_quickjs_blocking_worker_fixture
+            src/platform/quickjs/src/startup_worker.cpp
+            src/platform/quickjs/src/startup_runtime.cpp
+            tests/support/quickjs_blocking_worker.cpp
+        )
+        target_link_libraries(toneferry_quickjs_blocking_worker_fixture PRIVATE toneferry::core_plugin qjs Threads::Threads)
+        target_link_options(toneferry_quickjs_blocking_worker_fixture PRIVATE "LINKER:--wrap=JS_NewContext")
+        toneferry_enable_warnings(toneferry_quickjs_blocking_worker_fixture)
+        add_executable(toneferry_quickjs_tests tests/component/official_plugin_startup.cpp)
+        target_include_directories(toneferry_quickjs_tests PRIVATE tests/support)
+        target_link_libraries(toneferry_quickjs_tests PRIVATE
+            toneferry::quickjs_adapter Threads::Threads Catch2::Catch2WithMain PkgConfig::TONEFERRY_SODIUM
+            PkgConfig::TONEFERRY_ZIP)
+        add_dependencies(toneferry_quickjs_tests toneferry_quickjs_startup_worker toneferry_quickjs_blocking_worker_fixture)
+        target_link_options(toneferry_quickjs_tests PRIVATE "LINKER:--wrap=kill" "LINKER:--wrap=posix_spawn")
+        target_compile_definitions(toneferry_quickjs_tests PRIVATE
+            "TONEFERRY_QUICKJS_STARTUP_WORKER=\"$<TARGET_FILE:toneferry_quickjs_startup_worker>\""
+            "TONEFERRY_QUICKJS_BLOCKING_WORKER_FIXTURE=\"$<TARGET_FILE:toneferry_quickjs_blocking_worker_fixture>\"")
+        toneferry_enable_warnings(toneferry_quickjs_tests)
+        catch_discover_tests(toneferry_quickjs_tests TEST_PREFIX "toneferry.quickjs." DISCOVERY_MODE PRE_TEST
+                            PROPERTIES TIMEOUT 15)
+    endif()
     catch_discover_tests(toneferry_tests TEST_SPEC "~[offline-acceptance]" TEST_PREFIX "toneferry."
                         DISCOVERY_MODE PRE_TEST)
 endif()

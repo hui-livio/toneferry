@@ -11,9 +11,10 @@
 
 namespace toneferry::core::plugin {
 
-using Ed25519PublicKey                                  = std::array<unsigned char, 32>;
-using PluginPackageDigest                               = std::array<unsigned char, 32>;
-inline constexpr std::string_view officialLocalPluginId = "toneferry.local-file";
+using Ed25519PublicKey                                          = std::array<unsigned char, 32>;
+using PluginPackageDigest                                       = std::array<unsigned char, 32>;
+inline constexpr std::string_view officialLocalPluginId         = "toneferry.local-file";
+inline constexpr std::size_t      officialPluginArchiveMaxBytes = 128ULL * 1024 * 1024;
 
 /// Owns the verified payload bytes. The runtime consumes these bytes directly.
 class VerifiedOfficialPlugin {

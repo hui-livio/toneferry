@@ -62,10 +62,37 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Spikes and the optional sample preview are absent from the default build's database.
+          # Spikes and optional adapters are absent from the default build's database.
           mapfile -t files < <(git ls-files -- '*.cpp' ':(exclude)tools/spikes/**' \
             ':(exclude)src/core/audio/src/sample_decoder.cpp' ':(exclude)tests/component/sample_decoder.cpp' \
-            ':(exclude)src/platform/arch/src/sample_playback.cpp' ':(exclude)src/ui/desktop/src/sample_preview_main.cpp')
+            ':(exclude)src/platform/arch/src/sample_playback.cpp' ':(exclude)src/ui/desktop/src/sample_preview_main.cpp' \
+            ':(exclude)src/platform/quickjs/**' ':(exclude)tests/component/official_plugin_startup.cpp' \
+            ':(exclude)tests/support/quickjs_blocking_worker.cpp')
           if (( ${#files[@]} > 0 )); then
             clang-tidy -p build/debug "${files[@]}" --quiet
           fi
+
+      - name: Build QuickJS-NG 0.18.0 for startup tests
+        if: matrix.preset == 'debug'
+        run: |
+          set -euo pipefail
+          rev=d7215b0ad3fc2c562e8317fd9bca058fd4863804 # v0.18.0
+          archive="$RUNNER_TEMP/quickjs-ng.tar.gz"
+          curl --retry 3 -fsSL "https://codeload.github.com/quickjs-ng/quickjs/tar.gz/$rev" -o "$archive"
+          echo "a49defe70cbcae9226d9fac025af116e87ebae2440dcff1ca3c80b79e1cdef0b  $archive" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/quickjs-ng-src"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/quickjs-ng-src" --strip-components=1
+          cmake -S "$RUNNER_TEMP/quickjs-ng-src" -B "$RUNNER_TEMP/quickjs-ng-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/quickjs-ng"
+          cmake --build "$RUNNER_TEMP/quickjs-ng-build" --parallel
+          cmake --install "$RUNNER_TEMP/quickjs-ng-build"
+
+      - name: Test signed plugin startup
+        if: matrix.preset == 'debug'
+        run: |
+          mkdir -p build/quickjs
+          cmake --preset quickjs -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/quickjs-ng" -DTONEFERRY_EXPORT_DEPENDENCY_AUDIT=ON \
+            --trace-expand --trace-format=json-v1 --trace-redirect=build/quickjs/core-audit-trace.jsonl
+          python3 tools/check_core_dependencies.py build/quickjs
+          cmake --build --preset quickjs --target toneferry_quickjs_tests --parallel
+          ctest --preset quickjs -R '^toneferry\.quickjs\.' --no-tests=error

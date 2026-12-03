@@ -19,7 +19,6 @@ constexpr std::uint64_t    maxManifestBytes    = 64 * 1024;
 constexpr std::uint64_t    maxSignatureBytes   = 4 * 1024;
 constexpr std::uint64_t    maxFileBytes        = 16ULL * 1024 * 1024;
 constexpr std::uint64_t    maxExpandedBytes    = 64ULL * 1024 * 1024;
-constexpr std::uint64_t    maxArchiveBytes     = 128ULL * 1024 * 1024;
 constexpr std::uint64_t    maxCompressionRatio = 100;
 constexpr std::string_view manifestPath        = "manifest.json";
 constexpr std::string_view signaturePath       = "signature.json";
@@ -94,7 +93,7 @@ std::optional<std::string> readEntry(zip_t* archive, zip_uint64_t index, std::si
 }
 
 domain::Result<Files> readPackage(std::span<const std::byte> bytes) {
-    if (bytes.empty() || bytes.size() > maxArchiveBytes) {
+    if (bytes.empty() || bytes.size() > officialPluginArchiveMaxBytes) {
         return reject<Files>("plugin.package_size_invalid");
     }
     const auto names = inspectZipDirectory(bytes);

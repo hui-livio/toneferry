@@ -1,7 +1,7 @@
 # QuickJS-NG Runtime 决策与验证记录
 
 **记录日期：** 2026-12-01
-**状态：** V0.2 实施候选，S0 尚未完成正式冻结
+**状态：** 已验证签名包启动链路，生产 Host API 与 Plugin Worker 尚未接入
 
 ## 1. 当前候选
 
@@ -15,31 +15,34 @@
 
 | 项目 | 初步规则 | S0 结果 |
 |---|---|---|
-| 模块入口 | 单入口 ES Module | 待自动化测试 |
-| 模块解析 | 仅宿主提供的包内模块 | 待实现并测试路径穿越拒绝 |
-| Node.js / DOM | 不提供 | 待 Host API 测试 |
-| 任意文件系统 | 不提供；本地媒体必须经过 `LocalMediaHost` | 待 Host API 测试 |
-| 网络 | V0.2 不提供 | 待权限拒绝测试 |
-| 账号 | V0.2 不提供 | 待权限拒绝测试 |
-| Promise | 支持宿主可驱动的异步操作 | 已完成最小 ESM/`async initialize()` 探针 |
-| 内存预算 | 需要固定上限和超限错误码 | 待测量与冻结 |
-| 指令预算 | 需要固定预算和中断方式 | 待测量与冻结 |
-| 取消 | OperationContext 取消后停止脚本工作 | 待端到端测试 |
-| 异常映射 | JS 异常映射为稳定 `ErrorCode` | 待代码化 |
-| 关闭 | 先拒绝新调用，再取消、等待 Worker、释放 Context | 待生命周期测试 |
+| 模块入口 | 单入口 ES Module | 已用签名包验证默认导出及 `initialize(ctx)` |
+| 模块解析 | 仅 `./` 开头、精确匹配包内 `.js` / `.mjs` 的静态导入 | 已验证多级相对导入；拒绝穿越、绝对路径、裸 specifier、非空的静态导入属性和动态导入；静态 `with {}` 等同于无导入属性。模块源码不允许原始 NUL 或会生成 NUL 的转义 |
+| Node.js / DOM | 不提供 | 不注册 CLI 标准库；夹具验证无 `require`、`process`、`document` |
+| 任意文件系统 | 不提供；本地媒体必须经过 `LocalMediaHost` | 模块只从验签后内存读取；媒体 Host API 待接入 |
+| 网络 | V0.2 不提供 | 启动适配器不注入网络 API，拒绝 URL 导入 |
+| 账号 | V0.2 不提供 | 启动适配器不注入任何账号 API |
+| Promise | 等待模块求值和 `initialize()` 的返回值（含 thenable），成功前处理剩余微任务并核对未处理拒绝 | 已测返回值拒绝、独立 Promise 拒绝、稍后捕获、无任务可推进及队列预算；最多保留 256 个未处理拒绝 |
+| 内存预算 | 启动检查限制 QuickJS 堆 64 MiB、栈 512 KiB | 超限无法完成启动；专门的内存超限错误分类待接入 |
+| 执行预算 | 512 次引擎中断检查、4096 个 Promise job | 已测死循环和过量 job；中断检查次数不是精确指令计数 |
+| 取消 | 宿主从发起时起监控取消和 deadline，等待响应最多 5 s；超时或取消时请求终止，未退出的进程交后台回收 | 已测预取消、过期、同步到进程创建或原生函数阻塞阶段后的取消/超时，以及发送终止信号失败 |
+| 异常映射 | JS 异常映射为脱敏的 `PluginFailure` | 已测编译、模块求值及初始化失败 |
+| 关闭 | 每次启动检查使用一次性子进程 | 已测终止及回收；持久 Plugin Worker 生命周期待接入 |
 
 ## 3. 已知验证结果
 
-`notes/spikes/dependencies.md` 已记录：QuickJS-NG 探针可以链接 CMake `qjs` 目标，加载内置 ESM，取得默认导出并完成异步初始化。
+`src/platform/quickjs` 的 `checkOfficialPluginStartup` 使用宿主配置的绝对路径启动 `toneferry_quickjs_startup_worker`，不继承宿主进程的环境变量。父进程用私有 socket 发送内存包和公钥，在等待期间检查 `OperationContext` 的取消与 deadline；整个检查另有 5 秒上限，不依赖 QuickJS 的原生函数主动轮询。后台监督线程执行进程创建，不让调用线程卡在 `posix_spawn()` 中。如果取消或超时时尚未拿到 PID，调用返回后由监督线程清理迟到的子进程，且不会向它发送包。已启动的子进程会收到 `SIGKILL`；调用不阻塞等待其退出。错误可带 `workerCleanup=pending_launch`、`workerCleanup=pending_reap` 或 `workerCleanup=signal_failed`。后台监督为在途启动检查和待回收子进程共享预留 8 个槽，容量用尽时返回 `Busy`，且不会创建新子进程。只有子进程链接 QuickJS，且先验签、用 `JS_GetVersion()` 检查兼容性，再创建 Runtime/Context。JS 值、异常原文和 Host API 不穿过进程边界。`ctx` 暂为空对象，启动结果不创建可供业务调用的 Provider 实例。
 
-该结果不等于 Runtime 方案已经完成。以下事项仍未验证：
+这个边界用于限制一次性启动检查的阻塞时间，不是第三方插件沙箱。应用不得自动回收子进程，也不得从其他线程回收启动检查持有的 PID。进程创建、调度和内核回收不是实时保证；未来的持久 Plugin Worker 和权限隔离仍待接入。
 
-- 当前开发环境可重复安装 QuickJS-NG 的来源和版本；
-- `.toneplugin` 包到 ESM 入口的加载过程；
-- Host API 注入和 capability 拒绝；
-- 内存、指令、deadline 和取消预算；
-- Worker 关闭和异常恢复；
-- 使用 `VerifiedOfficialPlugin` 接入 QuickJS 实际加载，验证未通过签名检查的包不能执行入口模块；Core Plugin 的 [内存包校验门禁](./plugin-signature.md#s0-内存包门禁2026-12-02) 已完成。
+在 Linux 上安装支持 `posix_spawn_file_actions_addclosefrom_np` 的 libc（glibc 2.34 起）以及提供 `qjsConfig.cmake` 的 QuickJS-NG `0.18.0`，运行：
+
+```bash
+cmake --preset quickjs                        # 非系统安装可传 -Dqjs_DIR=/path/to/lib/cmake/qjs
+cmake --build --preset quickjs
+ctest --preset quickjs -R '^toneferry\.quickjs\.'
+```
+
+默认构建不寻找或链接 QuickJS；CI 在独立的可选配置中用固定的上游 `0.18.0` 源码构建适配器并运行启动测试，同时审核 Core 仍不链接 QuickJS。Host API 注入、Plugin Worker 的有序关闭、正式公钥和 Provider 安装仍未接入。
 
 ## 4. S0 退出条件
 

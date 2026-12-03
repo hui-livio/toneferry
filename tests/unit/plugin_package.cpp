@@ -1,3 +1,5 @@
+#include "official_plugin_fixture.hpp"
+#include "toneferry/core/plugin/official_plugin_load.hpp"
 #include "toneferry/core/plugin/official_plugin_package.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -6,7 +8,6 @@
 #include <array>
 #include <concepts>
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <sodium.h>
 #include <span>
@@ -18,149 +19,7 @@
 namespace {
 
 using namespace toneferry::core;
-using File   = std::pair<std::string, std::string>;
-using Files  = std::vector<File>;
-using Digest = std::array<unsigned char, 32>;
-
-constexpr std::string_view manifest = R"({
-  "manifestVersion": 1,
-  "id": "toneferry.local-file",
-  "version": "1.0.0",
-  "displayName": "Local files",
-  "mode": "local_only",
-  "runtime": {"name":"quickjs-ng","version":"0.18.0"},
-  "api": {"host":"1.0","provider":"1.0"},
-  "entry":"index.js",
-  "capabilities":["importLocal","playback"],
-  "permissions":{"localMedia":true},
-  "signer":{"keyId":"toneferry.test"}
-})";
-
-constexpr std::string_view canonicalManifest =
-    R"({"api":{"host":"1.0","provider":"1.0"},"capabilities":["importLocal","playback"],)"
-    R"("displayName":"Local files","entry":"index.js","id":"toneferry.local-file","manifestVersion":1,)"
-    R"("mode":"local_only","permissions":{"localMedia":true},"runtime":{"name":"quickjs-ng","version":"0.18.0"},)"
-    R"("signer":{"keyId":"toneferry.test"},"version":"1.0.0"})";
-
-struct FixtureKey {
-    explicit FixtureKey(unsigned char seedByte) {
-        REQUIRE(sodium_init() >= 0);
-        std::array<unsigned char, crypto_sign_SEEDBYTES> seed{};
-        seed.fill(seedByte);
-        REQUIRE(crypto_sign_seed_keypair(publicKey.data(), secretKey.data(), seed.data()) == 0);
-    }
-    ~FixtureKey() { sodium_memzero(secretKey.data(), secretKey.size()); }
-
-    plugin::Ed25519PublicKey                              publicKey{};
-    std::array<unsigned char, crypto_sign_SECRETKEYBYTES> secretKey{};
-};
-
-Digest sha256(std::string_view input) {
-    Digest digest{};
-    REQUIRE(crypto_hash_sha256(digest.data(), reinterpret_cast<const unsigned char*>(input.data()), input.size()) == 0);
-    return digest;
-}
-
-void appendLength(std::string& message, std::uint64_t length) {
-    for (int shift = 56; shift >= 0; shift -= 8) {
-        message.push_back(static_cast<char>((length >> shift) & 0xffU));
-    }
-}
-
-void appendField(std::string& message, std::string_view field) {
-    appendLength(message, field.size());
-    message.append(field);
-}
-
-void appendDigest(std::string& message, std::string_view content) {
-    const auto digest = sha256(content);
-    message.append(reinterpret_cast<const char*>(digest.data()), digest.size());
-}
-
-std::string base64(std::span<const unsigned char> data) {
-    std::string encoded(sodium_base64_ENCODED_LEN(data.size(), sodium_base64_VARIANT_URLSAFE_NO_PADDING), '\0');
-    sodium_bin2base64(encoded.data(), encoded.size(), data.data(), data.size(),
-                      sodium_base64_VARIANT_URLSAFE_NO_PADDING);
-    encoded.pop_back();
-    return encoded;
-}
-
-std::string fixtureSigningMessage(Files payload, std::string_view raw, std::string_view canonical) {
-    std::ranges::sort(payload);
-    std::string message;
-    appendField(message, "ToneFerry-Plugin-Signature-V1");
-    appendField(message, canonical);
-    appendDigest(message, raw);
-    appendLength(message, payload.size());
-    for (const auto& [path, contents] : payload) {
-        appendField(message, path);
-        appendDigest(message, contents);
-    }
-    return message;
-}
-
-std::string signatureRecord(const FixtureKey& key, Files payload, std::string_view raw = manifest,
-                            std::string_view canonical = canonicalManifest) {
-    const auto                                   message = fixtureSigningMessage(std::move(payload), raw, canonical);
-    std::array<unsigned char, crypto_sign_BYTES> signature{};
-    REQUIRE(crypto_sign_detached(signature.data(), nullptr, reinterpret_cast<const unsigned char*>(message.data()),
-                                 message.size(), key.secretKey.data()) == 0);
-    Digest fingerprint{};
-    REQUIRE(crypto_hash_sha256(fingerprint.data(), key.publicKey.data(), key.publicKey.size()) == 0);
-    std::array<char, 65> hex{};
-    sodium_bin2hex(hex.data(), hex.size(), fingerprint.data(), fingerprint.size());
-    return R"({"signatureVersion":1,"algorithm":"Ed25519","hash":"SHA-256","keyId":"toneferry.test","publicKey":")" +
-           base64(key.publicKey) + R"(","publicKeyFingerprint":"sha256:)" + hex.data() + R"(","signature":")" +
-           base64(signature) + R"("})";
-}
-
-Files signedFiles(const FixtureKey& key) {
-    Files files{
-        {"index.js",           "export default {};\n"},
-        {"resources/info.txt", "Local fixture\n"     }
-    };
-    const auto record = signatureRecord(key, files);
-    files.emplace_back("manifest.json", manifest);
-    files.emplace_back("signature.json", record);
-    return files;
-}
-
-std::vector<std::byte> archiveBytes(const Files& files, zip_int32_t compression = ZIP_CM_STORE,
-                                    const std::function<void(zip_t*, zip_uint64_t)>& configureEntry = {}) {
-    std::unique_ptr<zip_source_t, decltype(&zip_source_free)> memory{zip_source_buffer_create(nullptr, 0, 0, nullptr),
-                                                                     zip_source_free};
-    REQUIRE(memory);
-    std::unique_ptr<zip_t, decltype(&zip_discard)> archive{zip_open_from_source(memory.get(), ZIP_CREATE, nullptr),
-                                                           zip_discard};
-    REQUIRE(archive);
-    zip_source_keep(memory.get());
-    for (const auto& [path, data] : files) {
-        auto* source = zip_source_buffer(archive.get(), data.data(), data.size(), 0);
-        REQUIRE(source);
-        const auto index = zip_file_add(archive.get(), path.c_str(), source, ZIP_FL_ENC_UTF_8);
-        if (index < 0) {
-            zip_source_free(source);
-        }
-        REQUIRE(index >= 0);
-        const auto entry = static_cast<zip_uint64_t>(index);
-        REQUIRE(zip_set_file_compression(archive.get(), entry, compression, 0) == 0);
-        REQUIRE(zip_file_set_mtime(archive.get(), entry, 315532800, 0) == 0);
-        const auto type = path.ends_with('/') ? 0040755U : 0100644U;
-        REQUIRE(zip_file_set_external_attributes(archive.get(), entry, 0, ZIP_OPSYS_UNIX, type << 16U) == 0);
-        if (configureEntry) {
-            configureEntry(archive.get(), entry);
-        }
-    }
-    REQUIRE(zip_close(archive.get()) == 0);
-    static_cast<void>(archive.release());
-    zip_stat_t stat{};
-    REQUIRE(zip_source_stat(memory.get(), &stat) == 0);
-    REQUIRE(zip_source_open(memory.get()) == 0);
-    std::vector<std::byte> bytes(stat.size);
-    REQUIRE(zip_source_read(memory.get(), bytes.data(), bytes.size()) == static_cast<zip_int64_t>(bytes.size()));
-    REQUIRE(zip_source_close(memory.get()) == 0);
-    return bytes;
-}
+using namespace toneferry::test::official_plugin;
 
 TEST_CASE("official package gate returns the exact signed payload", "[plugin][package]") {
     const FixtureKey key{1};
@@ -285,6 +144,82 @@ TEST_CASE("official package gate requires the official local scope and signed en
     const auto result = plugin::verifyOfficialLocalPlugin(archiveBytes(payload), key.publicKey);
     REQUIRE_FALSE(result);
     CHECK(result.error().messageKey == "plugin.package_official_scope_invalid");
+}
+
+TEST_CASE("official load plan exposes only verified bytes and supported Host API grants", "[plugin][package][load]") {
+    const FixtureKey key{1};
+    std::string      raw{manifest};
+    std::string      canonical{canonicalManifest};
+    bool             storageRequested = false;
+    SECTION("no storage permission") {}
+    SECTION("storage uses the signed quota") {
+        constexpr std::string_view permission = R"("localMedia":true,)"
+                                                R"("storage":{"maxKeys":3,"quotaBytes":2048})";
+        constexpr std::string_view original   = R"("localMedia":true)";
+        raw.replace(raw.find(original), original.size(), permission);
+        canonical.replace(canonical.find(original), original.size(), permission);
+        storageRequested = true;
+    }
+    const auto verified = plugin::verifyOfficialLocalPlugin(
+        archiveBytes(signedFiles(key, {.raw = raw, .canonical = canonical})), key.publicKey);
+    REQUIRE(verified);
+    const auto plan = plugin::prepareOfficialLocalPlugin(*verified, "0.18.0");
+    REQUIRE(plan);
+    CHECK(plan->manifest().entry == "index.js");
+    CHECK(plan->entryBytes() == verified->file("index.js"));
+    CHECK(plan->file("resources/info.txt") == verified->file("resources/info.txt"));
+    CHECK_FALSE(plan->file("manifest.json"));
+    CHECK_FALSE(plan->file("signature.json"));
+    const auto grants = plan->hostGrants();
+    CHECK(grants.localMedia);
+    CHECK(grants.logger);
+    REQUIRE(grants.storage.has_value() == storageRequested);
+    if (grants.storage) {
+        CHECK(grants.storage->quotaBytes == 2048);
+        CHECK(grants.storage->maxKeys == 3);
+    }
+}
+
+TEST_CASE("official load plan rejects a signed but incompatible package or runtime", "[plugin][package][load]") {
+    const FixtureKey key{1};
+    std::string      raw{manifest};
+    std::string      canonical{canonicalManifest};
+    const auto       replaceVersion = [&](std::string_view original, std::string_view replacement) {
+        REQUIRE(raw.find(original) != std::string::npos);
+        REQUIRE(canonical.find(original) != std::string::npos);
+        raw.replace(raw.find(original), original.size(), replacement);
+        canonical.replace(canonical.find(original), original.size(), replacement);
+    };
+    std::string_view linkedVersion{"0.18.0"};
+    std::string_view messageKey;
+    SECTION("a newer linked runtime is not automatically supported even when the package matches it") {
+        linkedVersion = "0.18.1";
+        replaceVersion("0.18.0", linkedVersion);
+        messageKey = "plugin.load_linked_runtime_unsupported";
+    }
+    SECTION("the linked runtime version is missing") {
+        linkedVersion = "";
+        messageKey    = "plugin.load_linked_runtime_unsupported";
+    }
+    SECTION("a prerelease is not the packaged runtime release") {
+        replaceVersion("0.18.0", "0.18.0-rc.1");
+        messageKey = "plugin.load_package_runtime_incompatible";
+    }
+    SECTION("a newer Host API minor version is not automatically supported") {
+        replaceVersion(R"("host":"1.0")", R"("host":"1.1")");
+        messageKey = "plugin.load_host_api_incompatible";
+    }
+    SECTION("the Provider API has an independent version check") {
+        replaceVersion(R"("provider":"1.0")", R"("provider":"2.0")");
+        messageKey = "plugin.load_provider_api_incompatible";
+    }
+    const auto verified = plugin::verifyOfficialLocalPlugin(
+        archiveBytes(signedFiles(key, {.raw = raw, .canonical = canonical})), key.publicKey);
+    REQUIRE(verified);
+    const auto plan = plugin::prepareOfficialLocalPlugin(*verified, linkedVersion);
+    REQUIRE_FALSE(plan);
+    CHECK(plan.error().code == domain::ErrorCode::Unsupported);
+    CHECK(plan.error().messageKey == messageKey);
 }
 
 TEST_CASE("official package gate treats a nested ZIP64 as ordinary signed content", "[plugin][package]") {
