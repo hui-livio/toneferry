@@ -4,11 +4,6 @@
 MSG_FILE="$1"
 MSG=$(head -1 "$MSG_FILE")
 
-# Skip merge commits
-if echo "$MSG" | grep -qE '^Merge '; then
-    exit 0
-fi
-
 # Rule 1: First line must not be empty
 if [[ -z "$MSG" ]]; then
     echo "ERROR: Commit message is empty."
@@ -22,12 +17,26 @@ if [[ ${#MSG} -gt 72 ]]; then
     exit 1
 fi
 
-# Rule 3: One or more change keywords followed by a summary
-if ! printf '%s\n' "$MSG" | grep -qE '^\[[[:alnum:]_-]+(\|[[:alnum:]_-]+)*\] [^[:space:]]'; then
-    echo "ERROR: 摘要应以方括号关键词开头，例如 [docs|git] 明确提交摘要的关键词格式"
+# Rule 3: One change type, then one or more affected modules.
+if [[ ! "$MSG" =~ ^\[([a-z0-9-]+(\|[a-z0-9-]+)+)\]\ [^[:space:]] ]]; then
+    echo "ERROR: 需要一个主标签和至少一个模块，例如 [fix|audio] 或 [refactor|ui|login]，之后空一格写摘要。"
     echo "  -> $MSG"
     exit 1
 fi
+IFS='|' read -ra tags <<< "${BASH_REMATCH[1]}"
+tag_file="$(dirname "$0")/commit-tags"
+types=$(sed -n 's/^types=//p' "$tag_file")
+modules=$(sed -n 's/^modules=//p' "$tag_file")
+if [[ " $types " != *" ${tags[0]} "* ]]; then
+    echo "ERROR: 主标签 ${tags[0]} 无效。允许的变更类型：$types"
+    exit 1
+fi
+for module in "${tags[@]:1}"; do
+    if [[ " $modules " != *" $module "* ]]; then
+        echo "ERROR: 模块标签 $module 无效。允许的模块：$modules"
+        exit 1
+    fi
+done
 
 # Rule 4: Must not end with a period
 if echo "$MSG" | grep -qE '\.$'; then

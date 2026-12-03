@@ -1,6 +1,20 @@
 cmake_minimum_required(VERSION 3.24)
 project(toneferry VERSION 0.1.0 LANGUAGES CXX)
 
+if(PROJECT_IS_TOP_LEVEL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git" AND NOT TONEFERRY_GIT_HOOKS_CHECKED)
+    find_program(TONEFERRY_SH sh)
+    if(TONEFERRY_SH)
+        execute_process(
+            COMMAND "${TONEFERRY_SH}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/enable-git-hooks.sh"
+            RESULT_VARIABLE hook_setup_result)
+        if(hook_setup_result STREQUAL "0")
+            set(TONEFERRY_GIT_HOOKS_CHECKED TRUE CACHE INTERNAL "Checked Git hooks for this build tree")
+        else()
+            message(WARNING "Git hook setup failed (${hook_setup_result}); the next configure will retry.")
+        endif()
+    endif()
+endif()
+
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(ToneFerryWarnings)
 include(ToneFerryOptions)
