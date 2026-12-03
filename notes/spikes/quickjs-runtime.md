@@ -39,7 +39,7 @@
 - Host API 注入和 capability 拒绝；
 - 内存、指令、deadline 和取消预算；
 - Worker 关闭和异常恢复；
-- 签名校验通过后才允许加载。
+- 使用 `VerifiedOfficialPlugin` 接入 QuickJS 实际加载，验证未通过签名检查的包不能执行入口模块；Core Plugin 的 [内存包校验门禁](./plugin-signature.md#s0-内存包门禁2026-12-02) 已完成。
 
 ## 4. S0 退出条件
 

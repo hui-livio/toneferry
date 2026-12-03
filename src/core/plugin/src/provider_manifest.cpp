@@ -1,5 +1,7 @@
 #include "toneferry/core/plugin/provider_manifest.hpp"
 
+#include "bundle_path.hpp"
+
 #include <algorithm>
 #include <string_view>
 #include <utility>
@@ -205,28 +207,6 @@ bool isValidNetworkHost(std::string_view host) {
 bool isAllowedHttpMethod(std::string_view method) {
     return method == "GET" || method == "POST" || method == "PUT" || method == "PATCH" || method == "DELETE" ||
            method == "HEAD" || method == "OPTIONS";
-}
-
-bool isSafeBundlePath(std::string_view path) {
-    if (path.empty() || path.front() == '/' || path.back() == '/' || path.find('\\') != std::string_view::npos ||
-        path.find('\0') != std::string_view::npos) {
-        return false;
-    }
-
-    std::size_t segmentStart = 0;
-    while (segmentStart < path.size()) {
-        const auto separator  = path.find('/', segmentStart);
-        const auto segmentEnd = separator == std::string_view::npos ? path.size() : separator;
-        const auto segment    = path.substr(segmentStart, segmentEnd - segmentStart);
-        if (segment.empty() || segment == "." || segment == ".." || segment.find(':') != std::string_view::npos) {
-            return false;
-        }
-        if (separator == std::string_view::npos) {
-            break;
-        }
-        segmentStart = separator + 1;
-    }
-    return true;
 }
 
 }  // namespace

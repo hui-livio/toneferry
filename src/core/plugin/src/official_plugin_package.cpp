@@ -1,0 +1,292 @@
+#include "toneferry/core/plugin/official_plugin_package.hpp"
+
+#include "manifest_json_reader.hpp"
+#include "zip_directory.hpp"
+
+#include <cstdint>
+#include <memory>
+#include <sodium.h>
+#include <zip.h>
+
+namespace toneferry::core::plugin {
+namespace {
+
+using Files     = std::map<std::string, std::string, std::less<>>;
+using Digest    = PluginPackageDigest;
+using Signature = std::array<unsigned char, crypto_sign_ed25519_BYTES>;
+
+constexpr std::uint64_t    maxManifestBytes    = 64 * 1024;
+constexpr std::uint64_t    maxSignatureBytes   = 4 * 1024;
+constexpr std::uint64_t    maxFileBytes        = 16ULL * 1024 * 1024;
+constexpr std::uint64_t    maxExpandedBytes    = 64ULL * 1024 * 1024;
+constexpr std::uint64_t    maxArchiveBytes     = 128ULL * 1024 * 1024;
+constexpr std::uint64_t    maxCompressionRatio = 100;
+constexpr std::string_view manifestPath        = "manifest.json";
+constexpr std::string_view signaturePath       = "signature.json";
+constexpr std::string_view signatureDomain     = "ToneFerry-Plugin-Signature-V1";
+
+static_assert(Ed25519PublicKey{}.size() == crypto_sign_ed25519_PUBLICKEYBYTES);
+static_assert(Digest{}.size() == crypto_hash_sha256_BYTES);
+
+template <typename T> domain::Result<T> reject(const char* key) {
+    return std::unexpected(domain::ServiceError{
+        .code        = domain::ErrorCode::IntegrityFailure,
+        .messageKey  = key,
+        .safeDetails = {},
+    });
+}
+
+bool validEntryType(zip_t* archive, zip_uint64_t index, bool directory) {
+    zip_uint8_t  system{};
+    zip_uint32_t attributes{};
+    if (zip_file_get_external_attributes(archive, index, 0, &system, &attributes) != 0) {
+        return false;
+    }
+    if (system == ZIP_OPSYS_UNIX || system == ZIP_OPSYS_OS_X) {
+        // POSIX file type bits are stored in the upper half of ZIP external attributes.
+        constexpr zip_uint32_t typeMask      = 0170000U;
+        constexpr zip_uint32_t regularFile   = 0100000U;
+        constexpr zip_uint32_t directoryFile = 0040000U;
+        const auto             type          = (attributes >> 16U) & typeMask;
+        return type == 0 || type == (directory ? directoryFile : regularFile);
+    }
+    if (system == ZIP_OPSYS_DOS || system == ZIP_OPSYS_WINDOWS_NTFS || system == ZIP_OPSYS_VFAT) {
+        constexpr zip_uint32_t prohibited    = 0x08U | 0x40U;  // Volume label and device.
+        constexpr zip_uint32_t directoryFlag = 0x10U;
+        return (attributes & prohibited) == 0 && ((attributes & directoryFlag) == 0 || directory);
+    }
+    return false;
+}
+
+bool validSize(const zip_stat_t& entry, std::uint64_t expanded) {
+    constexpr zip_uint64_t required = ZIP_STAT_SIZE | ZIP_STAT_COMP_SIZE | ZIP_STAT_ENCRYPTION_METHOD;
+    if ((entry.valid & required) != required || entry.encryption_method != ZIP_EM_NONE || entry.size > maxFileBytes ||
+        entry.size > maxExpandedBytes - expanded) {
+        return false;
+    }
+    // Avoid overflowing compressed_size * maxCompressionRatio.
+    return entry.size == 0 || (entry.size - 1) / maxCompressionRatio < entry.comp_size;
+}
+
+std::optional<std::string> readEntry(zip_t* archive, zip_uint64_t index, std::size_t size) {
+    std::unique_ptr<zip_file_t, decltype(&zip_fclose)> file{zip_fopen_index(archive, index, 0), zip_fclose};
+    if (!file) {
+        return std::nullopt;
+    }
+    std::string content(size, '\0');
+    std::size_t offset = 0;
+    while (offset < size) {
+        const auto count = zip_fread(file.get(), content.data() + offset, size - offset);
+        if (count <= 0 || static_cast<std::uint64_t>(count) > size - offset) {
+            return std::nullopt;
+        }
+        offset += static_cast<std::size_t>(count);
+    }
+    char extra{};
+    if (zip_fread(file.get(), &extra, 1) != 0 || zip_fclose(file.release()) != 0) {
+        return std::nullopt;
+    }
+    return content;
+}
+
+domain::Result<Files> readPackage(std::span<const std::byte> bytes) {
+    if (bytes.empty() || bytes.size() > maxArchiveBytes) {
+        return reject<Files>("plugin.package_size_invalid");
+    }
+    const auto names = inspectZipDirectory(bytes);
+    if (!names) {
+        return reject<Files>(names.error());
+    }
+    auto* source = zip_source_buffer_create(bytes.data(), bytes.size(), 0, nullptr);
+    if (source == nullptr) {
+        return reject<Files>("plugin.package_open_failed");
+    }
+    std::unique_ptr<zip_t, decltype(&zip_discard)> archive{
+        zip_open_from_source(source, ZIP_RDONLY | ZIP_CHECKCONS, nullptr), zip_discard};
+    if (!archive) {
+        zip_source_free(source);
+        return reject<Files>("plugin.package_open_failed");
+    }
+    if (zip_get_num_entries(archive.get(), 0) != static_cast<zip_int64_t>(names->size())) {
+        return reject<Files>("plugin.package_entry_count_invalid");
+    }
+
+    Files         files;
+    std::uint64_t expanded{};
+    for (std::size_t index = 0; index < names->size(); ++index) {
+        const auto  entryIndex  = static_cast<zip_uint64_t>(index);
+        const auto  name        = (*names)[index];
+        const char* libraryName = zip_get_name(archive.get(), entryIndex, ZIP_FL_ENC_RAW);
+        const bool  directory   = name.ends_with('/');
+        if (libraryName == nullptr || name != libraryName || !validEntryType(archive.get(), entryIndex, directory)) {
+            return reject<Files>("plugin.package_path_invalid");
+        }
+        const auto path = directory ? name.substr(0, name.size() - 1) : name;
+
+        zip_stat_t entry{};
+        if (zip_stat_index(archive.get(), entryIndex, 0, &entry) != 0 || !validSize(entry, expanded) ||
+            (directory && entry.size != 0)) {
+            return reject<Files>("plugin.package_entry_invalid");
+        }
+        if ((name == manifestPath && entry.size > maxManifestBytes) ||
+            (name == signaturePath && entry.size > maxSignatureBytes)) {
+            return reject<Files>("plugin.package_json_metadata_limit");
+        }
+        expanded      += entry.size;
+        auto contents  = readEntry(archive.get(), entryIndex, static_cast<std::size_t>(entry.size));
+        if (!contents) {
+            return reject<Files>("plugin.package_read_failed");
+        }
+        if (!directory) {
+            files.emplace(path, std::move(*contents));
+        }
+    }
+    return files;
+}
+
+template <std::size_t Size> std::optional<std::array<unsigned char, Size>> decodeBase64(std::string_view encoded) {
+    constexpr int                   variant = sodium_base64_VARIANT_URLSAFE_NO_PADDING;
+    std::array<unsigned char, Size> bytes{};
+    std::size_t                     size{};
+    if (sodium_base642bin(bytes.data(), bytes.size(), encoded.data(), encoded.size(), nullptr, &size, nullptr,
+                          variant) != 0 ||
+        size != bytes.size()) {
+        return std::nullopt;
+    }
+    std::array<char, sodium_base64_ENCODED_LEN(Size, variant)> canonical{};
+    sodium_bin2base64(canonical.data(), canonical.size(), bytes.data(), bytes.size(), variant);
+    if (encoded != canonical.data()) {
+        return std::nullopt;
+    }
+    return bytes;
+}
+
+Digest sha256(std::string_view content) {
+    Digest digest{};
+    crypto_hash_sha256(digest.data(), reinterpret_cast<const unsigned char*>(content.data()), content.size());
+    return digest;
+}
+
+std::string fingerprint(const Ed25519PublicKey& key) {
+    const auto digest = sha256({reinterpret_cast<const char*>(key.data()), key.size()});
+    std::array<char, 2 * crypto_hash_sha256_BYTES + 1> hex{};
+    sodium_bin2hex(hex.data(), hex.size(), digest.data(), digest.size());
+    return std::string{"sha256:"} + hex.data();
+}
+
+struct SignatureRecord {
+    std::string      keyId;
+    Ed25519PublicKey publicKey;
+    Signature        signature;
+};
+
+template <typename T> const T* field(const iguana::jobject& object, const char* key) {
+    const auto found = object.find(key);
+    return found == object.end() ? nullptr : std::get_if<T>(&found->second);
+}
+
+std::optional<SignatureRecord> parseSignature(std::string_view input) {
+    const auto root = readManifestDocument(input);
+    if (!root) {
+        return std::nullopt;
+    }
+    const auto*           object     = std::get_if<iguana::jobject>(&*root);
+    constexpr std::size_t fieldCount = 7;
+    if (object == nullptr || object->size() != fieldCount) {
+        return std::nullopt;
+    }
+    const auto* version              = field<double>(*object, "signatureVersion");
+    const auto* algorithm            = field<std::string>(*object, "algorithm");
+    const auto* hash                 = field<std::string>(*object, "hash");
+    const auto* keyId                = field<std::string>(*object, "keyId");
+    const auto* publicKey            = field<std::string>(*object, "publicKey");
+    const auto* publicKeyFingerprint = field<std::string>(*object, "publicKeyFingerprint");
+    const auto* signature            = field<std::string>(*object, "signature");
+    if (!version || *version != 1 || !algorithm || *algorithm != "Ed25519" || !hash || *hash != "SHA-256" || !keyId ||
+        keyId->empty() || !publicKey || !publicKeyFingerprint || !signature) {
+        return std::nullopt;
+    }
+    const auto key   = decodeBase64<crypto_sign_ed25519_PUBLICKEYBYTES>(*publicKey);
+    const auto bytes = decodeBase64<crypto_sign_ed25519_BYTES>(*signature);
+    if (!key || !bytes || fingerprint(*key) != *publicKeyFingerprint) {
+        return std::nullopt;
+    }
+    return SignatureRecord{.keyId = *keyId, .publicKey = *key, .signature = *bytes};
+}
+
+void appendLength(std::string& output, std::uint64_t length) {
+    for (int shift = 56; shift >= 0; shift -= 8) {
+        output.push_back(static_cast<char>((length >> shift) & 0xffU));
+    }
+}
+
+void appendField(std::string& output, std::string_view fieldBytes) {
+    appendLength(output, fieldBytes.size());
+    output.append(fieldBytes);
+}
+
+void appendDigest(std::string& output, std::string_view contents) {
+    const auto digest = sha256(contents);
+    output.append(reinterpret_cast<const char*>(digest.data()), digest.size());
+}
+
+std::string signingMessage(std::string_view rawManifest, std::string_view canonical, const Files& payload) {
+    std::string message;
+    appendField(message, signatureDomain);
+    appendField(message, canonical);
+    appendDigest(message, rawManifest);
+    appendLength(message, payload.size());
+    for (const auto& [path, contents] : payload) {
+        appendField(message, path);
+        appendDigest(message, contents);
+    }
+    return message;
+}
+
+}  // namespace
+
+domain::Result<VerifiedOfficialPlugin> verifyOfficialLocalPlugin(std::span<const std::byte>             archive,
+                                                                 const std::optional<Ed25519PublicKey>& officialKey) {
+    if (!officialKey) {
+        return reject<VerifiedOfficialPlugin>("plugin.official_key_unconfigured");
+    }
+    if (sodium_init() < 0) {
+        return reject<VerifiedOfficialPlugin>("plugin.signature_backend_failed");
+    }
+    auto files = readPackage(archive);
+    if (!files) {
+        return std::unexpected(std::move(files.error()));
+    }
+    // Remove metadata from the payload so the signed file set and the runtime file set are identical.
+    auto rawManifest  = files->extract(std::string{manifestPath});
+    auto rawSignature = files->extract(std::string{signaturePath});
+    if (rawManifest.empty() || rawSignature.empty()) {
+        return reject<VerifiedOfficialPlugin>("plugin.package_metadata_missing");
+    }
+    auto manifest = parseManifestJson(rawManifest.mapped());
+    if (!manifest) {
+        return reject<VerifiedOfficialPlugin>("plugin.package_manifest_invalid");
+    }
+    if (manifest->id != officialLocalPluginId || manifest->mode != ProviderMode::LocalOnly ||
+        manifest->permissions.account.has_value() || !files->contains(manifest->entry)) {
+        return reject<VerifiedOfficialPlugin>("plugin.package_official_scope_invalid");
+    }
+    const auto record = parseSignature(rawSignature.mapped());
+    if (!record || record->keyId != manifest->signerKeyId || record->publicKey != *officialKey) {
+        return reject<VerifiedOfficialPlugin>("plugin.package_signer_invalid");
+    }
+    const auto canonical = canonicalManifestJson(rawManifest.mapped());
+    if (!canonical) {
+        return reject<VerifiedOfficialPlugin>("plugin.package_manifest_invalid");
+    }
+    const auto message = signingMessage(rawManifest.mapped(), *canonical, *files);
+    if (crypto_sign_ed25519_verify_detached(record->signature.data(),
+                                            reinterpret_cast<const unsigned char*>(message.data()), message.size(),
+                                            officialKey->data()) != 0) {
+        return reject<VerifiedOfficialPlugin>("plugin.package_signature_invalid");
+    }
+    const auto digest = sha256(message);
+    return VerifiedOfficialPlugin{std::move(*manifest), digest, std::move(*files)};
+}
+
+}  // namespace toneferry::core::plugin

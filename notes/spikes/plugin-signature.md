@@ -26,3 +26,20 @@ ctest --test-dir build/signature-spike --output-on-failure
 ## 未覆盖
 
 [06 的生产设计](../../docs/06-JS音源插件与扩展设计.md#签名内容)定义了 `signature.json` 字段及签名消息编码；本探针只处理已解码的内存记录。尚未实现严格 JSON 解析与规范化、Base64url 解码、`.toneplugin` ZIP 读取与安全解包、用户确认 UI、信任和插件公钥绑定的持久化、正式公钥选定与轮换。生产安装器不得接受探针的测试签名或将其密钥作为信任根。
+
+
+## S0 内存包门禁（2026-12-02）
+
+[`official_plugin_package.hpp`](../../src/core/plugin/include/toneferry/core/plugin/official_plugin_package.hpp) 接入主工程，使用生产签名域和现有严格 Manifest 解析器。系统依赖为 libsodium（本机 1.0.22，ISC）及 libzip（本机 1.11.4，BSD）；CMake 使用 pkg-config 查找，CI 安装发行版开发包。
+
+[`plugin_package.cpp`](../../tests/unit/plugin_package.cpp) 使用固定的测试种子在进程中生成测试 Ed25519 公钥和签名，构造 ZIP 内存夹具。夹具签名消息由测试侧独立组装，并可在 Debug、Release 和 ASan/UBSan 中重复验证：
+
+```bash
+cmake --preset debug
+cmake --build --preset debug
+ctest --preset debug -R "official package gate"
+```
+
+测试覆盖有效包、压缩方式和条目顺序变化、内容变化、缺失签名、预置公钥不匹配、签名字段错误、官方 ID、入口文件和本地权限限制，以及容器条目数量和单文件大小上限。回归测试覆盖原始路径不一致、目录声明条目数不足、有效 UTF-8 路径、嵌套 ZIP64 资源、ZIP 扩展字段与 JSON 元数据限额及模块字节生命周期。门禁在 libzip 打开之前预检原始目录；运行时可通过共享所有权保留同一份已验签内容。
+
+正式公钥、QuickJS 执行、兼容性和 Host API 权限检查、安装记录与版本槽仍按后续任务接入。测试密钥仅由测试目标持有，未配置正式公钥时门禁拒绝验证。
