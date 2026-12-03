@@ -184,10 +184,12 @@ if(TONEFERRY_BUILD_TESTS)
         tests/unit/composition_root.cpp
         tests/unit/core_contracts.cpp
         tests/unit/host_operation_log.cpp
+        tests/unit/byte_stream.cpp
         tests/unit/audio_output.cpp
         tests/unit/player_contract.cpp
         tests/unit/plugin_contract.cpp
         tests/unit/plugin_package.cpp
+        tests/support/mock_byte_stream.cpp
         tests/support/mock_audio_output.cpp
     )
     target_include_directories(toneferry_tests PRIVATE tests/support)

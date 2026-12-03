@@ -1,3 +1,4 @@
+#include "mock_byte_stream.hpp"
 #include "toneferry/core/audio/byte_stream.hpp"
 #include "toneferry/core/plugin/local_media_host.hpp"
 #include "toneferry/core/plugin/provider_manifest.hpp"
@@ -22,17 +23,6 @@ using namespace toneferry::core;
 using plugin::ProviderCapability;
 using plugin::ProviderManifest;
 using plugin::ProviderMode;
-
-TEST_CASE("byte stream contract distinguishes short reads from EOF", "[plugin][stream]") {
-    const audio::ReadResult shortRead{.bytes = 3, .status = audio::ReadStatus::Progress};
-    const audio::ReadResult wouldBlock{.bytes = 0, .status = audio::ReadStatus::WouldBlock};
-    const audio::ReadResult eof{.bytes = 0, .status = audio::ReadStatus::EndOfStream};
-
-    CHECK(shortRead.bytes == 3);
-    CHECK(shortRead.status == audio::ReadStatus::Progress);
-    CHECK(wouldBlock.status == audio::ReadStatus::WouldBlock);
-    CHECK(eof.status == audio::ReadStatus::EndOfStream);
-}
 
 TEST_CASE("byte stream read results enforce progress and buffer invariants", "[plugin][stream]") {
     CHECK(audio::ReadResult{.bytes = 1, .status = audio::ReadStatus::Progress}.isValidFor(4));
@@ -101,26 +91,13 @@ public:
     unsigned              persistCalls = 0;
 
 private:
-    class ProbeStream final : public audio::IByteStream {
+    class ProbeStream final : public audio::test::MockByteStream {
     public:
-        explicit ProbeStream(std::byte value, unsigned& destroyed) : value_(value), destroyed_(destroyed) {}
+        ProbeStream(std::byte value, unsigned& destroyed) : MockByteStream({value}), destroyed_(destroyed) {}
         ~ProbeStream() override { ++destroyed_; }
-        domain::Result<audio::SeekResult> seek(audio::SeekTarget) override { return audio::SeekResult{}; }
-        audio::StreamCapabilities capabilities() const noexcept override { return {}; }
-        domain::Result<void> cancel() override { return {}; }
 
     private:
-        domain::Result<audio::ReadResult> readRaw(std::span<std::byte> buffer) override {
-            if (finished_ || buffer.empty()) {
-                return audio::ReadResult{.status = audio::ReadStatus::EndOfStream};
-            }
-            buffer.front() = value_;
-            finished_      = true;
-            return audio::ReadResult{.bytes = 1};
-        }
-        std::byte value_;
         unsigned& destroyed_;
-        bool      finished_ = false;
     };
 
     domain::Result<plugin::LocalMediaDescription>
