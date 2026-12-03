@@ -77,7 +77,10 @@ if(TONEFERRY_ENABLE_SANITIZERS)
     )
 endif()
 
-add_library(toneferry_core_audio STATIC src/core/audio/src/null_audio_output.cpp)
+add_library(toneferry_core_audio STATIC
+    src/core/audio/src/null_audio_output.cpp
+    src/core/audio/src/pcm_ring_buffer.cpp
+)
 add_library(toneferry::core_audio ALIAS toneferry_core_audio)
 target_link_libraries(toneferry_core_audio PUBLIC toneferry::core_domain)
 toneferry_enable_warnings(toneferry_core_audio)
@@ -186,6 +189,7 @@ if(TONEFERRY_BUILD_TESTS)
         tests/unit/host_operation_log.cpp
         tests/unit/byte_stream.cpp
         tests/unit/audio_output.cpp
+        tests/unit/pcm_ring_buffer.cpp
         tests/unit/player_contract.cpp
         tests/unit/plugin_contract.cpp
         tests/unit/plugin_package.cpp
