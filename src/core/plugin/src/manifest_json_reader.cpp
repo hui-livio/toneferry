@@ -1,4 +1,4 @@
-#include "manifest_json_reader.hpp"
+#include "toneferry/core/plugin/detail/manifest_json_reader.hpp"
 
 #include <bit>
 #include <charconv>

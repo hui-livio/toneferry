@@ -1,7 +1,7 @@
 #include "toneferry/platform/quickjs/official_plugin_startup.hpp"
 
-#include "startup_process.hpp"
-#include "startup_worker.hpp"
+#include "toneferry/platform/quickjs/detail/startup_process.hpp"
+#include "toneferry/platform/quickjs/detail/startup_worker.hpp"
 
 #include <algorithm>
 #include <array>

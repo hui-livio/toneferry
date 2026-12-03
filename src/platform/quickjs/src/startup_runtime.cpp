@@ -1,5 +1,5 @@
-#include "startup_worker.hpp"
 #include "toneferry/core/plugin/official_plugin_load.hpp"
+#include "toneferry/platform/quickjs/detail/startup_worker.hpp"
 
 #include <quickjs.h>
 

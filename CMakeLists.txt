@@ -34,8 +34,8 @@ include(ToneFerryUuidBackend)
 find_package(Threads REQUIRED)
 
 configure_file(
-    src/core/domain/src/build_version.hpp.in
-    generated/build_version.hpp
+    include/toneferry/core/domain/detail/build_version.hpp.in
+    generated/toneferry/core/domain/detail/build_version.hpp
     @ONLY
 )
 
@@ -54,7 +54,7 @@ if(TONEFERRY_CXX_MSVC_FRONTEND)
 endif()
 target_include_directories(toneferry_core_domain
     PUBLIC
-        "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/core/domain/include>"
+        "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
         "$<INSTALL_INTERFACE:include>"
     PRIVATE
         "${CMAKE_CURRENT_BINARY_DIR}/generated"
@@ -79,9 +79,6 @@ endif()
 
 add_library(toneferry_core_audio STATIC src/core/audio/src/null_audio_output.cpp)
 add_library(toneferry::core_audio ALIAS toneferry_core_audio)
-target_include_directories(toneferry_core_audio
-    PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/core/audio/include>"
-)
 target_link_libraries(toneferry_core_audio PUBLIC toneferry::core_domain)
 toneferry_enable_warnings(toneferry_core_audio)
 
@@ -90,9 +87,6 @@ add_library(toneferry_core_application STATIC
     src/core/application/src/player_contract.cpp
 )
 add_library(toneferry::core_application ALIAS toneferry_core_application)
-target_include_directories(toneferry_core_application
-    PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/core/application/include>"
-)
 target_link_libraries(toneferry_core_application PUBLIC toneferry::core_audio)
 toneferry_enable_warnings(toneferry_core_application)
 
@@ -113,9 +107,6 @@ add_library(toneferry_core_plugin STATIC
     src/core/plugin/src/zip_directory.cpp
 )
 add_library(toneferry::core_plugin ALIAS toneferry_core_plugin)
-target_include_directories(toneferry_core_plugin
-    PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/core/plugin/include>"
-)
 target_include_directories(toneferry_core_plugin SYSTEM PRIVATE "${toneferry_iguana_include}")
 target_link_libraries(toneferry_core_plugin PUBLIC toneferry::core_audio
     PRIVATE PkgConfig::TONEFERRY_SODIUM PkgConfig::TONEFERRY_ZIP)
@@ -136,9 +127,6 @@ if(TONEFERRY_BUILD_QUICKJS_ADAPTER)
         src/platform/quickjs/src/startup_process.cpp
     )
     add_library(toneferry::quickjs_adapter ALIAS toneferry_quickjs_adapter)
-    target_include_directories(toneferry_quickjs_adapter
-        PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/platform/quickjs/include>"
-    )
     target_link_libraries(toneferry_quickjs_adapter PUBLIC toneferry::core_plugin PRIVATE Threads::Threads)
     toneferry_enable_warnings(toneferry_quickjs_adapter)
 
@@ -170,7 +158,6 @@ if(TONEFERRY_BUILD_SAMPLE_PREVIEW)
         src/platform/arch/src/sample_playback.cpp
         src/ui/desktop/src/sample_preview_main.cpp
     )
-    target_include_directories(toneferry_sample_preview PRIVATE src/platform/arch/include)
     target_link_libraries(toneferry_sample_preview PRIVATE
         toneferry_sample_decoder Qt6::Concurrent Qt6::Multimedia Qt6::Widgets)
     qt_add_resources(toneferry_sample_preview toneferry_sample_asset
@@ -201,7 +188,7 @@ if(TONEFERRY_BUILD_TESTS)
         tests/unit/plugin_package.cpp
         tests/support/mock_audio_output.cpp
     )
-    target_include_directories(toneferry_tests PRIVATE tests/support src/core/audio/src)
+    target_include_directories(toneferry_tests PRIVATE tests/support)
     target_compile_definitions(toneferry_tests
         PRIVATE TONEFERRY_TEST_EXPECTED_VERSION="${PROJECT_VERSION}"
     )

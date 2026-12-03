@@ -1,6 +1,6 @@
-#include "zip_directory.hpp"
+#include "toneferry/core/plugin/detail/zip_directory.hpp"
 
-#include "bundle_path.hpp"
+#include "toneferry/core/plugin/detail/bundle_path.hpp"
 
 #include <bit>
 #include <cstdint>

@@ -16,7 +16,6 @@ function(toneferry_configure_uuid_backend target)
     endif()
 
     set(core_source_dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/core/domain/src")
-    target_include_directories("${target}" PRIVATE "${core_source_dir}")
 
     if(backend STREQUAL "libuuid")
         find_package(PkgConfig REQUIRED)
@@ -38,6 +37,9 @@ function(toneferry_configure_uuid_backend target)
         if(NOT EXISTS "${backend_source}" OR IS_DIRECTORY "${backend_source}")
             message(FATAL_ERROR "Custom UUID backend source does not exist: ${backend_source}")
         endif()
+        # Keep legacy custom sources that include "uuid/uuid_backend.hpp" working.
+        target_include_directories("${target}" PRIVATE
+            "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../include/toneferry/core/domain/detail")
         target_sources("${target}" PRIVATE "${backend_source}")
     else()
         message(FATAL_ERROR "Unknown UUID backend '${backend}'. Expected auto, libuuid, or custom.")

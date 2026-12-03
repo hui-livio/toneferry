@@ -1,6 +1,6 @@
 #include "toneferry/core/plugin/provider_manifest.hpp"
 
-#include "bundle_path.hpp"
+#include "toneferry/core/plugin/detail/bundle_path.hpp"
 
 #include <algorithm>
 #include <string_view>

@@ -1,7 +1,7 @@
 #include "toneferry/core/plugin/official_plugin_package.hpp"
 
-#include "manifest_json_reader.hpp"
-#include "zip_directory.hpp"
+#include "toneferry/core/plugin/detail/manifest_json_reader.hpp"
+#include "toneferry/core/plugin/detail/zip_directory.hpp"
 
 #include <cstdint>
 #include <memory>

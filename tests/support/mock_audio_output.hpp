@@ -1,6 +1,6 @@
 #pragma once
 
-#include "output_state.hpp"
+#include "toneferry/core/audio/detail/output_state.hpp"
 
 #include <string_view>
 

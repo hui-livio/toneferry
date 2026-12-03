@@ -1,6 +1,6 @@
 #include "toneferry/core/domain/build_info.hpp"
 
-#include "build_version.hpp"
+#include "toneferry/core/domain/detail/build_version.hpp"
 
 namespace toneferry::core::domain {
 

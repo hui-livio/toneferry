@@ -1,5 +1,5 @@
-#include "output_state.hpp"
 #include "toneferry/core/audio/audio_output.hpp"
+#include "toneferry/core/audio/detail/output_state.hpp"
 
 #include <limits>
 
