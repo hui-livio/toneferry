@@ -1,6 +1,6 @@
-# FFmpeg、QuickJS-NG 与 Qt 音频技术验证
+# FFmpeg、QuickJS-NG、Qt 音频与 SQLite 依赖验证
 
-**验证日期：** 2026-12-01
+**验证日期：** 2026-12-01（FFmpeg、QuickJS-NG、Qt 音频）；2026-12-03（SQLite）
 
 **任务范围：** [单人开发计划](../../docs/17-实施计划与任务拆分.md#第一周)的第一周第 5 项。探针不替代生产模块或发布验收。
 
@@ -32,3 +32,15 @@ FFmpeg 探针配置时要求 `libavcodec >= 59.24.100`、`libavutil >= 57.24.100
 | Qt Multimedia | `Qt 6.12.1` 在当前 WSLg 的 `RDP Sink` 上协商出 44.1 kHz 双声道输出；`QAudioSink` 推送模式接受 35,280 字节静音 PCM，报告处理了 200,000 µs。 | 不证明原生 Arch 的真实设备已发声，也不覆盖原生音频会话、默认路由变化、固定设备断开或 `QtAudioOutput` 集成。D-002 和 LINUX-01 保持待验收。 |
 
 本地探针均通过。原生 Arch 验收时应在目标音频会话重新运行 Qt 探针，并补齐实际设备和路由记录。下一项计划任务为官方本地插件 Ed25519 签名/验签 PoC。
+
+## SQLite 构建与链接验证（S0）
+
+在安装了 SQLite 开发文件的环境中可以单独运行，不需要其他探针依赖：
+
+```bash
+cmake -S tools/spikes -B build/sqlite-spike -G Ninja -DTONEFERRY_SPIKE_SQLITE=ON
+cmake --build build/sqlite-spike
+ctest --test-dir build/sqlite-spike -R '^toneferry\.spike\.sqlite$' --no-tests=error -V
+```
+
+实测头文件与链接的运行库均为 `3.54.1`。在独立的内存数据库中提交一行、回滚另一行，查询仅返回已提交的值，CTest 通过。此结果仅验证系统库可用；未覆盖磁盘持久化、WAL、迁移或恢复，也不向 Core 引入 SQLite 链接依赖。

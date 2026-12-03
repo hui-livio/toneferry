@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 project(ToneFerryDependencySpikes LANGUAGES CXX)
 
+option(TONEFERRY_SPIKE_SQLITE "Build the SQLite transaction probe" OFF)
 option(TONEFERRY_SPIKE_FFMPEG "Build the FFmpeg decode probe" OFF)
 option(TONEFERRY_SPIKE_QUICKJS "Build the QuickJS-NG module probe" OFF)
 option(TONEFERRY_SPIKE_QT_AUDIO "Build the Qt Multimedia output probe" OFF)
@@ -17,6 +18,18 @@ if(TONEFERRY_CXX_MSVC_FRONTEND)
     add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8>")
 endif()
 enable_testing()
+
+if(TONEFERRY_SPIKE_SQLITE)
+    find_package(SQLite3 REQUIRED)
+    add_executable(toneferry_sqlite_spike sqlite_transaction.cpp)
+    if(TARGET SQLite3::SQLite3)
+        target_link_libraries(toneferry_sqlite_spike PRIVATE SQLite3::SQLite3)
+    else() # Older FindSQLite3 modules, including the CMake 3.24 baseline.
+        target_link_libraries(toneferry_sqlite_spike PRIVATE SQLite::SQLite3)
+    endif()
+    toneferry_enable_warnings(toneferry_sqlite_spike)
+    add_test(NAME toneferry.spike.sqlite COMMAND toneferry_sqlite_spike)
+endif()
 
 if(TONEFERRY_SPIKE_FFMPEG)
     find_package(PkgConfig REQUIRED)
