@@ -13,4 +13,4 @@ description: 在 ToneFerry 实现或重构 C++ 功能、修改 Core 契约的实
 - 连续缓冲区的同步借用可用 `std::span`，时长和时间点用 `std::chrono` 或已有领域类型表达。数据进入队列、异步回调或音频线程时，明确谁持有底层存储以及何时释放。
 - 选择 ranges、concepts 或带停止令牌的线程前，对照实际操作：转换序列、约束模板参数或协调退出。把延迟求值的视图生命周期、已有取消契约和音频回调中的分配成本纳入选型。
 
-从 [CMake 预设](../../../CMakePresets.json) 选覆盖改动的目标。基础路径依次执行 `cmake --preset debug`、`cmake --build --preset debug`、`ctest --preset debug --output-on-failure`；可选适配器使用注册它的预设。按改动说明入口、选用的新特性及实际验证结果。
+从 [CMake 预设](../../../CMakePresets.json) 选覆盖改动的目标。默认调试构建依次执行 `cmake --preset debug` 和 `cmake --build --preset debug`；可选适配器使用注册它的预设。交付前按仓库约定审查完整改动，从审查发现设计回归用例。测试启用时，在对应构建运行 CTest，例如 `ctest --preset debug --output-on-failure`。交付时说明审查结论和实际验证结果。
