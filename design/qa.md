@@ -1,6 +1,6 @@
 # 播放控制栏更新 QA
 
-source: 用户截图 + `design/tools/generate_ux_previews.py`
+本记录对应当次静态稿评审，来源为用户截图与预览生成器；下列勾选不表示已经验证运行时交互。现行稿件见[页面稿集合](toneferry-page-set-v1.md)，实现验收见 [02 UI 契约](../docs/02-UI设计文档.md#契约验收)。
 
 ## 视觉
 

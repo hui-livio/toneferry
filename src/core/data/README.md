@@ -1,5 +1,3 @@
-# Data boundary
+# 数据模块边界
 
-This directory is reserved for the V0.2 `DatabaseService` and Repository
-contracts. It intentionally has no SQLite dependency yet; the first migration
-belongs to S3 after the local playback path is proven.
+此目录预留给 V0.2 的 `DatabaseService` 和 Repository，目前没有 SQLite 生产目标或迁移文件。表结构、原子检查点与版本迁移只在 [12 数据契约](../../../docs/12-数据访问与持久化详细设计.md)维护。SQLite 依赖探针和针对设计 DDL 的断言不等于已接入生产队列恢复；首个迁移属于 [S3](../../../docs/17-实施计划与任务拆分.md#s3本地日常使用)。
