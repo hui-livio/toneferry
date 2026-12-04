@@ -5,11 +5,11 @@
 #include <spawn.h>
 #include <sys/wait.h>
 
-#include "official_plugin_fixture.hpp"
-
-#include "toneferry/platform/quickjs/official_plugin_startup.hpp"
-
 import std;
+import toneferry.core.domain;
+import toneferry.core.plugin;
+import toneferry.platform.quickjs;
+import toneferry.test.official_plugin_fixture;
 
 namespace {
 std::atomic<pid_t> rejectSignalFor{0};

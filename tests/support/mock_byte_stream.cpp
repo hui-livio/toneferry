@@ -1,6 +1,8 @@
-#include "mock_byte_stream.hpp"
+module toneferry.test.mock_byte_stream;
 
 import std;
+import toneferry.core.audio;
+import toneferry.core.domain;
 
 namespace toneferry::core::audio::test {
 namespace {

@@ -1,6 +1,7 @@
-#include "toneferry/core/plugin/local_media_host.hpp"
+module toneferry.core.plugin;
 
 import std;
+import toneferry.core.domain;
 
 namespace toneferry::core::plugin {
 namespace {

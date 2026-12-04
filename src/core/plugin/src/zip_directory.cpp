@@ -1,14 +1,12 @@
-#include "toneferry/core/plugin/detail/zip_directory.hpp"
+module;
 
-#include "toneferry/core/plugin/detail/bundle_path.hpp"
-
-#include <bit>
-#include <cstdint>
 #include <iguana/json_reader.hpp>
-#include <limits>
-#include <map>
-#include <optional>
-#include <string>
+
+module toneferry.core.plugin;
+
+import std;
+import :bundle_path;
+import :zip_directory;
 
 namespace toneferry::core::plugin {
 namespace {

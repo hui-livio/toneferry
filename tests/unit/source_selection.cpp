@@ -1,10 +1,10 @@
 #include <catch2/catch_test_macros.hpp>
 
-#include "toneferry/core/application/initial_source_selection.hpp"
-#include "toneferry/ui/presentation/source_badge_view.hpp"
-#include "virtual_clock.hpp"
-
 import std;
+import toneferry.core.application;
+import toneferry.core.domain;
+import toneferry.test.virtual_clock;
+import toneferry.ui.presentation;
 
 namespace {
 using namespace std::chrono_literals;

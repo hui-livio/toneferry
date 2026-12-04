@@ -2,12 +2,10 @@
 #include <sodium.h>
 #include <zip.h>
 
-#include "official_plugin_fixture.hpp"
-
-#include "toneferry/core/plugin/official_plugin_load.hpp"
-#include "toneferry/core/plugin/official_plugin_package.hpp"
-
 import std;
+import toneferry.core.domain;
+import toneferry.core.plugin;
+import toneferry.test.official_plugin_fixture;
 
 namespace {
 

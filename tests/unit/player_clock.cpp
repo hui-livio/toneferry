@@ -1,11 +1,12 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
-#include "player_clock_sample.hpp"
-#include "toneferry/core/application/player_contract.hpp"
-#include "virtual_clock.hpp"
-
 import std;
+import toneferry.core.application;
+import toneferry.core.audio;
+import toneferry.core.domain;
+import toneferry.test.player_clock_sample;
+import toneferry.test.virtual_clock;
 
 namespace {
 namespace app    = toneferry::core::application;

@@ -1,9 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 
-#include "virtual_clock.hpp"
-
 import std;
 import toneferry.core.domain;
+import toneferry.test.virtual_clock;
 
 namespace {
 

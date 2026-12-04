@@ -1,0 +1,5 @@
+add_library(toneferry_ui_presentation STATIC)
+add_library(toneferry::ui_presentation ALIAS toneferry_ui_presentation)
+target_sources(toneferry_ui_presentation PUBLIC FILE_SET CXX_MODULES FILES source_badge_view.cppm)
+target_link_libraries(toneferry_ui_presentation PUBLIC toneferry::core_domain)
+toneferry_enable_warnings(toneferry_ui_presentation)

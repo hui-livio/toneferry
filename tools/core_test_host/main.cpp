@@ -1,9 +1,8 @@
 #include <cstdlib>
 
-#include "toneferry/core/application/composition_root.hpp"
-#include "toneferry/core/application/host_operation_log.hpp"
-
 import std;
+import toneferry.core.application;
+import toneferry.core.audio;
 import toneferry.core.domain;
 
 namespace {

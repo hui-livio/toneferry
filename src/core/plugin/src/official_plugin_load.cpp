@@ -1,6 +1,7 @@
-#include "toneferry/core/plugin/official_plugin_load.hpp"
+module toneferry.core.plugin;
 
 import std;
+import toneferry.core.domain;
 
 namespace toneferry::core::plugin {
 namespace {

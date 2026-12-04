@@ -6,5 +6,5 @@ Checks: >-
   -portability-avoid-pragma-once,
   readability-*
 WarningsAsErrors: ''
-HeaderFilterRegex: 'src/|tests/|tools/|include/toneferry/'
+HeaderFilterRegex: 'src/|tests/|tools/'
 FormatStyle: file

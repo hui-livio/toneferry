@@ -1,4 +1,5 @@
 add_subdirectory(core)
+add_subdirectory(ui/presentation EXCLUDE_FROM_ALL)
 
 if(TONEFERRY_BUILD_QUICKJS_ADAPTER)
     add_subdirectory(platform/quickjs)

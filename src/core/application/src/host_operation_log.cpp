@@ -1,6 +1,7 @@
-#include "toneferry/core/application/host_operation_log.hpp"
+module toneferry.core.application;
 
 import std;
+import toneferry.core.domain;
 
 namespace toneferry::core::application {
 namespace {

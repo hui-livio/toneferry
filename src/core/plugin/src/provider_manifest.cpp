@@ -1,8 +1,8 @@
-#include "toneferry/core/plugin/detail/bundle_path.hpp"
-
-#include "toneferry/core/plugin/provider_manifest.hpp"
+module toneferry.core.plugin;
 
 import std;
+import :bundle_path;
+import toneferry.core.domain;
 
 namespace toneferry::core::plugin {
 namespace {

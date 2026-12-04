@@ -15,7 +15,7 @@ DerivePointerAlignment: false
 PointerAlignment: Left
 ReferenceAlignment: Left
 
-# Keep explicit blocks: a dependency header must be seen before an import inside a legacy project header.
+# Preserve explicit inclusion blocks at the boundary between external headers and named modules.
 SortIncludes: CaseSensitive
 IncludeBlocks: Preserve
 IncludeCategories:

@@ -1,12 +1,11 @@
 #include <catch2/catch_test_macros.hpp>
 
-#include "mock_byte_stream.hpp"
-#include "toneferry/core/audio/byte_stream.hpp"
-#include "toneferry/core/plugin/local_media_host.hpp"
-#include "toneferry/core/plugin/provider_manifest.hpp"
-#include "virtual_clock.hpp"
-
 import std;
+import toneferry.core.audio;
+import toneferry.core.domain;
+import toneferry.core.plugin;
+import toneferry.test.mock_byte_stream;
+import toneferry.test.virtual_clock;
 
 namespace {
 

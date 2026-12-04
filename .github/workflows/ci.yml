@@ -42,7 +42,10 @@ jobs:
 
       - name: Test dependency checks
         if: matrix.preset == 'debug'
-        run: python3 tests/architecture/test_core_dependencies.py
+        run: |
+          python3 tests/architecture/test_core_dependencies.py
+          python3 tests/architecture/test_iguana_probe.py
+          CXX=clang++ python3 tests/architecture/test_iguana_probe.py
 
       - name: Build
         run: cmake --build --preset "${{ matrix.preset }}" --parallel
@@ -52,13 +55,7 @@ jobs:
 
       - name: Check formatting
         if: matrix.preset == 'debug'
-        shell: bash
-        run: |
-          set -euo pipefail
-          mapfile -t files < <(git ls-files '*.cpp' '*.cppm' '*.hpp' '*.hpp.in')
-          if (( ${#files[@]} > 0 )); then
-            clang-format --dry-run --Werror "${files[@]}"
-          fi
+        run: ./tools/format.sh --check
 
       - name: Build and test with Clang for module-aware tools
         if: matrix.preset == 'debug'

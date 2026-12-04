@@ -1,4 +1,4 @@
-#include "toneferry/core/audio/pcm_ring_buffer.hpp"
+module toneferry.core.audio;
 
 import std;
 

@@ -1,6 +1,7 @@
-#include "toneferry/core/audio/output_pump.hpp"
+module toneferry.core.audio;
 
 import std;
+import toneferry.core.domain;
 
 namespace toneferry::core::audio {
 

@@ -2,12 +2,11 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 
-#include "mock_audio_output.hpp"
-#include "toneferry/core/application/composition_root.hpp"
-#include "toneferry/core/application/execution_domain.hpp"
-#include "toneferry/core/application/host_operation_log.hpp"
-
 import std;
+import toneferry.core.application;
+import toneferry.core.audio;
+import toneferry.core.domain;
+import toneferry.test.mock_audio_output;
 
 namespace {
 

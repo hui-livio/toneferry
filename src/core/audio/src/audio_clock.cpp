@@ -1,6 +1,7 @@
-#include "toneferry/core/audio/audio_clock.hpp"
+module toneferry.core.audio;
 
 import std;
+import toneferry.core.domain;
 
 namespace toneferry::core::audio {
 namespace {

@@ -1,17 +1,16 @@
-#include "toneferry/platform/quickjs/detail/startup_process.hpp"
+module;
 
-#include <array>
-#include <atomic>
 #include <cerrno>
-#include <chrono>
-#include <condition_variable>
 #include <csignal>
 #include <fcntl.h>
-#include <mutex>
 #include <pthread.h>
 #include <spawn.h>
 #include <sys/wait.h>
-#include <thread>
+
+module toneferry.platform.quickjs;
+
+import std;
+import :startup_process;
 
 namespace toneferry::platform::quickjs::detail {
 namespace {

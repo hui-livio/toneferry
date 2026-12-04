@@ -1,7 +1,8 @@
-#include "toneferry/core/application/composition_root.hpp"
-#include "toneferry/core/application/execution_domain.hpp"
+module toneferry.core.application;
 
 import std;
+import toneferry.core.audio;
+import toneferry.core.domain;
 
 namespace toneferry::core::application {
 namespace {

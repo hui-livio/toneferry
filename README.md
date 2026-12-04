@@ -16,6 +16,8 @@ cmake --build --preset debug
 ctest --preset debug --output-on-failure
 ```
 
+自有接口通过 `.cppm` 导出。例如，链接 `toneferry::core_audio` 后，在调用方写 `import toneferry.core.audio;`。其他 Core、展示和可选适配器的入口见[模块接口布局](docs/03-开发设计文档.md#模块接口布局)。
+
 使用 clangd／clang-tidy 时，先运行 `cmake --preset clangd` 和 `cmake --build --preset clangd`，让 Clang 生成自己的模块文件。编辑器使用 `build/clangd/compile_commands.json`，不要复用 GCC 的编译数据库或模块缓存。
 
 开发测试通过不等于离线首播验收通过。发布候选必须在[对应版本的门禁](docs/07-测试与验收文档.md#4-发布门禁)中实际执行所需场景。开发与提交遵守 [AGENTS.md](AGENTS.md)。

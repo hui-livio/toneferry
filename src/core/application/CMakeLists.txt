@@ -4,6 +4,9 @@ add_library(toneferry_core_application STATIC
     src/initial_source_selection.cpp
     src/player_contract.cpp
 )
+target_sources(toneferry_core_application PUBLIC FILE_SET CXX_MODULES FILES
+    application.cppm composition_root.cppm execution_domain.cppm host_operation_log.cppm
+    initial_source_selection.cppm player_contract.cppm)
 add_library(toneferry::core_application ALIAS toneferry_core_application)
 target_link_libraries(toneferry_core_application PUBLIC toneferry::core_audio)
 toneferry_enable_warnings(toneferry_core_application)

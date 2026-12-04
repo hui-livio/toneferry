@@ -1,9 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 
-#include "mock_audio_output.hpp"
-#include "toneferry/core/audio/pcm_ring_buffer.hpp"
-
 import std;
+import toneferry.core.audio;
+import toneferry.test.mock_audio_output;
 
 namespace {
 using namespace toneferry::core::audio;

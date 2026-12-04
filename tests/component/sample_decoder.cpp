@@ -1,8 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
 
-#include "toneferry/core/audio/sample_decoder.hpp"
-
 import std;
+import toneferry.core.audio;
+import toneferry.core.audio.sample_decoder;
+import toneferry.core.domain;
 
 namespace {
 

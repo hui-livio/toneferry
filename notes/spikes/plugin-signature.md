@@ -30,7 +30,7 @@ ctest --test-dir build/signature-spike --output-on-failure
 
 ## S0 内存包门禁（2026-12-02）
 
-[`official_plugin_package.hpp`](../../include/toneferry/core/plugin/official_plugin_package.hpp) 接入主工程，使用生产签名域和现有严格 Manifest 解析器。系统依赖为 libsodium（本机 1.0.22，ISC）及 libzip（本机 1.11.4，BSD）；CMake 使用 pkg-config 查找，CI 安装发行版开发包。
+[`official_plugin_package.cppm`](../../src/core/plugin/official_plugin_package.cppm) 接入主工程，使用生产签名域和现有严格 Manifest 解析器。系统依赖为 libsodium（本机 1.0.22，ISC）及 libzip（本机 1.11.4，BSD）；CMake 使用 pkg-config 查找，CI 安装发行版开发包。
 
 [`plugin_package.cpp`](../../tests/unit/plugin_package.cpp) 使用固定的测试种子在进程中生成测试 Ed25519 公钥和签名，构造 ZIP 内存夹具。夹具签名消息由测试侧独立组装，并可在 Debug、Release 和 ASan/UBSan 中重复验证：
 

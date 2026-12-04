@@ -1,14 +1,17 @@
+module;
+
 #include <cerrno>
 #include <csignal>
 #include <poll.h>
 #include <sys/socket.h>
 
-#include "toneferry/platform/quickjs/detail/startup_process.hpp"
-
-#include "toneferry/platform/quickjs/detail/startup_worker.hpp"
-#include "toneferry/platform/quickjs/official_plugin_startup.hpp"
+module toneferry.platform.quickjs;
 
 import std;
+import :startup_process;
+import toneferry.core.domain;
+import toneferry.core.plugin;
+import toneferry.platform.quickjs.protocol;
 
 namespace toneferry::platform::quickjs {
 namespace {

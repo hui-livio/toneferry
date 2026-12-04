@@ -5,9 +5,11 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include "toneferry/platform/quickjs/detail/startup_worker.hpp"
-
 import std;
+import toneferry.core.domain;
+import toneferry.core.plugin;
+import toneferry.platform.quickjs.protocol;
+import toneferry.platform.quickjs.worker;
 
 namespace {
 

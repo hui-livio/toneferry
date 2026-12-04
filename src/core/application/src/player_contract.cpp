@@ -1,7 +1,8 @@
-#include "toneferry/core/application/player_contract.hpp"
-#include "toneferry/core/audio/audio_output.hpp"
+module toneferry.core.application;
 
 import std;
+import toneferry.core.audio;
+import toneferry.core.domain;
 
 namespace toneferry::core::application {
 namespace {

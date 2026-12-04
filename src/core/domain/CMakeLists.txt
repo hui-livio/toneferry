@@ -16,14 +16,9 @@ add_library(toneferry::core_domain ALIAS toneferry_core_domain)
 
 target_compile_features(toneferry_core_domain PUBLIC cxx_std_${CMAKE_CXX_STANDARD})
 if(TONEFERRY_CXX_MSVC_FRONTEND)
-    # Module interfaces and legacy consumers use the same source encoding.
+    # Module interfaces and their consumers use the same source encoding.
     target_compile_options(toneferry_core_domain PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:/utf-8>")
 endif()
-target_include_directories(toneferry_core_domain
-    PUBLIC
-        "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>"
-        "$<INSTALL_INTERFACE:include>"
-)
 
 target_link_libraries(toneferry_core_domain PRIVATE Threads::Threads)
 toneferry_configure_uuid_backend(toneferry_core_domain)

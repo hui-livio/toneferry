@@ -9,7 +9,7 @@ add_subdirectory(support)
 
 add_executable(toneferry_tests)
 target_compile_definitions(toneferry_tests PRIVATE TONEFERRY_TEST_EXPECTED_VERSION="${PROJECT_VERSION}")
-target_link_libraries(toneferry_tests PRIVATE toneferry_test_support toneferry::core_application
+target_link_libraries(toneferry_tests PRIVATE toneferry_test_support toneferry::core_application toneferry::ui_presentation
     Threads::Threads Catch2::Catch2WithMain)
 toneferry_enable_warnings(toneferry_tests)
 
@@ -20,6 +20,8 @@ add_subdirectory(e2e)
 add_test(NAME toneferry.core.host COMMAND toneferry_core_test_host)
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+    add_test(NAME toneferry.architecture.module_layout COMMAND "${Python3_EXECUTABLE}"
+             "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_module_layout.py")
     add_test(NAME toneferry.DB-15.schema COMMAND "${Python3_EXECUTABLE}"
              "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_queue_resume_schema.py")
 endif()

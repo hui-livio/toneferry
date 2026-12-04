@@ -9,9 +9,8 @@
 #include <cstdio>
 #include <cstdlib>
 
-#include "toneferry/platform/arch/sample_playback.hpp"
-
 import std;
+import toneferry.platform.arch.sample_playback;
 
 namespace {
 
@@ -63,7 +62,8 @@ int main(int argc, char* argv[]) {
     layout->addWidget(status);
     window.adjustSize();
 
-    SamplePlayback playback([&](SamplePlaybackState state, const QString& text) {
+    SamplePlayback playback([&](SamplePlaybackState state, std::string message) {
+        const auto text = QString::fromStdString(message);
         status->setText(text);
         const bool terminal = state == SamplePlaybackState::Finished || state == SamplePlaybackState::Failed;
         play->setEnabled(terminal);

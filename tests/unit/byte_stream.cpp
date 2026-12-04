@@ -1,8 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
 
-#include "mock_byte_stream.hpp"
-
 import std;
+import toneferry.core.audio;
+import toneferry.core.domain;
+import toneferry.test.mock_byte_stream;
 
 namespace {
 using namespace toneferry::core::audio;

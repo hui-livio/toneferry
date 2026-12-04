@@ -1,6 +1,9 @@
-#include "mock_audio_output.hpp"
+module toneferry.test.mock_audio_output;
 
 import std;
+import toneferry.core.audio;
+import toneferry.core.audio.detail.output_state;
+import toneferry.core.domain;
 
 namespace toneferry::core::audio::test {
 namespace {

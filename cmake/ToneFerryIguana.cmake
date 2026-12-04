@@ -11,16 +11,17 @@ function(toneferry_find_iguana result)
     endif()
 
     if(candidate AND NOT candidate STREQUAL bundled)
-        # Compile the production reader so this check tracks its exact API and
-        # DOM requirements. No target executable is linked or run for cross builds.
+        # Use a fresh CMakeScratch build: the contents behind a stable system include path can change.
+        set(plugin_dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/core/plugin")
         add_library(toneferry_iguana_candidate INTERFACE IMPORTED)
-        target_include_directories(toneferry_iguana_candidate INTERFACE "${PROJECT_SOURCE_DIR}/include")
         target_include_directories(toneferry_iguana_candidate SYSTEM INTERFACE "${candidate}")
         set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
-        try_compile(iguana_compatible "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/probe-iguana"
-            SOURCES "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/core/plugin/src/manifest_json_reader.cpp"
+        try_compile(iguana_compatible
+            SOURCES_TYPE CXX_MODULE SOURCE_FROM_FILE manifest_json_reader.cppm "${plugin_dir}/detail/manifest_json_reader.cppm"
+            SOURCES_TYPE NORMAL SOURCES "${plugin_dir}/src/manifest_json_reader.cpp"
             LINK_LIBRARIES toneferry_iguana_candidate
-            CXX_STANDARD ${CMAKE_CXX_STANDARD} CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+            CXX_STANDARD ${CMAKE_CXX_STANDARD} CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
+            NO_CACHE)
         if(iguana_compatible)
             set(${result} "${candidate}" PARENT_SCOPE)
             return()

@@ -1,8 +1,12 @@
-#include "toneferry/core/plugin/detail/manifest_json_reader.hpp"
+module;
 
-#include "toneferry/core/plugin/provider_manifest.hpp"
+#include <iguana/json_reader.hpp>
+
+module toneferry.core.plugin;
 
 import std;
+import toneferry.core.domain;
+import toneferry.core.plugin.detail.manifest_reader;
 
 namespace toneferry::core::plugin {
 namespace {

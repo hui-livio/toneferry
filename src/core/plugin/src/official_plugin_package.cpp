@@ -1,12 +1,15 @@
+module;
+
+#include <iguana/json_reader.hpp>
 #include <sodium.h>
 #include <zip.h>
 
-#include "toneferry/core/plugin/detail/manifest_json_reader.hpp"
-#include "toneferry/core/plugin/detail/zip_directory.hpp"
-
-#include "toneferry/core/plugin/official_plugin_package.hpp"
+module toneferry.core.plugin;
 
 import std;
+import :zip_directory;
+import toneferry.core.domain;
+import toneferry.core.plugin.detail.manifest_reader;
 
 namespace toneferry::core::plugin {
 namespace {
