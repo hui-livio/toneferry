@@ -31,4 +31,14 @@ TEST_CASE("host failure log never serializes free text or error scope", "[applic
     CHECK(line == R"({"timestamp":0,"requestId":"00000000-0000-0000-0000-000000000000","providerId":null,)"
                   R"("accountRef":null,"operation":"host.shutdown","resultCode":"StorageFailure","durationMs":0})");
 }
-}  // namespace
+TEST_CASE("dispatch log uses the submitted operation id on failure", "[application][log]") {
+    const domain::OperationId id{domain::Uuid::randomV4()};
+    std::ostringstream        log;
+    REQUIRE_FALSE(application::runLoggedHostOperation(log, HostOperation::Dispatch, id, []() -> domain::Result<void> {
+        return std::unexpected(
+            domain::ServiceError{.code = domain::ErrorCode::NotFound, .messageKey = "test.missing", .safeDetails = {}});
+    }));
+    CHECK(log.str().contains(std::format(R"("requestId":"{}")", id.value().toString())));
+    CHECK(log.str().contains(R"("operation":"host.dispatch","resultCode":"NotFound")"));
+}
+} /* namespace */

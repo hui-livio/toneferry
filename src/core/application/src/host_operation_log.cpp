@@ -107,9 +107,13 @@ std::string formatHostOperationLog(HostOperation operation, domain::OperationId 
 
 bool runLoggedHostOperation(std::ostream& sink, HostOperation operation,
                             const std::function<domain::Result<void>()>& action) {
-    const domain::OperationId requestId{domain::Uuid::randomV4()};
-    const auto                start = domain::SteadyTimePoint::clock::now();
-    domain::Result<void>      result;
+    return runLoggedHostOperation(sink, operation, domain::OperationId{domain::Uuid::randomV4()}, action);
+}
+
+bool runLoggedHostOperation(std::ostream& sink, HostOperation operation, domain::OperationId requestId,
+                            const std::function<domain::Result<void>()>& action) {
+    const auto           start = domain::SteadyTimePoint::clock::now();
+    domain::Result<void> result;
     try {
         result = action();
     } catch (...) {

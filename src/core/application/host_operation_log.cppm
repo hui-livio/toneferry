@@ -26,4 +26,8 @@ enum class HostOperation : std::uint8_t { Start, Dispatch, Shutdown };
 [[nodiscard]] bool runLoggedHostOperation(std::ostream& sink, HostOperation operation,
                                           const std::function<domain::Result<void>()>& action);
 
+/** Reuses the caller's operation ID when logging an application command. */
+[[nodiscard]] bool runLoggedHostOperation(std::ostream& sink, HostOperation operation, domain::OperationId requestId,
+                                          const std::function<domain::Result<void>()>& action);
+
 } /* namespace toneferry::core::application */

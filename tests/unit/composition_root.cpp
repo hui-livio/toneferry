@@ -428,4 +428,113 @@ TEST_CASE("host logs one sanitized failure when shutdown throws", "[core][lifecy
     CHECK_FALSE(record.contains("test.save_exception"));
 }
 
-}  // namespace
+class SourceStub final : public app::ILocalTrackSource {
+public:
+    using Lookup =
+        std::function<domain::Result<domain::TrackId>(domain::LocalAssetId, const domain::OperationContext&)>;
+    explicit SourceStub(Lookup lookup) : lookup_(std::move(lookup)) {}
+    domain::Result<domain::TrackId> findTrack(domain::LocalAssetId            asset,
+                                              const domain::OperationContext& context) override {
+        return lookup_(asset, context);
+    }
+
+private:
+    Lookup lookup_;
+};
+
+TEST_CASE("application command port correlates replies and preserves the last selected item", "[application][ports]") {
+    Fixture                    fixture;
+    app::PlayerService         player;
+    const app::SelectLocalItem selection{domain::LocalAssetId{domain::Uuid::randomV4()},
+                                         domain::QueueItemId{domain::Uuid::randomV4()}};
+    const domain::TrackId      track{domain::Uuid::randomV4()};
+    const auto                 makeContext = [&] {
+        return domain::OperationContext{.operationId  = domain::OperationId{domain::Uuid::randomV4()},
+                                        .deadline     = domain::SteadyTimePoint::max(),
+                                        .cancellation = fixture.root.workCancellation().child(),
+                                        .retryBudget  = {}};
+    };
+    auto                  request = makeContext();
+    unsigned              lookups = 0;
+    SourceStub            source{[&](domain::LocalAssetId asset, const domain::OperationContext& context) {
+        ++lookups;
+        CHECK(asset == selection.asset);
+        CHECK(context.operationId == request.operationId);
+        return track;
+    }};
+    app::PlaybackCommands commands{fixture.root, player, source};
+    const auto            early = commands.submit(selection, request);
+    REQUIRE_FALSE(early.result);
+    CHECK(early.result.error().error.code == domain::ErrorCode::InvalidState);
+    CHECK(early.result.error().error.operation == request.operationId);
+    REQUIRE(fixture.root.start(format));
+
+    SECTION("unstarted and expired work never calls the source") {
+        request.deadline   = domain::SteadyTimePoint::min();
+        const auto expired = commands.submit(selection, request);
+        REQUIRE_FALSE(expired.result);
+        CHECK(expired.result.error().error.code == domain::ErrorCode::DeadlineExceeded);
+        request.cancellation.cancel();
+        const auto cancelled = commands.submit(selection, request);
+        REQUIRE_FALSE(cancelled.result);
+        CHECK(cancelled.result.error().error.code == domain::ErrorCode::Cancelled);
+        CHECK(lookups == 0);
+    }
+
+    SECTION("successful lookup and adapter failures use the same caller") {
+        auto selected = commands.submit(selection, request);
+        REQUIRE(selected.result);
+        CHECK(selected.operation == request.operationId);
+        CHECK(selected.result->currentItem == selection.item);
+        CHECK(selected.result->track == track);
+        CHECK(selected.result->state == app::PlaybackState::Stopped);
+        CHECK_FALSE(selected.result->session);
+        CHECK(lookups == 1);
+        const auto                 revision = selected.result->revision;
+        const auto                 second   = makeContext();
+        const app::SelectLocalItem replacement{selection.asset, domain::QueueItemId{domain::Uuid::randomV4()}};
+        const auto code = GENERATE(domain::ErrorCode::ProviderUnavailable, domain::ErrorCode::Cancelled);
+        SourceStub substitute{
+            [&](domain::LocalAssetId, const domain::OperationContext& ctx) -> domain::Result<domain::TrackId> {
+                if (code == domain::ErrorCode::Cancelled) {
+                    ctx.cancellation.cancel();
+                    return track;
+                }
+                return std::unexpected(domain::ServiceError{
+                    .code = code, .messageKey = "test.source_unavailable", .retryable = true, .safeDetails = {}});
+            }};
+        app::PlaybackCommands substituted{fixture.root, player, substitute};
+        const auto            rejected = substituted.submit(replacement, second);
+        REQUIRE_FALSE(rejected.result);
+        CHECK(rejected.operation == second.operationId);
+        CHECK(rejected.result.error().error.operation == second.operationId);
+        CHECK(rejected.result.error().error.code == code);
+        if (code == domain::ErrorCode::ProviderUnavailable) {
+            CHECK(rejected.result.error().error.retryable);
+            CHECK(rejected.result.error().error.messageKey == "test.source_unavailable");
+        }
+        CHECK(rejected.result.error().snapshot.revision == revision);
+        CHECK(player.snapshot().currentItem == selection.item);
+    }
+
+    SECTION("player command failures retain the player snapshot") {
+        const auto reply = commands.submit(app::PlayerCommand{app::PauseCommand{}}, request);
+        REQUIRE_FALSE(reply.result);
+        CHECK(reply.result.error().error.code == domain::ErrorCode::InvalidState);
+        CHECK(reply.result.error().snapshot.state == app::PlaybackState::Idle);
+        CHECK(lookups == 0);
+    }
+    REQUIRE(fixture.root.shutdown());
+    const auto closed = commands.submit(selection, request);
+    REQUIRE_FALSE(closed.result);
+    CHECK(closed.result.error().error.code == domain::ErrorCode::Cancelled);
+    const auto lookupsBefore = lookups;
+    auto       fresh         = makeContext();
+    fresh.cancellation       = domain::CancellationToken{};
+    const auto afterShutdown = commands.submit(selection, fresh);
+    REQUIRE_FALSE(afterShutdown.result);
+    CHECK(afterShutdown.result.error().error.code == domain::ErrorCode::InvalidState);
+    CHECK(lookups == lookupsBefore);
+}
+
+} /* namespace */
