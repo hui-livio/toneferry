@@ -8,23 +8,20 @@
   "configurePresets": [
     {
       "name": "debug",
-      "displayName": "Debug",
+      "displayName": "Debug (Clang)",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/debug",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_CXX_COMPILER": "clang++",
         "TONEFERRY_BUILD_TESTS": "ON",
         "TONEFERRY_ENABLE_WARNINGS_AS_ERRORS": "ON"
       }
     },
     {
       "name": "clangd",
-      "displayName": "Clang tools and module checks",
-      "inherits": "debug",
-      "binaryDir": "${sourceDir}/build/clangd",
-      "cacheVariables": {
-        "CMAKE_CXX_COMPILER": "clang++"
-      }
+      "displayName": "Debug (Clang, clangd alias)",
+      "inherits": "debug"
     },
     {
       "name": "release",

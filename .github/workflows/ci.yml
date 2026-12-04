@@ -57,19 +57,24 @@ jobs:
         if: matrix.preset == 'debug'
         run: ./tools/format.sh --check
 
-      - name: Build and test with Clang for module-aware tools
+      - name: Check module navigation with the Debug database
         if: matrix.preset == 'debug'
         run: |
-          cmake --preset clangd
-          cmake --build --preset clangd --parallel
-          ctest --preset clangd --no-tests=error
-          clangd --compile-commands-dir="$PWD/build/clangd" --check="$PWD/tests/unit/core_smoke.cpp"
+          cmake --build --preset clangd --target toneferry_core_test_host
+          clangd --check="$PWD/tests/unit/core_smoke.cpp"
+
+      - name: Verify GCC compatibility
+        if: matrix.preset == 'debug'
+        run: |
+          cmake --preset debug -B build/gcc-debug -DCMAKE_CXX_COMPILER=g++
+          cmake --build build/gcc-debug --parallel
+          ctest --test-dir build/gcc-debug --output-on-failure --no-tests=error
 
       - name: Run clang-tidy
         if: matrix.preset == 'debug'
         shell: bash
         run: |
-          run-clang-tidy -p build/clangd -j 2 -quiet "^$PWD/(src|tests|tools)/"
+          run-clang-tidy -p build/debug -j 2 -quiet "^$PWD/(src|tests|tools)/"
 
       - name: Verify an out-of-tree UUID backend without Catch2
         if: matrix.preset == 'debug'
