@@ -1,6 +1,7 @@
 add_library(toneferry_core_audio STATIC
     src/audio_clock.cpp
     src/null_audio_output.cpp
+    src/output_pump.cpp
     src/pcm_ring_buffer.cpp
 )
 add_library(toneferry::core_audio ALIAS toneferry_core_audio)

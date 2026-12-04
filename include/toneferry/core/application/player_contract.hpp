@@ -1,7 +1,7 @@
 #pragma once
 
 #include "toneferry/core/audio/audio_clock.hpp"
-#include "toneferry/core/domain/identity.hpp"
+#include "toneferry/core/domain/media_variant.hpp"
 #include "toneferry/core/domain/operation_context.hpp"
 #include "toneferry/core/domain/service_error.hpp"
 
@@ -37,12 +37,20 @@ struct PlaybackSource {
     domain::SourceId id;
     bool             seekable = false;
 
+    domain::MediaEdition edition{};
+    domain::MediaQuality quality = domain::MediaQuality::Unknown;
+
+    [[nodiscard]] bool sameMedia(const PlaybackSource& other) const noexcept {
+        return id == other.id && edition == other.edition;
+    }
+
     bool operator==(const PlaybackSource&) const = default;
 };
 
 enum class SwitchStartMode : std::uint8_t { FromStart, FromCurrentPosition };
 
 using SourceSwitchPermit = domain::StrongId<struct SourceSwitchPermitTag, domain::Uuid>;
+using RestoreRequestId   = domain::StrongId<struct RestoreRequestTag, domain::Uuid>;
 using PauseRequestId     = domain::StrongId<struct PauseRequestIdTag, domain::AggregateRevision>;
 using ResumeEpoch        = domain::StrongId<struct ResumeEpochTag, domain::AggregateRevision>;
 
@@ -60,7 +68,8 @@ struct PendingSourceSwitch {
     domain::SourceId                    target;
     SwitchStartMode                     mode;
     std::uint32_t                       targetPositionMs;
-    std::optional<VerifiedSourceSwitch> verified = std::nullopt;
+    std::optional<VerifiedSourceSwitch> verified     = std::nullopt;
+    std::optional<domain::VariantId>    exactVariant = std::nullopt;
 };
 
 /**
@@ -74,6 +83,15 @@ struct PlaybackItem {
     std::optional<PlaybackSource> source = std::nullopt;
 
     bool operator==(const PlaybackItem&) const = default;
+};
+
+/** Only stable identity and a nonzero offset. No stored playback grant, seek capability or quality claim. */
+struct SavedPlaybackPosition {
+    domain::QueueItemId  item;
+    domain::TrackId      track;
+    domain::SourceId     source;
+    domain::MediaEdition edition;
+    std::uint32_t        positionMs;
 };
 
 /**
@@ -90,7 +108,8 @@ struct PlaybackSnapshot {
     std::optional<domain::QueueItemId>       currentItem;
     std::optional<domain::TrackId>           track;
     std::optional<domain::SourceId>          source;
-    std::optional<PendingSourceSwitch>       pendingSourceSwitch = std::nullopt;
+    std::optional<PlaybackSource> activeBinding = std::nullopt; /* Last verified start/end, not a menu selection. */
+    std::optional<PendingSourceSwitch> pendingSourceSwitch = std::nullopt;
     /* One physical pause in flight, independent of the latest play/pause intent. */
     std::optional<PauseRequestId> pendingPauseRequest = std::nullopt;
     ResumeEpoch   resumeEpoch{0}; /* Forward with same-generation play/resume controls to the audio owner. */
@@ -113,8 +132,15 @@ struct PlaybackSnapshot {
 };
 
 struct LoadCommand {
-    PlaybackItem item;
-    bool         playImmediately = false;
+    PlaybackItem                     item;
+    bool                             playImmediately = false;
+    std::optional<domain::VariantId> exactVariant =
+        std::nullopt; /* Requested full variant; the catalog hint may be incomplete. */
+};
+/** Startup only: restore the current queue item into released Paused, without opening or authorizing media. */
+struct RestoreItemCommand {
+    PlaybackItem                         item;
+    std::optional<SavedPlaybackPosition> checkpoint = std::nullopt;
 };
 struct PlayCommand {};
 struct PauseCommand {};
@@ -141,12 +167,15 @@ struct SwitchSourceCommand {
     domain::SourceId    target;
     SwitchStartMode     mode;
 
-    SwitchSourceCommand(domain::QueueItemId item, domain::SourceId source, SwitchStartMode startMode)
-        : expectedItem(item), target(source), mode(startMode) {}
+    std::optional<domain::VariantId> exactVariant;
+
+    SwitchSourceCommand(domain::QueueItemId item, domain::SourceId source, SwitchStartMode startMode,
+                        std::optional<domain::VariantId> exact = std::nullopt)
+        : expectedItem(item), target(source), mode(startMode), exactVariant(exact) {}
 };
 
 using PlayerCommand = std::variant<LoadCommand, PlayCommand, PauseCommand, ResumeCommand, StopCommand, SeekCommand,
-                                   SeekByCommand, SwitchSourceCommand>;
+                                   SeekByCommand, SwitchSourceCommand, RestoreItemCommand>;
 
 struct PlaybackEventContext {
     std::optional<domain::OperationId> operation = std::nullopt;
@@ -157,6 +186,11 @@ struct PlaybackEventContext {
 };
 struct ResolutionStarted {
     PlaybackEventContext context;
+};
+/** Host verified this edition for this attempt; not yet the audible binding. */
+struct SourceResolved {
+    PlaybackEventContext context;
+    PlaybackSource       source;
 };
 struct BufferingStarted {
     PlaybackEventContext context;
@@ -176,21 +210,33 @@ struct SourceSwitchPrepared {
     PlaybackSource       source;
     std::uint32_t        startPositionMs;
     bool                 timelineAligned = false;
+    /* Host verified that any unversioned legacy endpoints in this handoff are complete single assets.
+     * Never inferred from time alignment, a quality label or a missing provider field. */
+    bool legacyWholeAssetsVerified = false;
+};
+
+/** Input to the audio owner after reauthorization. Copy the request ID at dispatch, never at receipt delivery. */
+struct RestoreSeekTarget {
+    PlaybackSource   source;
+    std::uint32_t    positionMs;
+    RestoreRequestId request;
 };
 
 /* The decoder confirmed this target on the bound source, not just a successful reopen. */
 struct SeekLanding {
     std::uint32_t targetPositionMs;
+    std::optional<RestoreRequestId> restoreRequest = std::nullopt;
     bool operator==(const SeekLanding&) const = default;
 };
 using PlaybackStartEvidence = std::variant<std::monostate, SeekLanding, SourceSwitchPermit>;
 
 /* Correlates a drain with an output start; never substitutes for validation of PlaybackStarted. */
 struct OutputStartRef {
-    domain::SteadyTimePoint startedAt;
-    PlaybackStartEvidence   evidence;
-    ResumeEpoch             observedResume{0};
-    bool operator==(const OutputStartRef&) const = default;
+    domain::SteadyTimePoint                  startedAt;
+    PlaybackStartEvidence                    evidence;
+    ResumeEpoch                              observedResume{0};
+    std::optional<audio::PreviewFrameWindow> previewWindow = std::nullopt;
+    bool operator==(const OutputStartRef&) const           = default;
 };
 
 /**
@@ -204,6 +250,8 @@ struct PlaybackStarted {
     std::optional<PlaybackSource> source; /* Actual binding; required for explicit seeks and switches. */
     PlaybackStartEvidence         evidence;
     ResumeEpoch observedResume; /* Last resume received by the audio owner at physical start; zero if none. */
+    /* Copy the output pump's original window for a bounded preview, even if startPositionMs rounds to zero. */
+    std::optional<audio::PreviewFrameWindow> previewWindow = std::nullopt;
 
     PlaybackStarted(PlaybackEventContext eventContext, domain::SteadyTimePoint outputStartedAt,
                     std::uint32_t mediaStartMs, std::optional<PlaybackSource> outputSource = std::nullopt,
@@ -211,7 +259,9 @@ struct PlaybackStarted {
         : context(std::move(eventContext)), startedAt(outputStartedAt), startPositionMs(mediaStartMs),
           source(std::move(outputSource)), evidence(std::move(startEvidence)), observedResume(audioResume) {}
 
-    [[nodiscard]] OutputStartRef reference() const noexcept { return {startedAt, evidence, observedResume}; }
+    [[nodiscard]] OutputStartRef reference() const noexcept {
+        return {startedAt, evidence, observedResume, previewWindow};
+    }
 };
 
 /* Capture both fields when the device interrupts output; redelivery must not refresh either of them. */
@@ -235,6 +285,8 @@ struct DrainedSeekEnd {
     std::uint32_t                          targetPositionMs;
     std::uint32_t                          endPositionMs;
     std::optional<SwitchDrainConfirmation> switchConfirmation = std::nullopt;
+    domain::MediaEdition edition{}; /* Actual drained media, including for a seek without a first frame. */
+    std::optional<RestoreRequestId> restoreRequest = std::nullopt;
 };
 struct DrainedOutput {
     /* Freeze the audio owner's clock at drain, even if no periodic update has been delivered.
@@ -299,9 +351,9 @@ struct PlaybackClockUpdated {
     audio::AudioClockSnapshot clock;
 };
 
-using PlayerEvent =
-    std::variant<ResolutionStarted, BufferingStarted, OutputControlReady, PlaybackStarted, PlaybackPaused,
-                 PlaybackStopped, PlaybackEnded, PlaybackFailed, PlaybackClockUpdated, SourceSwitchPrepared>;
+using PlayerEvent = std::variant<ResolutionStarted, SourceResolved, BufferingStarted, OutputControlReady,
+                                 PlaybackStarted, PlaybackPaused, PlaybackStopped, PlaybackEnded, PlaybackFailed,
+                                 PlaybackClockUpdated, SourceSwitchPrepared>;
 
 /**
  * @brief A player failure carries both the stable error and the snapshot observed before rejection.
@@ -329,17 +381,38 @@ public:
     explicit PlayerService(Clock clock);
 
     [[nodiscard]] PlaybackSnapshot snapshot() const noexcept { return snapshot_; }
+    /** Export the recoverable position, never an outstanding seek target or an old UI binding. */
+    [[nodiscard]] std::optional<SavedPlaybackPosition> savedPosition() const noexcept;
+    /** Query on the player owner before dispatching to audio. A displayed restore position is not a request. */
+    [[nodiscard]] std::optional<RestoreSeekTarget> restoreSeekTarget(const PlaybackEventContext& context) const;
     [[nodiscard]] PlaybackEventContext eventContext() const noexcept;
     [[nodiscard]] PlayerResult handle(const PlayerCommand& command);
     [[nodiscard]] PlayerResult handle(const PlayerEvent& event);
 
 private:
+    struct SeekTimeline {
+        PlaybackSource source;
+        bool           legacyHint = false;
+        [[nodiscard]] bool accepts(const PlaybackSource& actual) const noexcept;
+    };
+    /* The position is meaningful only on this timeline. Neither a checkpoint nor a seek is a playback grant. */
+    struct MediaPosition {
+        std::uint32_t               positionMs = 0;
+        std::optional<SeekTimeline> timeline;
+    };
+
     struct StagedStart {
         PlaybackStarted start;
         bool            receivedInBudget; /* Captured on first valid delivery; duplicates cannot grant or revoke it. */
     };
 
+    [[nodiscard]] PlayerResult loadItem(const PlaybackItem& item, PlaybackState initialState,
+                                        std::optional<domain::VariantId>     exactVariant,
+                                        std::optional<SavedPlaybackPosition> checkpoint = std::nullopt);
+    [[nodiscard]] bool awaitingRestoreResolution() const noexcept;
+    [[nodiscard]] PlayerResult acceptResolution(const PlaybackSource& source);
     [[nodiscard]] PlayerResult resumeCurrentAttempt();
+    [[nodiscard]] std::optional<std::uint32_t> seekDuration() const noexcept;
     [[nodiscard]] PlayerResult seekTo(std::uint32_t targetMs);
     [[nodiscard]] PlayerResult switchSource(const SwitchSourceCommand& command);
     [[nodiscard]] PlayerResult acceptStart(const PlaybackStarted& start, domain::SteadyTimePoint now);
@@ -363,6 +436,7 @@ private:
                                                                 domain::SteadyTimePoint                now);
     [[nodiscard]] PlayerResult acceptEnd(const PlaybackDrain& drain, domain::SteadyTimePoint now);
     [[nodiscard]] PlayerResult acceptOutputDrain(const DrainedOutput& output, domain::SteadyTimePoint now);
+    [[nodiscard]] std::optional<PlayerResult> rejectPreviewOverrun(const audio::AudioClockSnapshot& clock);
     [[nodiscard]] PlayerResult finishOutputDrain(const DrainedOutput& output);
     [[nodiscard]] PlayerResult finishDrain(std::optional<std::uint32_t>  measuredEnd,
                                            std::optional<PlaybackSource> candidate = std::nullopt);
@@ -370,6 +444,12 @@ private:
     [[nodiscard]] PlayerResult acceptRelease(const ReleasedOutput& release, bool interrupted,
                                              domain::SteadyTimePoint now);
     void applyPlayIntent() noexcept;
+    [[nodiscard]] const MediaPosition& navigationPosition() const noexcept {
+        return pendingSeek_ ? *pendingSeek_ : recovery_;
+    }
+    [[nodiscard]] std::optional<PlaybackSource> expectedSource() const noexcept;
+    void restoreUncommittedDuration() noexcept;
+    [[nodiscard]] bool acceptsResolution(const PlaybackSource& source) const noexcept;
     void bindSource(PlaybackSource source) noexcept;
     void discardShortDurationHint(std::uint32_t positionMs) noexcept;
     [[nodiscard]] std::uint32_t observedPosition(std::uint32_t positionMs) noexcept;
@@ -384,15 +464,18 @@ private:
     [[nodiscard]] PlayerResult failSource(domain::ErrorCode code, const char* messageKey,
                                           std::optional<domain::SourceId> source);
     [[nodiscard]] bool hasClockAnchor() const noexcept { return outputAnchor_.has_value(); }
-    void resetOutputObservations() noexcept;
+    void resetAttemptObservations() noexcept;
+    [[nodiscard]] std::optional<SeekTimeline> seekOrigin() const noexcept;
     [[nodiscard]] bool seekAvailable() const noexcept;
     void refreshCapabilities() noexcept;
     void commitChange() noexcept;
 
-    Clock         clock_                    = domain::SteadyTimePoint::clock::now;
-    std::uint32_t lastAudibleOrSavedMs_     = 0;
-    std::uint32_t confirmedPositionFloorMs_ = 0;       /* Anchor and precise observations of the current output only. */
-    std::optional<std::uint32_t> pendingSeekTargetMs_; /* Unconfirmed user target, including across a pause release. */
+    Clock         clock_ = domain::SteadyTimePoint::clock::now;
+    MediaPosition recovery_;
+    /* Kept through failure/retry until a physical landing supersedes it. Never a source of playback authority. */
+    std::optional<SavedPlaybackPosition> restoreCheckpoint_;
+    std::uint32_t confirmedPositionFloorMs_ = 0; /* Anchor and precise observations of the current output only. */
+    std::optional<MediaPosition> pendingSeek_;   /* Unconfirmed target; cancelling it never changes recovery_. */
     std::optional<std::uint64_t> lastDeviceInterruption_;    /* High-water mark for this generation only. */
     bool                         bufferingObserved_ = false; /* Not implied by a retained pause or resume. */
     std::optional<domain::SteadyTimePoint> lastResumeAt_;    /* User command, not the time its receipt was delivered. */
@@ -403,8 +486,13 @@ private:
     domain::SteadyTimePoint     displayAfter_      = domain::SteadyTimePoint::min(); /* Resume fence for the UI only. */
     PlaybackSnapshot            snapshot_          = PlaybackSnapshot::idle();
     std::optional<PlaybackItem> item_;
-    domain::CancellationToken   operationCancellation_;
-    domain::SteadyTimePoint     operationDeadline_ = domain::SteadyTimePoint::max();
+    /* User constraints survive re-resolution. The confirmed edition is only for one attempt. */
+    std::optional<domain::SourceId>  requestedSource_;
+    std::optional<domain::VariantId> exactVariant_;
+    std::optional<PlaybackSource>    resolvedThisAttempt_;
+    std::optional<RestoreRequestId>  restoreRequest_; /* Only for this attempt, never imported or persisted. */
+    domain::CancellationToken        operationCancellation_;
+    domain::SteadyTimePoint          operationDeadline_ = domain::SteadyTimePoint::max();
 };
 
 } /* namespace toneferry::core::application */

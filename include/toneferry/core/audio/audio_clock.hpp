@@ -35,6 +35,11 @@ struct AudioClockSnapshot {
     domain::SteadyTimePoint sampledAt;
     /* This sample's audible position before holding the display; never below confirmedPositionMs. */
     std::uint32_t sampledPositionMs = exactFrameCount ? confirmedPositionMs : positionMs;
+    /* The last exact device count survives an estimated sample, even if the earlier snapshot was not delivered. */
+    std::uint64_t lastExactFrames = 0;
+    [[nodiscard]] std::uint64_t confirmedFrameCount() const noexcept {
+        return exactFrameCount ? renderedFrames : lastExactFrames;
+    }
 
     /** Restart from the last observation, not from a higher historical display estimate. */
     [[nodiscard]] std::uint32_t restartPositionMs() const noexcept { return sampledPositionMs; }
@@ -70,9 +75,8 @@ private:
     std::uint32_t           startPositionMs_;
     AudioClockSnapshot      snapshot_;
     domain::SteadyTimePoint lastControl_;
-    std::uint64_t           acceptedFrames_  = 0;
-    std::uint64_t           confirmedFrames_ = 0;
-    Phase                   phase_           = Phase::BeforeStart;
+    std::uint64_t           acceptedFrames_ = 0;
+    Phase                   phase_          = Phase::BeforeStart;
 };
 
 } /* namespace toneferry::core::audio */

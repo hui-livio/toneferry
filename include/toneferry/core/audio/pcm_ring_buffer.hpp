@@ -18,6 +18,7 @@ public:
      * zh_CN: 容量单位为帧，不要求为二的幂；无法表示的容量抛出 length_error。
      */
     PcmRingBuffer(PcmFormat format, std::size_t capacityFrames);
+    [[nodiscard]] PcmFormat format() const noexcept { return format_; }
 
     /**
      * @brief Producer only: copy the prefix that fits, reporting WouldBlock for an unaccepted tail.
@@ -47,6 +48,7 @@ public:
     void clear() noexcept;
 
 private:
+    const PcmFormat        format_;
     const std::size_t      stride_;
     const std::size_t      slots_;  // Includes one sentinel slot to distinguish full from empty.
     std::vector<std::byte> storage_;

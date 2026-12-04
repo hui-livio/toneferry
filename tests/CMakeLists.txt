@@ -18,5 +18,10 @@ add_subdirectory(component)
 add_subdirectory(e2e)
 
 add_test(NAME toneferry.core.host COMMAND toneferry_core_test_host)
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME toneferry.DB-15.schema COMMAND "${Python3_EXECUTABLE}"
+             "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_queue_resume_schema.py")
+endif()
 catch_discover_tests(toneferry_tests TEST_SPEC "~[offline-acceptance]" TEST_PREFIX "toneferry."
                     DISCOVERY_MODE PRE_TEST)

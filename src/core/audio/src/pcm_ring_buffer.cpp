@@ -25,7 +25,8 @@ std::size_t occupied(std::size_t read, std::size_t write, std::size_t slots) noe
 }  // namespace
 
 PcmRingBuffer::PcmRingBuffer(PcmFormat format, std::size_t capacityFrames)
-    : stride_(format.bytesPerFrame()), slots_(checkedSlots(format, capacityFrames)), storage_(slots_ * stride_) {}
+    : format_(format), stride_(format.bytesPerFrame()), slots_(checkedSlots(format, capacityFrames)),
+      storage_(slots_ * stride_) {}
 
 WriteResult PcmRingBuffer::write(PcmView pcm) noexcept {
     if (pcm.bytes.size() % stride_ != 0 || pcm.bytes.size() / stride_ != pcm.frameCount) {

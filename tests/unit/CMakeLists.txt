@@ -10,6 +10,8 @@ target_sources(toneferry_tests PRIVATE
     player_clock.cpp
     player_contract.cpp
     player_navigation.cpp
+    player_restore.cpp
+    source_selection.cpp
     plugin_contract.cpp
     plugin_package.cpp
 )

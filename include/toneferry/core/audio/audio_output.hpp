@@ -64,6 +64,40 @@ struct PcmFormat {
     bool operator==(const PcmFormat&) const = default;
 };
 
+/** Number of complete output frames contained in the interval, rounding toward the safe prefix. */
+[[nodiscard]] constexpr std::uint64_t completePcmFrames(std::uint32_t durationMs, std::uint32_t sampleRate) noexcept {
+    return static_cast<std::uint64_t>(durationMs) * sampleRate / 1000;
+}
+
+/** Immutable allowance for one bounded preview output, captured after resampling. */
+class PreviewFrameWindow {
+public:
+    [[nodiscard]] static constexpr std::optional<PreviewFrameWindow>
+    fromOutput(std::uint32_t endMs, std::uint32_t sampleRate, std::uint64_t firstFrame) noexcept {
+        const auto endFrame = completePcmFrames(endMs, sampleRate);
+        if (!endMs || !sampleRate || firstFrame > endFrame)
+            return std::nullopt;
+        return PreviewFrameWindow{endMs, sampleRate, firstFrame};
+    }
+    [[nodiscard]] constexpr std::uint32_t endMs() const noexcept { return endMs_; }
+    [[nodiscard]] constexpr std::uint32_t sampleRate() const noexcept { return sampleRate_; }
+    [[nodiscard]] constexpr std::uint32_t startPositionMs() const noexcept {
+        /* firstFrame_ * 1000 is bounded by endMs_ * sampleRate_. */
+        return static_cast<std::uint32_t>(firstFrame_ * 1000 / sampleRate_);
+    }
+    [[nodiscard]] constexpr std::uint64_t frameCount() const noexcept {
+        return completePcmFrames(endMs_, sampleRate_) - firstFrame_;
+    }
+    bool operator==(const PreviewFrameWindow&) const = default;
+
+private:
+    constexpr PreviewFrameWindow(std::uint32_t endMs, std::uint32_t rate, std::uint64_t firstFrame) noexcept
+        : endMs_(endMs), sampleRate_(rate), firstFrame_(firstFrame) {}
+    std::uint32_t endMs_;
+    std::uint32_t sampleRate_;
+    std::uint64_t firstFrame_;
+};
+
 /**
  * @brief Borrowed read-only view valid only during submission; byte length must match whole frames.
  * zh_CN: 仅在提交调用期间有效的只读借用视图，长度必须与完整帧数匹配。

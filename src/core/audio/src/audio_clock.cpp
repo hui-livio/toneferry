@@ -53,7 +53,7 @@ bool AudioClock::observe(const AudioClockSample& sample) noexcept {
     if (phase_ != Phase::Running || sample.session != snapshot_.session || sample.generation != snapshot_.generation ||
         sample.sampledAt <= lastControl_ || sample.sampledAt <= snapshot_.sampledAt ||
         sample.acceptedFrames < acceptedFrames_ ||
-        sample.timing.queuedFrames > sample.acceptedFrames - confirmedFrames_) {
+        sample.timing.queuedFrames > sample.acceptedFrames - snapshot_.lastExactFrames) {
         return false;
     }
     auto queued   = sample.timing.queuedFrames;
@@ -62,11 +62,11 @@ bool AudioClock::observe(const AudioClockSample& sample) noexcept {
         if (rendered != sample.acceptedFrames - queued) {
             return false;
         }
-        confirmedFrames_ = rendered;
+        snapshot_.lastExactFrames = rendered;
     } else {
         const auto latencyFrames =
             (static_cast<std::uint64_t>(sample.timing.latencyMs) * snapshot_.sampleRate + 999) / 1000;
-        queued   = std::min(sample.acceptedFrames - confirmedFrames_, std::max(queued, latencyFrames));
+        queued   = std::min(sample.acceptedFrames - snapshot_.lastExactFrames, std::max(queued, latencyFrames));
         rendered = sample.acceptedFrames - queued;
     }
     snapshot_.sampledPositionMs = mediaPosition(startPositionMs_, snapshot_.sampleRate, rendered);

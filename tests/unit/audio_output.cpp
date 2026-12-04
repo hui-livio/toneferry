@@ -1,12 +1,14 @@
 #include "toneferry/core/audio/audio_output.hpp"
 
 #include "mock_audio_output.hpp"
+#include "toneferry/core/audio/output_pump.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <stdexcept>
 #include <string_view>
 
 namespace {
@@ -24,6 +26,88 @@ constexpr std::array<std::byte, 2> oneFrame{};
 
 template <typename T> bool hasError(const toneferry::core::domain::Result<T>& result, ErrorCode code) {
     return !result && result.error().code == code;
+}
+
+TEST_CASE("audio.output.pump limits the actual submitted PCM prefix", "[audio][mock][limits]") {
+    using namespace toneferry::core::domain;
+    auto format       = monoFormat;
+    format.sampleRate = 44100;
+    const MediaEdition clip{.extent = MediaExtent::Preview, .previewEndMs = 1};
+    PcmRingBuffer      ring{format, 12};
+    MockAudioOutput    output{
+        12, {1, 0, 8}
+    };
+    REQUIRE(output.open(DeviceSelection{}, format) == format);
+    REQUIRE(output.start());
+    std::array<std::byte, 12> bytes{};
+    for (std::size_t i = 0; i < bytes.size(); ++i)
+        bytes[i] = static_cast<std::byte>(i + 1);
+    REQUIRE(ring.write({bytes, 6}).acceptedFrames == 6);
+    /* One millisecond contains 44 whole output frames. Seek to frame 41, leaving three. */
+    OutputPump pump{ring, output, clip, 41};
+    const auto window = pump.previewWindow();
+    REQUIRE(window);
+    CHECK(window->startPositionMs() == 0);
+    CHECK(window->sampleRate() == format.sampleRate);
+    CHECK(window->frameCount() == 3);
+    auto step = pump.pumpOnce();
+    CHECK(step.write.acceptedFrames == 1);
+    CHECK_FALSE(step.previewLimitReached);
+    REQUIRE(output.pause());
+    REQUIRE(output.start());
+    step = pump.pumpOnce();
+    CHECK(step.write.status == WriteStatus::WouldBlock);
+    CHECK_FALSE(step.previewLimitReached);
+    step = pump.pumpOnce();
+    CHECK(step.write.acceptedFrames == 2);
+    REQUIRE(step.previewLimitReached);
+    CHECK(pump.previewWindow() == window);
+    CHECK(pump.pumpOnce().write.acceptedFrames == 0);
+    CHECK(ring.readableFrames() == 3);
+    CHECK(std::ranges::equal(output.capturedBytes(), std::span(bytes).first(6)));
+    CHECK_THROWS_AS((OutputPump{ring, output, clip, 45}), std::invalid_argument);
+}
+
+TEST_CASE("audio.output.pump requires clip-only input if a preview has no end", "[audio][mock][limits]") {
+    using namespace toneferry::core::domain;
+    PcmRingBuffer   ring{monoFormat, 4};
+    MockAudioOutput output{4, {}};
+    REQUIRE(output.open(DeviceSelection{}, monoFormat) == monoFormat);
+    REQUIRE(output.start());
+    MediaEdition media{};
+    auto         input = PreviewInput::RequireFrameLimit;
+    SECTION("already clipped preview") {
+        media.extent = MediaExtent::Preview;
+        CHECK_THROWS_AS((OutputPump{ring, output, media, 0}), std::invalid_argument);
+        input = PreviewInput::AlreadyClipped;
+    }
+    SECTION("full track") { media.extent = MediaExtent::FullTrack; }
+    OutputPump pump{ring, output, media, 0, input};
+    CHECK(pump.pumpOnce().write.status == WriteStatus::WouldBlock);
+    REQUIRE(ring.write({oneFrame, 1}).acceptedFrames == 1);
+    const auto result = pump.pumpOnce();
+    CHECK_FALSE(result.previewLimitReached);
+    CHECK(result.write.acceptedFrames == 1);
+    CHECK(ring.readableFrames() == 0);
+    CHECK(std::ranges::equal(output.capturedBytes(), oneFrame));
+}
+
+TEST_CASE("audio.output.pump rejects unclassified media before submitting PCM", "[audio][mock][limits]") {
+    using namespace toneferry::core::domain;
+    PcmRingBuffer   ring{monoFormat, 4};
+    MockAudioOutput output{4, {}};
+    REQUIRE(output.open({}, monoFormat));
+    REQUIRE(output.start());
+    REQUIRE(ring.write({oneFrame, 1}).acceptedFrames == 1);
+    MediaEdition media{};
+    SECTION("structured variant") { media.variant = VariantId{Uuid::randomV4()}; }
+    SECTION("version without a variant") { media.version = MediaVersionId{Uuid::randomV4()}; }
+    SECTION("missing legacy metadata is not proof either") {}
+    for (const auto input : {PreviewInput::RequireFrameLimit, PreviewInput::AlreadyClipped}) {
+        CHECK_THROWS_AS((OutputPump{ring, output, media, 0, input}.pumpOnce()), std::invalid_argument);
+        CHECK(output.capturedBytes().empty());
+        CHECK(ring.readableFrames() == 1);
+    }
 }
 
 TEST_CASE("audio.output.short_writes_and_timing", "[audio][mock]") {
