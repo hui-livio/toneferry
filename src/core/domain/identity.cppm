@@ -1,8 +1,8 @@
-export module toneferry.core.domain:identity;
+export module ToneFerry.Core.Domain:Identity;
 
 import std;
 
-export namespace toneferry::core::domain {
+export namespace tone_ferry::core::domain {
 
 /**
  * @brief Platform-independent 128-bit UUID value stored in standard UUID byte order.
@@ -10,8 +10,8 @@ export namespace toneferry::core::domain {
  */
 class Uuid {
 public:
-    static constexpr std::size_t byteCount = 16;
-    using Bytes                            = std::array<std::uint8_t, byteCount>;
+    static constexpr std::size_t kByteCount = 16;
+    using Bytes                             = std::array<std::uint8_t, kByteCount>;
 
     /**
      * @brief Constructs from raw bytes without validating the version or variant.
@@ -28,17 +28,17 @@ public:
      * @brief Generates a random UUID v4 through the selected backend.
      * zh_CN: 由选定后端生成随机 UUID v4。
      */
-    [[nodiscard]] static Uuid randomV4() noexcept;
+    [[nodiscard]] static Uuid random_v4() noexcept;
     /**
      * @brief Generates a UUID v7 with a Unix millisecond timestamp; no strict order within a millisecond.
      * zh_CN: 生成含 Unix 毫秒时间戳的 UUID v7；不保证同一毫秒内严格递增。
      */
-    [[nodiscard]] static Uuid timeV7() noexcept;
+    [[nodiscard]] static Uuid time_v7() noexcept;
     /**
      * @brief Returns canonical lowercase, hyphenated text for storage and transport.
      * zh_CN: 输出小写、带连字符的标准文本，用于持久化和协议传输。
      */
-    [[nodiscard]] std::string toString() const;
+    [[nodiscard]] std::string to_string() const;
     /**
      * @brief Returns a byte copy without exposing any platform-specific UUID layout.
      * zh_CN: 返回原始字节的副本，不暴露平台 UUID 结构体布局。
@@ -93,8 +93,8 @@ using EventId           = StrongId<struct EventIdTag, Uuid>;
  * zh_CN: 外部曲目 ID 只在对应 Provider 内有意义，必须组合比较。
  */
 struct ExternalTrackKey {
-    ProviderId  provider;
-    std::string stableId;
+    ProviderId  provider_;
+    std::string stableId_;
 
     bool operator==(const ExternalTrackKey&) const = default;
 };
@@ -120,4 +120,4 @@ using PlaybackGeneration = std::uint64_t;
  */
 using SnapshotRevision = std::uint64_t;
 
-} /* namespace toneferry::core::domain */
+} /* namespace tone_ferry::core::domain */

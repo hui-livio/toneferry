@@ -1,30 +1,30 @@
-export module toneferry.core.application:playback_commands;
+export module ToneFerry.Core.Application:PlaybackCommands;
 
 import std;
-import toneferry.core.domain;
-import :composition_root;
-import :player_contract;
+import ToneFerry.Core.Domain;
+import :CompositionRoot;
+import :PlayerContract;
 
-export namespace toneferry::core::application {
+export namespace tone_ferry::core::application {
 
 /** Reads catalog identity without granting file access or starting playback. */
 class ILocalTrackSource {
 public:
-    virtual ~ILocalTrackSource()                                                                             = default;
-    [[nodiscard]] virtual domain::Result<domain::TrackId> findTrack(domain::LocalAssetId            asset,
-                                                                    const domain::OperationContext& context) = 0;
+    virtual ~ILocalTrackSource()                                                                              = default;
+    [[nodiscard]] virtual domain::Result<domain::TrackId> find_track(domain::LocalAssetId            asset,
+                                                                     const domain::OperationContext& context) = 0;
 };
 
 struct SelectLocalItem {
-    domain::LocalAssetId asset;
-    domain::QueueItemId  item;
+    domain::LocalAssetId asset_;
+    domain::QueueItemId  item_;
 };
 
 using ApplicationCommand = std::variant<PlayerCommand, SelectLocalItem>;
 
 struct PlayerCommandReply {
-    domain::OperationId operation;
-    PlayerResult        result;
+    domain::OperationId operation_;
+    PlayerResult        result_;
 };
 
 /** Synchronous owner-thread port. All three borrowed services must outlive this port. */
@@ -41,4 +41,4 @@ private:
     ILocalTrackSource& source_;
 };
 
-} /* namespace toneferry::core::application */
+} /* namespace tone_ferry::core::application */

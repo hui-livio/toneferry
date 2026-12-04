@@ -1,9 +1,9 @@
-export module toneferry.core.application:host_operation_log;
+export module ToneFerry.Core.Application:HostOperationLog;
 
 import std;
-import toneferry.core.domain;
+import ToneFerry.Core.Domain;
 
-export namespace toneferry::core::application {
+export namespace tone_ferry::core::application {
 
 /**
  * @brief Allowlisted operations at the host lifecycle boundary.
@@ -15,19 +15,19 @@ enum class HostOperation : std::uint8_t { Start, Dispatch, Shutdown };
  * @brief Formats one JSON object without a line terminator, for the caller's diagnostic sink.
  * zh_CN: 时间戳为 UTC Unix 毫秒，耗时来自单调时钟；失败时仅保留稳定错误码，不序列化错误详情。
  */
-[[nodiscard]] std::string formatHostOperationLog(HostOperation operation, domain::OperationId requestId,
-                                                 domain::UtcTimePoint finishedAt, domain::SteadyDuration elapsed,
-                                                 const domain::Result<void>& result);
+[[nodiscard]] std::string format_host_operation_log(HostOperation operation, domain::OperationId requestId,
+                                                    domain::UtcTimePoint finishedAt, domain::SteadyDuration elapsed,
+                                                    const domain::Result<void>& result);
 
 /**
  * @brief Runs a host action and writes one completion record; action exceptions are reported as Internal.
  * zh_CN: 在宿主边界执行操作并记录一次终态；操作抛异常时不读取异常文本，返回失败。
  */
-[[nodiscard]] bool runLoggedHostOperation(std::ostream& sink, HostOperation operation,
-                                          const std::function<domain::Result<void>()>& action);
+[[nodiscard]] bool run_logged_host_operation(std::ostream& sink, HostOperation operation,
+                                             const std::function<domain::Result<void>()>& action);
 
 /** Reuses the caller's operation ID when logging an application command. */
-[[nodiscard]] bool runLoggedHostOperation(std::ostream& sink, HostOperation operation, domain::OperationId requestId,
-                                          const std::function<domain::Result<void>()>& action);
+[[nodiscard]] bool run_logged_host_operation(std::ostream& sink, HostOperation operation, domain::OperationId requestId,
+                                             const std::function<domain::Result<void>()>& action);
 
-} /* namespace toneferry::core::application */
+} /* namespace tone_ferry::core::application */

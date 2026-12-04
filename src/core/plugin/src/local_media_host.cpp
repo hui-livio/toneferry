@@ -1,40 +1,40 @@
-module toneferry.core.plugin;
+module ToneFerry.Core.Plugin;
 
 import std;
-import toneferry.core.domain;
+import ToneFerry.Core.Domain;
 
-namespace toneferry::core::plugin {
+namespace tone_ferry::core::plugin {
 namespace {
 
 domain::ServiceError error(domain::ErrorCode code, const char* messageKey, const domain::OperationContext& context) {
     return domain::ServiceError{
-        .code        = code,
-        .messageKey  = messageKey,
-        .provider    = context.provider,
-        .operation   = context.operationId,
-        .safeDetails = {},
+        .code_        = code,
+        .messageKey_  = messageKey,
+        .provider_    = context.provider_,
+        .operation_   = context.operationId_,
+        .safeDetails_ = {},
     };
 }
 
-std::unexpected<domain::ServiceError> missingReference(const domain::OperationContext& context) {
+std::unexpected<domain::ServiceError> missing_reference(const domain::OperationContext& context) {
     return std::unexpected(error(domain::ErrorCode::NotFound, "local_media.reference_not_found", context));
 }
 
-std::unexpected<domain::ServiceError> forbiddenReference(const domain::OperationContext& context) {
+std::unexpected<domain::ServiceError> forbidden_reference(const domain::OperationContext& context) {
     return std::unexpected(error(domain::ErrorCode::Forbidden, "local_media.reference_forbidden", context));
 }
 
-std::unexpected<domain::ServiceError> expiredReference(const domain::OperationContext& context) {
+std::unexpected<domain::ServiceError> expired_reference(const domain::OperationContext& context) {
     return std::unexpected(error(domain::ErrorCode::DeadlineExceeded, "local_media.reference_expired", context));
 }
 
-std::unexpected<domain::ServiceError> revocationCapacityExceeded(const domain::OperationContext& context) {
-    auto failure      = error(domain::ErrorCode::Busy, "local_media.revocation_capacity_exceeded", context);
-    failure.retryable = true;
+std::unexpected<domain::ServiceError> revocation_capacity_exceeded(const domain::OperationContext& context) {
+    auto failure       = error(domain::ErrorCode::Busy, "local_media.revocation_capacity_exceeded", context);
+    failure.retryable_ = true;
     return std::unexpected(std::move(failure));
 }
 
-domain::SteadyTimePoint expiresAfter(domain::SteadyTimePoint now, domain::SteadyDuration ttl) {
+domain::SteadyTimePoint expires_after(domain::SteadyTimePoint now, domain::SteadyDuration ttl) {
     const auto maximum = domain::SteadyTimePoint::max();
     return now > maximum - ttl ? maximum : now + ttl;
 }
@@ -43,98 +43,98 @@ domain::SteadyTimePoint expiresAfter(domain::SteadyTimePoint now, domain::Steady
 
 struct LocalMediaCapabilityStore::State {
     struct AssetGrant {
-        AssetRef                ref;
-        domain::LocalAssetId    asset;
-        domain::ProviderId      provider;
-        domain::OperationId     operation;
-        domain::SteadyTimePoint expiresAt;
+        AssetRef                ref_;
+        domain::LocalAssetId    asset_;
+        domain::ProviderId      provider_;
+        domain::OperationId     operation_;
+        domain::SteadyTimePoint expiresAt_;
     };
     struct PlaybackGrant {
-        PlaybackRef                ref;
-        AssetRef                   assetRef;
-        domain::LocalAssetId       asset;
-        domain::ProviderId         provider;
-        domain::OperationId        operation;
-        domain::PlaybackSessionId  session;
-        domain::PlaybackGeneration generation = 0;
-        domain::SteadyTimePoint    expiresAt;
+        PlaybackRef                ref_;
+        AssetRef                   assetRef_;
+        domain::LocalAssetId       asset_;
+        domain::ProviderId         provider_;
+        domain::OperationId        operation_;
+        domain::PlaybackSessionId  session_;
+        domain::PlaybackGeneration generation_ = 0;
+        domain::SteadyTimePoint    expiresAt_;
     };
     struct PendingRevocation {
-        domain::LocalAssetId    asset;
-        domain::ProviderId      provider;
-        std::optional<AssetRef> retryRef;
-        bool                    durable = false;
+        domain::LocalAssetId    asset_;
+        domain::ProviderId      provider_;
+        std::optional<AssetRef> retryRef_;
+        bool                    durable_ = false;
     };
 
-    mutable std::mutex             mutex;
-    std::vector<AssetGrant>        assets;
-    std::vector<PlaybackGrant>     playbacks;
-    std::vector<PendingRevocation> pending;
-    domain::SteadyDuration         assetTtl;
-    domain::SteadyDuration         playbackTtl;
-    std::size_t                    maxAssets;
-    std::size_t                    maxPlaybacks;
-    std::size_t                    maxPendingRevocations;
+    mutable std::mutex             mutex_;
+    std::vector<AssetGrant>        assets_;
+    std::vector<PlaybackGrant>     playbacks_;
+    std::vector<PendingRevocation> pending_;
+    domain::SteadyDuration         assetTtl_;
+    domain::SteadyDuration         playbackTtl_;
+    std::size_t                    maxAssets_;
+    std::size_t                    maxPlaybacks_;
+    std::size_t                    maxPendingRevocations_;
 
     State(domain::SteadyDuration assetTtlValue, domain::SteadyDuration playbackTtlValue, std::size_t maxAssetsValue,
           std::size_t maxPlaybacksValue, std::size_t maxPendingValue)
-        : assetTtl(std::max(assetTtlValue, domain::SteadyDuration::zero())),
-          playbackTtl(std::max(playbackTtlValue, domain::SteadyDuration::zero())), maxAssets(maxAssetsValue),
-          maxPlaybacks(maxPlaybacksValue), maxPendingRevocations(maxPendingValue) {}
+        : assetTtl_(std::max(assetTtlValue, domain::SteadyDuration::zero())),
+          playbackTtl_(std::max(playbackTtlValue, domain::SteadyDuration::zero())), maxAssets_(maxAssetsValue),
+          maxPlaybacks_(maxPlaybacksValue), maxPendingRevocations_(maxPendingValue) {}
 
-    AssetGrant* findAsset(const AssetRef& ref) {
-        for (auto& asset : assets) {
-            if (asset.ref == ref) {
+    AssetGrant* find_asset(const AssetRef& ref) {
+        for (auto& asset : assets_) {
+            if (asset.ref_ == ref) {
                 return &asset;
             }
         }
         return nullptr;
     }
 
-    PlaybackGrant* findPlayback(const PlaybackRef& ref) {
-        for (auto& playback : playbacks) {
-            if (playback.ref == ref) {
+    PlaybackGrant* find_playback(const PlaybackRef& ref) {
+        for (auto& playback : playbacks_) {
+            if (playback.ref_ == ref) {
                 return &playback;
             }
         }
         return nullptr;
     }
 
-    auto findRevocation(domain::LocalAssetId id, const domain::ProviderId& provider) {
+    auto find_revocation(domain::LocalAssetId id, const domain::ProviderId& provider) {
         return std::ranges::find_if(
-            pending, [&](const auto& record) { return record.asset == id && record.provider == provider; });
+            pending_, [&](const auto& record) { return record.asset_ == id && record.provider_ == provider; });
     }
 
-    bool rememberRevocation(domain::LocalAssetId id, const domain::ProviderId& provider, std::optional<AssetRef> ref) {
-        if (findRevocation(id, provider) != pending.end()) {
+    bool remember_revocation(domain::LocalAssetId id, const domain::ProviderId& provider, std::optional<AssetRef> ref) {
+        if (find_revocation(id, provider) != pending_.end()) {
             return true;
         }
-        if (pending.size() >= maxPendingRevocations) {
+        if (pending_.size() >= maxPendingRevocations_) {
             // Only evict aliases backed by a committed denial; unconfirmed attempts must stay fail-closed.
-            const auto evict = std::ranges::find_if(pending, &PendingRevocation::durable);
-            if (evict == pending.end()) {
+            const auto evict = std::ranges::find_if(pending_, &PendingRevocation::durable_);
+            if (evict == pending_.end()) {
                 return false;
             }
-            pending.erase(evict);
+            pending_.erase(evict);
         }
-        pending.push_back(PendingRevocation{.asset = id, .provider = provider, .retryRef = std::move(ref)});
+        pending_.push_back(PendingRevocation{.asset_ = id, .provider_ = provider, .retryRef_ = std::move(ref)});
         return true;
     }
 
-    void invalidateReferences(domain::LocalAssetId id, const domain::ProviderId& provider) {
-        const auto matches = [&](const auto& grant) { return grant.asset == id && grant.provider == provider; };
-        std::erase_if(playbacks, matches);
-        std::erase_if(assets, matches);
+    void invalidate_references(domain::LocalAssetId id, const domain::ProviderId& provider) {
+        const auto matches = [&](const auto& grant) { return grant.asset_ == id && grant.provider_ == provider; };
+        std::erase_if(playbacks_, matches);
+        std::erase_if(assets_, matches);
     }
 
-    static bool matchesAssetContext(const AssetGrant& grant, const domain::OperationContext& context) {
-        return grant.provider == *context.provider && grant.operation == context.operationId;
+    static bool matches_asset_context(const AssetGrant& grant, const domain::OperationContext& context) {
+        return grant.provider_ == *context.provider_ && grant.operation_ == context.operationId_;
     }
 
     void prune(domain::SteadyTimePoint now) {
-        const auto expired = [now](const auto& grant) { return now >= grant.expiresAt; };
-        std::erase_if(playbacks, expired);
-        std::erase_if(assets, expired);
+        const auto expired = [now](const auto& grant) { return now >= grant.expiresAt_; };
+        std::erase_if(playbacks_, expired);
+        std::erase_if(assets_, expired);
     }
 };
 
@@ -146,144 +146,143 @@ LocalMediaCapabilityStore::~LocalMediaCapabilityStore()                         
 LocalMediaCapabilityStore::LocalMediaCapabilityStore(LocalMediaCapabilityStore&&) noexcept            = default;
 LocalMediaCapabilityStore& LocalMediaCapabilityStore::operator=(LocalMediaCapabilityStore&&) noexcept = default;
 
-bool matchesLocalFileIdentity(const LocalFileIdentity& expected, const LocalFileIdentity& actual,
-                              LocalIdentityMatchMode mode) noexcept {
-    if (expected.deviceId != actual.deviceId || expected.inode != actual.inode || expected.size != actual.size ||
-        expected.modifiedNs != actual.modifiedNs) {
+bool matches_local_file_identity(const LocalFileIdentity& expected, const LocalFileIdentity& actual,
+                                 LocalIdentityMatchMode mode) noexcept {
+    if (expected.deviceId_ != actual.deviceId_ || expected.inode_ != actual.inode_ || expected.size_ != actual.size_ ||
+        expected.modifiedNs_ != actual.modifiedNs_) {
         return false;
     }
     if (mode == LocalIdentityMatchMode::MetadataOnly) {
         return true;
     }
-    return expected.contentFingerprint.has_value() && actual.contentFingerprint.has_value() &&
-           expected.contentFingerprint == actual.contentFingerprint;
+    return expected.contentFingerprint_.has_value() && actual.contentFingerprint_.has_value() &&
+           expected.contentFingerprint_ == actual.contentFingerprint_;
 }
 
 domain::Result<AssetRef> LocalMediaCapabilityStore::grant(domain::LocalAssetId            asset,
                                                           const domain::OperationContext& context,
                                                           domain::SteadyTimePoint         now) {
-    const auto active = validateLocalMediaContext(context, now);
+    const auto active = validate_local_media_context(context, now);
     if (!active.has_value()) {
         return std::unexpected(active.error());
     }
 
-    std::scoped_lock lock(state_->mutex);
+    std::scoped_lock lock(state_->mutex_);
     state_->prune(now);
-    if (state_->findRevocation(asset, *context.provider) != state_->pending.end()) {
+    if (state_->find_revocation(asset, *context.provider_) != state_->pending_.end()) {
         return std::unexpected(error(domain::ErrorCode::Forbidden, "local_media.revocation_pending", context));
     }
-    if (state_->assets.size() >= state_->maxAssets) {
+    if (state_->assets_.size() >= state_->maxAssets_) {
         return std::unexpected(error(domain::ErrorCode::Busy, "local_media.capacity_exceeded", context));
     }
-    AssetRef ref{domain::Uuid::randomV4().toString()};
-    state_->assets.push_back(State::AssetGrant{
-        .ref       = ref,
-        .asset     = asset,
-        .provider  = *context.provider,
-        .operation = context.operationId,
-        .expiresAt = std::min(expiresAfter(now, state_->assetTtl), context.deadline),
+    AssetRef ref{domain::Uuid::random_v4().to_string()};
+    state_->assets_.push_back(State::AssetGrant{
+        .ref_       = ref,
+        .asset_     = asset,
+        .provider_  = *context.provider_,
+        .operation_ = context.operationId_,
+        .expiresAt_ = std::min(expires_after(now, state_->assetTtl_), context.deadline_),
     });
     return ref;
 }
 
-domain::Result<PlaybackRef> LocalMediaCapabilityStore::createPlaybackRef(const AssetRef&                 assetRef,
-                                                                         const domain::OperationContext& context,
-                                                                         domain::SteadyTimePoint         now) {
-    const auto active = validateLocalPlaybackContext(context, now);
+domain::Result<PlaybackRef> LocalMediaCapabilityStore::create_playback_ref(const AssetRef&                 assetRef,
+                                                                           const domain::OperationContext& context,
+                                                                           domain::SteadyTimePoint         now) {
+    const auto active = validate_local_playback_context(context, now);
     if (!active.has_value()) {
         return std::unexpected(active.error());
     }
 
-    std::scoped_lock lock(state_->mutex);
-    const auto*      asset = state_->findAsset(assetRef);
+    std::scoped_lock lock(state_->mutex_);
+    const auto*      asset = state_->find_asset(assetRef);
     if (asset == nullptr) {
         return std::unexpected(error(domain::ErrorCode::NotFound, "local_media.reference_not_found", context));
     }
-    if (!State::matchesAssetContext(*asset, context)) {
+    if (!State::matches_asset_context(*asset, context)) {
         return std::unexpected(error(domain::ErrorCode::Forbidden, "local_media.reference_forbidden", context));
     }
-    if (now >= asset->expiresAt) {
+    if (now >= asset->expiresAt_) {
         return std::unexpected(error(domain::ErrorCode::DeadlineExceeded, "local_media.reference_expired", context));
     }
-    const auto parentExpiry = asset->expiresAt;
-    const auto id           = asset->asset;
+    const auto parentExpiry = asset->expiresAt_;
+    const auto id           = asset->asset_;
     state_->prune(now);
-    if (state_->playbacks.size() >= state_->maxPlaybacks) {
+    if (state_->playbacks_.size() >= state_->maxPlaybacks_) {
         return std::unexpected(error(domain::ErrorCode::Busy, "local_media.capacity_exceeded", context));
     }
 
-    PlaybackRef ref{domain::Uuid::randomV4().toString()};
-    state_->playbacks.push_back(State::PlaybackGrant{
-        .ref        = ref,
-        .assetRef   = assetRef,
-        .asset      = id,
-        .provider   = *context.provider,
-        .operation  = context.operationId,
-        .session    = *context.playbackSessionId,
-        .generation = *context.playbackGeneration,
-        .expiresAt  = std::min({expiresAfter(now, state_->playbackTtl), context.deadline, parentExpiry}),
+    PlaybackRef ref{domain::Uuid::random_v4().to_string()};
+    state_->playbacks_.push_back(State::PlaybackGrant{
+        .ref_        = ref,
+        .assetRef_   = assetRef,
+        .asset_      = id,
+        .provider_   = *context.provider_,
+        .operation_  = context.operationId_,
+        .session_    = *context.playbackSessionId_,
+        .generation_ = *context.playbackGeneration_,
+        .expiresAt_  = std::min({expires_after(now, state_->playbackTtl_), context.deadline_, parentExpiry}),
     });
     return ref;
 }
 
 domain::Result<domain::LocalAssetId>
-LocalMediaCapabilityStore::validateAssetRef(const AssetRef& assetRef, const domain::OperationContext& context,
-                                            domain::SteadyTimePoint now) const {
-    const auto active = validateLocalMediaContext(context, now);
+LocalMediaCapabilityStore::validate_asset_ref(const AssetRef& assetRef, const domain::OperationContext& context,
+                                              domain::SteadyTimePoint now) const {
+    const auto active = validate_local_media_context(context, now);
     if (!active.has_value()) {
         return std::unexpected(active.error());
     }
 
-    std::scoped_lock lock(state_->mutex);
-    const auto*      asset = state_->findAsset(assetRef);
+    std::scoped_lock lock(state_->mutex_);
+    const auto*      asset = state_->find_asset(assetRef);
     if (asset == nullptr) {
-        return missingReference(context);
+        return missing_reference(context);
     }
-    if (now >= asset->expiresAt) {
+    if (now >= asset->expiresAt_) {
         state_->prune(now);
-        return expiredReference(context);
+        return expired_reference(context);
     }
-    if (!State::matchesAssetContext(*asset, context)) {
+    if (!State::matches_asset_context(*asset, context)) {
         state_->prune(now);
-        return forbiddenReference(context);
+        return forbidden_reference(context);
     }
-    const auto id = asset->asset;
+    const auto id = asset->asset_;
     state_->prune(now);
     return id;
 }
 
-domain::Result<domain::LocalAssetId>
-LocalMediaCapabilityStore::validatePlaybackRef(const PlaybackRef& playbackRef, const domain::OperationContext& context,
-                                               domain::SteadyTimePoint now) const {
-    const auto active = validateLocalPlaybackContext(context, now);
+domain::Result<domain::LocalAssetId> LocalMediaCapabilityStore::validate_playback_ref(
+    const PlaybackRef& playbackRef, const domain::OperationContext& context, domain::SteadyTimePoint now) const {
+    const auto active = validate_local_playback_context(context, now);
     if (!active.has_value()) {
         return std::unexpected(active.error());
     }
 
-    std::scoped_lock lock(state_->mutex);
-    const auto*      playback = state_->findPlayback(playbackRef);
+    std::scoped_lock lock(state_->mutex_);
+    const auto*      playback = state_->find_playback(playbackRef);
     if (playback == nullptr) {
-        return missingReference(context);
+        return missing_reference(context);
     }
-    if (now >= playback->expiresAt) {
+    if (now >= playback->expiresAt_) {
         state_->prune(now);
-        return expiredReference(context);
+        return expired_reference(context);
     }
-    if (playback->provider != *context.provider || playback->operation != context.operationId ||
-        playback->session != *context.playbackSessionId || playback->generation != *context.playbackGeneration) {
+    if (playback->provider_ != *context.provider_ || playback->operation_ != context.operationId_ ||
+        playback->session_ != *context.playbackSessionId_ || playback->generation_ != *context.playbackGeneration_) {
         state_->prune(now);
-        return forbiddenReference(context);
+        return forbidden_reference(context);
     }
-    const auto* asset = state_->findAsset(playback->assetRef);
-    if (asset == nullptr || !State::matchesAssetContext(*asset, context)) {
+    const auto* asset = state_->find_asset(playback->assetRef_);
+    if (asset == nullptr || !State::matches_asset_context(*asset, context)) {
         state_->prune(now);
-        return forbiddenReference(context);
+        return forbidden_reference(context);
     }
-    if (now >= asset->expiresAt) {
+    if (now >= asset->expiresAt_) {
         state_->prune(now);
-        return expiredReference(context);
+        return expired_reference(context);
     }
-    const auto id = asset->asset;
+    const auto id = asset->asset_;
     state_->prune(now);
     return id;
 }
@@ -291,102 +290,102 @@ LocalMediaCapabilityStore::validatePlaybackRef(const PlaybackRef& playbackRef, c
 domain::Result<domain::LocalAssetId> LocalMediaCapabilityStore::revoke(const AssetRef&                 assetRef,
                                                                        const domain::OperationContext& context,
                                                                        domain::SteadyTimePoint         now) {
-    const auto active = validateLocalMediaContext(context, now);
+    const auto active = validate_local_media_context(context, now);
     if (!active.has_value()) {
         return std::unexpected(active.error());
     }
 
-    std::scoped_lock lock(state_->mutex);
+    std::scoped_lock lock(state_->mutex_);
     state_->prune(now);
     const auto retry =
-        std::ranges::find_if(state_->pending, [&](const auto& record) { return record.retryRef == assetRef; });
-    if (retry != state_->pending.end()) {
-        if (retry->provider != *context.provider) {
-            return forbiddenReference(context);
+        std::ranges::find_if(state_->pending_, [&](const auto& record) { return record.retryRef_ == assetRef; });
+    if (retry != state_->pending_.end()) {
+        if (retry->provider_ != *context.provider_) {
+            return forbidden_reference(context);
         }
-        return retry->asset;
+        return retry->asset_;
     }
-    const auto* asset = state_->findAsset(assetRef);
+    const auto* asset = state_->find_asset(assetRef);
     if (asset == nullptr) {
-        return missingReference(context);
+        return missing_reference(context);
     }
-    if (!State::matchesAssetContext(*asset, context)) {
-        return forbiddenReference(context);
+    if (!State::matches_asset_context(*asset, context)) {
+        return forbidden_reference(context);
     }
-    const auto id = asset->asset;
-    if (!state_->rememberRevocation(id, *context.provider, assetRef)) {
-        return revocationCapacityExceeded(context);
+    const auto id = asset->asset_;
+    if (!state_->remember_revocation(id, *context.provider_, assetRef)) {
+        return revocation_capacity_exceeded(context);
     }
-    state_->invalidateReferences(id, *context.provider);
+    state_->invalidate_references(id, *context.provider_);
     return id;
 }
 
-domain::Result<void> LocalMediaCapabilityStore::suspendAsset(domain::LocalAssetId            asset,
-                                                             const domain::OperationContext& context,
-                                                             domain::SteadyTimePoint         now) {
-    const auto active = validateLocalMediaContext(context, now);
+domain::Result<void> LocalMediaCapabilityStore::suspend_asset(domain::LocalAssetId            asset,
+                                                              const domain::OperationContext& context,
+                                                              domain::SteadyTimePoint         now) {
+    const auto active = validate_local_media_context(context, now);
     if (!active) {
         return active;
     }
-    std::scoped_lock lock(state_->mutex);
+    std::scoped_lock lock(state_->mutex_);
     state_->prune(now);
-    if (!state_->rememberRevocation(asset, *context.provider, std::nullopt)) {
-        return revocationCapacityExceeded(context);
+    if (!state_->remember_revocation(asset, *context.provider_, std::nullopt)) {
+        return revocation_capacity_exceeded(context);
     }
-    state_->invalidateReferences(asset, *context.provider);
+    state_->invalidate_references(asset, *context.provider_);
     return {};
 }
 
-void LocalMediaCapabilityStore::confirmRevocation(domain::LocalAssetId asset, const domain::ProviderId& provider) {
-    std::scoped_lock lock(state_->mutex);
-    state_->invalidateReferences(asset, provider);
-    const auto record = state_->findRevocation(asset, provider);
-    if (record == state_->pending.end()) {
+void LocalMediaCapabilityStore::confirm_revocation(domain::LocalAssetId asset, const domain::ProviderId& provider) {
+    std::scoped_lock lock(state_->mutex_);
+    state_->invalidate_references(asset, provider);
+    const auto record = state_->find_revocation(asset, provider);
+    if (record == state_->pending_.end()) {
         return;
     }
-    if (record->retryRef) {
-        record->durable = true;
+    if (record->retryRef_) {
+        record->durable_ = true;
     } else {
-        state_->pending.erase(record);
+        state_->pending_.erase(record);
     }
 }
 
-bool LocalMediaCapabilityStore::isRevocationConfirmed(domain::LocalAssetId      asset,
-                                                      const domain::ProviderId& provider) const {
-    std::scoped_lock lock(state_->mutex);
-    const auto       record = state_->findRevocation(asset, provider);
-    return record != state_->pending.end() && record->durable;
+bool LocalMediaCapabilityStore::is_revocation_confirmed(domain::LocalAssetId      asset,
+                                                        const domain::ProviderId& provider) const {
+    std::scoped_lock lock(state_->mutex_);
+    const auto       record = state_->find_revocation(asset, provider);
+    return record != state_->pending_.end() && record->durable_;
 }
 
-void LocalMediaCapabilityStore::finishRevocation(domain::LocalAssetId asset, const domain::ProviderId& provider) {
-    std::scoped_lock lock(state_->mutex);
-    const auto       record = state_->findRevocation(asset, provider);
-    if (record != state_->pending.end()) {
-        state_->pending.erase(record);
+void LocalMediaCapabilityStore::finish_revocation(domain::LocalAssetId asset, const domain::ProviderId& provider) {
+    std::scoped_lock lock(state_->mutex_);
+    const auto       record = state_->find_revocation(asset, provider);
+    if (record != state_->pending_.end()) {
+        state_->pending_.erase(record);
     }
 }
 
-void LocalMediaCapabilityStore::discardUnpublished(const AssetRef& assetRef) {
-    std::scoped_lock lock(state_->mutex);
-    std::erase_if(state_->assets, [&](const auto& grant) { return grant.ref == assetRef; });
+void LocalMediaCapabilityStore::discard_unpublished(const AssetRef& assetRef) {
+    std::scoped_lock lock(state_->mutex_);
+    std::erase_if(state_->assets_, [&](const auto& grant) { return grant.ref_ == assetRef; });
 }
 
 domain::Result<LocalMediaGrant> LocalMediaHost::authorize(const LocalFileSelection&       selection,
                                                           const domain::OperationContext& context) {
     std::scoped_lock lock(authorizationMutex_);
     const auto       now    = clock_();
-    const auto       active = validateLocalMediaContext(context, now);
+    const auto       active = validate_local_media_context(context, now);
     if (!active.has_value()) {
         return std::unexpected(active.error());
     }
-    auto description = doPrepareAuthorization(selection, context);
+    auto description = do_prepare_authorization(selection, context);
     if (!description.has_value()) {
         return std::unexpected(description.error());
     }
     // The file operation may have consumed the remainder of the deadline.
     const auto rollback = [&]() {
         try {
-            return doRollbackAuthorize(*description, context).has_value();
+            return do_rollback_authorize(*description, context).has_value();
         } catch (...) {
             return false;
         }
@@ -397,7 +396,7 @@ domain::Result<LocalMediaGrant> LocalMediaHost::authorize(const LocalFileSelecti
     };
     auto assetRef = [&]() -> domain::Result<AssetRef> {
         try {
-            return capabilityStore_.grant(description->asset, context, clock_());
+            return capabilityStore_.grant(description->asset_, context, clock_());
         } catch (...) {
             if (!rollback()) {
                 return rollbackFailed();
@@ -414,50 +413,50 @@ domain::Result<LocalMediaGrant> LocalMediaHost::authorize(const LocalFileSelecti
     // No caller can use this reference until the staged authorization is durably active.
     const auto activated = [&]() -> domain::Result<void> {
         try {
-            if (const auto ready = context.checkActive(clock_()); !ready) {
+            if (const auto ready = context.check_active(clock_()); !ready) {
                 return ready;
             }
-            return doActivateAuthorization(description->asset, context);
+            return do_activate_authorization(description->asset_, context);
         } catch (...) {
-            capabilityStore_.discardUnpublished(*assetRef);
+            capabilityStore_.discard_unpublished(*assetRef);
             throw;
         }
     }();
     if (!activated) {
-        capabilityStore_.discardUnpublished(*assetRef);
+        capabilityStore_.discard_unpublished(*assetRef);
         auto failure = activated.error();
-        if (failure.code == domain::ErrorCode::OutcomeUnknown) {
+        if (failure.code_ == domain::ErrorCode::OutcomeUnknown) {
             // The activation may be durable. Trusted Core needs its ID to recheck or revoke it in a new operation.
-            failure.safeDetails.insert_or_assign("localAssetId", description->asset.value().toString());
+            failure.safeDetails_.insert_or_assign("localAssetId", description->asset_.value().to_string());
         } else if (!rollback()) {
             return rollbackFailed();
         }
         return std::unexpected(std::move(failure));
     }
     // A successful activation is durable, but its I/O may have outlived the current operation.
-    if (const auto deliverable = capabilityStore_.validateAssetRef(*assetRef, context, clock_()); !deliverable) {
-        capabilityStore_.discardUnpublished(*assetRef);
+    if (const auto deliverable = capabilityStore_.validate_asset_ref(*assetRef, context, clock_()); !deliverable) {
+        capabilityStore_.discard_unpublished(*assetRef);
         auto failure =
-            error(deliverable.error().code, "local_media.authorization_committed_reference_unavailable", context);
+            error(deliverable.error().code_, "local_media.authorization_committed_reference_unavailable", context);
         // authorize is a trusted Core entry point; only the stable ID, not the path or reference, aids recovery.
-        failure.safeDetails.emplace("localAssetId", description->asset.value().toString());
+        failure.safeDetails_.emplace("localAssetId", description->asset_.value().to_string());
         return std::unexpected(std::move(failure));
     }
     return LocalMediaGrant{
-        .asset       = description->asset,
-        .assetRef    = std::move(*assetRef),
-        .description = std::move(*description),
+        .asset_       = description->asset_,
+        .assetRef_    = std::move(*assetRef),
+        .description_ = std::move(*description),
     };
 }
 
-domain::Result<AssetRef> LocalMediaHost::reissueAssetRef(domain::LocalAssetId            asset,
-                                                         const domain::OperationContext& context) {
+domain::Result<AssetRef> LocalMediaHost::reissue_asset_ref(domain::LocalAssetId            asset,
+                                                           const domain::OperationContext& context) {
     std::scoped_lock lock(authorizationMutex_);
-    const auto       active = validateLocalMediaContext(context, clock_());
+    const auto       active = validate_local_media_context(context, clock_());
     if (!active) {
         return std::unexpected(active.error());
     }
-    const auto authorized = doCheckAuthorization(asset, context);
+    const auto authorized = do_check_authorization(asset, context);
     if (!authorized) {
         return std::unexpected(authorized.error());
     }
@@ -467,44 +466,44 @@ domain::Result<AssetRef> LocalMediaHost::reissueAssetRef(domain::LocalAssetId   
 domain::Result<LocalMediaDescription> LocalMediaHost::describe(const AssetRef&                 assetRef,
                                                                const domain::OperationContext& context) {
     const auto now       = clock_();
-    const auto validated = capabilityStore_.validateAssetRef(assetRef, context, now);
+    const auto validated = capabilityStore_.validate_asset_ref(assetRef, context, now);
     if (!validated.has_value()) {
         return std::unexpected(validated.error());
     }
-    auto description = doDescribe(*validated, context);
+    auto description = do_describe(*validated, context);
     if (!description) {
         return description;
     }
-    const auto current = capabilityStore_.validateAssetRef(assetRef, context, clock_());
+    const auto current = capabilityStore_.validate_asset_ref(assetRef, context, clock_());
     if (!current) {
         return std::unexpected(current.error());
     }
     return description;
 }
 
-domain::Result<PlaybackRef> LocalMediaHost::createPlaybackRef(const AssetRef&                 assetRef,
-                                                              const domain::OperationContext& context) {
+domain::Result<PlaybackRef> LocalMediaHost::create_playback_ref(const AssetRef&                 assetRef,
+                                                                const domain::OperationContext& context) {
     const auto now      = clock_();
-    const auto playback = capabilityStore_.createPlaybackRef(assetRef, context, now);
+    const auto playback = capabilityStore_.create_playback_ref(assetRef, context, now);
     if (!playback.has_value()) {
         return std::unexpected(playback.error());
     }
     return std::move(*playback);
 }
 
-domain::Result<LocalMediaHost::ByteStream> LocalMediaHost::openStream(const PlaybackRef&              playbackRef,
-                                                                      const domain::OperationContext& context) {
+domain::Result<LocalMediaHost::ByteStream> LocalMediaHost::open_stream(const PlaybackRef&              playbackRef,
+                                                                       const domain::OperationContext& context) {
     const auto now       = clock_();
-    const auto validated = capabilityStore_.validatePlaybackRef(playbackRef, context, now);
+    const auto validated = capabilityStore_.validate_playback_ref(playbackRef, context, now);
     if (!validated.has_value()) {
         return std::unexpected(validated.error());
     }
-    auto stream = doOpenStream(*validated, context);
+    auto stream = do_open_stream(*validated, context);
     if (!stream) {
         return stream;
     }
     // The store serializes this final check with revocation. Do not hand off a stream if I/O lost the race.
-    const auto current = capabilityStore_.validatePlaybackRef(playbackRef, context, clock_());
+    const auto current = capabilityStore_.validate_playback_ref(playbackRef, context, clock_());
     if (!current) {
         return std::unexpected(current.error());
     }
@@ -521,79 +520,79 @@ domain::Result<void> LocalMediaHost::revoke(const AssetRef& assetRef, const doma
     if (!revoked.has_value()) {
         return std::unexpected(revoked.error());
     }
-    return completeRevocation(*revoked, context);
+    return complete_revocation(*revoked, context);
 }
 
-domain::Result<void> LocalMediaHost::revokeAsset(domain::LocalAssetId asset, const domain::OperationContext& context) {
+domain::Result<void> LocalMediaHost::revoke_asset(domain::LocalAssetId asset, const domain::OperationContext& context) {
     std::scoped_lock lock(authorizationMutex_);
-    const auto       suspended = capabilityStore_.suspendAsset(asset, context, clock_());
+    const auto       suspended = capabilityStore_.suspend_asset(asset, context, clock_());
     if (suspended) {
-        return completeRevocation(asset, context);
+        return complete_revocation(asset, context);
     }
-    if (suspended.error().code != domain::ErrorCode::Busy) {
+    if (suspended.error().code_ != domain::ErrorCode::Busy) {
         return suspended;
     }
 
     // A full cache blocks new denials, not cleanup that is already backed by durable denial.
-    const auto persisted = doIsRevocationPersisted(asset, context);
+    const auto persisted = do_is_revocation_persisted(asset, context);
     if (!persisted) {
         return std::unexpected(persisted.error());
     }
     if (!*persisted) {
         return suspended;
     }
-    capabilityStore_.confirmRevocation(asset, *context.provider);
-    return cleanupRevocation(asset, context);
+    capabilityStore_.confirm_revocation(asset, *context.provider_);
+    return cleanup_revocation(asset, context);
 }
 
-domain::Result<void> LocalMediaHost::completeRevocation(domain::LocalAssetId            asset,
-                                                        const domain::OperationContext& context) {
-    if (!capabilityStore_.isRevocationConfirmed(asset, *context.provider)) {
+domain::Result<void> LocalMediaHost::complete_revocation(domain::LocalAssetId            asset,
+                                                         const domain::OperationContext& context) {
+    if (!capabilityStore_.is_revocation_confirmed(asset, *context.provider_)) {
         const auto persisted = [&]() -> domain::Result<void> {
             // Reference-free markers are released after confirmation, and restart or eviction also loses aliases.
             // A saved denial needs only cleanup, regardless of how much space remains in the retry cache.
-            const auto denied = doIsRevocationPersisted(asset, context);
+            const auto denied = do_is_revocation_persisted(asset, context);
             if (!denied) {
                 return std::unexpected(denied.error());
             }
             if (*denied) {
                 return {};
             }
-            if (const auto active = context.checkActive(clock_()); !active) {
+            if (const auto active = context.check_active(clock_()); !active) {
                 return active;
             }
-            return doPersistRevocation(asset, context);
+            return do_persist_revocation(asset, context);
         }();
         if (!persisted) {
-            if (persisted.error().code == domain::ErrorCode::NotFound ||
-                persisted.error().code == domain::ErrorCode::Forbidden) {
-                capabilityStore_.finishRevocation(asset, *context.provider);
+            if (persisted.error().code_ == domain::ErrorCode::NotFound ||
+                persisted.error().code_ == domain::ErrorCode::Forbidden) {
+                capabilityStore_.finish_revocation(asset, *context.provider_);
                 return persisted;
             }
             // A failed read or unconfirmed write cannot establish a durable denial. Keep the process-local block
             // and let trusted Core retry by ID; do not report that revocation will survive a restart.
             auto failure = error(domain::ErrorCode::OutcomeUnknown, "local_media.revocation_not_confirmed", context);
-            failure.retryable          = true;
-            failure.userActionRequired = true;
+            failure.retryable_          = true;
+            failure.userActionRequired_ = true;
             return std::unexpected(std::move(failure));
         }
-        capabilityStore_.confirmRevocation(asset, *context.provider);
+        capabilityStore_.confirm_revocation(asset, *context.provider_);
     }
-    return cleanupRevocation(asset, context);
+    return cleanup_revocation(asset, context);
 }
 
-domain::Result<void> LocalMediaHost::cleanupRevocation(domain::LocalAssetId            asset,
-                                                       const domain::OperationContext& context) {
+domain::Result<void> LocalMediaHost::cleanup_revocation(domain::LocalAssetId            asset,
+                                                        const domain::OperationContext& context) {
     const auto pendingCleanup = [&] {
-        auto failure      = error(domain::ErrorCode::StorageFailure, "local_media.revoked_cleanup_pending", context);
-        failure.retryable = true;
+        auto failure       = error(domain::ErrorCode::StorageFailure, "local_media.revoked_cleanup_pending", context);
+        failure.retryable_ = true;
         return std::unexpected(std::move(failure));
     };
-    if (!context.checkActive(clock_()) || !doCleanupRevokedAsset(asset, context)) {
+    if (!context.check_active(clock_()) || !do_cleanup_revoked_asset(asset, context)) {
         return pendingCleanup();
     }
-    capabilityStore_.finishRevocation(asset, *context.provider);
+    capabilityStore_.finish_revocation(asset, *context.provider_);
     return {};
 }
 
-}  // namespace toneferry::core::plugin
+}  // namespace tone_ferry::core::plugin

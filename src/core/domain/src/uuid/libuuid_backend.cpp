@@ -2,25 +2,25 @@ module;
 
 #include <uuid.h>
 
-module toneferry.core.domain;
+module ToneFerry.Core.Domain;
 
 import std;
-import :uuid_backend;
+import :UuidBackend;
 
-namespace toneferry::core::domain::detail::uuid_backend {
+namespace tone_ferry::core::domain::detail::uuid_backend {
 
 /* 编译时确认系统库与私有接口使用相同大小的字节和文本缓冲区。
  * Verify buffer sizes at compile time before passing storage directly to libuuid. */
-static_assert(sizeof(uuid_t) == Uuid::byteCount);
-static_assert(UUID_STR_LEN == textSize + 1);
+static_assert(sizeof(uuid_t) == Uuid::kByteCount);
+static_assert(UUID_STR_LEN == kTextSize + 1);
 
-Uuid::Bytes generateV4() noexcept {
+Uuid::Bytes generate_v4() noexcept {
     Uuid::Bytes bytes{};
     uuid_generate_random(bytes.data());
     return bytes;
 }
 
-Uuid::Bytes generateV7() noexcept {
+Uuid::Bytes generate_v7() noexcept {
     Uuid::Bytes bytes{};
     uuid_generate_time_v7(bytes.data());
     return bytes;
@@ -42,4 +42,4 @@ Text format(const Uuid::Bytes& bytes) noexcept {
     return text;
 }
 
-} /* namespace toneferry::core::domain::detail::uuid_backend */
+} /* namespace tone_ferry::core::domain::detail::uuid_backend */

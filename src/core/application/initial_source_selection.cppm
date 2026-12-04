@@ -1,13 +1,13 @@
-export module toneferry.core.application:initial_source_selection;
+export module ToneFerry.Core.Application:InitialSourceSelection;
 
 import std;
-import toneferry.core.domain;
+import ToneFerry.Core.Domain;
 
-export namespace toneferry::core::application {
+export namespace tone_ferry::core::application {
 
 /** A confirmed grade or a conservative upper bound for an unresolved candidate. */
 enum class SourceGrade : std::uint8_t { Unplayable, Preview, Full, HighFull, LosslessFull };
-[[nodiscard]] constexpr SourceGrade confirmedGrade(domain::MediaExtent extent, domain::MediaQuality quality) noexcept {
+[[nodiscard]] constexpr SourceGrade confirmed_grade(domain::MediaExtent extent, domain::MediaQuality quality) noexcept {
     if (extent == domain::MediaExtent::Preview)
         return SourceGrade::Preview;
     if (extent != domain::MediaExtent::FullTrack)
@@ -22,15 +22,15 @@ enum class SourceGrade : std::uint8_t { Unplayable, Preview, Full, HighFull, Los
 /** Captured by the host at dispatch (never taken from a plugin reply). For a service-owned account,
  * account stays empty and authEpoch identifies the current local authorization session. */
 struct ProviderReplyScope {
-    domain::OperationId              operation;
-    domain::ProviderId               provider;
-    std::optional<domain::AccountId> account;
-    std::uint64_t                    authEpoch;
+    domain::OperationId              operation_;
+    domain::ProviderId               provider_;
+    std::optional<domain::AccountId> account_;
+    std::uint64_t                    authEpoch_;
     bool operator==(const ProviderReplyScope&) const = default;
 };
 struct SourceProbe {
-    ProviderReplyScope scope;
-    SourceGrade        ceiling = SourceGrade::LosslessFull;
+    ProviderReplyScope scope_;
+    SourceGrade        ceiling_ = SourceGrade::LosslessFull;
 };
 
 /** Music-domain, single-operation decision. Index order breaks ties (provider preference, stable key).
@@ -40,8 +40,8 @@ struct SourceProbe {
 class InitialSourceSelection {
 public:
     struct Decision {
-        bool                       complete = false;
-        std::optional<std::size_t> winner   = std::nullopt;
+        bool                       complete_ = false;
+        std::optional<std::size_t> winner_   = std::nullopt;
     };
     InitialSourceSelection(std::span<const SourceProbe> candidates, domain::SteadyTimePoint cutoff,
                            domain::CancellationView lifetime);
@@ -51,8 +51,8 @@ public:
 
 private:
     struct Candidate {
-        SourceProbe                probe;
-        std::optional<SourceGrade> confirmed = std::nullopt;
+        SourceProbe                probe_;
+        std::optional<SourceGrade> confirmed_ = std::nullopt;
     };
     std::vector<Candidate>   candidates_;
     domain::SteadyTimePoint  cutoff_;
@@ -60,4 +60,4 @@ private:
     Decision                 decision_;
 };
 
-} /* namespace toneferry::core::application */
+} /* namespace tone_ferry::core::application */

@@ -1,21 +1,21 @@
-export module toneferry.core.audio:audio_clock;
+export module ToneFerry.Core.Audio:AudioClock;
 
 import std;
-import :audio_output;
-import toneferry.core.domain;
+import :AudioOutput;
+import ToneFerry.Core.Domain;
 
-export namespace toneferry::core::audio {
+export namespace tone_ferry::core::audio {
 
 /**
  * @brief A timing observation from one output generation, not a count of decoded PCM.
  * zh_CN: acceptedFrames 是同一输出代次截至采样时累计实际接收的帧数，不含环形缓冲中的帧。
  */
 struct AudioClockSample {
-    domain::PlaybackSessionId  session;
-    domain::PlaybackGeneration generation;
-    std::uint64_t              acceptedFrames;
-    OutputTiming               timing;
-    domain::SteadyTimePoint    sampledAt;
+    domain::PlaybackSessionId  session_;
+    domain::PlaybackGeneration generation_;
+    std::uint64_t              acceptedFrames_;
+    OutputTiming               timing_;
+    domain::SteadyTimePoint    sampledAt_;
 };
 
 /**
@@ -23,27 +23,27 @@ struct AudioClockSample {
  * zh_CN: positionMs 在同一代次不倒退；使用延迟估计或保持上次位置时 precise 为 false。
  */
 struct AudioClockSnapshot {
-    domain::PlaybackSessionId  session;
-    domain::PlaybackGeneration generation;
-    std::uint64_t              renderedFrames = 0;
-    std::uint64_t              queuedFrames   = 0;
-    std::uint32_t              sampleRate;
-    std::uint32_t              positionMs;
-    std::uint32_t confirmedPositionMs = 0; /* Media anchor plus device-confirmed frames, never a latency estimate. */
-    std::uint32_t latencyMs           = 0;
-    bool          precise             = false;
-    bool          exactFrameCount     = false; /* This observation used the backend's exact consumed-frame count. */
-    domain::SteadyTimePoint sampledAt;
+    domain::PlaybackSessionId  session_;
+    domain::PlaybackGeneration generation_;
+    std::uint64_t              renderedFrames_ = 0;
+    std::uint64_t              queuedFrames_   = 0;
+    std::uint32_t              sampleRate_;
+    std::uint32_t              positionMs_;
+    std::uint32_t confirmedPositionMs_ = 0; /* Media anchor plus device-confirmed frames, never a latency estimate. */
+    std::uint32_t latencyMs_           = 0;
+    bool          precise_             = false;
+    bool          exactFrameCount_     = false; /* This observation used the backend's exact consumed-frame count. */
+    domain::SteadyTimePoint sampledAt_;
     /* This sample's audible position before holding the display; never below confirmedPositionMs. */
-    std::uint32_t sampledPositionMs = exactFrameCount ? confirmedPositionMs : positionMs;
+    std::uint32_t sampledPositionMs_ = exactFrameCount_ ? confirmedPositionMs_ : positionMs_;
     /* The last exact device count survives an estimated sample, even if the earlier snapshot was not delivered. */
-    std::uint64_t lastExactFrames = 0;
-    [[nodiscard]] std::uint64_t confirmedFrameCount() const noexcept {
-        return exactFrameCount ? renderedFrames : lastExactFrames;
+    std::uint64_t lastExactFrames_ = 0;
+    [[nodiscard]] std::uint64_t confirmed_frame_count() const noexcept {
+        return exactFrameCount_ ? renderedFrames_ : lastExactFrames_;
     }
 
     /** Restart from the last observation, not from a higher historical display estimate. */
-    [[nodiscard]] std::uint32_t restartPositionMs() const noexcept { return sampledPositionMs; }
+    [[nodiscard]] std::uint32_t restart_position_ms() const noexcept { return sampledPositionMs_; }
     bool operator==(const AudioClockSnapshot&) const = default;
 };
 
@@ -63,7 +63,7 @@ public:
      * @brief Freeze on pause/buffering or resume sampling. Ignore out-of-order transitions.
      * zh_CN: 首次起播给零帧锚点标记实际起播时刻；后续暂停或恢复保留最后快照，只接受晚于控制的采样。
      */
-    [[nodiscard]] bool setRunning(bool running, domain::SteadyTimePoint at) noexcept;
+    [[nodiscard]] bool set_running(bool running, domain::SteadyTimePoint at) noexcept;
     /**
      * @brief Apply a consistent, newer sample for the active generation; rejection leaves the clock unchanged.
      * zh_CN: 精确时直接使用后端消费帧；不精确时按实际接收帧减估计延迟，且不计入已知排队帧。
@@ -80,4 +80,4 @@ private:
     Phase                   phase_          = Phase::BeforeStart;
 };
 
-} /* namespace toneferry::core::audio */
+} /* namespace tone_ferry::core::audio */

@@ -2,11 +2,11 @@ module;
 
 #include <iguana/json_reader.hpp>
 
-module toneferry.core.plugin.detail.manifest_reader;
+module ToneFerry.Core.Plugin.Detail.ManifestReader;
 
 import std;
 
-namespace toneferry::core::plugin {
+namespace tone_ferry::core::plugin {
 namespace {
 
 // Non-contiguous iterators select Iguana's byte-wise string reader, which also
@@ -15,7 +15,7 @@ using InputBuffer = std::deque<char>;
 
 // Iguana decodes individual UTF-16 units. Combine surrogate pairs before DOM
 // parsing so escaped and literal supplementary characters have identical bytes.
-bool appendEscape(std::string_view& input, InputBuffer& buffer) {
+bool append_escape(std::string_view& input, InputBuffer& buffer) {
     if (input.size() < 2) {
         return false;
     }
@@ -50,7 +50,7 @@ bool appendEscape(std::string_view& input, InputBuffer& buffer) {
     return true;
 }
 
-bool appendString(std::string_view& input, InputBuffer& buffer) {
+bool append_string(std::string_view& input, InputBuffer& buffer) {
     buffer.push_back('"');
     input.remove_prefix(1);
     while (!input.empty()) {
@@ -59,7 +59,7 @@ bool appendString(std::string_view& input, InputBuffer& buffer) {
             return false;
         }
         if (byte == '\\') {
-            if (!appendEscape(input, buffer)) {
+            if (!append_escape(input, buffer)) {
                 return false;
             }
         } else if (byte >= 0x80) {
@@ -88,7 +88,7 @@ bool appendString(std::string_view& input, InputBuffer& buffer) {
 // Iguana stores every number as a double. V1 admits only unsigned integer
 // spellings; represent other valid numbers as null so field validation rejects
 // them with the same diagnostic as any other value of the wrong type.
-std::optional<std::string_view> manifestScalar(std::string_view token) {
+std::optional<std::string_view> manifest_scalar(std::string_view token) {
     if (token == "null" || token == "true" || token == "false" || token == "-0") {
         return token;
     }
@@ -128,34 +128,34 @@ std::optional<std::string_view> manifestScalar(std::string_view token) {
     return std::nullopt;
 }
 
-bool prepareTokens(std::string_view input, InputBuffer& buffer) {
-    constexpr std::string_view whitespace  = " \t\n\r";
-    constexpr std::string_view punctuation = "{}[],:";
+bool prepare_tokens(std::string_view input, InputBuffer& buffer) {
+    constexpr std::string_view kWhitespace  = " \t\n\r";
+    constexpr std::string_view kPunctuation = "{}[],:";
     // The deepest v1 container is a permission's string array.
-    constexpr int maxDepth = 16;
-    int           depth    = 0;
+    constexpr int kMaxDepth = 16;
+    int           depth     = 0;
     while (!input.empty()) {
         const char character = input.front();
         if (character == '"') {
-            if (!appendString(input, buffer)) {
+            if (!append_string(input, buffer)) {
                 return false;
             }
-        } else if (whitespace.contains(character)) {
+        } else if (kWhitespace.contains(character)) {
             input.remove_prefix(1);
-        } else if (punctuation.contains(character)) {
+        } else if (kPunctuation.contains(character)) {
             if (character == '{' || character == '[') {
                 ++depth;
             } else if (character == '}' || character == ']') {
                 --depth;
             }
-            if (depth < 0 || depth > maxDepth) {
+            if (depth < 0 || depth > kMaxDepth) {
                 return false;
             }
             buffer.push_back(character);
             input.remove_prefix(1);
         } else {
             const auto token  = input.substr(0, input.find_first_of(" \t\n\r{}[],:\""));
-            const auto scalar = manifestScalar(token);
+            const auto scalar = manifest_scalar(token);
             if (!scalar) {
                 return false;
             }
@@ -180,7 +180,7 @@ bool consume(TokenCursor& cursor, TokenCursor end, char character) {
 // Iguana's object parser throws on a duplicate before it reads the value.
 // Keep duplicates in their owning object until the whole document is read:
 // syntax errors take precedence, then schema validation supplies the reason.
-bool readValue(TokenCursor& cursor, TokenCursor end, iguana::jvalue& value) {
+bool read_value(TokenCursor& cursor, TokenCursor end, iguana::jvalue& value) {
     if (cursor == end) {
         return false;
     }
@@ -212,7 +212,7 @@ bool readValue(TokenCursor& cursor, TokenCursor end, iguana::jvalue& value) {
                 return false;
             }
             iguana::jvalue child;
-            if (!readValue(cursor, end, child)) {
+            if (!read_value(cursor, end, child)) {
                 return false;
             }
             auto [member, inserted] = std::get<iguana::jobject>(value).try_emplace(std::move(key), std::move(child));
@@ -220,7 +220,7 @@ bool readValue(TokenCursor& cursor, TokenCursor end, iguana::jvalue& value) {
                 // No JSON token produces monostate (JSON null is nullptr_t).
                 member->second.emplace<std::monostate>();
             }
-        } else if (!readValue(cursor, end, std::get<iguana::jarray>(value).emplace_back())) {
+        } else if (!read_value(cursor, end, std::get<iguana::jarray>(value).emplace_back())) {
             return false;
         }
     } while (consume(cursor, end, ','));
@@ -229,14 +229,14 @@ bool readValue(TokenCursor& cursor, TokenCursor end, iguana::jvalue& value) {
 
 }  // namespace
 
-std::optional<iguana::jvalue> readManifestDocument(std::string_view input) {
-    constexpr std::string_view utf8Bom = "\xef\xbb\xbf";
-    if (input.starts_with(utf8Bom)) {
-        input.remove_prefix(utf8Bom.size());
+std::optional<iguana::jvalue> read_manifest_document(std::string_view input) {
+    constexpr std::string_view kUtf8Bom = "\xef\xbb\xbf";
+    if (input.starts_with(kUtf8Bom)) {
+        input.remove_prefix(kUtf8Bom.size());
     }
     try {
         InputBuffer buffer;
-        if (!prepareTokens(input, buffer)) {
+        if (!prepare_tokens(input, buffer)) {
             return std::nullopt;
         }
         // The DOM reader uses one character of lookahead at the logical end.
@@ -244,7 +244,7 @@ std::optional<iguana::jvalue> readManifestDocument(std::string_view input) {
         auto           cursor = buffer.cbegin();
         auto           end    = buffer.cend() - 1;
         iguana::jvalue root;
-        if (!readValue(cursor, end, root) || cursor != end) {
+        if (!read_value(cursor, end, root) || cursor != end) {
             return std::nullopt;
         }
         return root;
@@ -254,4 +254,4 @@ std::optional<iguana::jvalue> readManifestDocument(std::string_view input) {
     }
 }
 
-}  // namespace toneferry::core::plugin
+}  // namespace tone_ferry::core::plugin

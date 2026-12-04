@@ -1,20 +1,20 @@
-export module toneferry.core.application:playback_checkpoint;
+export module ToneFerry.Core.Application:PlaybackCheckpoint;
 
 import std;
-import toneferry.core.domain;
-import :player_contract;
+import ToneFerry.Core.Domain;
+import :PlayerContract;
 
-export namespace toneferry::core::application {
+export namespace tone_ferry::core::application {
 
 /** Owner-thread projection for the single-item skeleton. No runtime grants or pending seek targets. */
 struct PlaybackCheckpoint {
-    std::optional<domain::QueueItemId>   item;
-    std::optional<domain::TrackId>       track;
-    std::optional<SavedPlaybackPosition> position;
+    std::optional<domain::QueueItemId>   item_;
+    std::optional<domain::TrackId>       track_;
+    std::optional<SavedPlaybackPosition> position_;
 
     [[nodiscard]] static PlaybackCheckpoint capture(const PlayerService& player) {
         const auto snapshot = player.snapshot();
-        return {snapshot.currentItem, snapshot.track, player.savedPosition()};
+        return {snapshot.currentItem_, snapshot.track_, player.saved_position()};
     }
 };
 
@@ -25,4 +25,4 @@ public:
                                                     domain::SteadyTimePoint deadline) = 0;
 };
 
-} /* namespace toneferry::core::application */
+} /* namespace tone_ferry::core::application */

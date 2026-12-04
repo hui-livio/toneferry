@@ -1,14 +1,14 @@
-module toneferry.test.mock_byte_stream;
+module ToneFerry.Test.MockByteStream;
 
 import std;
-import toneferry.core.audio;
-import toneferry.core.domain;
+import ToneFerry.Core.Audio;
+import ToneFerry.Core.Domain;
 
-namespace toneferry::core::audio::test {
+namespace tone_ferry::core::audio::test {
 namespace {
 
 std::unexpected<domain::ServiceError> error(domain::ErrorCode code, const char* key) {
-    return std::unexpected(domain::ServiceError{.code = code, .messageKey = key, .safeDetails = {}});
+    return std::unexpected(domain::ServiceError{.code_ = code, .messageKey_ = key, .safeDetails_ = {}});
 }
 
 }  // namespace
@@ -17,27 +17,27 @@ MockByteStream::MockByteStream(std::vector<std::byte> bytes, std::vector<std::si
     : bytes_(std::move(bytes)), readLimits_(std::move(readLimits)), seekable_(seekable) {}
 
 StreamCapabilities MockByteStream::capabilities() const noexcept {
-    return {.readable = true, .seekable = seekable_, .finite = true, .size = bytes_.size()};
+    return {.readable_ = true, .seekable_ = seekable_, .finite_ = true, .size_ = bytes_.size()};
 }
 
-domain::Result<ReadResult> MockByteStream::readRaw(std::span<std::byte> buffer) {
+domain::Result<ReadResult> MockByteStream::read_raw(std::span<std::byte> buffer) {
     if (cancelled_.load()) {
         return error(domain::ErrorCode::Cancelled, "stream.cancelled");
     }
     if (position_ == bytes_.size()) {
-        return ReadResult{.status = ReadStatus::EndOfStream};
+        return ReadResult{.status_ = ReadStatus::EndOfStream};
     }
     if (buffer.empty()) {
         return error(domain::ErrorCode::InvalidArgument, "stream.empty_buffer");
     }
     const auto limit = nextLimit_ < readLimits_.size() ? readLimits_[nextLimit_++] : buffer.size();
     if (limit == 0) {
-        return ReadResult{.status = ReadStatus::WouldBlock};
+        return ReadResult{.status_ = ReadStatus::WouldBlock};
     }
     const auto count = std::min({buffer.size(), bytes_.size() - position_, limit});
     std::ranges::copy(std::span{bytes_}.subspan(position_, count), buffer.begin());
     position_ += count;
-    return ReadResult{.bytes = count, .status = ReadStatus::Progress};
+    return ReadResult{.bytes_ = count, .status_ = ReadStatus::Progress};
 }
 
 domain::Result<SeekResult> MockByteStream::seek(SeekTarget target) {
@@ -49,7 +49,7 @@ domain::Result<SeekResult> MockByteStream::seek(SeekTarget target) {
     }
     const auto   size = static_cast<std::int64_t>(bytes_.size());
     std::int64_t base = 0;
-    switch (target.origin) {
+    switch (target.origin_) {
     case SeekOrigin::Begin:
         break;
     case SeekOrigin::Current:
@@ -61,11 +61,11 @@ domain::Result<SeekResult> MockByteStream::seek(SeekTarget target) {
     default:
         return error(domain::ErrorCode::InvalidArgument, "stream.invalid_seek");
     }
-    if (target.offset < -base || target.offset > size - base) {
+    if (target.offset_ < -base || target.offset_ > size - base) {
         return error(domain::ErrorCode::InvalidArgument, "stream.invalid_seek");
     }
-    position_ = static_cast<std::size_t>(base + target.offset);
-    return SeekResult{.position = position_};
+    position_ = static_cast<std::size_t>(base + target.offset_);
+    return SeekResult{.position_ = position_};
 }
 
 domain::Result<void> MockByteStream::cancel() {
@@ -73,4 +73,4 @@ domain::Result<void> MockByteStream::cancel() {
     return {};
 }
 
-}  // namespace toneferry::core::audio::test
+}  // namespace tone_ferry::core::audio::test

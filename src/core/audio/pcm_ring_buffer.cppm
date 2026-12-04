@@ -1,9 +1,9 @@
-export module toneferry.core.audio:pcm_ring_buffer;
+export module ToneFerry.Core.Audio:PcmRingBuffer;
 
 import std;
-import :audio_output;
+import :AudioOutput;
 
-export namespace toneferry::core::audio {
+export namespace tone_ferry::core::audio {
 
 /**
  * @brief Preallocated whole-frame FIFO for one decoder and one output consumer.
@@ -28,7 +28,7 @@ public:
      * @brief Consumer only: sample the total readable frames, including both sides of a wrap.
      * zh_CN: 供消费者判断水位；空缓冲本身不表示解码结束。
      */
-    [[nodiscard]] std::size_t readableFrames() const noexcept;
+    [[nodiscard]] std::size_t readable_frames() const noexcept;
     /**
      * @brief Consumer only: borrow the first contiguous readable prefix; empty means no frames available.
      * zh_CN: 借用期间生产者可继续写入；调用 consume 或清空后不得再使用旧视图。
@@ -55,4 +55,4 @@ private:
     std::size_t            offered_ = 0; /* Consumer only. */
 };
 
-} /* namespace toneferry::core::audio */
+} /* namespace tone_ferry::core::audio */

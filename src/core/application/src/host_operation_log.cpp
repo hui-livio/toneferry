@@ -1,12 +1,12 @@
-module toneferry.core.application;
+module ToneFerry.Core.Application;
 
 import std;
-import toneferry.core.domain;
+import ToneFerry.Core.Domain;
 
-namespace toneferry::core::application {
+namespace tone_ferry::core::application {
 namespace {
 
-std::string_view operationName(HostOperation operation) noexcept {
+std::string_view operation_name(HostOperation operation) noexcept {
     switch (operation) {
     case HostOperation::Start:
         return "host.start";
@@ -18,7 +18,7 @@ std::string_view operationName(HostOperation operation) noexcept {
     return "host.unknown";
 }
 
-std::string_view errorName(domain::ErrorCode code) noexcept {
+std::string_view error_name(domain::ErrorCode code) noexcept {
     using enum domain::ErrorCode;
     switch (code) {
     case InvalidArgument:
@@ -93,36 +93,37 @@ std::string_view errorName(domain::ErrorCode code) noexcept {
 
 }  // namespace
 
-std::string formatHostOperationLog(HostOperation operation, domain::OperationId requestId,
-                                   domain::UtcTimePoint finishedAt, domain::SteadyDuration elapsed,
-                                   const domain::Result<void>& result) {
+std::string format_host_operation_log(HostOperation operation, domain::OperationId requestId,
+                                      domain::UtcTimePoint finishedAt, domain::SteadyDuration elapsed,
+                                      const domain::Result<void>& result) {
     using namespace std::chrono;
     const auto timestamp = floor<milliseconds>(finishedAt.time_since_epoch()).count();
     const auto duration  = duration_cast<milliseconds>(std::max(elapsed, domain::SteadyDuration::zero())).count();
     return std::format(R"({{"timestamp":{},"requestId":"{}","providerId":null,"accountRef":null,)"
                        R"("operation":"{}","resultCode":"{}","durationMs":{}}})",
-                       timestamp, requestId.value().toString(), operationName(operation),
-                       result ? "Ok" : errorName(result.error().code), duration);
+                       timestamp, requestId.value().to_string(), operation_name(operation),
+                       result ? "Ok" : error_name(result.error().code_), duration);
 }
 
-bool runLoggedHostOperation(std::ostream& sink, HostOperation operation,
-                            const std::function<domain::Result<void>()>& action) {
-    return runLoggedHostOperation(sink, operation, domain::OperationId{domain::Uuid::randomV4()}, action);
+bool run_logged_host_operation(std::ostream& sink, HostOperation operation,
+                               const std::function<domain::Result<void>()>& action) {
+    return run_logged_host_operation(sink, operation, domain::OperationId{domain::Uuid::random_v4()}, action);
 }
 
-bool runLoggedHostOperation(std::ostream& sink, HostOperation operation, domain::OperationId requestId,
-                            const std::function<domain::Result<void>()>& action) {
+bool run_logged_host_operation(std::ostream& sink, HostOperation operation, domain::OperationId requestId,
+                               const std::function<domain::Result<void>()>& action) {
     const auto           start = domain::SteadyTimePoint::clock::now();
     domain::Result<void> result;
     try {
         result = action();
     } catch (...) {
         result = std::unexpected(
-            domain::ServiceError{.code = domain::ErrorCode::Internal, .messageKey = {}, .safeDetails = {}});
+            domain::ServiceError{.code_ = domain::ErrorCode::Internal, .messageKey_ = {}, .safeDetails_ = {}});
     }
     const auto elapsed = domain::SteadyTimePoint::clock::now() - start;
-    sink << formatHostOperationLog(operation, requestId, domain::UtcTimePoint::clock::now(), elapsed, result) << '\n';
+    sink << format_host_operation_log(operation, requestId, domain::UtcTimePoint::clock::now(), elapsed, result)
+         << '\n';
     return result.has_value();
 }
 
-}  // namespace toneferry::core::application
+}  // namespace tone_ferry::core::application

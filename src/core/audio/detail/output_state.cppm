@@ -1,17 +1,17 @@
-export module toneferry.core.audio.detail.output_state;
+export module ToneFerry.Core.Audio.Detail.OutputState;
 
 import std;
-import toneferry.core.audio;
-import toneferry.core.domain;
+import ToneFerry.Core.Audio;
+import ToneFerry.Core.Domain;
 
-export namespace toneferry::core::audio::detail {
+export namespace tone_ferry::core::audio::detail {
 
 /**
  * @brief Creates a structured audio error.
  * zh_CN: 记录稳定的错误码和本地化键，不把后端异常文本带出。
  */
 inline std::unexpected<domain::ServiceError> error(domain::ErrorCode code, const char* key) {
-    return std::unexpected(domain::ServiceError{.code = code, .messageKey = key, .safeDetails = {}});
+    return std::unexpected(domain::ServiceError{.code_ = code, .messageKey_ = key, .safeDetails_ = {}});
 }
 
 /**
@@ -20,15 +20,15 @@ inline std::unexpected<domain::ServiceError> error(domain::ErrorCode code, const
  */
 class OutputState {
 public:
-    [[nodiscard]] bool isOpen() const noexcept { return state_ != State::Closed; }
-    [[nodiscard]] bool isRunning() const noexcept { return state_ == State::Running; }
+    [[nodiscard]] bool is_open() const noexcept { return state_ != State::Closed; }
+    [[nodiscard]] bool is_running() const noexcept { return state_ == State::Running; }
     [[nodiscard]] const PcmFormat& format() const noexcept { return format_; }
 
     [[nodiscard]] domain::Result<PcmFormat> open(PcmFormat requested) {
-        if (isOpen()) {
-            return invalidState();
+        if (is_open()) {
+            return invalid_state();
         }
-        if (requested.sampleRate == 0 || requested.bytesPerFrame() == 0) {
+        if (requested.sampleRate_ == 0 || requested.bytes_per_frame() == 0) {
             return error(domain::ErrorCode::InvalidArgument, "audio.invalid_pcm_format");
         }
         format_ = requested;
@@ -38,15 +38,15 @@ public:
 
     [[nodiscard]] Status start() {
         if (state_ != State::Ready && state_ != State::Paused) {
-            return invalidState();
+            return invalid_state();
         }
         state_ = State::Running;
         return {};
     }
 
     [[nodiscard]] Status pause() {
-        if (!isRunning()) {
-            return invalidState();
+        if (!is_running()) {
+            return invalid_state();
         }
         state_ = State::Paused;
         return {};
@@ -57,8 +57,8 @@ public:
      * zh_CN: 仅切换状态，不关闭输出；调用后端负责丢弃待播帧、重置计数。
      */
     [[nodiscard]] Status stop() {
-        if (!isOpen()) {
-            return invalidState();
+        if (!is_open()) {
+            return invalid_state();
         }
         state_ = State::Ready;
         return {};
@@ -66,29 +66,29 @@ public:
 
     void close() noexcept { state_ = State::Closed; }
 
-    [[nodiscard]] static Status validateVolume(float linearGain) {
+    [[nodiscard]] static Status validate_volume(float linearGain) {
         if (!std::isfinite(linearGain) || linearGain < 0.0F || linearGain > 1.0F) {
             return error(domain::ErrorCode::InvalidArgument, "audio.invalid_volume");
         }
         return {};
     }
 
-    [[nodiscard]] WriteStatus validateWrite(PcmView pcm) const noexcept {
-        if (!isRunning()) {
+    [[nodiscard]] WriteStatus validate_write(PcmView pcm) const noexcept {
+        if (!is_running()) {
             return WriteStatus::InvalidState;
         }
-        const auto stride = format_.bytesPerFrame();
+        const auto stride = format_.bytes_per_frame();
         /**
          * @brief Checks the frame count without multiplying it by the frame size.
          * zh_CN: 先按帧大小做除法，避免畸形帧数导致乘法溢出。
          */
-        if (pcm.bytes.size() % stride != 0 || pcm.bytes.size() / stride != pcm.frameCount) {
+        if (pcm.bytes_.size() % stride != 0 || pcm.bytes_.size() / stride != pcm.frameCount_) {
             return WriteStatus::InvalidArgument;
         }
         return WriteStatus::Ok;
     }
 
-    [[nodiscard]] static std::unexpected<domain::ServiceError> invalidState() {
+    [[nodiscard]] static std::unexpected<domain::ServiceError> invalid_state() {
         return error(domain::ErrorCode::InvalidState, "audio.output_invalid_state");
     }
 
@@ -98,4 +98,4 @@ private:
     PcmFormat format_;
 };
 
-} /* namespace toneferry::core::audio::detail */
+} /* namespace tone_ferry::core::audio::detail */

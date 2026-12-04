@@ -17,7 +17,7 @@ class IguanaModuleProbe(unittest.TestCase):
             candidate.symlink_to(BUNDLED, target_is_directory=True)
             (root / "CMakeLists.txt").write_text(
                 'cmake_minimum_required(VERSION 4.5)\nproject(IguanaSelection LANGUAGES CXX)\nset(CMAKE_CXX_STANDARD 23)\n'
-                f'include("{(ROOT / "cmake/ToneFerryIguana.cmake").as_posix()}")\n'
+                f'include("{(ROOT / "cmake/tone_ferry_iguana.cmake").as_posix()}")\n'
                 'toneferry_find_iguana(selected)\nfile(WRITE "${CMAKE_BINARY_DIR}/selected" "${selected}")\n',
                 encoding="utf-8",
             )

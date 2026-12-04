@@ -9,25 +9,25 @@
 
 namespace {
 
-void requestOverBudgetDuringTeardown(JSRuntime* runtime, void* /*opaque*/) noexcept {
+void request_over_budget_during_teardown(JSRuntime* runtime, void* /*opaque*/) noexcept {
     // Fault injection runs inside JS_FreeRuntime, after the JS initializer has returned.
     js_free_rt(runtime, js_malloc_rt(runtime, 80U * 1024 * 1024));
 }
 
-bool configureTeardownFault(JSRuntime* runtime) noexcept {
+bool configure_teardown_fault(JSRuntime* runtime) noexcept {
     try {
-        const auto* directory = std::getenv("TONEFERRY_STARTUP_TEST_DIRECTORY");
+        const auto* directory = std::getenv("TONE_FERRY_STARTUP_TEST_DIRECTORY");
         return directory == nullptr ||
                !std::filesystem::exists(std::filesystem::path{directory} / "reject-on-teardown") ||
-               JS_AddRuntimeFinalizer(runtime, &requestOverBudgetDuringTeardown, nullptr) == 0;
+               JS_AddRuntimeFinalizer(runtime, &request_over_budget_during_teardown, nullptr) == 0;
     } catch (...) {
         return false;
     }
 }
 
-JSValue blockInNative(JSContext* context, JSValueConst /*receiver*/, int /*argc*/, JSValueConst* /*argv*/) noexcept {
+JSValue block_in_native(JSContext* context, JSValueConst /*receiver*/, int /*argc*/, JSValueConst* /*argv*/) noexcept {
     try {
-        const auto* directory = std::getenv("TONEFERRY_STARTUP_TEST_DIRECTORY");
+        const auto* directory = std::getenv("TONE_FERRY_STARTUP_TEST_DIRECTORY");
         if (directory == nullptr) {
             return JS_ThrowInternalError(context, "Missing test fixture directory");
         }
@@ -64,11 +64,11 @@ extern "C" JSContext* __wrap_JS_NewContext(JSRuntime* runtime) {
     if (context == nullptr) {
         return nullptr;
     }
-    if (!configureTeardownFault(runtime)) {
+    if (!configure_teardown_fault(runtime)) {
         JS_FreeContext(context);
         return nullptr;
     }
-    const auto callback = JS_NewCFunction(context, &blockInNative, "blockInNative", 0);
+    const auto callback = JS_NewCFunction(context, &block_in_native, "blockInNative", 0);
     if (JS_IsException(callback)) {
         JS_FreeContext(context);
         return nullptr;

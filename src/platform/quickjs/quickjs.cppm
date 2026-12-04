@@ -1,10 +1,10 @@
-export module toneferry.platform.quickjs;
+export module ToneFerry.Platform.QuickJS;
 
 import std;
-import toneferry.core.domain;
-import toneferry.core.plugin;
+import ToneFerry.Core.Domain;
+import ToneFerry.Core.Plugin;
 
-export namespace toneferry::platform::quickjs {
+export namespace tone_ferry::platform::quickjs {
 
 /**
  * @brief Synchronously checks startup in a one-shot Linux worker.
@@ -15,8 +15,8 @@ export namespace toneferry::platform::quickjs {
  * zh_CN: 不得让其他线程自动回收这些子进程；这是启动检查，不是通用沙箱。
  */
 [[nodiscard]] core::domain::Result<void>
-checkOfficialPluginStartup(const std::filesystem::path& trustedWorker, std::span<const std::byte> archive,
-                           const std::optional<core::plugin::Ed25519PublicKey>& officialKey,
-                           const core::domain::OperationContext&                operation);
+check_official_plugin_startup(const std::filesystem::path& trustedWorker, std::span<const std::byte> archive,
+                              const std::optional<core::plugin::Ed25519PublicKey>& officialKey,
+                              const core::domain::OperationContext&                operation);
 
-} /* namespace toneferry::platform::quickjs */
+} /* namespace tone_ferry::platform::quickjs */

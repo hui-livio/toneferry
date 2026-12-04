@@ -2,7 +2,7 @@ target_sources(toneferry_tests PRIVATE execution_workers.cpp)
 
 if(TONEFERRY_BUILD_SAMPLE_PREVIEW)
     target_sources(toneferry_tests PRIVATE sample_decoder.cpp)
-    target_compile_definitions(toneferry_tests PRIVATE "TONEFERRY_SAMPLE_ASSET=\"${toneferry_sample_asset}\"")
+    target_compile_definitions(toneferry_tests PRIVATE "TONE_FERRY_SAMPLE_ASSET=\"${toneferry_sample_asset}\"")
     target_link_libraries(toneferry_tests PRIVATE toneferry_sample_decoder)
     add_test(NAME toneferry.sample.embedded_resource COMMAND toneferry_sample_preview --check-sample)
     add_executable(toneferry_sample_lifetime sample_playback_lifetime.cpp)
@@ -19,8 +19,8 @@ if(TONEFERRY_BUILD_QUICKJS_ADAPTER)
     add_dependencies(toneferry_quickjs_tests toneferry_quickjs_startup_worker toneferry_quickjs_blocking_worker_fixture)
     target_link_options(toneferry_quickjs_tests PRIVATE "LINKER:--wrap=kill" "LINKER:--wrap=posix_spawn")
     target_compile_definitions(toneferry_quickjs_tests PRIVATE
-        "TONEFERRY_QUICKJS_STARTUP_WORKER=\"$<TARGET_FILE:toneferry_quickjs_startup_worker>\""
-        "TONEFERRY_QUICKJS_BLOCKING_WORKER_FIXTURE=\"$<TARGET_FILE:toneferry_quickjs_blocking_worker_fixture>\"")
+        "TONE_FERRY_QUICKJS_STARTUP_WORKER=\"$<TARGET_FILE:toneferry_quickjs_startup_worker>\""
+        "TONE_FERRY_QUICKJS_BLOCKING_WORKER_FIXTURE=\"$<TARGET_FILE:toneferry_quickjs_blocking_worker_fixture>\"")
     toneferry_enable_warnings(toneferry_quickjs_tests)
     catch_discover_tests(toneferry_quickjs_tests TEST_PREFIX "toneferry.quickjs." DISCOVERY_MODE PRE_TEST
                         PROPERTIES TIMEOUT 15)

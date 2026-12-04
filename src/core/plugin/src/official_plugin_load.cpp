@@ -1,45 +1,47 @@
-module toneferry.core.plugin;
+module ToneFerry.Core.Plugin;
 
 import std;
-import toneferry.core.domain;
+import ToneFerry.Core.Domain;
 
-namespace toneferry::core::plugin {
+namespace tone_ferry::core::plugin {
 namespace {
 
-std::unexpected<domain::ServiceError> loadError(domain::ErrorCode code, std::string messageKey) {
+std::unexpected<domain::ServiceError> load_error(domain::ErrorCode code, std::string messageKey) {
     return std::unexpected(domain::ServiceError{
-        .code        = code,
-        .messageKey  = std::move(messageKey),
-        .safeDetails = {},
+        .code_        = code,
+        .messageKey_  = std::move(messageKey),
+        .safeDetails_ = {},
     });
 }
 
 }  // namespace
 
-domain::Result<OfficialLocalPluginLoadPlan> prepareOfficialLocalPlugin(VerifiedOfficialPlugin package,
-                                                                       std::string_view       linkedQuickJsVersion) {
+domain::Result<OfficialLocalPluginLoadPlan> prepare_official_local_plugin(VerifiedOfficialPlugin package,
+                                                                          std::string_view       linkedQuickJsVersion) {
     const auto manifest = package.manifest();
-    auto       entry    = package.file(manifest.entry);
+    auto       entry    = package.file(manifest.entry_);
     if (!entry) {
-        return loadError(domain::ErrorCode::InvalidState, "plugin.load_verified_entry_unavailable");
+        return load_error(domain::ErrorCode::InvalidState, "plugin.load_verified_entry_unavailable");
     }
-    if (linkedQuickJsVersion != officialLocalQuickJsVersion) {
-        return loadError(domain::ErrorCode::Unsupported, "plugin.load_linked_runtime_unsupported");
+    if (linkedQuickJsVersion != kOfficialLocalQuickJsVersion) {
+        return load_error(domain::ErrorCode::Unsupported, "plugin.load_linked_runtime_unsupported");
     }
-    if (manifest.runtime.version != linkedQuickJsVersion) {
-        return loadError(domain::ErrorCode::Unsupported, "plugin.load_package_runtime_incompatible");
+    if (manifest.runtime_.version_ != linkedQuickJsVersion) {
+        return load_error(domain::ErrorCode::Unsupported, "plugin.load_package_runtime_incompatible");
     }
-    if (manifest.api.host != officialLocalHostApiVersion) {
-        return loadError(domain::ErrorCode::Unsupported, "plugin.load_host_api_incompatible");
+    if (manifest.api_.host_ != kOfficialLocalHostApiVersion) {
+        return load_error(domain::ErrorCode::Unsupported, "plugin.load_host_api_incompatible");
     }
-    if (manifest.api.provider != officialLocalProviderApiVersion) {
-        return loadError(domain::ErrorCode::Unsupported, "plugin.load_provider_api_incompatible");
+    if (manifest.api_.provider_ != kOfficialLocalProviderApiVersion) {
+        return load_error(domain::ErrorCode::Unsupported, "plugin.load_provider_api_incompatible");
     }
     return OfficialLocalPluginLoadPlan{
         std::move(package),
         std::move(entry),
-        {.localMedia = manifest.permissions.localMedia, .logger = true, .storage = manifest.permissions.storage}
+        {.localMedia_ = manifest.permissions_.localMedia_,
+                       .logger_     = true,
+                       .storage_    = manifest.permissions_.storage_}
     };
 }
 
-}  // namespace toneferry::core::plugin
+}  // namespace tone_ferry::core::plugin

@@ -1,15 +1,15 @@
-export module toneferry.core.plugin:official_plugin_package;
+export module ToneFerry.Core.Plugin:OfficialPluginPackage;
 
 import std;
-import :provider_manifest;
-import toneferry.core.domain;
+import :ProviderManifest;
+import ToneFerry.Core.Domain;
 
-export namespace toneferry::core::plugin {
+export namespace tone_ferry::core::plugin {
 
-using Ed25519PublicKey                                          = std::array<unsigned char, 32>;
-using PluginPackageDigest                                       = std::array<unsigned char, 32>;
-inline constexpr std::string_view officialLocalPluginId         = "toneferry.local-file";
-inline constexpr std::size_t      officialPluginArchiveMaxBytes = 128ULL * 1024 * 1024;
+using Ed25519PublicKey                                           = std::array<unsigned char, 32>;
+using PluginPackageDigest                                        = std::array<unsigned char, 32>;
+inline constexpr std::string_view kOfficialLocalPluginId         = "toneferry.local-file";
+inline constexpr std::size_t      kOfficialPluginArchiveMaxBytes = 128ULL * 1024 * 1024;
 
 /**
  * @brief Owns the verified plugin payload.
@@ -18,7 +18,7 @@ inline constexpr std::size_t      officialPluginArchiveMaxBytes = 128ULL * 1024 
 class VerifiedOfficialPlugin {
 public:
     [[nodiscard]] ProviderManifest manifest() const { return manifest_; }
-    [[nodiscard]] PluginPackageDigest packageDigest() const noexcept { return digest_; }
+    [[nodiscard]] PluginPackageDigest package_digest() const noexcept { return digest_; }
     /**
      * @brief Shares the immutable bytes of a verified file.
      * zh_CN: 返回的字节共享不可变存储，包对象销毁后仍然有效。
@@ -35,8 +35,8 @@ public:
     }
 
 private:
-    friend domain::Result<VerifiedOfficialPlugin> verifyOfficialLocalPlugin(std::span<const std::byte>,
-                                                                            const std::optional<Ed25519PublicKey>&);
+    friend domain::Result<VerifiedOfficialPlugin> verify_official_local_plugin(std::span<const std::byte>,
+                                                                               const std::optional<Ed25519PublicKey>&);
     using Files = std::map<std::string, std::string, std::less<>>;
     VerifiedOfficialPlugin(ProviderManifest manifest, PluginPackageDigest digest, Files payload)
         : manifest_(std::move(manifest)), digest_(digest), payload_(std::make_shared<const Files>(std::move(payload))) {
@@ -52,6 +52,6 @@ private:
  * zh_CN: 公钥由可信宿主配置提供；未配置固定公钥时拒绝加载。
  */
 [[nodiscard]] domain::Result<VerifiedOfficialPlugin>
-verifyOfficialLocalPlugin(std::span<const std::byte> archive, const std::optional<Ed25519PublicKey>& officialKey);
+verify_official_local_plugin(std::span<const std::byte> archive, const std::optional<Ed25519PublicKey>& officialKey);
 
-} /* namespace toneferry::core::plugin */
+} /* namespace tone_ferry::core::plugin */

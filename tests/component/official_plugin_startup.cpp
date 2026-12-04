@@ -6,18 +6,18 @@
 #include <sys/wait.h>
 
 import std;
-import toneferry.core.domain;
-import toneferry.core.plugin;
-import toneferry.platform.quickjs;
-import toneferry.test.official_plugin_fixture;
+import ToneFerry.Core.Domain;
+import ToneFerry.Core.Plugin;
+import ToneFerry.Platform.QuickJS;
+import ToneFerry.Test.OfficialPluginFixture;
 
 namespace {
 std::atomic<pid_t> rejectSignalFor{0};
 
 struct SpawnGate {
-    std::promise<bool>  enteredWithEmptyEnvironment;
-    std::promise<void>  release;
-    std::promise<pid_t> spawned;
+    std::promise<bool>  enteredWithEmptyEnvironment_;
+    std::promise<void>  release_;
+    std::promise<pid_t> spawned_;
 };
 std::atomic<std::shared_ptr<SpawnGate>>   nextSpawnGate;
 std::atomic<std::shared_ptr<std::string>> blockingWorkerEnvironmentEntry;
@@ -29,22 +29,22 @@ extern "C" int __wrap_posix_spawn(pid_t* pid, const char* path, const posix_spaw
                                   const posix_spawnattr_t* attributes, char* const* argv, char* const* envp) {
     const auto gate = nextSpawnGate.exchange({});
     if (gate) {
-        gate->enteredWithEmptyEnvironment.set_value(envp != nullptr && envp[0] == nullptr);
+        gate->enteredWithEmptyEnvironment_.set_value(envp != nullptr && envp[0] == nullptr);
         // Stand in for a pre-exec action that stalls posix_spawn() before it can return a PID.
-        if (gate->release.get_future().wait_for(std::chrono::seconds{3}) != std::future_status::ready) {
-            gate->spawned.set_value(-1);
+        if (gate->release_.get_future().wait_for(std::chrono::seconds{3}) != std::future_status::ready) {
+            gate->spawned_.set_value(-1);
             return ETIMEDOUT;
         }
     }
     // Give only the test fixture its synchronization directory, without changing the host environment.
-    const auto                 entry = std::string_view{path} == TONEFERRY_QUICKJS_BLOCKING_WORKER_FIXTURE
+    const auto                 entry = std::string_view{path} == TONE_FERRY_QUICKJS_BLOCKING_WORKER_FIXTURE
                                            ? blockingWorkerEnvironmentEntry.load()
                                            : nullptr;
     const std::array<char*, 2> fixtureEnvironment{entry ? entry->data() : nullptr, nullptr};
     const int                  result =
         __real_posix_spawn(pid, path, actions, attributes, argv, entry ? fixtureEnvironment.data() : envp);
     if (gate) {
-        gate->spawned.set_value(result == 0 ? *pid : -1);
+        gate->spawned_.set_value(result == 0 ? *pid : -1);
     }
     return result;
 }
@@ -60,26 +60,26 @@ extern "C" int __wrap_kill(pid_t pid, int signal) {
 
 namespace {
 
-namespace domain  = toneferry::core::domain;
-namespace runtime = toneferry::platform::quickjs;
-namespace fixture = toneferry::test::official_plugin;
+namespace domain  = tone_ferry::core::domain;
+namespace runtime = tone_ferry::platform::quickjs;
+namespace fixture = tone_ferry::test::official_plugin;
 using namespace std::chrono_literals;
 
 [[nodiscard]] domain::OperationContext operation() {
-    return {.operationId = domain::OperationId{domain::Uuid::randomV4()},
-            .deadline    = std::chrono::steady_clock::now() + 10s,
-            .cancellation{},
-            .retryBudget{}};
+    return {.operationId_ = domain::OperationId{domain::Uuid::random_v4()},
+            .deadline_    = std::chrono::steady_clock::now() + 10s,
+            .cancellation_{},
+            .retryBudget_{}};
 }
 
-[[nodiscard]] domain::Result<void> checkStartup(std::span<const std::byte>                              archive,
-                                                const std::optional<fixture::plugin::Ed25519PublicKey>& key,
-                                                const domain::OperationContext&                         context) {
-    return runtime::checkOfficialPluginStartup(TONEFERRY_QUICKJS_STARTUP_WORKER, archive, key, context);
+[[nodiscard]] domain::Result<void> check_startup(std::span<const std::byte>                              archive,
+                                                 const std::optional<fixture::plugin::Ed25519PublicKey>& key,
+                                                 const domain::OperationContext&                         context) {
+    return runtime::check_official_plugin_startup(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive, key, context);
 }
 
 TEST_CASE("signed entry and bundle modules initialize to completion", "[plugin][quickjs]") {
-    constexpr auto            entry = R"(
+    constexpr auto            kEntry = R"(
         import { data } from './modules/start.mjs';
         const ready = await Promise.resolve(data);
         export default {
@@ -95,12 +95,12 @@ TEST_CASE("signed entry and bundle modules initialize to completion", "[plugin][
     )";
     const fixture::FixtureKey key{1};
     fixture::Files            payload{
-        {"index.js",          entry                                },
+        {"index.js",          kEntry                               },
         {"modules/start.mjs", "export { data } from './value.mjs';"},
         {"modules/value.mjs", "export const data = 42;"            },
     };
-    const auto archive = fixture::archiveBytes(fixture::signFiles(key, std::move(payload)));
-    REQUIRE(checkStartup(archive, key.publicKey, operation()));
+    const auto archive = fixture::archive_bytes(fixture::sign_files(key, std::move(payload)));
+    REQUIRE(check_startup(archive, key.publicKey_, operation()));
 }
 
 TEST_CASE("startup rejects unverified or incompatible packages before compiling JS", "[plugin][quickjs]") {
@@ -108,8 +108,8 @@ TEST_CASE("startup rejects unverified or incompatible packages before compiling 
     fixture::Files            payload{
         {"index.js", "invalid JavaScript !"}
     };
-    std::string      raw{fixture::manifest};
-    std::string      canonical{fixture::canonicalManifest};
+    std::string      raw{fixture::kManifest};
+    std::string      canonical{fixture::kCanonicalManifest};
     auto             expectedCode = domain::ErrorCode::IntegrityFailure;
     std::string_view expectedKey;
     bool             tamper = false;
@@ -129,15 +129,15 @@ TEST_CASE("startup rejects unverified or incompatible packages before compiling 
         expectedCode = domain::ErrorCode::Unsupported;
         expectedKey  = "plugin.load_package_runtime_incompatible";
     }
-    auto files = fixture::signFiles(key, std::move(payload), {.raw = raw, .canonical = canonical});
+    auto files = fixture::sign_files(key, std::move(payload), {.raw_ = raw, .canonical_ = canonical});
     if (tamper) {
         files.front().second += " x";
     }
-    const std::optional pin    = pinned ? std::optional{key.publicKey} : std::nullopt;
-    const auto          result = checkStartup(fixture::archiveBytes(files), pin, operation());
+    const std::optional pin    = pinned ? std::optional{key.publicKey_} : std::nullopt;
+    const auto          result = check_startup(fixture::archive_bytes(files), pin, operation());
     REQUIRE_FALSE(result);
-    CHECK(result.error().code == expectedCode);
-    CHECK(result.error().messageKey == expectedKey);
+    CHECK(result.error().code_ == expectedCode);
+    CHECK(result.error().messageKey_ == expectedKey);
 }
 
 TEST_CASE("startup denies non-bundle imports and dynamic imports", "[plugin][quickjs]") {
@@ -162,25 +162,25 @@ TEST_CASE("startup denies non-bundle imports and dynamic imports", "[plugin][qui
         {"entry-helper.js",    "export {};"                  },
         {"modules/sibling.js", "import '../entry-helper.js';"},
     };
-    const auto archive = fixture::archiveBytes(fixture::signFiles(key, std::move(payload)));
-    const auto result  = checkStartup(archive, key.publicKey, operation());
+    const auto archive = fixture::archive_bytes(fixture::sign_files(key, std::move(payload)));
+    const auto result  = check_startup(archive, key.publicKey_, operation());
     REQUIRE_FALSE(result);
-    CHECK(result.error().code == domain::ErrorCode::Forbidden);
-    CHECK(result.error().messageKey == "plugin.runtime_import_denied");
+    CHECK(result.error().code_ == domain::ErrorCode::Forbidden);
+    CHECK(result.error().messageKey_ == "plugin.runtime_import_denied");
 }
 
 TEST_CASE("startup treats an empty static import-attribute clause as no attributes", "[plugin][quickjs]") {
-    constexpr auto            entry = R"(
+    constexpr auto            kEntry = R"(
         import { answer } from './helper.js' with {};
         export default { initialize() { if (answer !== 42) throw Error('unexpected export'); } };
     )";
     const fixture::FixtureKey key{1};
     const fixture::Files      payload{
-        {"index.js",  entry                      },
+        {"index.js",  kEntry                     },
         {"helper.js", "export const answer = 42;"}
     };
-    const auto archive = fixture::archiveBytes(fixture::signFiles(key, payload));
-    REQUIRE(checkStartup(archive, key.publicKey, operation()));
+    const auto archive = fixture::archive_bytes(fixture::sign_files(key, payload));
+    REQUIRE(check_startup(archive, key.publicKey_, operation()));
 }
 
 TEST_CASE("startup rejects ambiguous NUL module names before QuickJS resolves them", "[plugin][quickjs]") {
@@ -206,15 +206,15 @@ TEST_CASE("startup rejects ambiguous NUL module names before QuickJS resolves th
         {"dependency.js", std::move(dependency)},
         {"helper.js",     "export {};"         },
     };
-    const auto archive = fixture::archiveBytes(fixture::signFiles(key, std::move(payload)));
-    const auto result  = checkStartup(archive, key.publicKey, operation());
+    const auto archive = fixture::archive_bytes(fixture::sign_files(key, std::move(payload)));
+    const auto result  = check_startup(archive, key.publicKey_, operation());
     REQUIRE_FALSE(result);
-    CHECK(result.error().code == domain::ErrorCode::Forbidden);
-    CHECK(result.error().messageKey == "plugin.runtime_import_denied");
+    CHECK(result.error().code_ == domain::ErrorCode::Forbidden);
+    CHECK(result.error().messageKey_ == "plugin.runtime_import_denied");
 }
 
 TEST_CASE("startup awaits thenables without using plugin-controlled Promise.resolve", "[plugin][quickjs]") {
-    constexpr auto            entry = R"(
+    constexpr auto            kEntry = R"(
         import { answer } from './hel\x70er.js';
         Promise.resolve = () => { throw Error('replaced resolve'); };
         export default {
@@ -227,11 +227,11 @@ TEST_CASE("startup awaits thenables without using plugin-controlled Promise.reso
     )";
     const fixture::FixtureKey key{1};
     fixture::Files            payload{
-        {"index.js",  entry                      },
+        {"index.js",  kEntry                     },
         {"helper.js", "export const answer = 42;"}
     };
-    const auto archive = fixture::archiveBytes(fixture::signFiles(key, std::move(payload)));
-    REQUIRE(checkStartup(archive, key.publicKey, operation()));
+    const auto archive = fixture::archive_bytes(fixture::sign_files(key, std::move(payload)));
+    REQUIRE(check_startup(archive, key.publicKey_, operation()));
 }
 
 TEST_CASE("startup reports bounded failures without returning script text", "[plugin][quickjs]") {
@@ -293,14 +293,14 @@ TEST_CASE("startup reports bounded failures without returning script text", "[pl
     fixture::Files            payload{
         {"index.js", std::string{script}}
     };
-    const auto archive = fixture::archiveBytes(fixture::signFiles(key, std::move(payload)));
+    const auto archive = fixture::archive_bytes(fixture::sign_files(key, std::move(payload)));
     const auto context = operation();
-    const auto result  = checkStartup(archive, key.publicKey, context);
+    const auto result  = check_startup(archive, key.publicKey_, context);
     REQUIRE_FALSE(result);
-    CHECK(result.error().operation == context.operationId);
-    CHECK(result.error().code == domain::ErrorCode::PluginFailure);
-    CHECK(result.error().messageKey == expectedKey);
-    CHECK(result.error().safeDetails.empty());
+    CHECK(result.error().operation_ == context.operationId_);
+    CHECK(result.error().code_ == domain::ErrorCode::PluginFailure);
+    CHECK(result.error().messageKey_ == expectedKey);
+    CHECK(result.error().safeDetails_.empty());
 }
 
 TEST_CASE("startup reports heap quota exhaustion even if the plugin handles it", "[plugin][quickjs]") {
@@ -337,21 +337,21 @@ TEST_CASE("startup reports heap quota exhaustion even if the plugin handles it",
         )";
     }
     const fixture::FixtureKey key{1};
-    const auto archive = fixture::archiveBytes(fixture::signFiles(key, {
-                                                                           {"index.js", std::string{script}}
+    const auto archive = fixture::archive_bytes(fixture::sign_files(key, {
+                                                                             {"index.js", std::string{script}}
     }));
     const auto context = operation();
-    const auto result  = checkStartup(archive, key.publicKey, context);
+    const auto result  = check_startup(archive, key.publicKey_, context);
     REQUIRE_FALSE(result);
-    CHECK(result.error().code == domain::ErrorCode::PluginFailure);
-    CHECK(result.error().messageKey == "plugin.runtime_heap_budget_exceeded");
-    CHECK(result.error().operation == context.operationId);
-    CHECK_FALSE(result.error().retryable);
-    CHECK(result.error().safeDetails.empty());
+    CHECK(result.error().code_ == domain::ErrorCode::PluginFailure);
+    CHECK(result.error().messageKey_ == "plugin.runtime_heap_budget_exceeded");
+    CHECK(result.error().operation_ == context.operationId_);
+    CHECK_FALSE(result.error().retryable_);
+    CHECK(result.error().safeDetails_.empty());
 }
 
 TEST_CASE("startup reuses heap quota after buffer shrink and release", "[plugin][quickjs]") {
-    constexpr auto            entry = R"(
+    constexpr auto            kEntry = R"(
         export default { initialize() {
             const MiB = 1024 * 1024;
             const buffer = new ArrayBuffer(36 * MiB, { maxByteLength: 40 * MiB });
@@ -366,10 +366,10 @@ TEST_CASE("startup reuses heap quota after buffer shrink and release", "[plugin]
         } };
     )";
     const fixture::FixtureKey key{1};
-    const auto                archive = fixture::archiveBytes(fixture::signFiles(key, {
-                                                                                          {"index.js", entry}
+    const auto                archive = fixture::archive_bytes(fixture::sign_files(key, {
+                                                                                            {"index.js", kEntry}
     }));
-    REQUIRE(checkStartup(archive, key.publicKey, operation()));
+    REQUIRE(check_startup(archive, key.publicKey_, operation()));
 }
 
 TEST_CASE("startup reports only Promise rejections that remain unhandled", "[plugin][quickjs]") {
@@ -399,17 +399,17 @@ TEST_CASE("startup reports only Promise rejections that remain unhandled", "[plu
     fixture::Files            payload{
         {"index.js", std::string{entry}}
     };
-    const auto archive = fixture::archiveBytes(fixture::signFiles(key, std::move(payload)));
+    const auto archive = fixture::archive_bytes(fixture::sign_files(key, std::move(payload)));
     const auto context = operation();
-    const auto result  = checkStartup(archive, key.publicKey, context);
+    const auto result  = check_startup(archive, key.publicKey_, context);
     if (expectedError.empty()) {
         REQUIRE(result);
     } else {
         REQUIRE_FALSE(result);
-        CHECK(result.error().code == domain::ErrorCode::PluginFailure);
-        CHECK(result.error().messageKey == expectedError);
-        CHECK(result.error().operation == context.operationId);
-        CHECK(result.error().safeDetails.empty());
+        CHECK(result.error().code_ == domain::ErrorCode::PluginFailure);
+        CHECK(result.error().messageKey_ == expectedError);
+        CHECK(result.error().operation_ == context.operationId_);
+        CHECK(result.error().safeDetails_.empty());
     }
 }
 
@@ -420,7 +420,7 @@ public:
         REQUIRE(::mkdtemp(path) != nullptr);
         root_ = path;
         blockingWorkerEnvironmentEntry.store(
-            std::make_shared<std::string>("TONEFERRY_STARTUP_TEST_DIRECTORY=" + root_.native()));
+            std::make_shared<std::string>("TONE_FERRY_STARTUP_TEST_DIRECTORY=" + root_.native()));
     }
     BlockingWorkerFixture(const BlockingWorkerFixture&)            = delete;
     BlockingWorkerFixture& operator=(const BlockingWorkerFixture&) = delete;
@@ -431,7 +431,7 @@ public:
         std::filesystem::remove_all(root_, ignored);
     }
 
-    [[nodiscard]] pid_t awaitEntry(domain::SteadyTimePoint deadline) const {
+    [[nodiscard]] pid_t await_entry(domain::SteadyTimePoint deadline) const {
         const auto marker = root_ / "entered";
         while (std::chrono::steady_clock::now() < deadline) {
             std::ifstream file(marker);
@@ -449,7 +449,7 @@ public:
         REQUIRE(marker.good());
     }
 
-    void rejectAllocationOnTeardown() const {
+    void reject_allocation_on_teardown() const {
         std::ofstream marker(root_ / "reject-on-teardown");
         REQUIRE(marker.good());
     }
@@ -464,24 +464,24 @@ TEST_CASE("startup checks heap quota after QuickJS teardown", "[plugin][quickjs]
     const fixture::Files        payload{
         {"index.js", "export default { initialize() {} };"}
     };
-    const auto archive = fixture::archiveBytes(fixture::signFiles(key, payload));
+    const auto archive = fixture::archive_bytes(fixture::sign_files(key, payload));
     const auto context = operation();
     const auto check   = [&] {
-        return runtime::checkOfficialPluginStartup(TONEFERRY_QUICKJS_BLOCKING_WORKER_FIXTURE, archive, key.publicKey,
-                                                   context);
+        return runtime::check_official_plugin_startup(TONE_FERRY_QUICKJS_BLOCKING_WORKER_FIXTURE, archive,
+                                                      key.publicKey_, context);
     };
     REQUIRE(check());
-    worker.rejectAllocationOnTeardown();
+    worker.reject_allocation_on_teardown();
     const auto result = check();
     REQUIRE_FALSE(result);
-    CHECK(result.error().code == domain::ErrorCode::PluginFailure);
-    CHECK(result.error().messageKey == "plugin.runtime_heap_budget_exceeded");
-    CHECK(result.error().operation == context.operationId);
-    CHECK_FALSE(result.error().retryable);
-    CHECK(result.error().safeDetails.empty());
+    CHECK(result.error().code_ == domain::ErrorCode::PluginFailure);
+    CHECK(result.error().messageKey_ == "plugin.runtime_heap_budget_exceeded");
+    CHECK(result.error().operation_ == context.operationId_);
+    CHECK_FALSE(result.error().retryable_);
+    CHECK(result.error().safeDetails_.empty());
 }
 
-[[nodiscard]] bool awaitReap(pid_t pid) {
+[[nodiscard]] bool await_reap(pid_t pid) {
     const auto deadline = std::chrono::steady_clock::now() + 1s;
     do {
         siginfo_t info{};
@@ -501,50 +501,50 @@ TEST_CASE("startup stops waiting while initialize is blocked in a native JS call
     CAPTURE(cancel, rejectSignal);
     BlockingWorkerFixture     blockingWorker;
     const fixture::FixtureKey key{1};
-    constexpr auto            entry = "export default { initialize() { blockInNative(); } };";
+    constexpr auto            kEntry = "export default { initialize() { blockInNative(); } };";
     const fixture::Files      payload{
-        {"index.js", entry}
+        {"index.js", kEntry}
     };
-    const auto archive = fixture::archiveBytes(fixture::signFiles(key, payload));
+    const auto archive = fixture::archive_bytes(fixture::sign_files(key, payload));
     auto       context = operation();
     if (!cancel) {
-        context.deadline = Clock::now() + 1s;
+        context.deadline_ = Clock::now() + 1s;
     }
 
     std::promise<domain::Result<void>> delivered;
     auto                               result = delivered.get_future();
     std::jthread                       caller{[&] {
-        delivered.set_value(runtime::checkOfficialPluginStartup(TONEFERRY_QUICKJS_BLOCKING_WORKER_FIXTURE, archive,
-                                                                key.publicKey, context));
+        delivered.set_value(runtime::check_official_plugin_startup(TONE_FERRY_QUICKJS_BLOCKING_WORKER_FIXTURE, archive,
+                                                                   key.publicKey_, context));
     }};
     // No trigger based on an arbitrary sleep: fail if JS has not entered the native callback.
-    const auto pid = blockingWorker.awaitEntry(std::min(context.deadline, Clock::now() + 1s));
+    const auto pid = blockingWorker.await_entry(std::min(context.deadline_, Clock::now() + 1s));
     REQUIRE(pid > 0);
     if (rejectSignal) {
         rejectSignalFor.store(pid);
     }
-    REQUIRE(Clock::now() < context.deadline);
-    auto latestReturn = context.deadline + 350ms;
+    REQUIRE(Clock::now() < context.deadline_);
+    auto latestReturn = context.deadline_ + 350ms;
     if (cancel) {
-        context.cancellation.cancel();
+        context.cancellation_.cancel();
         latestReturn = Clock::now() + 350ms;
     }
     REQUIRE(result.wait_until(latestReturn) == std::future_status::ready);
     const auto status = result.get();
     caller.join();  // The caller's exit must not kill a child owned by the supervisor.
     REQUIRE_FALSE(status);
-    CHECK(status.error().code == (cancel ? domain::ErrorCode::Cancelled : domain::ErrorCode::DeadlineExceeded));
-    CHECK(status.error().operation == context.operationId);
+    CHECK(status.error().code_ == (cancel ? domain::ErrorCode::Cancelled : domain::ErrorCode::DeadlineExceeded));
+    CHECK(status.error().operation_ == context.operationId_);
     if (rejectSignal) {
-        const auto cleanup = status.error().safeDetails.find("workerCleanup");
-        REQUIRE(cleanup != status.error().safeDetails.end());
+        const auto cleanup = status.error().safeDetails_.find("workerCleanup");
+        REQUIRE(cleanup != status.error().safeDetails_.end());
         CHECK(cleanup->second == "signal_failed");
         siginfo_t info{};
         REQUIRE(::waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0);
         CHECK(info.si_pid == 0);  // The worker is still blocked when the caller returns.
         blockingWorker.release();
     }
-    CHECK(awaitReap(pid));
+    CHECK(await_reap(pid));
 }
 
 TEST_CASE("startup returns before a stalled spawn completes", "[plugin][quickjs]") {
@@ -555,98 +555,98 @@ TEST_CASE("startup returns before a stalled spawn completes", "[plugin][quickjs]
     const fixture::Files      payload{
         {"index.js", "export default { initialize() {} };"}
     };
-    const auto                         archive = fixture::archiveBytes(fixture::signFiles(key, payload));
+    const auto                         archive = fixture::archive_bytes(fixture::sign_files(key, payload));
     auto                               context = operation();
     auto                               gate    = std::make_shared<SpawnGate>();
-    auto                               entered = gate->enteredWithEmptyEnvironment.get_future();
-    auto                               spawned = gate->spawned.get_future();
+    auto                               entered = gate->enteredWithEmptyEnvironment_.get_future();
+    auto                               spawned = gate->spawned_.get_future();
     std::promise<domain::Result<void>> delivered;
     auto                               result = delivered.get_future();
     if (!cancel) {
-        context.deadline = Clock::now() + 1s;
+        context.deadline_ = Clock::now() + 1s;
     }
     nextSpawnGate.store(gate);
-    const std::jthread caller{[&] { delivered.set_value(checkStartup(archive, key.publicKey, context)); }};
-    const auto         entryStatus = entered.wait_until(std::min(context.deadline, Clock::now() + 1s));
+    const std::jthread caller{[&] { delivered.set_value(check_startup(archive, key.publicKey_, context)); }};
+    const auto         entryStatus = entered.wait_until(std::min(context.deadline_, Clock::now() + 1s));
     nextSpawnGate.store({});
     REQUIRE(entryStatus == std::future_status::ready);
     CHECK(entered.get());
-    REQUIRE(Clock::now() < context.deadline);
-    auto latestReturn = context.deadline + 350ms;
+    REQUIRE(Clock::now() < context.deadline_);
+    auto latestReturn = context.deadline_ + 350ms;
     if (cancel) {
-        context.cancellation.cancel();
+        context.cancellation_.cancel();
         latestReturn = Clock::now() + 350ms;
     }
     REQUIRE(result.wait_until(latestReturn) == std::future_status::ready);
     const auto status = result.get();
     REQUIRE_FALSE(status);
-    CHECK(status.error().operation == context.operationId);
-    CHECK(status.error().code == (cancel ? domain::ErrorCode::Cancelled : domain::ErrorCode::DeadlineExceeded));
-    const auto cleanup = status.error().safeDetails.find("workerCleanup");
-    REQUIRE(cleanup != status.error().safeDetails.end());
+    CHECK(status.error().operation_ == context.operationId_);
+    CHECK(status.error().code_ == (cancel ? domain::ErrorCode::Cancelled : domain::ErrorCode::DeadlineExceeded));
+    const auto cleanup = status.error().safeDetails_.find("workerCleanup");
+    REQUIRE(cleanup != status.error().safeDetails_.end());
     CHECK(cleanup->second == "pending_launch");
     CHECK(spawned.wait_for(0ms) == std::future_status::timeout);
 
     // An abandoned spawn must not prevent a different request from starting a worker.
-    auto unrelated     = operation();
-    unrelated.deadline = Clock::now() + 500ms;
-    CHECK(checkStartup(archive, key.publicKey, unrelated));
+    auto unrelated      = operation();
+    unrelated.deadline_ = Clock::now() + 500ms;
+    CHECK(check_startup(archive, key.publicKey_, unrelated));
 
-    gate->release.set_value();
+    gate->release_.set_value();
     REQUIRE(spawned.wait_for(1s) == std::future_status::ready);
     const auto pid = spawned.get();
     REQUIRE(pid > 0);
-    CHECK(awaitReap(pid));
+    CHECK(await_reap(pid));
 }
 
 TEST_CASE("abandoned spawns keep their supervision slots until cleanup", "[plugin][quickjs]") {
-    constexpr std::size_t                            capacity = 8;
-    std::array<std::shared_ptr<SpawnGate>, capacity> stalled;
-    const fixture::FixtureKey                        key{1};
-    const auto                                       archive = fixture::archiveBytes(fixture::signedFiles(key));
+    constexpr std::size_t                             kCapacity = 8;
+    std::array<std::shared_ptr<SpawnGate>, kCapacity> stalled;
+    const fixture::FixtureKey                         key{1};
+    const auto                                        archive = fixture::archive_bytes(fixture::signed_files(key));
     for (auto& gate : stalled) {
         gate                                       = std::make_shared<SpawnGate>();
-        auto                               entered = gate->enteredWithEmptyEnvironment.get_future();
+        auto                               entered = gate->enteredWithEmptyEnvironment_.get_future();
         auto                               context = operation();
         std::promise<domain::Result<void>> delivered;
         auto                               result = delivered.get_future();
         nextSpawnGate.store(gate);
-        const std::jthread caller{[&] { delivered.set_value(checkStartup(archive, key.publicKey, context)); }};
+        const std::jthread caller{[&] { delivered.set_value(check_startup(archive, key.publicKey_, context)); }};
         const auto         entryStatus = entered.wait_for(1s);
         nextSpawnGate.store({});
-        context.cancellation.cancel();
+        context.cancellation_.cancel();
         REQUIRE(entryStatus == std::future_status::ready);
         CHECK(entered.get());
         REQUIRE(result.wait_for(350ms) == std::future_status::ready);
         const auto status = result.get();
         REQUIRE_FALSE(status);
-        CHECK(status.error().code == domain::ErrorCode::Cancelled);
+        CHECK(status.error().code_ == domain::ErrorCode::Cancelled);
     }
 
-    const auto overflow = checkStartup(archive, key.publicKey, operation());
+    const auto overflow = check_startup(archive, key.publicKey_, operation());
     for (const auto& gate : stalled) {
-        gate->release.set_value();
+        gate->release_.set_value();
     }
     for (const auto& gate : stalled) {
-        auto spawned = gate->spawned.get_future();
+        auto spawned = gate->spawned_.get_future();
         REQUIRE(spawned.wait_for(1s) == std::future_status::ready);
         const auto pid = spawned.get();
         REQUIRE(pid > 0);
-        CHECK(awaitReap(pid));
+        CHECK(await_reap(pid));
     }
     REQUIRE_FALSE(overflow);
-    CHECK(overflow.error().code == domain::ErrorCode::Busy);
+    CHECK(overflow.error().code_ == domain::ErrorCode::Busy);
 }
 
 TEST_CASE("startup transfers multi-chunk signed archives to the worker", "[plugin][quickjs]") {
     const fixture::FixtureKey key{1};
-    constexpr std::size_t     largeResourceSize = 1024 * 1024;
+    constexpr std::size_t     kLargeResourceSize = 1024 * 1024;
     fixture::Files            payload{
         {"index.js", "export default { initialize() {} };"},
-        {"resources/large.bin", std::string(largeResourceSize, 'x')},
+        {"resources/large.bin", std::string(kLargeResourceSize, 'x')},
     };
-    const auto archive = fixture::archiveBytes(fixture::signFiles(key, std::move(payload)));
-    REQUIRE(checkStartup(archive, key.publicKey, operation()));
+    const auto archive = fixture::archive_bytes(fixture::sign_files(key, std::move(payload)));
+    REQUIRE(check_startup(archive, key.publicKey_, operation()));
 }
 
 TEST_CASE("startup fails closed without a working trusted executable", "[plugin][quickjs]") {
@@ -654,33 +654,33 @@ TEST_CASE("startup fails closed without a working trusted executable", "[plugin]
     const fixture::Files      payload{
         {"index.js", "export default { initialize() {} };"}
     };
-    const auto archive = fixture::archiveBytes(fixture::signFiles(key, payload));
+    const auto archive = fixture::archive_bytes(fixture::sign_files(key, payload));
     const auto context = operation();
     SECTION("never searches PATH") {
-        const auto result =
-            runtime::checkOfficialPluginStartup("toneferry_quickjs_startup_worker", archive, key.publicKey, context);
+        const auto result = runtime::check_official_plugin_startup("toneferry_quickjs_startup_worker", archive,
+                                                                   key.publicKey_, context);
         REQUIRE_FALSE(result);
-        CHECK(result.error().code == domain::ErrorCode::InvalidArgument);
+        CHECK(result.error().code_ == domain::ErrorCode::InvalidArgument);
     }
     SECTION("helper exits without sending a reply") {
-        const auto result = runtime::checkOfficialPluginStartup("/bin/false", archive, key.publicKey, context);
+        const auto result = runtime::check_official_plugin_startup("/bin/false", archive, key.publicKey_, context);
         REQUIRE_FALSE(result);
-        CHECK(result.error().messageKey == "plugin.runtime_worker_failed");
+        CHECK(result.error().messageKey_ == "plugin.runtime_worker_failed");
     }
 }
 
 TEST_CASE("startup observes preflight cancellation and deadline", "[plugin][quickjs]") {
     auto context      = operation();
     auto expectedCode = domain::ErrorCode::DeadlineExceeded;
-    SECTION("expired") { context.deadline = domain::SteadyTimePoint::min(); }
+    SECTION("expired") { context.deadline_ = domain::SteadyTimePoint::min(); }
     SECTION("cancelled even if also expired") {
-        context.deadline = domain::SteadyTimePoint::min();
-        context.cancellation.cancel();
+        context.deadline_ = domain::SteadyTimePoint::min();
+        context.cancellation_.cancel();
         expectedCode = domain::ErrorCode::Cancelled;
     }
-    const auto result = checkStartup({}, std::nullopt, context);
+    const auto result = check_startup({}, std::nullopt, context);
     REQUIRE_FALSE(result);
-    CHECK(result.error().code == expectedCode);
+    CHECK(result.error().code_ == expectedCode);
 }
 
 }  // namespace

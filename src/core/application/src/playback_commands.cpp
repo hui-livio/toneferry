@@ -1,25 +1,25 @@
-module toneferry.core.application;
+module ToneFerry.Core.Application;
 
 import std;
-import toneferry.core.domain;
+import ToneFerry.Core.Domain;
 
-namespace toneferry::core::application {
+namespace tone_ferry::core::application {
 
 PlayerCommandReply PlaybackCommands::submit(ApplicationCommand command, domain::OperationContext context) {
     PlayerResult result = player_.snapshot();
-    auto         status = context.checkActive(domain::SteadyTimePoint::clock::now());
+    auto         status = context.check_active(domain::SteadyTimePoint::clock::now());
     if (status) {
         status = root_.dispatch([&]() -> Status {
             if (const auto* selection = std::get_if<SelectLocalItem>(&command)) {
-                auto track = source_.findTrack(selection->asset, context);
+                auto track = source_.find_track(selection->asset_, context);
                 if (!track) {
                     return std::unexpected(std::move(track.error()));
                 }
-                if (auto active = context.checkActive(domain::SteadyTimePoint::clock::now()); !active) {
+                if (auto active = context.check_active(domain::SteadyTimePoint::clock::now()); !active) {
                     return active;
                 }
                 result = player_.handle(LoadCommand{
-                    .item = {.queueItem = selection->item, .track = *track, .durationMs = std::nullopt}
+                    .item_ = {.queueItem_ = selection->item_, .track_ = *track, .durationMs_ = std::nullopt}
                 });
             } else {
                 result = player_.handle(std::get<PlayerCommand>(command));
@@ -30,10 +30,10 @@ PlayerCommandReply PlaybackCommands::submit(ApplicationCommand command, domain::
     if (!status) {
         result = std::unexpected(PlayerError{std::move(status.error()), player_.snapshot()});
     }
-    if (!result && !result.error().error.operation) {
-        result.error().error.operation = context.operationId;
+    if (!result && !result.error().error_.operation_) {
+        result.error().error_.operation_ = context.operationId_;
     }
-    return {context.operationId, std::move(result)};
+    return {context.operationId_, std::move(result)};
 }
 
-} /* namespace toneferry::core::application */
+} /* namespace tone_ferry::core::application */

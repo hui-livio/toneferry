@@ -1,11 +1,11 @@
-export module toneferry.core.domain:operation_context;
+export module ToneFerry.Core.Domain:OperationContext;
 
 import std;
 
-import :service_error;
-import :identity;
+import :ServiceError;
+import :Identity;
 
-export namespace toneferry::core::domain {
+export namespace tone_ferry::core::domain {
 
 /**
  * @brief Defines clock types for operation timing.
@@ -36,7 +36,7 @@ public:
      * @brief Polls for cancellation of this token or any ancestor without waiting.
      * zh_CN: 查询自身或祖先是否已取消，不阻塞等待取消。
      */
-    [[nodiscard]] bool isCancelled() const noexcept;
+    [[nodiscard]] bool is_cancelled() const noexcept;
     /**
      * @brief Creates an independent child cancellation scope.
      * zh_CN: 创建独立的子取消范围；取消它不会影响父令牌或兄弟令牌。
@@ -62,7 +62,7 @@ private:
 class CancellationView {
 public:
     CancellationView() noexcept = default;
-    [[nodiscard]] bool isCancelled() const noexcept { return token_.isCancelled(); }
+    [[nodiscard]] bool is_cancelled() const noexcept { return token_.is_cancelled(); }
     /**
      * @brief Creates a cancellation token for a child task.
      * zh_CN: 子任务可单独取消；不会影响该视图或其他子任务。
@@ -81,9 +81,9 @@ private:
  * zh_CN: 重试额度的值快照，分别记录尝试、重定向和退避时长。
  */
 struct RetryLimits {
-    std::uint32_t  attemptsRemaining  = 0;
-    std::uint32_t  redirectsRemaining = 0;
-    SteadyDuration backoffRemaining{};
+    std::uint32_t  attemptsRemaining_  = 0;
+    std::uint32_t  redirectsRemaining_ = 0;
+    SteadyDuration backoffRemaining_{};
 };
 
 /**
@@ -106,17 +106,17 @@ public:
      * @brief Reserves one attempt from the retry budget.
      * zh_CN: 扣减一次尝试；额度不足时返回 false，不修改预算。
      */
-    [[nodiscard]] bool takeAttempt() const;
+    [[nodiscard]] bool take_attempt() const;
     /**
      * @brief Reserves one redirect from the retry budget.
      * zh_CN: 扣减一次重定向；额度不足时返回 false，不修改预算。
      */
-    [[nodiscard]] bool takeRedirect() const;
+    [[nodiscard]] bool take_redirect() const;
     /**
      * @brief Reserves backoff time from the retry budget.
      * zh_CN: 扣减退避时长；负时长或额度不足时返回 false。
      */
-    [[nodiscard]] bool takeBackoff(SteadyDuration duration) const;
+    [[nodiscard]] bool take_backoff(SteadyDuration duration) const;
 
 private:
     struct State;
@@ -128,37 +128,37 @@ private:
  * zh_CN: 跨执行域携带操作身份、取消、截止时间和播放/账号作用域。
  */
 struct OperationContext {
-    OperationId                       operationId;
-    std::optional<OperationId>        parentOperationId  = std::nullopt;
-    std::optional<PlaybackSessionId>  playbackSessionId  = std::nullopt;
-    std::optional<PlaybackGeneration> playbackGeneration = std::nullopt;
+    OperationId                       operationId_;
+    std::optional<OperationId>        parentOperationId_  = std::nullopt;
+    std::optional<PlaybackSessionId>  playbackSessionId_  = std::nullopt;
+    std::optional<PlaybackGeneration> playbackGeneration_ = std::nullopt;
     /**
      * @brief Carries context across execution domains.
      * zh_CN: 必须为根操作设置有效截止时间；默认值表示已到期。
      */
-    SteadyTimePoint           deadline = SteadyTimePoint::min();
-    CancellationToken         cancellation;
-    RetryBudget               retryBudget;
-    std::optional<ProviderId> provider = std::nullopt;
-    std::optional<AccountId>  account  = std::nullopt;
+    SteadyTimePoint           deadline_ = SteadyTimePoint::min();
+    CancellationToken         cancellation_;
+    RetryBudget               retryBudget_;
+    std::optional<ProviderId> provider_ = std::nullopt;
+    std::optional<AccountId>  account_  = std::nullopt;
     /**
      * @brief Account authorization epoch used to identify results from stale authorization.
      * zh_CN: 账号授权的代次，用于识别旧授权下的请求结果。
      */
-    std::uint64_t authEpoch = 0;
+    std::uint64_t authEpoch_ = 0;
 
     /**
      * @brief Creates a scoped child operation context.
      * zh_CN: 保留业务作用域，共享预算，独立取消；子 deadline 不得晚于父 deadline。
      */
-    [[nodiscard]] OperationContext makeChild(OperationId childId, SteadyTimePoint requestedDeadline) const;
+    [[nodiscard]] OperationContext make_child(OperationId childId, SteadyTimePoint requestedDeadline) const;
 
     /**
      * @brief Checks cancellation and deadline before starting work.
      * zh_CN: 开始新工作前检查；优先报取消，达到 deadline 即到期。
      * zh_CN: 不用于判断已开始的外部操作是否产生了副作用。
      */
-    [[nodiscard]] Result<void> checkActive(SteadyTimePoint now) const;
+    [[nodiscard]] Result<void> check_active(SteadyTimePoint now) const;
 };
 
-} /* namespace toneferry::core::domain */
+} /* namespace tone_ferry::core::domain */

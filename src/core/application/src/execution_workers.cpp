@@ -1,102 +1,103 @@
-module toneferry.core.application;
+module ToneFerry.Core.Application;
 
 import std;
-import toneferry.core.domain;
+import ToneFerry.Core.Domain;
 
-namespace toneferry::core::application {
+namespace tone_ferry::core::application {
 namespace {
-constexpr std::array policies{musicDomain, audioDomain, databaseDomain, pluginDomain};
+constexpr std::array kPolicies{kMusicDomain, kAudioDomain, kDatabaseDomain, kPluginDomain};
 
 struct Task {
-    WorkerDomain             target;
-    domain::OperationContext context;
-    DomainWork               work;
-    DomainCompletion         completion;
-    Status                   result{};
+    WorkerDomain             target_;
+    domain::OperationContext context_;
+    DomainWork               work_;
+    DomainCompletion         completion_;
+    Status                   result_{};
 };
 
 struct DatabaseCall {
-    const std::function<Status()>& action;
-    Status                         result{};
-    std::exception_ptr             exception{};
+    const std::function<Status()>& action_;
+    Status                         result_{};
+    std::exception_ptr             exception_{};
 
     void invoke() noexcept {
         try {
-            result = action();
+            result_ = action_();
         } catch (...) {
-            exception = std::current_exception();
+            exception_ = std::current_exception();
         }
     }
 };
 
 struct Lane {
-    DatabaseCall*           lifecycle{};
-    std::list<Task>         pending;
-    std::size_t             outstanding{};
-    std::condition_variable ready;
-    std::jthread            thread;
+    DatabaseCall*           lifecycle_{};
+    std::list<Task>         pending_;
+    std::size_t             outstanding_{};
+    std::condition_variable ready_;
+    std::jthread            thread_;
 };
 
 Status execute(Task& task, std::stop_token stop) {
-    if (auto active = task.context.checkActive(domain::SteadyTimePoint::clock::now()); !active) {
+    if (auto active = task.context_.check_active(domain::SteadyTimePoint::clock::now()); !active) {
         return active;
     }
     if (stop.stop_requested()) {
-        return std::unexpected(domain::ServiceError{.code        = domain::ErrorCode::Cancelled,
-                                                    .messageKey  = "execution.stopping",
-                                                    .provider    = task.context.provider,
-                                                    .safeDetails = {}});
+        return std::unexpected(domain::ServiceError{.code_        = domain::ErrorCode::Cancelled,
+                                                    .messageKey_  = "execution.stopping",
+                                                    .provider_    = task.context_.provider_,
+                                                    .safeDetails_ = {}});
     }
-    return task.work(task.context, stop);
+    return task.work_(task.context_, stop);
 }
 } /* namespace */
 
 struct ExecutionWorkers::State {
-    std::mutex                        mutex;
-    std::array<Lane, policies.size()> lanes;
-    std::list<Task>                   completed;
-    std::condition_variable           resultReady;
-    std::stop_source                  stopping;
-    bool                              accepting{};
-    bool                              exiting{};
-    std::size_t                       outstanding{};
+    std::mutex                         mutex_;
+    std::array<Lane, kPolicies.size()> lanes_;
+    std::list<Task>                    completed_;
+    std::condition_variable            resultReady_;
+    std::stop_source                   stopping_;
+    bool                               accepting_{};
+    bool                               exiting_{};
+    std::size_t                        outstanding_{};
 
     void run(Lane& lane) {
         for (;;) {
             std::list<Task> current;
             {
-                std::unique_lock lock{mutex};
-                lane.ready.wait(lock, [&] { return exiting || lane.lifecycle || !lane.pending.empty(); });
-                if (auto* call{lane.lifecycle}) {
+                std::unique_lock lock{mutex_};
+                lane.ready_.wait(lock, [&] { return exiting_ || lane.lifecycle_ || !lane.pending_.empty(); });
+                if (auto* call{lane.lifecycle_}) {
                     lock.unlock();
                     call->invoke();
                     lock.lock();
-                    lane.lifecycle = nullptr;
-                    resultReady.notify_one();
+                    lane.lifecycle_ = nullptr;
+                    resultReady_.notify_one();
                     continue;
                 }
-                if (lane.pending.empty()) {
+                if (lane.pending_.empty()) {
                     return;
                 }
-                current.splice(current.end(), lane.pending, lane.pending.begin());
+                current.splice(current.end(), lane.pending_, lane.pending_.begin());
             }
             auto& task = current.front();
             try {
-                task.result = execute(task, stopping.get_token());
+                task.result_ = execute(task, stopping_.get_token());
             } catch (...) {
-                task.result = std::unexpected(domain::ServiceError{
-                    .code = domain::ErrorCode::Internal, .messageKey = "execution.task_exception", .safeDetails = {}});
+                task.result_ = std::unexpected(domain::ServiceError{.code_        = domain::ErrorCode::Internal,
+                                                                    .messageKey_  = "execution.task_exception",
+                                                                    .safeDetails_ = {}});
             }
             /* Release work-owned resources on this lane, before publishing completion. */
-            task.work = nullptr;
-            if (!task.result && !task.result.error().operation) {
-                task.result.error().operation = task.context.operationId;
+            task.work_ = nullptr;
+            if (!task.result_ && !task.result_.error().operation_) {
+                task.result_.error().operation_ = task.context_.operationId_;
             }
             {
-                std::lock_guard lock{mutex};
-                completed.splice(completed.end(), current);
+                std::lock_guard lock{mutex_};
+                completed_.splice(completed_.end(), current);
             }
-            resultReady.notify_one();
+            resultReady_.notify_one();
         }
     }
 };
@@ -105,113 +106,113 @@ ExecutionWorkers::ExecutionWorkers() : state_(std::make_unique<State>()) {}
 ExecutionWorkers::~ExecutionWorkers() = default;
 
 void ExecutionWorkers::start() {
-    for (auto& lane : state_->lanes) {
-        lane.thread = std::jthread([this, &lane] { state_->run(lane); });
+    for (auto& lane : state_->lanes_) {
+        lane.thread_ = std::jthread([this, &lane] { state_->run(lane); });
     }
 }
 
-void ExecutionWorkers::openAdmission() {
-    std::lock_guard lock{state_->mutex};
-    state_->accepting = true;
+void ExecutionWorkers::open_admission() {
+    std::lock_guard lock{state_->mutex_};
+    state_->accepting_ = true;
 }
 
-Status ExecutionWorkers::runDatabaseLifecycle(const std::function<Status()>& action) {
+Status ExecutionWorkers::run_database_lifecycle(const std::function<Status()>& action) {
     DatabaseCall call{action};
-    auto&        lane{state_->lanes[std::to_underlying(WorkerDomain::Database)]};
+    auto&        lane{state_->lanes_[std::to_underlying(WorkerDomain::Database)]};
     {
-        std::unique_lock lock{state_->mutex};
-        lane.lifecycle = &call;
-        lane.ready.notify_one();
-        state_->resultReady.wait(lock, [&] { return lane.lifecycle == nullptr; });
+        std::unique_lock lock{state_->mutex_};
+        lane.lifecycle_ = &call;
+        lane.ready_.notify_one();
+        state_->resultReady_.wait(lock, [&] { return lane.lifecycle_ == nullptr; });
     }
-    if (call.exception) {
-        std::rethrow_exception(call.exception);
+    if (call.exception_) {
+        std::rethrow_exception(call.exception_);
     }
-    return std::move(call.result);
+    return std::move(call.result_);
 }
 
 Status ExecutionWorkers::post(WorkerDomain target, domain::OperationContext context, DomainWork work,
                               DomainCompletion completion) {
     const auto index = std::to_underlying(target);
-    if (index >= policies.size() || !work || !completion) {
-        return std::unexpected(domain::ServiceError{.code        = domain::ErrorCode::InvalidArgument,
-                                                    .messageKey  = "execution.invalid_task",
-                                                    .operation   = context.operationId,
-                                                    .safeDetails = {}});
+    if (index >= kPolicies.size() || !work || !completion) {
+        return std::unexpected(domain::ServiceError{.code_        = domain::ErrorCode::InvalidArgument,
+                                                    .messageKey_  = "execution.invalid_task",
+                                                    .operation_   = context.operationId_,
+                                                    .safeDetails_ = {}});
     }
-    auto&           lane   = state_->lanes[index];
-    const auto      policy = policies[index];
+    auto&           lane   = state_->lanes_[index];
+    const auto      policy = kPolicies[index];
     std::list<Task> incoming;
     incoming.emplace_back(target, context, std::move(work), std::move(completion));
     {
-        std::lock_guard lock{state_->mutex};
-        auto admitted = policy.checkAdmission(context, domain::SteadyTimePoint::clock::now(), lane.pending.size(),
-                                              state_->accepting);
+        std::lock_guard lock{state_->mutex_};
+        auto admitted = policy.check_admission(context, domain::SteadyTimePoint::clock::now(), lane.pending_.size(),
+                                               state_->accepting_);
         if (!admitted) {
             return admitted;
         }
         /* One running slot in addition to the ordinary waiting slots; completed tasks keep their slot until delivery. */
-        if (lane.outstanding >= policy.queueCapacity + 1) {
+        if (lane.outstanding_ >= policy.queueCapacity_ + 1) {
             return std::unexpected(domain::ServiceError{
-                .code        = domain::ErrorCode::Busy,
-                .messageKey  = "execution.completion_full",
-                .retryable   = true,
-                .provider    = context.provider,
-                .operation   = context.operationId,
-                .safeDetails = {{"domain", std::string{policy.name}},
-                                {"queueDepth", std::to_string(lane.pending.size())},
-                                {"queueCapacity", std::to_string(policy.queueCapacity)}}
+                .code_        = domain::ErrorCode::Busy,
+                .messageKey_  = "execution.completion_full",
+                .retryable_   = true,
+                .provider_    = context.provider_,
+                .operation_   = context.operationId_,
+                .safeDetails_ = {{"domain", std::string{policy.name_}},
+                                 {"queueDepth", std::to_string(lane.pending_.size())},
+                                 {"queueCapacity", std::to_string(policy.queueCapacity_)}}
             });
         }
-        lane.pending.splice(lane.pending.end(), incoming);
-        ++lane.outstanding;
-        ++state_->outstanding;
+        lane.pending_.splice(lane.pending_.end(), incoming);
+        ++lane.outstanding_;
+        ++state_->outstanding_;
     }
-    lane.ready.notify_one();
+    lane.ready_.notify_one();
     return {};
 }
 
-bool ExecutionWorkers::deliverOne(bool wait) {
+bool ExecutionWorkers::deliver_one(bool wait) {
     std::list<Task> delivery;
     {
-        std::unique_lock lock{state_->mutex};
+        std::unique_lock lock{state_->mutex_};
         if (wait) {
-            state_->resultReady.wait(lock, [&] { return !state_->completed.empty() || !state_->outstanding; });
+            state_->resultReady_.wait(lock, [&] { return !state_->completed_.empty() || !state_->outstanding_; });
         }
-        if (state_->completed.empty()) {
+        if (state_->completed_.empty()) {
             return false;
         }
-        delivery.splice(delivery.end(), state_->completed, state_->completed.begin());
-        --state_->lanes[std::to_underlying(delivery.front().target)].outstanding;
-        --state_->outstanding;
+        delivery.splice(delivery.end(), state_->completed_, state_->completed_.begin());
+        --state_->lanes_[std::to_underlying(delivery.front().target_)].outstanding_;
+        --state_->outstanding_;
     }
     auto& task = delivery.front();
-    task.completion(task.context.operationId, std::move(task.result));
+    task.completion_(task.context_.operationId_, std::move(task.result_));
     return true;
 }
 
-void ExecutionWorkers::closeAdmission() noexcept {
-    std::lock_guard lock{state_->mutex};
-    state_->accepting = false;
+void ExecutionWorkers::close_admission() noexcept {
+    std::lock_guard lock{state_->mutex_};
+    state_->accepting_ = false;
 }
 
-void ExecutionWorkers::cancelAndDrain() noexcept {
-    state_->stopping.request_stop();
-    while (deliverOne(true)) {
+void ExecutionWorkers::cancel_and_drain() noexcept {
+    state_->stopping_.request_stop();
+    while (deliver_one(true)) {
     }
 }
 
 void ExecutionWorkers::join() noexcept {
     {
-        std::lock_guard lock{state_->mutex};
-        state_->exiting = true;
+        std::lock_guard lock{state_->mutex_};
+        state_->exiting_ = true;
     }
-    for (auto& lane : state_->lanes) {
-        lane.ready.notify_one();
-        if (lane.thread.joinable()) {
-            lane.thread.join();
+    for (auto& lane : state_->lanes_) {
+        lane.ready_.notify_one();
+        if (lane.thread_.joinable()) {
+            lane.thread_.join();
         }
     }
 }
 
-} /* namespace toneferry::core::application */
+} /* namespace tone_ferry::core::application */

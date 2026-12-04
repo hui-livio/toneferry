@@ -1,23 +1,23 @@
-export module toneferry.core.plugin:official_plugin_load;
+export module ToneFerry.Core.Plugin:OfficialPluginLoad;
 
 import std;
-import :official_plugin_package;
-import toneferry.core.domain;
+import :OfficialPluginPackage;
+import ToneFerry.Core.Domain;
 
-export namespace toneferry::core::plugin {
+export namespace tone_ferry::core::plugin {
 
-inline constexpr std::string_view officialLocalQuickJsVersion     = "0.18.0";
-inline constexpr std::string_view officialLocalHostApiVersion     = "1.0";
-inline constexpr std::string_view officialLocalProviderApiVersion = "1.0";
+inline constexpr std::string_view kOfficialLocalQuickJsVersion     = "0.18.0";
+inline constexpr std::string_view kOfficialLocalHostApiVersion     = "1.0";
+inline constexpr std::string_view kOfficialLocalProviderApiVersion = "1.0";
 
 /**
  * @brief Specifies the maximum Host API exposure.
  * zh_CN: 仅限制可注入的 Host API，不授予对特定资产的访问权限。
  */
 struct OfficialLocalHostGrants {
-    bool                             localMedia = false;
-    bool                             logger     = false;
-    std::optional<StoragePermission> storage    = std::nullopt;
+    bool                             localMedia_ = false;
+    bool                             logger_     = false;
+    std::optional<StoragePermission> storage_    = std::nullopt;
 };
 
 /**
@@ -27,8 +27,8 @@ struct OfficialLocalHostGrants {
 class OfficialLocalPluginLoadPlan {
 public:
     [[nodiscard]] ProviderManifest manifest() const { return package_.manifest(); }
-    [[nodiscard]] OfficialLocalHostGrants hostGrants() const noexcept { return grants_; }
-    [[nodiscard]] std::shared_ptr<const std::string> entryBytes() const noexcept { return entry_; }
+    [[nodiscard]] OfficialLocalHostGrants host_grants() const noexcept { return grants_; }
+    [[nodiscard]] std::shared_ptr<const std::string> entry_bytes() const noexcept { return entry_; }
     /**
      * @brief Looks up an exact path in the verified bundle.
      * zh_CN: 运行时须另行解析并校验模块标识，不在此处转换路径。
@@ -39,7 +39,7 @@ public:
 
 private:
     friend domain::Result<OfficialLocalPluginLoadPlan>
-    prepareOfficialLocalPlugin(VerifiedOfficialPlugin package, std::string_view linkedQuickJsVersion);
+    prepare_official_local_plugin(VerifiedOfficialPlugin package, std::string_view linkedQuickJsVersion);
     OfficialLocalPluginLoadPlan(VerifiedOfficialPlugin package, std::shared_ptr<const std::string> entry,
                                 OfficialLocalHostGrants grants)
         : package_(std::move(package)), entry_(std::move(entry)), grants_(grants) {}
@@ -55,6 +55,6 @@ private:
  * zh_CN: 仅在签名验证之后、创建 JS Context 或注入 Host API 之前调用。
  */
 [[nodiscard]] domain::Result<OfficialLocalPluginLoadPlan>
-prepareOfficialLocalPlugin(VerifiedOfficialPlugin package, std::string_view linkedQuickJsVersion);
+prepare_official_local_plugin(VerifiedOfficialPlugin package, std::string_view linkedQuickJsVersion);
 
-} /* namespace toneferry::core::plugin */
+} /* namespace tone_ferry::core::plugin */

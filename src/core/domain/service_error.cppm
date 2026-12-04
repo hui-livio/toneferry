@@ -1,10 +1,10 @@
-export module toneferry.core.domain:service_error;
+export module ToneFerry.Core.Domain:ServiceError;
 
 import std;
 
-import :identity;
+import :Identity;
 
-export namespace toneferry::core::domain {
+export namespace tone_ferry::core::domain {
 
 /**
  * @brief Stable error categories; external contracts use names, not numeric enum values.
@@ -55,34 +55,34 @@ enum class ErrorCode : std::uint8_t {
  * zh_CN: 可跨模块传递的结构化错误，不携带原始异常或敏感数据。
  */
 struct ServiceError {
-    ErrorCode code = ErrorCode::Internal;
+    ErrorCode code_ = ErrorCode::Internal;
     /**
      * @brief Identifies the user-facing message to localize.
      * zh_CN: 本地化键，不是用于控制流程的自由文本。
      */
-    std::string messageKey;
+    std::string messageKey_;
     /**
      * @brief Indicates whether a retry may be considered.
      * zh_CN: 允许考虑重试；实际重试仍受操作语义和预算约束。
      */
-    bool retryable = false;
+    bool retryable_ = false;
     /**
      * @brief User action is required to resolve or continue.
      * zh_CN: 需要用户操作才能处理或继续。
      */
-    bool userActionRequired = false;
+    bool userActionRequired_ = false;
     /**
      * @brief Correlates the error with relevant operation identifiers.
      * zh_CN: 可选的错误关联 ID，不放令牌、临时 URL 或响应内容。
      */
-    std::optional<ProviderId>  provider  = std::nullopt;
-    std::optional<SourceId>    source    = std::nullopt;
-    std::optional<OperationId> operation = std::nullopt;
+    std::optional<ProviderId>  provider_  = std::nullopt;
+    std::optional<SourceId>    source_    = std::nullopt;
+    std::optional<OperationId> operation_ = std::nullopt;
     /**
      * @brief Carries allowlisted diagnostic details.
      * zh_CN: 生产方只填允许列表中的字段，不写入原始诊断或凭证。
      */
-    std::map<std::string, std::string> safeDetails;
+    std::map<std::string, std::string> safeDetails_;
 };
 
 /**
@@ -91,4 +91,4 @@ struct ServiceError {
  */
 template <typename T> using Result = std::expected<T, ServiceError>;
 
-} /* namespace toneferry::core::domain */
+} /* namespace tone_ferry::core::domain */

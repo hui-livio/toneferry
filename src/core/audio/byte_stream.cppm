@@ -1,9 +1,9 @@
-export module toneferry.core.audio:byte_stream;
+export module ToneFerry.Core.Audio:ByteStream;
 
 import std;
-import toneferry.core.domain;
+import ToneFerry.Core.Domain;
 
-export namespace toneferry::core::audio {
+export namespace tone_ferry::core::audio {
 
 /**
  * @brief Reports byte-stream read progress.
@@ -16,19 +16,19 @@ enum class ReadStatus : std::uint8_t {
 };
 
 struct ReadResult {
-    std::size_t bytes  = 0;
-    ReadStatus  status = ReadStatus::Progress;
+    std::size_t bytes_  = 0;
+    ReadStatus  status_ = ReadStatus::Progress;
 
-    [[nodiscard]] constexpr bool isValidFor(std::size_t bufferSize) const noexcept {
-        if (bytes > bufferSize) {
+    [[nodiscard]] constexpr bool is_valid_for(std::size_t bufferSize) const noexcept {
+        if (bytes_ > bufferSize) {
             return false;
         }
-        switch (status) {
+        switch (status_) {
         case ReadStatus::Progress:
-            return bytes > 0;
+            return bytes_ > 0;
         case ReadStatus::WouldBlock:
         case ReadStatus::EndOfStream:
-            return bytes == 0;
+            return bytes_ == 0;
         }
         return false;
     }
@@ -41,19 +41,19 @@ enum class SeekOrigin : std::uint8_t {
 };
 
 struct SeekTarget {
-    SeekOrigin   origin = SeekOrigin::Begin;
-    std::int64_t offset = 0;
+    SeekOrigin   origin_ = SeekOrigin::Begin;
+    std::int64_t offset_ = 0;
 };
 
 struct SeekResult {
-    std::uint64_t position = 0;
+    std::uint64_t position_ = 0;
 };
 
 struct StreamCapabilities {
-    bool                         readable = true;
-    bool                         seekable = false;
-    bool                         finite   = true;
-    std::optional<std::uint64_t> size;
+    bool                         readable_ = true;
+    bool                         seekable_ = false;
+    bool                         finite_   = true;
+    std::optional<std::uint64_t> size_;
 };
 
 /**
@@ -69,15 +69,15 @@ public:
      * zh_CN: 公开读取入口在返回前始终校验适配器的读取结果。
      */
     [[nodiscard]] domain::Result<ReadResult> read(std::span<std::byte> buffer) {
-        const auto result = readRaw(buffer);
+        const auto result = read_raw(buffer);
         if (!result.has_value()) {
             return std::unexpected(result.error());
         }
-        if (!result->isValidFor(buffer.size())) {
+        if (!result->is_valid_for(buffer.size())) {
             return std::unexpected(domain::ServiceError{
-                .code        = domain::ErrorCode::InvalidArgument,
-                .messageKey  = "stream.invalid_read_result",
-                .safeDetails = {},
+                .code_        = domain::ErrorCode::InvalidArgument,
+                .messageKey_  = "stream.invalid_read_result",
+                .safeDetails_ = {},
             });
         }
         return *result;
@@ -91,15 +91,15 @@ protected:
      * @brief Reads bytes in the adapter before validation.
      * zh_CN: 适配器实现返回原始结果；调用方不能绕过公开入口的校验。
      */
-    [[nodiscard]] virtual domain::Result<ReadResult> readRaw(std::span<std::byte> buffer) = 0;
+    [[nodiscard]] virtual domain::Result<ReadResult> read_raw(std::span<std::byte> buffer) = 0;
 };
 
 /**
  * @brief Reads bytes through the checked entry point.
  * zh_CN: 解复用器和 AVIO 适配器统一通过此入口读取并校验结果。
  */
-[[nodiscard]] inline domain::Result<ReadResult> readValidated(IByteStream& stream, std::span<std::byte> buffer) {
+[[nodiscard]] inline domain::Result<ReadResult> read_validated(IByteStream& stream, std::span<std::byte> buffer) {
     return stream.read(buffer);
 }
 
-} /* namespace toneferry::core::audio */
+} /* namespace tone_ferry::core::audio */

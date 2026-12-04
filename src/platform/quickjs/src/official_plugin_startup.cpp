@@ -5,15 +5,15 @@ module;
 #include <poll.h>
 #include <sys/socket.h>
 
-module toneferry.platform.quickjs;
+module ToneFerry.Platform.QuickJS;
 
 import std;
-import :startup_process;
-import toneferry.core.domain;
-import toneferry.core.plugin;
-import toneferry.platform.quickjs.protocol;
+import :StartupProcess;
+import ToneFerry.Core.Domain;
+import ToneFerry.Core.Plugin;
+import ToneFerry.Platform.QuickJS.Protocol;
 
-namespace toneferry::platform::quickjs {
+namespace tone_ferry::platform::quickjs {
 namespace {
 
 namespace domain = core::domain;
@@ -21,48 +21,48 @@ namespace plugin = core::plugin;
 using Clock      = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
-constexpr auto        startupLimit      = 5s;
-constexpr auto        cancellationPoll  = 5ms;
-constexpr std::size_t channelChunkBytes = 64U * 1024U;
+constexpr auto        kStartupLimit      = 5s;
+constexpr auto        kCancellationPoll  = 5ms;
+constexpr std::size_t kChannelChunkBytes = 64U * 1024U;
 
 struct StartupWait {
-    const domain::OperationContext& operation;
-    domain::SteadyTimePoint         deadline;
+    const domain::OperationContext& operation_;
+    domain::SteadyTimePoint         deadline_;
 
     [[nodiscard]] bool active() const noexcept {
-        return !operation.cancellation.isCancelled() && Clock::now() < deadline;
+        return !operation_.cancellation_.is_cancelled() && Clock::now() < deadline_;
     }
 
     [[nodiscard]] std::unexpected<domain::ServiceError> fail(domain::ErrorCode code, std::string_view key) const {
         return std::unexpected(domain::ServiceError{
-            .code        = code,
-            .messageKey  = std::string{key},
-            .provider    = operation.provider,
-            .operation   = operation.operationId,
-            .safeDetails = {},
+            .code_        = code,
+            .messageKey_  = std::string{key},
+            .provider_    = operation_.provider_,
+            .operation_   = operation_.operationId_,
+            .safeDetails_ = {},
         });
     }
 
     [[nodiscard]] domain::Result<void> check() const {
         const auto now = Clock::now();
-        if (auto status = operation.checkActive(now); !status) {
+        if (auto status = operation_.check_active(now); !status) {
             return status;
         }
-        if (now >= deadline) {
+        if (now >= deadline_) {
             return fail(domain::ErrorCode::DeadlineExceeded, "plugin.runtime_startup_deadline");
         }
         return {};
     }
 
-    [[nodiscard]] int pollTimeout() const noexcept {
-        const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
-        return static_cast<int>(std::clamp(left, 0ms, cancellationPoll).count());
+    [[nodiscard]] int poll_timeout() const noexcept {
+        const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline_ - Clock::now());
+        return static_cast<int>(std::clamp(left, 0ms, kCancellationPoll).count());
     }
 };
 
-[[nodiscard]] detail::Launch waitForLaunch(detail::WorkerProcess& worker, const StartupWait& wait) noexcept {
+[[nodiscard]] detail::Launch wait_for_launch(detail::WorkerProcess& worker, const StartupWait& wait) noexcept {
     while (wait.active()) {
-        if (const auto launch = worker.waitForLaunch(std::chrono::milliseconds{wait.pollTimeout()});
+        if (const auto launch = worker.wait_for_launch(std::chrono::milliseconds{wait.poll_timeout()});
             launch != detail::Launch::Pending) {
             return launch;
         }
@@ -70,30 +70,30 @@ struct StartupWait {
     return detail::Launch::Pending;
 }
 
-[[nodiscard]] bool waitForSuccess(detail::WorkerProcess& worker, const StartupWait& wait) noexcept {
+[[nodiscard]] bool wait_for_success(detail::WorkerProcess& worker, const StartupWait& wait) noexcept {
     while (wait.active()) {
-        if (const auto exit = worker.pollExit(); exit != detail::Exit::Pending) {
+        if (const auto exit = worker.poll_exit(); exit != detail::Exit::Pending) {
             return exit == detail::Exit::Success;
         }
-        static_cast<void>(::poll(nullptr, 0, wait.pollTimeout()));
+        static_cast<void>(::poll(nullptr, 0, wait.poll_timeout()));
     }
     return false;
 }
 
-[[nodiscard]] domain::Result<void> reportCleanup(domain::Result<void> result, detail::Cleanup cleanup) {
+[[nodiscard]] domain::Result<void> report_cleanup(domain::Result<void> result, detail::Cleanup cleanup) {
     if (result) {
         return result;
     }
     using detail::Cleanup;
     switch (cleanup) {
     case Cleanup::PendingLaunch:
-        result.error().safeDetails.emplace("workerCleanup", "pending_launch");
+        result.error().safeDetails_.emplace("workerCleanup", "pending_launch");
         break;
     case Cleanup::PendingReap:
-        result.error().safeDetails.emplace("workerCleanup", "pending_reap");
+        result.error().safeDetails_.emplace("workerCleanup", "pending_reap");
         break;
     case Cleanup::SignalFailed:
-        result.error().safeDetails.emplace("workerCleanup", "signal_failed");
+        result.error().safeDetails_.emplace("workerCleanup", "signal_failed");
         break;
     case Cleanup::Done:
         break;
@@ -107,14 +107,14 @@ template <typename Byte, std::size_t Extent, typename Io>
     std::span<Byte> remaining = data;
     while (!remaining.empty() && wait.active()) {
         pollfd     descriptor{.fd = channel, .events = event, .revents = 0};
-        const auto ready = ::poll(&descriptor, 1, wait.pollTimeout());
+        const auto ready = ::poll(&descriptor, 1, wait.poll_timeout());
         if ((ready < 0 && errno == EINTR) || ready == 0) {
             continue;
         }
         if (ready < 0 || (descriptor.revents & POLLNVAL) != 0 || !wait.active()) {
             return false;
         }
-        const auto size = io(channel, remaining.data(), std::min(remaining.size(), channelChunkBytes));
+        const auto size = io(channel, remaining.data(), std::min(remaining.size(), kChannelChunkBytes));
         if (size < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) {
             continue;
         }
@@ -126,12 +126,12 @@ template <typename Byte, std::size_t Extent, typename Io>
     return remaining.empty();
 }
 
-bool sendRequest(int channel, std::span<const std::byte> archive, const plugin::Ed25519PublicKey& key,
-                 const StartupWait& wait) {
-    const detail::StartupRequest request{.version     = detail::startupProtocolVersion,
-                                         .archiveSize = static_cast<std::uint32_t>(archive.size()),
-                                         .parentPid   = static_cast<std::uint32_t>(::getpid()),
-                                         .key         = key};
+bool send_request(int channel, std::span<const std::byte> archive, const plugin::Ed25519PublicKey& key,
+                  const StartupWait& wait) {
+    const detail::StartupRequest request{.version_     = detail::kStartupProtocolVersion,
+                                         .archiveSize_ = static_cast<std::uint32_t>(archive.size()),
+                                         .parentPid_   = static_cast<std::uint32_t>(::getpid()),
+                                         .key_         = key};
     const auto                   send = [](int fd, const std::byte* data, std::size_t size) noexcept {
         return ::send(fd, data, size, MSG_DONTWAIT | MSG_NOSIGNAL);
     };
@@ -139,7 +139,7 @@ bool sendRequest(int channel, std::span<const std::byte> archive, const plugin::
            transfer(channel, archive, POLLOUT, wait, send);
 }
 
-std::optional<domain::ErrorCode> decodeStatus(detail::StartupStatus status) noexcept {
+std::optional<domain::ErrorCode> decode_status(detail::StartupStatus status) noexcept {
     switch (status) {
     case detail::StartupStatus::IntegrityFailure:
         return domain::ErrorCode::IntegrityFailure;
@@ -156,15 +156,15 @@ std::optional<domain::ErrorCode> decodeStatus(detail::StartupStatus status) noex
     }
 }
 
-domain::Result<void> decodeReply(const detail::StartupReply& reply, const StartupWait& wait) {
-    const auto             end = std::ranges::find(reply.messageKey, '\0');
-    const std::string_view key{reply.messageKey.data(), static_cast<std::size_t>(end - reply.messageKey.begin())};
-    if (reply.version == detail::startupProtocolVersion && end != reply.messageKey.end()) {
-        if (reply.status == detail::StartupStatus::Ok && key.empty()) {
+domain::Result<void> decode_reply(const detail::StartupReply& reply, const StartupWait& wait) {
+    const auto             end = std::ranges::find(reply.messageKey_, '\0');
+    const std::string_view key{reply.messageKey_.data(), static_cast<std::size_t>(end - reply.messageKey_.begin())};
+    if (reply.version_ == detail::kStartupProtocolVersion && end != reply.messageKey_.end()) {
+        if (reply.status_ == detail::StartupStatus::Ok && key.empty()) {
             return {};
         }
         const auto isKeyChar = [](char c) { return (c >= 'a' && c <= 'z') || c == '_' || c == '.'; };
-        if (const auto code = decodeStatus(reply.status);
+        if (const auto code = decode_status(reply.status_);
             code && key.starts_with("plugin.") && std::ranges::all_of(key, isKeyChar)) {
             return wait.fail(*code, key);
         }
@@ -174,19 +174,19 @@ domain::Result<void> decodeReply(const detail::StartupReply& reply, const Startu
 
 }  // namespace
 
-domain::Result<void> checkOfficialPluginStartup(const std::filesystem::path&                   trustedWorker,
-                                                std::span<const std::byte>                     archive,
-                                                const std::optional<plugin::Ed25519PublicKey>& officialKey,
-                                                const domain::OperationContext&                operation) {
-    const StartupWait wait{.operation = operation,
-                           .deadline  = std::min(operation.deadline, Clock::now() + startupLimit)};
+domain::Result<void> check_official_plugin_startup(const std::filesystem::path&                   trustedWorker,
+                                                   std::span<const std::byte>                     archive,
+                                                   const std::optional<plugin::Ed25519PublicKey>& officialKey,
+                                                   const domain::OperationContext&                operation) {
+    const StartupWait wait{.operation_ = operation,
+                           .deadline_  = std::min(operation.deadline_, Clock::now() + kStartupLimit)};
     if (auto status = wait.check(); !status) {
         return status;
     }
     if (!officialKey) {
         return wait.fail(domain::ErrorCode::IntegrityFailure, "plugin.official_key_unconfigured");
     }
-    if (archive.empty() || archive.size() > plugin::officialPluginArchiveMaxBytes) {
+    if (archive.empty() || archive.size() > plugin::kOfficialPluginArchiveMaxBytes) {
         return wait.fail(domain::ErrorCode::IntegrityFailure, "plugin.package_size_invalid");
     }
     if (!trustedWorker.is_absolute() || trustedWorker.native().contains('\0')) {
@@ -210,7 +210,7 @@ domain::Result<void> checkOfficialPluginStartup(const std::filesystem::path&    
     detail::WorkerProcess worker;
     const auto            dispatch = worker.start(trustedWorker.native(), std::move(childChannel));
     if (auto status = wait.check(); !status) {
-        return reportCleanup(std::move(status), worker.stop());
+        return report_cleanup(std::move(status), worker.stop());
     }
     if (dispatch == detail::Dispatch::Busy) {
         return wait.fail(domain::ErrorCode::Busy, "plugin.runtime_worker_reaper_unavailable");
@@ -218,9 +218,9 @@ domain::Result<void> checkOfficialPluginStartup(const std::filesystem::path&    
     if (dispatch == detail::Dispatch::Failed) {
         return wait.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_worker_start_failed");
     }
-    const auto launch = waitForLaunch(worker, wait);
+    const auto launch = wait_for_launch(worker, wait);
     if (auto status = wait.check(); !status) {
-        return reportCleanup(std::move(status), worker.stop());
+        return report_cleanup(std::move(status), worker.stop());
     }
     if (launch != detail::Launch::Started) {
         return wait.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_worker_start_failed");
@@ -231,17 +231,17 @@ domain::Result<void> checkOfficialPluginStartup(const std::filesystem::path&    
         return ::recv(fd, data, size, MSG_DONTWAIT);
     };
     const bool completed =
-        sendRequest(parentChannel.get(), archive, *officialKey, wait) &&
+        send_request(parentChannel.get(), archive, *officialKey, wait) &&
         transfer(parentChannel.get(), std::as_writable_bytes(std::span{&reply, 1}), POLLIN, wait, receive) &&
-        waitForSuccess(worker, wait);
+        wait_for_success(worker, wait);
     if (auto status = wait.check(); !status) {
-        return reportCleanup(std::move(status), worker.stop());
+        return report_cleanup(std::move(status), worker.stop());
     }
     if (!completed) {
-        return reportCleanup(wait.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_worker_failed"),
-                             worker.stop());
+        return report_cleanup(wait.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_worker_failed"),
+                              worker.stop());
     }
-    return decodeReply(reply, wait);
+    return decode_reply(reply, wait);
 }
 
-}  // namespace toneferry::platform::quickjs
+}  // namespace tone_ferry::platform::quickjs

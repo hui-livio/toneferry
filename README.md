@@ -16,7 +16,7 @@ cmake --build --preset debug
 ctest --preset debug --output-on-failure
 ```
 
-自有接口通过 `.cppm` 导出。例如，链接 `toneferry::core_audio` 后，在调用方写 `import toneferry.core.audio;`。其他 Core、展示和可选适配器的入口见[模块接口布局](docs/03-开发设计文档.md#模块接口布局)。
+自有接口通过 `.cppm` 导出。例如，链接 `toneferry::core_audio` 后，在调用方写 `import ToneFerry.Core.Audio;`。其他 Core、展示和可选适配器的入口见[模块接口布局](docs/03-开发设计文档.md#模块接口布局)。
 
 所有项目预设默认使用 `clang++`。在 VS Code 选择 **Debug (Clang)**，完成上面的配置和构建后，clangd 直接使用 `build/debug` 中的编译数据库和模块文件。旧名称 `--preset clangd` 也使用这个目录，可以单独配置和构建。已有 GCC 构建的工作区，首次切换前先将对应的旧构建目录移到备份位置，再运行预设。
 

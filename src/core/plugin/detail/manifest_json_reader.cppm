@@ -2,11 +2,11 @@ module;
 
 #include <iguana/json_reader.hpp>
 
-export module toneferry.core.plugin.detail.manifest_reader;
+export module ToneFerry.Core.Plugin.Detail.ManifestReader;
 
 import std;
 
-export namespace toneferry::core::plugin {
+export namespace tone_ferry::core::plugin {
 
 /**
  * @brief Stores JSON object members in key order.
@@ -18,6 +18,6 @@ static_assert(std::same_as<iguana::jobject, std::map<std::string, iguana::jvalue
  * @brief Reads a single v1 Manifest document.
  * zh_CN: 只读取一个 v1 Manifest 文档，并保留原始输入中实际存在的字段。
  */
-std::optional<iguana::jvalue> readManifestDocument(std::string_view input);
+std::optional<iguana::jvalue> read_manifest_document(std::string_view input);
 
-} /* namespace toneferry::core::plugin */
+} /* namespace tone_ferry::core::plugin */

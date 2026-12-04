@@ -1,10 +1,10 @@
-export module toneferry.test.mock_byte_stream;
+export module ToneFerry.Test.MockByteStream;
 
 import std;
-import toneferry.core.audio;
-import toneferry.core.domain;
+import ToneFerry.Core.Audio;
+import ToneFerry.Core.Domain;
 
-export namespace toneferry::core::audio::test {
+export namespace tone_ferry::core::audio::test {
 
 /**
  * @brief Finite in-memory stream with one serialized reader and cross-thread cancellation.
@@ -23,7 +23,7 @@ public:
     [[nodiscard]] domain::Result<void> cancel() override;
 
 private:
-    [[nodiscard]] domain::Result<ReadResult> readRaw(std::span<std::byte> buffer) override;
+    [[nodiscard]] domain::Result<ReadResult> read_raw(std::span<std::byte> buffer) override;
     std::vector<std::byte>   bytes_;
     std::vector<std::size_t> readLimits_;
     bool                     seekable_;
@@ -32,4 +32,4 @@ private:
     std::atomic_bool         cancelled_{false};
 };
 
-} /* namespace toneferry::core::audio::test */
+} /* namespace tone_ferry::core::audio::test */

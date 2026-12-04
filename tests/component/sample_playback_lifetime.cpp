@@ -5,13 +5,13 @@
 #include <QTimer>
 
 import std;
-import toneferry.platform.arch.sample_playback;
+import ToneFerry.Platform.Arch.SamplePlayback;
 
 int main(int argc, char* argv[]) {
     QCoreApplication app{argc, argv};
     using namespace std::chrono_literals;
-    using toneferry::platform::arch::SamplePlayback;
-    using State = toneferry::platform::arch::SamplePlaybackState;
+    using tone_ferry::platform::arch::SamplePlayback;
+    using State = tone_ferry::platform::arch::SamplePlaybackState;
     std::vector<State> states;
     bool               messagesValid = true;
     std::atomic_bool   wrongThread   = false;

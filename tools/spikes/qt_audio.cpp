@@ -30,9 +30,9 @@ int main(int argc, char* argv[]) {
         return EXIT_SUCCESS;
     }
 
-    constexpr auto probeDuration = std::chrono::microseconds{200ms};
-    const auto     pcmSize       = format.bytesForDuration(probeDuration.count());
-    const auto     frameSize     = format.bytesPerFrame();
+    constexpr auto kProbeDuration = std::chrono::microseconds{200ms};
+    const auto     pcmSize        = format.bytesForDuration(kProbeDuration.count());
+    const auto     frameSize      = format.bytesPerFrame();
     if (frameSize <= 0 || pcmSize / frameSize < 2) {
         std::cerr << "Qt Multimedia could not build a valid PCM probe buffer\n";
         return EXIT_FAILURE;

@@ -8,7 +8,7 @@ import unittest
 
 
 CHECKER = Path(__file__).resolve().parents[2] / "tools/check_core_dependencies.py"
-EXPORTER = CHECKER.parents[1] / "cmake/ToneFerryDependencyAudit.cmake"
+EXPORTER = CHECKER.parents[1] / "cmake/tone_ferry_dependency_audit.cmake"
 FIXTURE = """
 cmake_minimum_required(VERSION 4.5)
 project(BoundaryFixture LANGUAGES CXX)

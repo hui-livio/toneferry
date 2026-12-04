@@ -8,7 +8,7 @@ include(Catch)
 add_subdirectory(support)
 
 add_executable(toneferry_tests)
-target_compile_definitions(toneferry_tests PRIVATE TONEFERRY_TEST_EXPECTED_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(toneferry_tests PRIVATE TONE_FERRY_TEST_EXPECTED_VERSION="${PROJECT_VERSION}")
 target_link_libraries(toneferry_tests PRIVATE toneferry_test_support toneferry::core_application toneferry::ui_presentation
     Threads::Threads Catch2::Catch2WithMain)
 toneferry_enable_warnings(toneferry_tests)

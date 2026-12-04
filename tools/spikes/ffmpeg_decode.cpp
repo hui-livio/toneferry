@@ -38,8 +38,8 @@ int main() {
         return fail("Cannot allocate FFmpeg decode objects");
     }
 
-    constexpr int sampleRate = 8000;
-    codec->sample_rate       = sampleRate;
+    constexpr int kSampleRate = 8000;
+    codec->sample_rate        = kSampleRate;
     av_channel_layout_default(&codec->ch_layout, 1);
     if (avcodec_open2(codec.get(), decoder, nullptr) < 0) {
         return fail("Cannot open the FFmpeg decoder");
@@ -47,23 +47,23 @@ int main() {
 
     // 固定的内存样例：一个静音样本和两个相反极性的峰值。不访问文件或网络。
     // Fixed in-memory fixture: silence and opposite polarity peaks, with no file or network I/O.
-    constexpr std::array<std::uint8_t, 3>              encoded{0xff, 0x80, 0x00};
-    constexpr std::array<std::int16_t, encoded.size()> expected{0, 32124, -32124};
-    if (av_new_packet(packet.get(), static_cast<int>(encoded.size())) < 0) {
+    constexpr std::array<std::uint8_t, 3>               kEncoded{0xff, 0x80, 0x00};
+    constexpr std::array<std::int16_t, kEncoded.size()> kExpected{0, 32124, -32124};
+    if (av_new_packet(packet.get(), static_cast<int>(kEncoded.size())) < 0) {
         return fail("Cannot allocate the FFmpeg input packet");
     }
-    std::memcpy(packet->data, encoded.data(), encoded.size());
+    std::memcpy(packet->data, kEncoded.data(), kEncoded.size());
     if (avcodec_send_packet(codec.get(), packet.get()) < 0 || avcodec_receive_frame(codec.get(), frame.get()) < 0) {
         return fail("FFmpeg rejected the in-memory fixture");
     }
 
-    if (frame->format != AV_SAMPLE_FMT_S16 || frame->ch_layout.nb_channels != 1 || frame->sample_rate != sampleRate ||
-        frame->nb_samples != static_cast<int>(expected.size()) || frame->data[0] == nullptr) {
+    if (frame->format != AV_SAMPLE_FMT_S16 || frame->ch_layout.nb_channels != 1 || frame->sample_rate != kSampleRate ||
+        frame->nb_samples != static_cast<int>(kExpected.size()) || frame->data[0] == nullptr) {
         return fail("FFmpeg returned an unexpected PCM format");
     }
-    std::array<std::int16_t, expected.size()> samples{};
+    std::array<std::int16_t, kExpected.size()> samples{};
     std::memcpy(samples.data(), frame->data[0], sizeof(samples));
-    if (samples != expected) {
+    if (samples != kExpected) {
         return fail("FFmpeg returned unexpected PCM sample values");
     }
 

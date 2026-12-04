@@ -1,10 +1,10 @@
-export module toneferry.core.plugin:local_media_host;
+export module ToneFerry.Core.Plugin:LocalMediaHost;
 
 import std;
-import toneferry.core.audio;
-import toneferry.core.domain;
+import ToneFerry.Core.Audio;
+import ToneFerry.Core.Domain;
 
-export namespace toneferry::core::plugin {
+export namespace tone_ferry::core::plugin {
 
 class LocalMediaHost;
 class LocalMediaCapabilityStore;
@@ -58,8 +58,8 @@ private:
  * zh_CN: 输入来自文件选择器或等效的明确用户操作，仅宿主使用，不得传给 Provider 或 JavaScript。
  */
 struct LocalFileSelection {
-    std::filesystem::path path;
-    std::string           displayName;
+    std::filesystem::path path_;
+    std::string           displayName_;
 };
 
 /**
@@ -67,11 +67,11 @@ struct LocalFileSelection {
  * zh_CN: 稳定的文件身份用于发现文件被替换、删除或权限发生变化；向 Provider 提供的身份信息不含路径。
  */
 struct LocalFileIdentity {
-    std::string                deviceId;
-    std::string                inode;
-    std::uint64_t              size       = 0;
-    std::int64_t               modifiedNs = 0;
-    std::optional<std::string> contentFingerprint;
+    std::string                deviceId_;
+    std::string                inode_;
+    std::uint64_t              size_       = 0;
+    std::int64_t               modifiedNs_ = 0;
+    std::optional<std::string> contentFingerprint_;
 
     bool operator==(const LocalFileIdentity&) const = default;
 };
@@ -86,68 +86,68 @@ enum class LocalIdentityMatchMode : std::uint8_t {
  * zh_CN: 默认比较设备、inode、大小和修改时间；也可要求双方都提供且匹配内容指纹。
  */
 [[nodiscard]] bool
-matchesLocalFileIdentity(const LocalFileIdentity& expected, const LocalFileIdentity& actual,
-                         LocalIdentityMatchMode mode = LocalIdentityMatchMode::MetadataOnly) noexcept;
+matches_local_file_identity(const LocalFileIdentity& expected, const LocalFileIdentity& actual,
+                            LocalIdentityMatchMode mode = LocalIdentityMatchMode::MetadataOnly) noexcept;
 
 struct LocalMediaDescription {
-    domain::LocalAssetId asset;
-    std::string          displayName;
-    std::string          mediaType;
-    std::uint64_t        sizeBytes = 0;
+    domain::LocalAssetId asset_;
+    std::string          displayName_;
+    std::string          mediaType_;
+    std::uint64_t        sizeBytes_ = 0;
 };
 
 struct LocalMediaGrant {
-    domain::LocalAssetId  asset;
-    AssetRef              assetRef;
-    LocalMediaDescription description;
+    domain::LocalAssetId  asset_;
+    AssetRef              assetRef_;
+    LocalMediaDescription description_;
 };
 
 /**
  * @brief Extracts the Provider scope from an operation context.
  * zh_CN: 宿主必须拒绝没有明确绑定 Provider 的调用。
  */
-[[nodiscard]] inline domain::Result<domain::ProviderId> requireProvider(const domain::OperationContext& context) {
-    if (!context.provider.has_value() || context.provider->value().empty()) {
+[[nodiscard]] inline domain::Result<domain::ProviderId> require_provider(const domain::OperationContext& context) {
+    if (!context.provider_.has_value() || context.provider_->value().empty()) {
         return std::unexpected(domain::ServiceError{
-            .code        = domain::ErrorCode::InvalidArgument,
-            .messageKey  = "operation.provider_required",
-            .operation   = context.operationId,
-            .safeDetails = {},
+            .code_        = domain::ErrorCode::InvalidArgument,
+            .messageKey_  = "operation.provider_required",
+            .operation_   = context.operationId_,
+            .safeDetails_ = {},
         });
     }
-    return *context.provider;
+    return *context.provider_;
 }
 
 /**
  * @brief Validates the context for a local media operation.
  * zh_CN: 开始宿主操作前检查 Provider 绑定、取消状态与截止时间。
  */
-[[nodiscard]] inline domain::Result<void> validateLocalMediaContext(const domain::OperationContext& context,
-                                                                    domain::SteadyTimePoint         now) {
-    const auto provider = requireProvider(context);
+[[nodiscard]] inline domain::Result<void> validate_local_media_context(const domain::OperationContext& context,
+                                                                       domain::SteadyTimePoint         now) {
+    const auto provider = require_provider(context);
     if (!provider.has_value()) {
         return std::unexpected(provider.error());
     }
-    return context.checkActive(now);
+    return context.check_active(now);
 }
 
 /**
  * @brief Validates the context for a local playback operation.
  * zh_CN: 除常规宿主操作检查外，播放调用还必须绑定播放会话与播放代次。
  */
-[[nodiscard]] inline domain::Result<void> validateLocalPlaybackContext(const domain::OperationContext& context,
-                                                                       domain::SteadyTimePoint         now) {
-    const auto active = validateLocalMediaContext(context, now);
+[[nodiscard]] inline domain::Result<void> validate_local_playback_context(const domain::OperationContext& context,
+                                                                          domain::SteadyTimePoint         now) {
+    const auto active = validate_local_media_context(context, now);
     if (!active.has_value()) {
         return active;
     }
-    if (!context.playbackSessionId.has_value() || !context.playbackGeneration.has_value()) {
+    if (!context.playbackSessionId_.has_value() || !context.playbackGeneration_.has_value()) {
         return std::unexpected(domain::ServiceError{
-            .code        = domain::ErrorCode::InvalidArgument,
-            .messageKey  = "playback.scope_required",
-            .provider    = context.provider,
-            .operation   = context.operationId,
-            .safeDetails = {},
+            .code_        = domain::ErrorCode::InvalidArgument,
+            .messageKey_  = "playback.scope_required",
+            .provider_    = context.provider_,
+            .operation_   = context.operationId_,
+            .safeDetails_ = {},
         });
     }
     return {};
@@ -172,13 +172,13 @@ public:
     [[nodiscard]] domain::Result<AssetRef> grant(domain::LocalAssetId asset, const domain::OperationContext& context,
                                                  domain::SteadyTimePoint now);
     [[nodiscard]] domain::Result<PlaybackRef>
-    createPlaybackRef(const AssetRef& assetRef, const domain::OperationContext& context, domain::SteadyTimePoint now);
-    [[nodiscard]] domain::Result<domain::LocalAssetId> validateAssetRef(const AssetRef&                 assetRef,
-                                                                        const domain::OperationContext& context,
-                                                                        domain::SteadyTimePoint         now) const;
-    [[nodiscard]] domain::Result<domain::LocalAssetId> validatePlaybackRef(const PlaybackRef&              playbackRef,
-                                                                           const domain::OperationContext& context,
-                                                                           domain::SteadyTimePoint         now) const;
+    create_playback_ref(const AssetRef& assetRef, const domain::OperationContext& context, domain::SteadyTimePoint now);
+    [[nodiscard]] domain::Result<domain::LocalAssetId> validate_asset_ref(const AssetRef&                 assetRef,
+                                                                          const domain::OperationContext& context,
+                                                                          domain::SteadyTimePoint         now) const;
+    [[nodiscard]] domain::Result<domain::LocalAssetId> validate_playback_ref(const PlaybackRef& playbackRef,
+                                                                             const domain::OperationContext& context,
+                                                                             domain::SteadyTimePoint         now) const;
     /**
      * @brief Invalidates every reference to an asset.
      * zh_CN: 仅保留发起本次撤销的引用，用于重试清理。
@@ -189,23 +189,23 @@ public:
      * @brief Suspends an asset for a Provider.
      * zh_CN: 即使没有活跃引用也可暂停访问；宿主负责核对已保存的归属。
      */
-    [[nodiscard]] domain::Result<void> suspendAsset(domain::LocalAssetId asset, const domain::OperationContext& context,
-                                                    domain::SteadyTimePoint now);
+    [[nodiscard]] domain::Result<void>
+    suspend_asset(domain::LocalAssetId asset, const domain::OperationContext& context, domain::SteadyTimePoint now);
     /**
      * @brief Updates in-memory references after durable denial.
      * zh_CN: 使仍活跃的引用全部失效；删除无引用的标记，有引用的重试别名可以淘汰。
      */
-    void confirmRevocation(domain::LocalAssetId asset, const domain::ProviderId& provider);
+    void confirm_revocation(domain::LocalAssetId asset, const domain::ProviderId& provider);
     /**
      * @brief Releases the in-memory revocation retry record.
      * zh_CN: 清理完成或者确认当前 Provider 无权操作后，释放内存中的重试记录。
      */
-    void finishRevocation(domain::LocalAssetId asset, const domain::ProviderId& provider);
+    void finish_revocation(domain::LocalAssetId asset, const domain::ProviderId& provider);
 
 private:
     friend class LocalMediaHost;
-    void discardUnpublished(const AssetRef& assetRef);
-    [[nodiscard]] bool isRevocationConfirmed(domain::LocalAssetId asset, const domain::ProviderId& provider) const;
+    void discard_unpublished(const AssetRef& assetRef);
+    [[nodiscard]] bool is_revocation_confirmed(domain::LocalAssetId asset, const domain::ProviderId& provider) const;
     struct State;
     std::unique_ptr<State> state_;
 };
@@ -235,8 +235,8 @@ public:
      * zh_CN: 仅供可信 Core 调用；不得把此入口或其输入当作权限交给插件。
      * zh_CN: 签发前检查已保存的授权和当前文件身份。
      */
-    [[nodiscard]] domain::Result<AssetRef> reissueAssetRef(domain::LocalAssetId            asset,
-                                                           const domain::OperationContext& context);
+    [[nodiscard]] domain::Result<AssetRef> reissue_asset_ref(domain::LocalAssetId            asset,
+                                                             const domain::OperationContext& context);
 
     /**
      * @brief Reads allowlisted metadata for a local asset.
@@ -249,15 +249,15 @@ public:
      * @brief Issues a fresh playback reference.
      * zh_CN: playbackRef 只用于一次操作，不写入持久化存储。
      */
-    [[nodiscard]] domain::Result<PlaybackRef> createPlaybackRef(const AssetRef&                 assetRef,
-                                                                const domain::OperationContext& context);
+    [[nodiscard]] domain::Result<PlaybackRef> create_playback_ref(const AssetRef&                 assetRef,
+                                                                  const domain::OperationContext& context);
 
     /**
      * @brief Opens a checked stream for local playback.
      * zh_CN: 在文件 I/O 前后重新检查引用绑定。最后一次检查是交接点，交接后由播放任务的拥有者负责响应取消。
      */
-    [[nodiscard]] domain::Result<ByteStream> openStream(const PlaybackRef&              playbackRef,
-                                                        const domain::OperationContext& context);
+    [[nodiscard]] domain::Result<ByteStream> open_stream(const PlaybackRef&              playbackRef,
+                                                         const domain::OperationContext& context);
 
     /**
      * @brief Revokes access and cleans up the asset.
@@ -269,7 +269,8 @@ public:
      * @brief Revokes or resumes cleanup by saved asset ID.
      * zh_CN: 仅供可信 Core 调用；不读取文件，也不重新授予文件访问权限。
      */
-    [[nodiscard]] domain::Result<void> revokeAsset(domain::LocalAssetId asset, const domain::OperationContext& context);
+    [[nodiscard]] domain::Result<void> revoke_asset(domain::LocalAssetId            asset,
+                                                    const domain::OperationContext& context);
 
 protected:
     /**
@@ -287,90 +288,90 @@ protected:
      * zh_CN: 使用新的资产 ID，或使用不会改动任何现有活动授权的隔离记录。
      */
     [[nodiscard]] virtual domain::Result<LocalMediaDescription>
-    doPrepareAuthorization(const LocalFileSelection& selection, const domain::OperationContext& context) = 0;
+    do_prepare_authorization(const LocalFileSelection& selection, const domain::OperationContext& context) = 0;
     /**
      * @brief Commits a staged authorization.
      * zh_CN: 仅在宿主预留引用之后，才将暂存授权持久化为活动状态。
      * zh_CN: 普通错误表示记录仍未激活；无法确认提交结果时返回 OutcomeUnknown。
      */
-    [[nodiscard]] virtual domain::Result<void> doActivateAuthorization(domain::LocalAssetId            asset,
-                                                                       const domain::OperationContext& context) = 0;
+    [[nodiscard]] virtual domain::Result<void> do_activate_authorization(domain::LocalAssetId            asset,
+                                                                         const domain::OperationContext& context) = 0;
     /**
      * @brief Discards a staged authorization.
      * zh_CN: 只清理暂存且未激活的数据；操作取消或到期后也必须能清理。
      */
-    [[nodiscard]] virtual domain::Result<void> doRollbackAuthorize(const LocalMediaDescription&    description,
-                                                                   const domain::OperationContext& context) = 0;
+    [[nodiscard]] virtual domain::Result<void> do_rollback_authorize(const LocalMediaDescription&    description,
+                                                                     const domain::OperationContext& context) = 0;
     /**
      * @brief Checks stored authorization and current file identity.
      * zh_CN: 校验 Provider 归属与文件身份，但本身不授予访问权限。
      * zh_CN: 只有明确激活的授权才能通过；待定、已撤销或不可读取的记录一律拒绝。
      */
-    [[nodiscard]] virtual domain::Result<void> doCheckAuthorization(domain::LocalAssetId            asset,
-                                                                    const domain::OperationContext& context) = 0;
+    [[nodiscard]] virtual domain::Result<void> do_check_authorization(domain::LocalAssetId            asset,
+                                                                      const domain::OperationContext& context) = 0;
     /**
      * @brief Reads metadata through a backend file I/O hook.
      * zh_CN: 读取元数据和开流都可能与授权变更并行。实现必须同步共享的后端状态。
      * zh_CN: 不得从授权钩子重入公开宿主接口。
      */
-    [[nodiscard]] virtual domain::Result<LocalMediaDescription> doDescribe(domain::LocalAssetId            asset,
-                                                                           const domain::OperationContext& context) = 0;
-    [[nodiscard]] virtual domain::Result<ByteStream> doOpenStream(domain::LocalAssetId            asset,
-                                                                  const domain::OperationContext& context)          = 0;
+    [[nodiscard]] virtual domain::Result<LocalMediaDescription>
+    do_describe(domain::LocalAssetId asset, const domain::OperationContext& context)                         = 0;
+    [[nodiscard]] virtual domain::Result<ByteStream> do_open_stream(domain::LocalAssetId            asset,
+                                                                    const domain::OperationContext& context) = 0;
     /**
      * @brief Persists a denial of access and schedules cleanup.
      * zh_CN: 在同一原子操作中核对已保存的归属、持久化拒绝访问并记录待清理状态，不得检查实际文件。
      * zh_CN: 只有当前 Provider 的拒绝已提交或此前就已提交时才算成功；记录不存在返回 NotFound，归属不符返回 Forbidden。
      */
-    [[nodiscard]] virtual domain::Result<void> doPersistRevocation(domain::LocalAssetId            asset,
-                                                                   const domain::OperationContext& context) = 0;
+    [[nodiscard]] virtual domain::Result<void> do_persist_revocation(domain::LocalAssetId            asset,
+                                                                     const domain::OperationContext& context) = 0;
     /**
      * @brief Checks for a durable denial of access.
      * zh_CN: 读取已保存的归属，确认当前 Provider 的访问拒绝已持久化；不修改记录，也不检查实际文件。
      * zh_CN: 只有无需再写入拒绝记录即可清理时才返回 true；记录不存在返回 NotFound，归属不符返回 Forbidden。
      */
-    [[nodiscard]] virtual domain::Result<bool> doIsRevocationPersisted(domain::LocalAssetId            asset,
-                                                                       const domain::OperationContext& context) = 0;
+    [[nodiscard]] virtual domain::Result<bool> do_is_revocation_persisted(domain::LocalAssetId            asset,
+                                                                          const domain::OperationContext& context) = 0;
     /**
      * @brief Completes cleanup of a revoked asset.
      * zh_CN: 完成后端清理并标记完成，不恢复访问权限；进程重启后也必须能安全重试。
      */
-    [[nodiscard]] virtual domain::Result<void> doCleanupRevokedAsset(domain::LocalAssetId            asset,
-                                                                     const domain::OperationContext& context) = 0;
+    [[nodiscard]] virtual domain::Result<void> do_cleanup_revoked_asset(domain::LocalAssetId            asset,
+                                                                        const domain::OperationContext& context) = 0;
 
     /**
      * @brief Creates an opaque reference inside the host.
      * zh_CN: 只有宿主实现能签发不透明引用，调用方不能用字符串伪造。
      */
-    [[nodiscard]] static domain::Result<AssetRef> issueAssetRef(std::string value) {
+    [[nodiscard]] static domain::Result<AssetRef> issue_asset_ref(std::string value) {
         if (value.empty()) {
             return std::unexpected(domain::ServiceError{
-                .code        = domain::ErrorCode::InvalidArgument,
-                .messageKey  = "local_media.empty_ref",
-                .safeDetails = {},
+                .code_        = domain::ErrorCode::InvalidArgument,
+                .messageKey_  = "local_media.empty_ref",
+                .safeDetails_ = {},
             });
         }
         return AssetRef{std::move(value)};
     }
-    [[nodiscard]] static domain::Result<PlaybackRef> issuePlaybackRef(std::string value) {
+    [[nodiscard]] static domain::Result<PlaybackRef> issue_playback_ref(std::string value) {
         if (value.empty()) {
             return std::unexpected(domain::ServiceError{
-                .code        = domain::ErrorCode::InvalidArgument,
-                .messageKey  = "local_media.empty_ref",
-                .safeDetails = {},
+                .code_        = domain::ErrorCode::InvalidArgument,
+                .messageKey_  = "local_media.empty_ref",
+                .safeDetails_ = {},
             });
         }
         return PlaybackRef{std::move(value)};
     }
 
 private:
-    [[nodiscard]] domain::Result<void> completeRevocation(domain::LocalAssetId            asset,
+    [[nodiscard]] domain::Result<void> complete_revocation(domain::LocalAssetId            asset,
+                                                           const domain::OperationContext& context);
+    [[nodiscard]] domain::Result<void> cleanup_revocation(domain::LocalAssetId            asset,
                                                           const domain::OperationContext& context);
-    [[nodiscard]] domain::Result<void> cleanupRevocation(domain::LocalAssetId            asset,
-                                                         const domain::OperationContext& context);
     Clock                     clock_;
     LocalMediaCapabilityStore capabilityStore_;
     std::mutex                authorizationMutex_;
 };
 
-} /* namespace toneferry::core::plugin */
+} /* namespace tone_ferry::core::plugin */

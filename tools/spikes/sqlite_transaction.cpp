@@ -12,10 +12,10 @@ int main() {
         return EXIT_FAILURE;
     }
 
-    constexpr auto transactions = "CREATE TABLE probe(value INTEGER NOT NULL);"
-                                  "BEGIN; INSERT INTO probe VALUES (42); COMMIT;"
-                                  "BEGIN; INSERT INTO probe VALUES (99); ROLLBACK;";
-    if (sqlite3_exec(database.get(), transactions, nullptr, nullptr, nullptr) != SQLITE_OK) {
+    constexpr auto kTransactions = "CREATE TABLE probe(value INTEGER NOT NULL);"
+                                   "BEGIN; INSERT INTO probe VALUES (42); COMMIT;"
+                                   "BEGIN; INSERT INTO probe VALUES (99); ROLLBACK;";
+    if (sqlite3_exec(database.get(), kTransactions, nullptr, nullptr, nullptr) != SQLITE_OK) {
         std::cerr << "SQLite transaction failed: " << sqlite3_errmsg(database.get()) << '\n';
         return EXIT_FAILURE;
     }

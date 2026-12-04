@@ -1,17 +1,17 @@
-export module toneferry.test.domain_probe;
+export module ToneFerry.Test.DomainProbe;
 
 import std;
-import toneferry.core.domain;
+import ToneFerry.Core.Domain;
 
-export namespace toneferry::test {
+export namespace tone_ferry::test {
 
 /** Exercise the actual Domain ABI between the support library and a module-only consumer. */
-[[nodiscard]] core::domain::Result<core::domain::TrackId> readTrackId(std::string_view text) {
+[[nodiscard]] core::domain::Result<core::domain::TrackId> read_track_id(std::string_view text) {
     if (auto uuid = core::domain::Uuid::parse(text)) {
         return core::domain::TrackId{*uuid};
     }
     return std::unexpected(core::domain::ServiceError{
-        .code = core::domain::ErrorCode::InvalidArgument, .messageKey = "test.invalid_track_id", .safeDetails = {}});
+        .code_ = core::domain::ErrorCode::InvalidArgument, .messageKey_ = "test.invalid_track_id", .safeDetails_ = {}});
 }
 
-} /* namespace toneferry::test */
+} /* namespace tone_ferry::test */

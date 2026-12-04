@@ -1,18 +1,18 @@
-export module toneferry.ui.presentation;
+export module ToneFerry.UI.Presentation;
 
 import std;
-import toneferry.core.domain;
+import ToneFerry.Core.Domain;
 
-export namespace toneferry::ui::presentation {
+export namespace tone_ferry::ui::presentation {
 
 /** Search metadata for one candidate, not an authorization to play or a committed playback binding. */
 struct SourceBadgeView {
-    core::domain::ProviderId         provider;
-    std::string                      providerName;
-    std::optional<std::string>       qualityLabel = std::nullopt;
-    core::domain::SourceAvailability availability = core::domain::SourceAvailability::Unknown;
-    core::domain::MediaExtent        extent       = core::domain::MediaExtent::Unknown;
+    core::domain::ProviderId         provider_;
+    std::string                      providerName_;
+    std::optional<std::string>       qualityLabel_ = std::nullopt;
+    core::domain::SourceAvailability availability_ = core::domain::SourceAvailability::Unknown;
+    core::domain::MediaExtent        extent_       = core::domain::MediaExtent::Unknown;
 
-    [[nodiscard]] bool showsPreviewLabel() const noexcept { return extent == core::domain::MediaExtent::Preview; }
+    [[nodiscard]] bool shows_preview_label() const noexcept { return extent_ == core::domain::MediaExtent::Preview; }
 };
-} /* namespace toneferry::ui::presentation */
+} /* namespace tone_ferry::ui::presentation */

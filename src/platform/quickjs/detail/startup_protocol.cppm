@@ -1,21 +1,21 @@
-export module toneferry.platform.quickjs.protocol;
+export module ToneFerry.Platform.QuickJS.Protocol;
 
 import std;
-import toneferry.core.plugin;
+import ToneFerry.Core.Plugin;
 
-export namespace toneferry::platform::quickjs::detail {
+export namespace tone_ferry::platform::quickjs::detail {
 
-inline constexpr std::uint32_t startupProtocolVersion = 1;
+inline constexpr std::uint32_t kStartupProtocolVersion = 1;
 
 /**
  * @brief Carries a request over the private startup worker protocol.
  * zh_CN: 协议仅在应用与同时构建的 Worker 之间使用，按本机字节序传输。
  */
 struct StartupRequest {
-    std::uint32_t                  version;
-    std::uint32_t                  archiveSize;
-    std::uint32_t                  parentPid;
-    core::plugin::Ed25519PublicKey key;
+    std::uint32_t                  version_;
+    std::uint32_t                  archiveSize_;
+    std::uint32_t                  parentPid_;
+    core::plugin::Ed25519PublicKey key_;
 };
 
 /**
@@ -32,11 +32,11 @@ enum class StartupStatus : std::uint8_t {
 };
 
 struct StartupReply {
-    std::uint8_t         version;
-    StartupStatus        status;
-    std::array<char, 94> messageKey{};
+    std::uint8_t         version_;
+    StartupStatus        status_;
+    std::array<char, 94> messageKey_{};
 };
 
 static_assert(sizeof(StartupRequest) == 44 && sizeof(StartupReply) == 96);
 
-} /* namespace toneferry::platform::quickjs::detail */
+} /* namespace tone_ferry::platform::quickjs::detail */

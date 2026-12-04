@@ -1,11 +1,11 @@
-export module toneferry.test.mock_audio_output;
+export module ToneFerry.Test.MockAudioOutput;
 
 import std;
-import toneferry.core.audio;
-import toneferry.core.audio.detail.output_state;
-import toneferry.core.domain;
+import ToneFerry.Core.Audio;
+import ToneFerry.Core.Audio.Detail.OutputState;
+import ToneFerry.Core.Domain;
 
-export namespace toneferry::core::audio::test {
+export namespace tone_ferry::core::audio::test {
 
 /**
  * @brief Deterministic fake with bounded capture, scripted write limits, and an explicit clock.
@@ -22,40 +22,40 @@ public:
                         {"mock-default", "Mock output", true}
     });
 
-    [[nodiscard]] DeviceList enumerateDevices() const override;
-    [[nodiscard]] OptionalDevice defaultDevice() const override;
+    [[nodiscard]] DeviceList enumerate_devices() const override;
+    [[nodiscard]] OptionalDevice default_device() const override;
     [[nodiscard]] domain::Result<PcmFormat> open(DeviceSelection selection, PcmFormat requested) override;
-    [[nodiscard]] domain::Result<OutputTiming> queryTiming() const override;
+    [[nodiscard]] domain::Result<OutputTiming> query_timing() const override;
     [[nodiscard]] Status start() override;
-    [[nodiscard]] WriteResult submitPcm(PcmView pcm) noexcept override;
+    [[nodiscard]] WriteResult submit_pcm(PcmView pcm) noexcept override;
     [[nodiscard]] Status pause() override;
     [[nodiscard]] Status stop() override;
     void close() noexcept override;
-    [[nodiscard]] Status setVolume(float linearGain) override;
+    [[nodiscard]] Status set_volume(float linearGain) override;
 
     /**
      * @brief Replaces the mock device list.
      * zh_CN: 替换模拟设备列表；活动设备消失后不能自动切换，须关闭并重开。
      */
-    void setDevices(DeviceList devices);
+    void set_devices(DeviceList devices);
     /**
      * @brief Consumes queued frames without inserting silence.
      * zh_CN: 仅消费运行中且设备仍可用时的待播帧；不会用静音补足短队列。
      */
-    std::size_t advanceFrames(std::size_t frames) noexcept;
+    std::size_t advance_frames(std::size_t frames) noexcept;
     /**
      * @brief Borrows all PCM frames accepted by the mock.
      * zh_CN: 借用已接收的全部 PCM（包含已消费帧）；重置或销毁后不可继续使用。
      */
-    [[nodiscard]] std::span<const std::byte> capturedBytes() const noexcept;
+    [[nodiscard]] std::span<const std::byte> captured_bytes() const noexcept;
     /**
      * @brief Borrows the ID of the opened mock device.
      * zh_CN: 借用本次打开的设备 ID，即使设备断开也保留到 close。
      */
-    [[nodiscard]] std::string_view activeDeviceId() const noexcept { return activeDeviceId_; }
+    [[nodiscard]] std::string_view active_device_id() const noexcept { return activeDeviceId_; }
 
 private:
-    void resetCapture() noexcept;
+    void reset_capture() noexcept;
 
     detail::OutputState      state_;
     std::size_t              captureLimit_;
@@ -69,4 +69,4 @@ private:
     std::size_t              renderedFrames_ = 0;
 };
 
-} /* namespace toneferry::core::audio::test */
+} /* namespace tone_ferry::core::audio::test */

@@ -44,4 +44,4 @@ ctest --preset debug -R "official package gate"
 
 门禁仅使用 Store 和 Deflate 解码条目；大小和压缩倍率上限无法限制其他解码器的内存。预检也会检查 libzip 可能识别的候选 ZIP 尾记录，在 libzip 打开包之前拒绝超限条目数和可能指向其他中央目录的歧义记录。
 
-验签之后的兼容性和 Host API 授权计划已接入 `prepareOfficialLocalPlugin`；可选 QuickJS 适配器已用签名夹具验证 ESM 启动；正式公钥、实际 Host API 注入、安装记录与版本槽仍待接入。测试密钥仅由测试目标持有，未配置正式公钥时门禁拒绝验证。
+验签之后的兼容性和 Host API 授权计划已接入 `prepare_official_local_plugin`；可选 QuickJS 适配器已用签名夹具验证 ESM 启动；正式公钥、实际 Host API 注入、安装记录与版本槽仍待接入。测试密钥仅由测试目标持有，未配置正式公钥时门禁拒绝验证。

@@ -1,32 +1,32 @@
 #include <catch2/catch_test_macros.hpp>
 
 import std;
-import toneferry.core.audio;
-import toneferry.core.domain;
-import toneferry.test.mock_audio_output;
+import ToneFerry.Core.Audio;
+import ToneFerry.Core.Domain;
+import ToneFerry.Test.MockAudioOutput;
 
 namespace {
 
-using namespace toneferry::core::audio;
-using toneferry::core::audio::test::MockAudioOutput;
-using toneferry::core::domain::ErrorCode;
+using namespace tone_ferry::core::audio;
+using tone_ferry::core::audio::test::MockAudioOutput;
+using tone_ferry::core::domain::ErrorCode;
 
-constexpr PcmFormat monoFormat{
-    .sampleRate = 1000,
-    .layout     = ChannelLayout::Mono,
-    .sampleType = SampleType::Signed16,
+constexpr PcmFormat kMonoFormat{
+    .sampleRate_ = 1000,
+    .layout_     = ChannelLayout::Mono,
+    .sampleType_ = SampleType::Signed16,
 };
-constexpr std::array<std::byte, 2> oneFrame{};
+constexpr std::array<std::byte, 2> kOneFrame{};
 
-template <typename T> bool hasError(const toneferry::core::domain::Result<T>& result, ErrorCode code) {
-    return !result && result.error().code == code;
+template <typename T> bool has_error(const tone_ferry::core::domain::Result<T>& result, ErrorCode code) {
+    return !result && result.error().code_ == code;
 }
 
 TEST_CASE("audio.output.pump limits the actual submitted PCM prefix", "[audio][mock][limits]") {
-    using namespace toneferry::core::domain;
-    auto format       = monoFormat;
-    format.sampleRate = 44100;
-    const MediaEdition clip{.extent = MediaExtent::Preview, .previewEndMs = 1};
+    using namespace tone_ferry::core::domain;
+    auto format        = kMonoFormat;
+    format.sampleRate_ = 44100;
+    const MediaEdition clip{.extent_ = MediaExtent::Preview, .previewEndMs_ = 1};
     PcmRingBuffer      ring{format, 12};
     MockAudioOutput    output{
         12, {1, 0, 8}
@@ -36,122 +36,122 @@ TEST_CASE("audio.output.pump limits the actual submitted PCM prefix", "[audio][m
     std::array<std::byte, 12> bytes{};
     for (std::size_t i = 0; i < bytes.size(); ++i)
         bytes[i] = static_cast<std::byte>(i + 1);
-    REQUIRE(ring.write({bytes, 6}).acceptedFrames == 6);
+    REQUIRE(ring.write({bytes, 6}).acceptedFrames_ == 6);
     /* One millisecond contains 44 whole output frames. Seek to frame 41, leaving three. */
     OutputPump pump{ring, output, clip, 41};
-    const auto window = pump.previewWindow();
+    const auto window = pump.preview_window();
     REQUIRE(window);
-    CHECK(window->startPositionMs() == 0);
-    CHECK(window->sampleRate() == format.sampleRate);
-    CHECK(window->frameCount() == 3);
-    auto step = pump.pumpOnce();
-    CHECK(step.write.acceptedFrames == 1);
-    CHECK_FALSE(step.previewLimitReached);
+    CHECK(window->start_position_ms() == 0);
+    CHECK(window->sample_rate() == format.sampleRate_);
+    CHECK(window->frame_count() == 3);
+    auto step = pump.pump_once();
+    CHECK(step.write_.acceptedFrames_ == 1);
+    CHECK_FALSE(step.previewLimitReached_);
     REQUIRE(output.pause());
     REQUIRE(output.start());
-    step = pump.pumpOnce();
-    CHECK(step.write.status == WriteStatus::WouldBlock);
-    CHECK_FALSE(step.previewLimitReached);
-    step = pump.pumpOnce();
-    CHECK(step.write.acceptedFrames == 2);
-    REQUIRE(step.previewLimitReached);
-    CHECK(pump.previewWindow() == window);
-    CHECK(pump.pumpOnce().write.acceptedFrames == 0);
-    CHECK(ring.readableFrames() == 3);
-    CHECK(std::ranges::equal(output.capturedBytes(), std::span(bytes).first(6)));
+    step = pump.pump_once();
+    CHECK(step.write_.status_ == WriteStatus::WouldBlock);
+    CHECK_FALSE(step.previewLimitReached_);
+    step = pump.pump_once();
+    CHECK(step.write_.acceptedFrames_ == 2);
+    REQUIRE(step.previewLimitReached_);
+    CHECK(pump.preview_window() == window);
+    CHECK(pump.pump_once().write_.acceptedFrames_ == 0);
+    CHECK(ring.readable_frames() == 3);
+    CHECK(std::ranges::equal(output.captured_bytes(), std::span(bytes).first(6)));
     CHECK_THROWS_AS((OutputPump{ring, output, clip, 45}), std::invalid_argument);
 }
 
 TEST_CASE("audio.output.pump requires clip-only input if a preview has no end", "[audio][mock][limits]") {
-    using namespace toneferry::core::domain;
-    PcmRingBuffer   ring{monoFormat, 4};
+    using namespace tone_ferry::core::domain;
+    PcmRingBuffer   ring{kMonoFormat, 4};
     MockAudioOutput output{4, {}};
-    REQUIRE(output.open(DeviceSelection{}, monoFormat) == monoFormat);
+    REQUIRE(output.open(DeviceSelection{}, kMonoFormat) == kMonoFormat);
     REQUIRE(output.start());
     MediaEdition media{};
     auto         input = PreviewInput::RequireFrameLimit;
     SECTION("already clipped preview") {
-        media.extent = MediaExtent::Preview;
+        media.extent_ = MediaExtent::Preview;
         CHECK_THROWS_AS((OutputPump{ring, output, media, 0}), std::invalid_argument);
         input = PreviewInput::AlreadyClipped;
     }
-    SECTION("full track") { media.extent = MediaExtent::FullTrack; }
+    SECTION("full track") { media.extent_ = MediaExtent::FullTrack; }
     OutputPump pump{ring, output, media, 0, input};
-    CHECK(pump.pumpOnce().write.status == WriteStatus::WouldBlock);
-    REQUIRE(ring.write({oneFrame, 1}).acceptedFrames == 1);
-    const auto result = pump.pumpOnce();
-    CHECK_FALSE(result.previewLimitReached);
-    CHECK(result.write.acceptedFrames == 1);
-    CHECK(ring.readableFrames() == 0);
-    CHECK(std::ranges::equal(output.capturedBytes(), oneFrame));
+    CHECK(pump.pump_once().write_.status_ == WriteStatus::WouldBlock);
+    REQUIRE(ring.write({kOneFrame, 1}).acceptedFrames_ == 1);
+    const auto result = pump.pump_once();
+    CHECK_FALSE(result.previewLimitReached_);
+    CHECK(result.write_.acceptedFrames_ == 1);
+    CHECK(ring.readable_frames() == 0);
+    CHECK(std::ranges::equal(output.captured_bytes(), kOneFrame));
 }
 
 TEST_CASE("audio.output.pump rejects unclassified media before submitting PCM", "[audio][mock][limits]") {
-    using namespace toneferry::core::domain;
-    PcmRingBuffer   ring{monoFormat, 4};
+    using namespace tone_ferry::core::domain;
+    PcmRingBuffer   ring{kMonoFormat, 4};
     MockAudioOutput output{4, {}};
-    REQUIRE(output.open({}, monoFormat));
+    REQUIRE(output.open({}, kMonoFormat));
     REQUIRE(output.start());
-    REQUIRE(ring.write({oneFrame, 1}).acceptedFrames == 1);
+    REQUIRE(ring.write({kOneFrame, 1}).acceptedFrames_ == 1);
     MediaEdition media{};
-    SECTION("structured variant") { media.variant = VariantId{Uuid::randomV4()}; }
-    SECTION("version without a variant") { media.version = MediaVersionId{Uuid::randomV4()}; }
+    SECTION("structured variant") { media.variant_ = VariantId{Uuid::random_v4()}; }
+    SECTION("version without a variant") { media.version_ = MediaVersionId{Uuid::random_v4()}; }
     SECTION("missing legacy metadata is not proof either") {}
     for (const auto input : {PreviewInput::RequireFrameLimit, PreviewInput::AlreadyClipped}) {
-        CHECK_THROWS_AS((OutputPump{ring, output, media, 0, input}.pumpOnce()), std::invalid_argument);
-        CHECK(output.capturedBytes().empty());
-        CHECK(ring.readableFrames() == 1);
+        CHECK_THROWS_AS((OutputPump{ring, output, media, 0, input}.pump_once()), std::invalid_argument);
+        CHECK(output.captured_bytes().empty());
+        CHECK(ring.readable_frames() == 1);
     }
 }
 
 TEST_CASE("audio.output.short_writes_and_timing", "[audio][mock]") {
-    constexpr std::size_t frameCount     = 4;
-    constexpr std::size_t halfFrameCount = frameCount / 2;
+    constexpr std::size_t kFrameCount     = 4;
+    constexpr std::size_t kHalfFrameCount = kFrameCount / 2;
     MockAudioOutput       output{
-        frameCount, {halfFrameCount, 0, halfFrameCount}
+        kFrameCount, {kHalfFrameCount, 0, kHalfFrameCount}
     };
-    REQUIRE(output.open(DeviceSelection{}, monoFormat) == monoFormat);
+    REQUIRE(output.open(DeviceSelection{}, kMonoFormat) == kMonoFormat);
     REQUIRE(output.start().has_value());
 
-    std::array<std::byte, frameCount * monoFormat.bytesPerFrame()> pcm{};
+    std::array<std::byte, kFrameCount * kMonoFormat.bytes_per_frame()> pcm{};
     for (std::size_t index = 0; index < pcm.size(); ++index) {
         pcm[index] = static_cast<std::byte>(index + 1);
     }
-    const auto     expected    = pcm;
-    constexpr auto prefixBytes = halfFrameCount * monoFormat.bytesPerFrame();
-    const auto     result      = output.submitPcm({pcm, frameCount});
-    REQUIRE((result.acceptedFrames == halfFrameCount && result.status == WriteStatus::WouldBlock));
+    const auto     expected     = pcm;
+    constexpr auto kPrefixBytes = kHalfFrameCount * kMonoFormat.bytes_per_frame();
+    const auto     result       = output.submit_pcm({pcm, kFrameCount});
+    REQUIRE((result.acceptedFrames_ == kHalfFrameCount && result.status_ == WriteStatus::WouldBlock));
     // 复用已接收前缀的内存；若后端错误借用输入，捕获结果就会被破坏。
     // Reuse memory for the accepted prefix; a backend that still borrows it will corrupt capture.
-    std::ranges::fill(std::span{pcm}.first<prefixBytes>(), std::byte{});
+    std::ranges::fill(std::span{pcm}.first<kPrefixBytes>(), std::byte{});
 
     // 只重送未接收的尾部；零帧返回后使用同一个尾部继续提交。
     // Retry only the unaccepted tail; a zero-frame result leaves that tail unchanged.
-    const PcmView tail{std::span{pcm}.subspan<prefixBytes>(), frameCount - halfFrameCount};
-    const auto    blocked = output.submitPcm(tail);
-    REQUIRE((blocked.acceptedFrames == 0 && blocked.status == WriteStatus::WouldBlock));
-    const auto last = output.submitPcm(tail);
-    REQUIRE((last.acceptedFrames == tail.frameCount && last.status == WriteStatus::Ok));
+    const PcmView tail{std::span{pcm}.subspan<kPrefixBytes>(), kFrameCount - kHalfFrameCount};
+    const auto    blocked = output.submit_pcm(tail);
+    REQUIRE((blocked.acceptedFrames_ == 0 && blocked.status_ == WriteStatus::WouldBlock));
+    const auto last = output.submit_pcm(tail);
+    REQUIRE((last.acceptedFrames_ == tail.frameCount_ && last.status_ == WriteStatus::Ok));
     std::ranges::fill(pcm, std::byte{});
-    REQUIRE(std::ranges::equal(output.capturedBytes(), expected));
-    REQUIRE(output.submitPcm({oneFrame, 1}).status == WriteStatus::WouldBlock);
+    REQUIRE(std::ranges::equal(output.captured_bytes(), expected));
+    REQUIRE(output.submit_pcm({kOneFrame, 1}).status_ == WriteStatus::WouldBlock);
 
-    REQUIRE(output.advanceFrames(1) == 1);
-    const auto timing = output.queryTiming();
-    REQUIRE((timing && timing->precise && timing->renderedFrames == 1 && timing->queuedFrames == frameCount - 1 &&
-             timing->latencyMs == frameCount - 1));
-    REQUIRE((output.pause().has_value() && output.advanceFrames(frameCount) == 0));
-    REQUIRE(output.submitPcm({oneFrame, 1}).status == WriteStatus::InvalidState);
-    const auto paused = output.queryTiming();
-    REQUIRE((paused && paused->renderedFrames == 1 && paused->queuedFrames == frameCount - 1));
-    REQUIRE((output.start().has_value() && output.advanceFrames(frameCount) == frameCount - 1));
-    const auto drained = output.queryTiming();
-    REQUIRE((drained && drained->renderedFrames == frameCount && drained->queuedFrames == 0));
-    REQUIRE((output.stop().has_value() && output.capturedBytes().empty()));
-    const auto stopped = output.queryTiming();
-    REQUIRE((stopped && stopped->renderedFrames == 0 && stopped->queuedFrames == 0));
+    REQUIRE(output.advance_frames(1) == 1);
+    const auto timing = output.query_timing();
+    REQUIRE((timing && timing->precise_ && timing->renderedFrames_ == 1 && timing->queuedFrames_ == kFrameCount - 1 &&
+             timing->latencyMs_ == kFrameCount - 1));
+    REQUIRE((output.pause().has_value() && output.advance_frames(kFrameCount) == 0));
+    REQUIRE(output.submit_pcm({kOneFrame, 1}).status_ == WriteStatus::InvalidState);
+    const auto paused = output.query_timing();
+    REQUIRE((paused && paused->renderedFrames_ == 1 && paused->queuedFrames_ == kFrameCount - 1));
+    REQUIRE((output.start().has_value() && output.advance_frames(kFrameCount) == kFrameCount - 1));
+    const auto drained = output.query_timing();
+    REQUIRE((drained && drained->renderedFrames_ == kFrameCount && drained->queuedFrames_ == 0));
+    REQUIRE((output.stop().has_value() && output.captured_bytes().empty()));
+    const auto stopped = output.query_timing();
+    REQUIRE((stopped && stopped->renderedFrames_ == 0 && stopped->queuedFrames_ == 0));
     output.close();
-    REQUIRE(hasError(output.queryTiming(), ErrorCode::InvalidState));
+    REQUIRE(has_error(output.query_timing(), ErrorCode::InvalidState));
 }
 
 TEST_CASE("audio.output.device_routing", "[audio][mock]") {
@@ -159,58 +159,58 @@ TEST_CASE("audio.output.device_routing", "[audio][mock]") {
         1, {},
          {{"speaker", "Speaker", true}, {"headset", "Headset", false}}
     };
-    const auto initial = output.defaultDevice();
-    REQUIRE((initial && initial->deviceId == "speaker" && output.enumerateDevices().size() == 2));
-    REQUIRE((output.open(DeviceSelection{}, monoFormat).has_value() && output.activeDeviceId() == "speaker"));
-    output.setDevices({
+    const auto initial = output.default_device();
+    REQUIRE((initial && initial->deviceId_ == "speaker" && output.enumerate_devices().size() == 2));
+    REQUIRE((output.open(DeviceSelection{}, kMonoFormat).has_value() && output.active_device_id() == "speaker"));
+    output.set_devices({
         {"speaker", "Speaker", false},
         {"headset", "Headset", true }
     });
-    REQUIRE(output.activeDeviceId() == "speaker");
+    REQUIRE(output.active_device_id() == "speaker");
     output.close();
-    REQUIRE((output.open(DeviceSelection{}, monoFormat).has_value() && output.activeDeviceId() == "headset"));
+    REQUIRE((output.open(DeviceSelection{}, kMonoFormat).has_value() && output.active_device_id() == "headset"));
     output.close();
 
-    const DeviceSelection fixed{.mode = DeviceRouteMode::Fixed, .deviceId = "headset"};
-    REQUIRE((output.open(fixed, monoFormat).has_value() && output.start().has_value()));
-    output.setDevices({
+    const DeviceSelection fixed{.mode_ = DeviceRouteMode::Fixed, .deviceId_ = "headset"};
+    REQUIRE((output.open(fixed, kMonoFormat).has_value() && output.start().has_value()));
+    output.set_devices({
         {"speaker", "Speaker", true}
     });
-    const auto write = output.submitPcm({oneFrame, 1});
-    REQUIRE((write.status == WriteStatus::DeviceUnavailable && write.acceptedFrames == 0 &&
-             output.activeDeviceId() == "headset"));
-    REQUIRE(hasError(output.queryTiming(), ErrorCode::AudioDeviceUnavailable));
-    REQUIRE((output.pause().has_value() && output.advanceFrames(1) == 0));
+    const auto write = output.submit_pcm({kOneFrame, 1});
+    REQUIRE((write.status_ == WriteStatus::DeviceUnavailable && write.acceptedFrames_ == 0 &&
+             output.active_device_id() == "headset"));
+    REQUIRE(has_error(output.query_timing(), ErrorCode::AudioDeviceUnavailable));
+    REQUIRE((output.pause().has_value() && output.advance_frames(1) == 0));
     output.close();
-    REQUIRE(hasError(output.open(fixed, monoFormat), ErrorCode::AudioDeviceUnavailable));
+    REQUIRE(has_error(output.open(fixed, kMonoFormat), ErrorCode::AudioDeviceUnavailable));
 }
 
 TEST_CASE("audio.output.null_output", "[audio][null]") {
-    auto output = makeNullAudioOutput();
-    REQUIRE(hasError(output->start(), ErrorCode::InvalidState));
-    REQUIRE(hasError(output->open({.mode = DeviceRouteMode::Fixed, .deviceId = "null"}, monoFormat),
-                     ErrorCode::Unsupported));
-    REQUIRE(hasError(output->open(DeviceSelection{}, PcmFormat{}), ErrorCode::InvalidArgument));
-    REQUIRE(output->open(DeviceSelection{}, monoFormat).has_value());
-    REQUIRE(hasError(output->open(DeviceSelection{}, monoFormat), ErrorCode::InvalidState));
+    auto output = make_null_audio_output();
+    REQUIRE(has_error(output->start(), ErrorCode::InvalidState));
+    REQUIRE(has_error(output->open({.mode_ = DeviceRouteMode::Fixed, .deviceId_ = "null"}, kMonoFormat),
+                      ErrorCode::Unsupported));
+    REQUIRE(has_error(output->open(DeviceSelection{}, PcmFormat{}), ErrorCode::InvalidArgument));
+    REQUIRE(output->open(DeviceSelection{}, kMonoFormat).has_value());
+    REQUIRE(has_error(output->open(DeviceSelection{}, kMonoFormat), ErrorCode::InvalidState));
     REQUIRE(output->start().has_value());
-    const auto malformed = output->submitPcm({oneFrame, std::numeric_limits<std::size_t>::max()});
-    REQUIRE((malformed.status == WriteStatus::InvalidArgument && malformed.acceptedFrames == 0));
-    const auto valid = output->submitPcm({oneFrame, 1});
-    REQUIRE((valid.status == WriteStatus::Ok && valid.acceptedFrames == 1));
-    const auto timing = output->queryTiming();
-    REQUIRE((timing && timing->precise && timing->renderedFrames == 1 && timing->queuedFrames == 0 &&
-             timing->latencyMs == 0));
-    REQUIRE((output->setVolume(1.0F).has_value() && output->setVolume(0.0F).has_value() &&
-             hasError(output->setVolume(std::numeric_limits<float>::quiet_NaN()), ErrorCode::InvalidArgument) &&
-             hasError(output->setVolume(std::numeric_limits<float>::infinity()), ErrorCode::InvalidArgument)));
-    REQUIRE((output->pause().has_value() && output->submitPcm({oneFrame, 1}).status == WriteStatus::InvalidState));
+    const auto malformed = output->submit_pcm({kOneFrame, std::numeric_limits<std::size_t>::max()});
+    REQUIRE((malformed.status_ == WriteStatus::InvalidArgument && malformed.acceptedFrames_ == 0));
+    const auto valid = output->submit_pcm({kOneFrame, 1});
+    REQUIRE((valid.status_ == WriteStatus::Ok && valid.acceptedFrames_ == 1));
+    const auto timing = output->query_timing();
+    REQUIRE((timing && timing->precise_ && timing->renderedFrames_ == 1 && timing->queuedFrames_ == 0 &&
+             timing->latencyMs_ == 0));
+    REQUIRE((output->set_volume(1.0F).has_value() && output->set_volume(0.0F).has_value() &&
+             has_error(output->set_volume(std::numeric_limits<float>::quiet_NaN()), ErrorCode::InvalidArgument) &&
+             has_error(output->set_volume(std::numeric_limits<float>::infinity()), ErrorCode::InvalidArgument)));
+    REQUIRE((output->pause().has_value() && output->submit_pcm({kOneFrame, 1}).status_ == WriteStatus::InvalidState));
     REQUIRE(output->stop().has_value());
-    const auto stopped = output->queryTiming();
-    REQUIRE((stopped && stopped->renderedFrames == 0));
+    const auto stopped = output->query_timing();
+    REQUIRE((stopped && stopped->renderedFrames_ == 0));
     output->close();
     output->close();
-    REQUIRE(hasError(output->queryTiming(), ErrorCode::InvalidState));
+    REQUIRE(has_error(output->query_timing(), ErrorCode::InvalidState));
 }
 
 }  // namespace

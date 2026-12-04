@@ -1,14 +1,14 @@
-module toneferry.core.plugin:bundle_path;
+module ToneFerry.Core.Plugin:BundlePath;
 
 import std;
 
-namespace toneferry::core::plugin {
+namespace tone_ferry::core::plugin {
 
 /**
  * @brief Checks whether a relative bundle path has safe segments.
  * zh_CN: 仅接受用斜杠分隔的相对路径；拒绝空路径、空段、点段、冒号、反斜杠和 NUL。
  */
-inline bool isSafeBundlePath(std::string_view path) {
+inline bool is_safe_bundle_path(std::string_view path) {
     if (path.empty() || path.starts_with('/') || path.ends_with('/') || path.contains('\\') || path.contains('\0')) {
         return false;
     }
@@ -29,4 +29,4 @@ inline bool isSafeBundlePath(std::string_view path) {
     return true;
 }
 
-} /* namespace toneferry::core::plugin */
+} /* namespace tone_ferry::core::plugin */

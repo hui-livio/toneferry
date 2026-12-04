@@ -6,18 +6,18 @@
 #include <unistd.h>
 
 import std;
-import toneferry.core.domain;
-import toneferry.core.plugin;
-import toneferry.platform.quickjs.protocol;
-import toneferry.platform.quickjs.worker;
+import ToneFerry.Core.Domain;
+import ToneFerry.Core.Plugin;
+import ToneFerry.Platform.QuickJS.Protocol;
+import ToneFerry.Platform.QuickJS.Worker;
 
 namespace {
 
-namespace domain = toneferry::core::domain;
-namespace plugin = toneferry::core::plugin;
-using namespace toneferry::platform::quickjs::detail;
+namespace domain = tone_ferry::core::domain;
+namespace plugin = tone_ferry::core::plugin;
+using namespace tone_ferry::platform::quickjs::detail;
 
-bool readExactly(std::span<std::byte> buffer) noexcept {
+bool read_exactly(std::span<std::byte> buffer) noexcept {
     while (!buffer.empty()) {
         const auto size = recv(STDIN_FILENO, buffer.data(), buffer.size(), 0);
         if (size < 0 && errno == EINTR) {
@@ -31,7 +31,7 @@ bool readExactly(std::span<std::byte> buffer) noexcept {
     return true;
 }
 
-bool sendReply(const StartupReply& reply) noexcept {
+bool send_reply(const StartupReply& reply) noexcept {
     auto buffer = std::as_bytes(std::span{&reply, 1});
     while (!buffer.empty()) {
         const auto size = send(STDIN_FILENO, buffer.data(), buffer.size(), MSG_NOSIGNAL);
@@ -46,7 +46,7 @@ bool sendReply(const StartupReply& reply) noexcept {
     return true;
 }
 
-StartupStatus encodeStatus(domain::ErrorCode code) noexcept {
+StartupStatus encode_status(domain::ErrorCode code) noexcept {
     switch (code) {
     case domain::ErrorCode::IntegrityFailure:
         return StartupStatus::IntegrityFailure;
@@ -61,38 +61,38 @@ StartupStatus encodeStatus(domain::ErrorCode code) noexcept {
     }
 }
 
-int runWorker() {
+int run_worker() {
     // A host that exits without its normal SIGKILL/reap path must not leave a native JS call running.
     if (::prctl(PR_SET_PDEATHSIG, static_cast<unsigned long>(SIGKILL), 0UL, 0UL, 0UL) != 0) {
         return EXIT_FAILURE;
     }
     StartupRequest request{};
-    if (!readExactly(std::as_writable_bytes(std::span{&request, 1})) || request.version != startupProtocolVersion ||
-        request.parentPid != static_cast<std::uint32_t>(::getppid()) || request.archiveSize == 0 ||
-        request.archiveSize > plugin::officialPluginArchiveMaxBytes) {
+    if (!read_exactly(std::as_writable_bytes(std::span{&request, 1})) || request.version_ != kStartupProtocolVersion ||
+        request.parentPid_ != static_cast<std::uint32_t>(::getppid()) || request.archiveSize_ == 0 ||
+        request.archiveSize_ > plugin::kOfficialPluginArchiveMaxBytes) {
         return EXIT_FAILURE;
     }
-    std::vector<std::byte> archive(request.archiveSize);
-    if (!readExactly(archive)) {
+    std::vector<std::byte> archive(request.archiveSize_);
+    if (!read_exactly(archive)) {
         return EXIT_FAILURE;
     }
-    StartupReply reply{.version = startupProtocolVersion, .status = StartupStatus::Ok};
-    if (auto status = runOfficialPluginStartup(archive, request.key); !status) {
+    StartupReply reply{.version_ = kStartupProtocolVersion, .status_ = StartupStatus::Ok};
+    if (auto status = run_official_plugin_startup(archive, request.key_); !status) {
         const auto& error = status.error();
-        if (error.messageKey.size() >= reply.messageKey.size()) {
+        if (error.messageKey_.size() >= reply.messageKey_.size()) {
             return EXIT_FAILURE;
         }
-        reply.status = encodeStatus(error.code);
-        std::ranges::copy(error.messageKey, reply.messageKey.begin());
+        reply.status_ = encode_status(error.code_);
+        std::ranges::copy(error.messageKey_, reply.messageKey_.begin());
     }
-    return sendReply(reply) ? EXIT_SUCCESS : EXIT_FAILURE;
+    return send_reply(reply) ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
 }  // namespace
 
 int main() {
     try {
-        return runWorker();
+        return run_worker();
     } catch (...) {
         return EXIT_FAILURE;
     }

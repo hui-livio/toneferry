@@ -1,7 +1,7 @@
-export module toneferry.core.audio;
+export module ToneFerry.Core.Audio;
 
-export import :audio_output;
-export import :byte_stream;
-export import :audio_clock;
-export import :pcm_ring_buffer;
-export import :output_pump;
+export import :AudioOutput;
+export import :ByteStream;
+export import :AudioClock;
+export import :PcmRingBuffer;
+export import :OutputPump;

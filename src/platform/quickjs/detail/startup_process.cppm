@@ -3,11 +3,11 @@ module;
 #include <sys/types.h>
 #include <unistd.h>
 
-module toneferry.platform.quickjs:startup_process;
+module ToneFerry.Platform.QuickJS:StartupProcess;
 
 import std;
 
-namespace toneferry::platform::quickjs::detail {
+namespace tone_ferry::platform::quickjs::detail {
 
 /**
  * @brief Owns a POSIX file descriptor.
@@ -48,8 +48,8 @@ public:
     ~WorkerProcess();
 
     [[nodiscard]] Dispatch start(const std::string& executable, Fd channel);
-    [[nodiscard]] Launch waitForLaunch(std::chrono::milliseconds interval) noexcept;
-    [[nodiscard]] Exit pollExit() noexcept;
+    [[nodiscard]] Launch wait_for_launch(std::chrono::milliseconds interval) noexcept;
+    [[nodiscard]] Exit poll_exit() noexcept;
     /**
      * @brief Requests termination without waiting for process exit.
      * zh_CN: 可能放弃尚未完成的启动，或把已启动但尚未退出的子进程交给后台回收。
@@ -64,4 +64,4 @@ private:
     pid_t                       pid_ = -1;
 };
 
-} /* namespace toneferry::platform::quickjs::detail */
+} /* namespace tone_ferry::platform::quickjs::detail */

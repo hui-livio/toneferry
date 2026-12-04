@@ -3,7 +3,7 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(TONEFERRY_SODIUM REQUIRED IMPORTED_TARGET GLOBAL "libsodium>=1.0.14")
 pkg_check_modules(TONEFERRY_ZIP REQUIRED IMPORTED_TARGET GLOBAL "libzip>=1.0")
 
-include(ToneFerryIguana)
+include(tone_ferry_iguana)
 toneferry_find_iguana(toneferry_iguana_include)
 
 add_library(toneferry_core_plugin STATIC

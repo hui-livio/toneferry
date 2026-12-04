@@ -4,19 +4,19 @@ module;
 #include <sodium.h>
 #include <zip.h>
 
-module toneferry.test.official_plugin_fixture;
+module ToneFerry.Test.OfficialPluginFixture;
 
 import std;
 
-namespace toneferry::test::official_plugin {
+namespace tone_ferry::test::official_plugin {
 
 FixtureKey::FixtureKey(unsigned char seedByte) {
     REQUIRE(sodium_init() >= 0);
     std::array<unsigned char, crypto_sign_SEEDBYTES> seed{};
     seed.fill(seedByte);
-    REQUIRE(crypto_sign_seed_keypair(publicKey.data(), secretKey.data(), seed.data()) == 0);
+    REQUIRE(crypto_sign_seed_keypair(publicKey_.data(), secretKey_.data(), seed.data()) == 0);
 }
-FixtureKey::~FixtureKey() { sodium_memzero(secretKey.data(), secretKey.size()); }
+FixtureKey::~FixtureKey() { sodium_memzero(secretKey_.data(), secretKey_.size()); }
 
 Digest sha256(std::string_view input) {
     Digest digest{};
@@ -25,18 +25,18 @@ Digest sha256(std::string_view input) {
 }
 
 namespace {
-void appendLength(std::string& message, std::uint64_t length) {
+void append_length(std::string& message, std::uint64_t length) {
     for (int shift = 56; shift >= 0; shift -= 8) {
         message.push_back(static_cast<char>((length >> shift) & 0xffU));
     }
 }
 
-void appendField(std::string& message, std::string_view field) {
-    appendLength(message, field.size());
+void append_field(std::string& message, std::string_view field) {
+    append_length(message, field.size());
     message.append(field);
 }
 
-void appendDigest(std::string& message, std::string_view content) {
+void append_digest(std::string& message, std::string_view content) {
     const auto digest = sha256(content);
     message.append(reinterpret_cast<const char*>(digest.data()), digest.size());
 }
@@ -51,52 +51,52 @@ std::string base64(std::span<const unsigned char> data) {
 
 } /* namespace */
 
-std::string fixtureSigningMessage(Files payload, std::string_view raw, std::string_view canonical) {
+std::string fixture_signing_message(Files payload, std::string_view raw, std::string_view canonical) {
     std::ranges::sort(payload);
     std::string message;
-    appendField(message, "ToneFerry-Plugin-Signature-V1");
-    appendField(message, canonical);
-    appendDigest(message, raw);
-    appendLength(message, payload.size());
+    append_field(message, "ToneFerry-Plugin-Signature-V1");
+    append_field(message, canonical);
+    append_digest(message, raw);
+    append_length(message, payload.size());
     for (const auto& [path, contents] : payload) {
-        appendField(message, path);
-        appendDigest(message, contents);
+        append_field(message, path);
+        append_digest(message, contents);
     }
     return message;
 }
 
-std::string signatureRecord(const FixtureKey& key, Files payload, std::string_view raw, std::string_view canonical) {
-    const auto                                   message = fixtureSigningMessage(std::move(payload), raw, canonical);
+std::string signature_record(const FixtureKey& key, Files payload, std::string_view raw, std::string_view canonical) {
+    const auto                                   message = fixture_signing_message(std::move(payload), raw, canonical);
     std::array<unsigned char, crypto_sign_BYTES> signature{};
     REQUIRE(crypto_sign_detached(signature.data(), nullptr, reinterpret_cast<const unsigned char*>(message.data()),
-                                 message.size(), key.secretKey.data()) == 0);
+                                 message.size(), key.secretKey_.data()) == 0);
     Digest fingerprint{};
-    REQUIRE(crypto_hash_sha256(fingerprint.data(), key.publicKey.data(), key.publicKey.size()) == 0);
+    REQUIRE(crypto_hash_sha256(fingerprint.data(), key.publicKey_.data(), key.publicKey_.size()) == 0);
     std::array<char, 65> hex{};
     sodium_bin2hex(hex.data(), hex.size(), fingerprint.data(), fingerprint.size());
     return R"({"signatureVersion":1,"algorithm":"Ed25519","hash":"SHA-256","keyId":"toneferry.test","publicKey":")" +
-           base64(key.publicKey) + R"(","publicKeyFingerprint":"sha256:)" + hex.data() + R"(","signature":")" +
+           base64(key.publicKey_) + R"(","publicKeyFingerprint":"sha256:)" + hex.data() + R"(","signature":")" +
            base64(signature) + R"("})";
 }
 
-Files signFiles(const FixtureKey& key, Files files, FixtureManifest fixture) {
-    const auto record = signatureRecord(key, files, fixture.raw, fixture.canonical);
-    files.emplace_back("manifest.json", fixture.raw);
+Files sign_files(const FixtureKey& key, Files files, FixtureManifest fixture) {
+    const auto record = signature_record(key, files, fixture.raw_, fixture.canonical_);
+    files.emplace_back("manifest.json", fixture.raw_);
     files.emplace_back("signature.json", record);
     return files;
 }
 
-Files signedFiles(const FixtureKey& key, FixtureManifest fixture) {
-    return signFiles(key,
-                     {
-                         {"index.js",           "export default {};\n"},
-                         {"resources/info.txt", "Local fixture\n"     }
+Files signed_files(const FixtureKey& key, FixtureManifest fixture) {
+    return sign_files(key,
+                      {
+                          {"index.js",           "export default {};\n"},
+                          {"resources/info.txt", "Local fixture\n"     }
     },
-                     fixture);
+                      fixture);
 }
 
-std::vector<std::byte> archiveBytes(const Files& files, zip_int32_t compression,
-                                    const std::function<void(zip_t*, zip_uint64_t)>& configureEntry) {
+std::vector<std::byte> archive_bytes(const Files& files, zip_int32_t compression,
+                                     const std::function<void(zip_t*, zip_uint64_t)>& configureEntry) {
     std::unique_ptr<zip_source_t, decltype(&zip_source_free)> memory{zip_source_buffer_create(nullptr, 0, 0, nullptr),
                                                                      zip_source_free};
     REQUIRE(memory);
@@ -132,4 +132,4 @@ std::vector<std::byte> archiveBytes(const Files& files, zip_int32_t compression,
     return bytes;
 }
 
-} /* namespace toneferry::test::official_plugin */
+} /* namespace tone_ferry::test::official_plugin */

@@ -6,6 +6,29 @@
 
 C++ 注释统一遵循“非单行日志不使用 `//`”。`//` 仅用于单行日志相关注释；普通说明（即使只有一行）使用 `/* … */`，接口文档注释使用 `/** … */`。
 
+## 推荐命名规范
+
+下表适用于 ToneFerry 自有源码及构建辅助文件。C++ Module 用 `.` 分隔名称层次，用 `:` 引出分区。模块各段和分区名使用 PascalCase。命名空间与模块表达相同的职责，使用小写 snake_case。自有非静态数据成员使用 camelCase，并加下划线后缀。编译期常量和静态常量使用 kPascalCase。
+
+| 对象 | 推荐风格 | 示例 |
+|---|---|---|
+| 项目名 | PascalCase | `ToneFerry` |
+| CMake Package | PascalCase | `ToneFerryCore` |
+| C++ Module | PascalCase | `ToneFerry.Core.Application` |
+| Module Partition | PascalCase | `ToneFerry.Core.Application:Types` |
+| Namespace | snake_case | `tone_ferry::core` |
+| Class / Struct | PascalCase | `ApplicationConfig` |
+| Function | snake_case | `initialize_audio()` |
+| Variable | camelCase | `storageAttempted_` |
+| Constant | kPascalCase | `kDefaultTimeout` |
+| Enum | PascalCase | `PlaybackState` |
+| Enum Value | PascalCase | `PlaybackState::Playing` |
+| 文件名 | snake_case | `application_config.cppm` |
+| 目录名 | snake_case | `audio_engine/` |
+| 宏 | UPPER_SNAKE_CASE | `TONE_FERRY_VERSION` |
+
+标准入口、第三方覆盖方法、插件协议、持久化格式和已有构建开关沿用契约名称。修改自有模块、命名空间或公开符号时，同步更新声明、导入、调用方和构建登记。
+
 ## C++ 惯用法
 
 开发和审查时，根据资源生命周期、接口边界、错误语义和性能要求选用成熟的 C++ 惯用法。以下是常见选择，具体设计也可采用其他适合问题的手段。
@@ -55,4 +78,4 @@ C++ 注释统一遵循“非单行日志不使用 `//`”。`//` 仅用于单行
 
 正文说明为什么改、影响了什么，必要时补充验证结果。类型名、API、命令及其他技术专名保留原文。
 
-在 Git 工作副本中首次配置顶层 CMake 构建目录时，CMake 自动调用 [启用脚本](scripts/enable-git-hooks.sh)。也可在仓库根运行 `sh scripts/enable-git-hooks.sh`。普通克隆会启用[项目提交检查](.githooks/commit-msg)。已有自定义 hooks 路径或自己的 commit-msg 时保留现状，按脚本提示接入；默认 hooks 目录仅有其他活动脚本时，会在原目录添加转发入口。
+在 Git 工作副本中首次配置顶层 CMake 构建目录时，CMake 自动调用 [启用脚本](scripts/enable_git_hooks.sh)。也可在仓库根运行 `sh scripts/enable_git_hooks.sh`。普通克隆会启用[项目提交检查](.githooks/commit-msg)。已有自定义 hooks 路径或自己的 commit-msg 时保留现状，按脚本提示接入；默认 hooks 目录仅有其他活动脚本时，会在原目录添加转发入口。

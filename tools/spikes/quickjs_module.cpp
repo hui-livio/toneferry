@@ -42,9 +42,9 @@ int main() {
 
     // 只加载内置 ESM 脚本，不注册文件、网络或模块加载 API。
     // Evaluate only the built-in ESM fixture, without filesystem, network or module loader APIs.
-    constexpr std::string_view source = "export default { async initialize() { return true; } };";
-    auto*                      ctx    = context.get();
-    const JsValue              module{ctx, JS_Eval(ctx, source.data(), source.size(), "provider-spike.mjs",
+    constexpr std::string_view kSource = "export default { async initialize() { return true; } };";
+    auto*                      ctx     = context.get();
+    const JsValue              module{ctx, JS_Eval(ctx, kSource.data(), kSource.size(), "provider-spike.mjs",
                                                    JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY)};
     if (JS_IsException(module.get())) {
         return fail("QuickJS-NG could not compile the ESM fixture");

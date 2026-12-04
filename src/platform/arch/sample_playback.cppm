@@ -1,16 +1,16 @@
-export module toneferry.platform.arch.sample_playback;
+export module ToneFerry.Platform.Arch.SamplePlayback;
 
 import std;
-import toneferry.core.audio.sample_decoder;
-import toneferry.core.domain;
+import ToneFerry.Core.Audio.SampleDecoder;
+import ToneFerry.Core.Domain;
 
-export namespace toneferry::platform::arch {
+export namespace tone_ferry::platform::arch {
 
 /**
  * @brief Decodes the embedded audio sample without opening a device.
  * zh_CN: 读取并解码应用内嵌样例，无需音频设备；播放时在后台调用。
  */
-[[nodiscard]] core::domain::Result<core::audio::DecodedSample> decodeSampleResource();
+[[nodiscard]] core::domain::Result<core::audio::DecodedSample> decode_sample_resource();
 
 /**
  * @brief Volatile state of the sample preview.
@@ -57,4 +57,4 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-} /* namespace toneferry::platform::arch */
+} /* namespace tone_ferry::platform::arch */

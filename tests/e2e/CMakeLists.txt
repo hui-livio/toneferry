@@ -12,7 +12,7 @@ if(TONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE)
         COMMAND "${CMAKE_COMMAND}"
             "-DCTEST_COMMAND=${CMAKE_CTEST_COMMAND}"
             "-DTEST_CONFIG=$<CONFIG>"
-            -P "${PROJECT_SOURCE_DIR}/cmake/RunOfflineAcceptance.cmake"
+            -P "${PROJECT_SOURCE_DIR}/cmake/run_offline_acceptance.cmake"
         WORKING_DIRECTORY "${offline_acceptance_runner}")
 else()
     # Enable each case in development once it is wired; do not reinterpret Catch2 failures as skips.

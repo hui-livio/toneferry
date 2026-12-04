@@ -1,9 +1,9 @@
-export module toneferry.core.application;
+export module ToneFerry.Core.Application;
 
-export import :composition_root;
-export import :execution_domain;
-export import :host_operation_log;
-export import :initial_source_selection;
-export import :playback_checkpoint;
-export import :playback_commands;
-export import :player_contract;
+export import :CompositionRoot;
+export import :ExecutionDomain;
+export import :HostOperationLog;
+export import :InitialSourceSelection;
+export import :PlaybackCheckpoint;
+export import :PlaybackCommands;
+export import :PlayerContract;

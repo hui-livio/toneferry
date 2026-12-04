@@ -3,22 +3,22 @@
 #include <catch2/matchers/catch_matchers.hpp>
 
 import std;
-import toneferry.core.application;
-import toneferry.core.audio;
-import toneferry.core.domain;
-import toneferry.test.mock_audio_output;
+import ToneFerry.Core.Application;
+import ToneFerry.Core.Audio;
+import ToneFerry.Core.Domain;
+import ToneFerry.Test.MockAudioOutput;
 
 namespace {
 
-namespace app    = toneferry::core::application;
-namespace audio  = toneferry::core::audio;
-namespace domain = toneferry::core::domain;
+namespace app    = tone_ferry::core::application;
+namespace audio  = tone_ferry::core::audio;
+namespace domain = tone_ferry::core::domain;
 
-constexpr audio::PcmFormat format{.sampleRate = 48000};
+constexpr audio::PcmFormat kFormat{.sampleRate_ = 48000};
 
 template <typename T>
 concept CanCancel = requires(T token) { token.cancel(); };
-static_assert(!CanCancel<decltype(std::declval<const app::CompositionRoot&>().workCancellation())>);
+static_assert(!CanCancel<decltype(std::declval<const app::CompositionRoot&>().work_cancellation())>);
 
 enum class Step {
     OpenStorage,
@@ -37,104 +37,105 @@ enum class Step {
 
 struct Trace {
     void record(Step step) noexcept {
-        if (count < steps.size()) {
-            steps[count++] = step;
+        if (count_ < steps_.size()) {
+            steps_[count_++] = step;
         } else {
-            overflow = true;
+            overflow_ = true;
         }
     }
-    [[nodiscard]] std::span<const Step> view() const noexcept { return std::span{steps}.first(count); }
+    [[nodiscard]] std::span<const Step> view() const noexcept { return std::span{steps_}.first(count_); }
 
-    std::array<Step, 24> steps{};
-    std::size_t          count    = 0;
-    bool                 overflow = false;
+    std::array<Step, 24> steps_{};
+    std::size_t          count_    = 0;
+    bool                 overflow_ = false;
 };
 
 struct FixtureState {
-    Trace                            trace;
-    domain::SteadyTimePoint          quiesceDeadline{}, saveDeadline{}, checkpointDeadline{};
-    app::CompositionRoot*            root            = nullptr;
-    bool                             failPluginStart = false;
-    std::optional<domain::ErrorCode> quiesceError;
-    std::optional<domain::ErrorCode> saveError;
-    bool                             failStop = false;
-    std::optional<domain::ErrorCode> checkpointError;
-    bool                             throwOnSave               = false;
-    bool                             storageOpen               = false;
-    bool                             admissionClosedAtNotice   = false;
-    bool                             cancellationSeenAtQuiesce = false;
-    bool                             snapshotAvailableAtSave   = false;
-    bool                             commandRejectedDuringSave = false;
+    Trace                            trace_;
+    domain::SteadyTimePoint          quiesceDeadline_{}, saveDeadline_{}, checkpointDeadline_{};
+    app::CompositionRoot*            root_            = nullptr;
+    bool                             failPluginStart_ = false;
+    std::optional<domain::ErrorCode> quiesceError_;
+    std::optional<domain::ErrorCode> saveError_;
+    bool                             failStop_ = false;
+    std::optional<domain::ErrorCode> checkpointError_;
+    bool                             throwOnSave_               = false;
+    bool                             storageOpen_               = false;
+    bool                             admissionClosedAtNotice_   = false;
+    bool                             cancellationSeenAtQuiesce_ = false;
+    bool                             snapshotAvailableAtSave_   = false;
+    bool                             commandRejectedDuringSave_ = false;
 };
 
 app::Status failure(domain::ErrorCode code, const char* messageKey) {
-    return std::unexpected(domain::ServiceError{.code = code, .messageKey = messageKey, .safeDetails = {}});
+    return std::unexpected(domain::ServiceError{.code_ = code, .messageKey_ = messageKey, .safeDetails_ = {}});
 }
 
 class RecordingServices final : public app::ICompositionServices {
 public:
     explicit RecordingServices(FixtureState& state) : state_(state) {}
 
-    [[nodiscard]] app::Status openStorage() override {
-        state_.trace.record(Step::OpenStorage);
-        state_.storageOpen = true;
+    [[nodiscard]] app::Status open_storage() override {
+        state_.trace_.record(Step::OpenStorage);
+        state_.storageOpen_ = true;
         return {};
     }
-    [[nodiscard]] app::Status startPluginWorker() override {
-        state_.trace.record(Step::StartPlugin);
-        if (state_.failPluginStart) {
+    [[nodiscard]] app::Status start_plugin_worker() override {
+        state_.trace_.record(Step::StartPlugin);
+        if (state_.failPluginStart_) {
             return failure(domain::ErrorCode::PluginFailure, "test.plugin_start");
         }
         return {};
     }
-    void notifyClosing() noexcept override {
-        state_.trace.record(Step::NotifyClosing);
-        state_.admissionClosedAtNotice = !state_.root->acceptsCommands();
+    void notify_closing() noexcept override {
+        state_.trace_.record(Step::NotifyClosing);
+        state_.admissionClosedAtNotice_ = !state_.root_->accepts_commands();
     }
-    app::Status quiesceWork(domain::SteadyTimePoint deadline) noexcept override {
-        state_.quiesceDeadline = deadline;
-        state_.trace.record(Step::Quiesce);
-        state_.cancellationSeenAtQuiesce = state_.root->workCancellation().isCancelled();
-        if (state_.quiesceError) {
-            return failure(*state_.quiesceError, "test.quiesce");
+    app::Status quiesce_work(domain::SteadyTimePoint deadline) noexcept override {
+        state_.quiesceDeadline_ = deadline;
+        state_.trace_.record(Step::Quiesce);
+        state_.cancellationSeenAtQuiesce_ = state_.root_->work_cancellation().is_cancelled();
+        if (state_.quiesceError_) {
+            return failure(*state_.quiesceError_, "test.quiesce");
         }
         return {};
     }
-    [[nodiscard]] domain::Result<app::PlaybackCheckpoint> capturePlaybackState(const audio::IAudioOutput& output,
-                                                                               domain::SteadyTimePoint) override {
-        state_.snapshotAvailableAtSave   = state_.storageOpen && output.queryTiming().has_value();
-        bool       called                = false;
-        const auto result                = state_.root->dispatch([&] {
+    [[nodiscard]] domain::Result<app::PlaybackCheckpoint> capture_playback_state(const audio::IAudioOutput& output,
+                                                                                 domain::SteadyTimePoint) override {
+        state_.snapshotAvailableAtSave_ = state_.storageOpen_ && output.query_timing().has_value();
+        bool       called               = false;
+        const auto result               = state_.root_->dispatch([&] {
             called = true;
             return app::Status{};
         });
-        state_.commandRejectedDuringSave = !called && !result && result.error().code == domain::ErrorCode::InvalidState;
+        state_.commandRejectedDuringSave_ =
+            !called && !result && result.error().code_ == domain::ErrorCode::InvalidState;
         return app::PlaybackCheckpoint{};
     }
-    [[nodiscard]] app::Status savePlaybackState(app::PlaybackCheckpoint, domain::SteadyTimePoint deadline) override {
-        state_.saveDeadline = deadline;
-        state_.trace.record(Step::Save);
-        if (state_.throwOnSave) {
+    [[nodiscard]] app::Status save_playback_state(app::PlaybackCheckpoint, domain::SteadyTimePoint deadline) override {
+        state_.saveDeadline_ = deadline;
+        state_.trace_.record(Step::Save);
+        if (state_.throwOnSave_) {
             throw std::runtime_error("test.save_exception");
         }
-        if (state_.saveError) {
-            return failure(*state_.saveError, "test.save");
+        if (state_.saveError_) {
+            return failure(*state_.saveError_, "test.save");
         }
         return {};
     }
-    [[nodiscard]] app::Status checkpointStorage(domain::SteadyTimePoint deadline) override {
-        state_.checkpointDeadline = deadline;
-        state_.trace.record(Step::Checkpoint);
-        if (state_.checkpointError) {
-            return failure(*state_.checkpointError, "test.checkpoint");
+    [[nodiscard]] app::Status checkpoint_storage(domain::SteadyTimePoint deadline) override {
+        state_.checkpointDeadline_ = deadline;
+        state_.trace_.record(Step::Checkpoint);
+        if (state_.checkpointError_) {
+            return failure(*state_.checkpointError_, "test.checkpoint");
         }
         return {};
     }
-    void closeStorage() noexcept override {
-        state_.trace.record(Step::CloseStorage);
-        state_.storageOpen = false;
+    void close_storage() noexcept override {
+        state_.trace_.record(Step::CloseStorage);
+        state_.storageOpen_ = false;
     }
-    void releasePlatform() noexcept override { state_.trace.record(Step::ReleasePlatform); }
+    void release_platform() noexcept override { state_.trace_.record(Step::ReleasePlatform); }
 
 private:
     FixtureState& state_;
@@ -144,32 +145,32 @@ class RecordingAudioOutput final : public audio::IAudioOutput {
 public:
     explicit RecordingAudioOutput(FixtureState& state) : state_(state) {}
 
-    [[nodiscard]] audio::DeviceList enumerateDevices() const override { return mock_.enumerateDevices(); }
-    [[nodiscard]] audio::OptionalDevice defaultDevice() const override { return mock_.defaultDevice(); }
+    [[nodiscard]] audio::DeviceList enumerate_devices() const override { return mock_.enumerate_devices(); }
+    [[nodiscard]] audio::OptionalDevice default_device() const override { return mock_.default_device(); }
     [[nodiscard]] domain::Result<audio::PcmFormat> open(audio::DeviceSelection selection,
                                                         audio::PcmFormat       requested) override {
-        state_.trace.record(Step::OpenAudio);
+        state_.trace_.record(Step::OpenAudio);
         return mock_.open(std::move(selection), requested);
     }
-    [[nodiscard]] domain::Result<audio::OutputTiming> queryTiming() const override { return mock_.queryTiming(); }
+    [[nodiscard]] domain::Result<audio::OutputTiming> query_timing() const override { return mock_.query_timing(); }
     [[nodiscard]] audio::Status start() override {
-        state_.trace.record(Step::StartAudio);
+        state_.trace_.record(Step::StartAudio);
         return mock_.start();
     }
-    [[nodiscard]] audio::WriteResult submitPcm(audio::PcmView pcm) noexcept override { return mock_.submitPcm(pcm); }
+    [[nodiscard]] audio::WriteResult submit_pcm(audio::PcmView pcm) noexcept override { return mock_.submit_pcm(pcm); }
     [[nodiscard]] audio::Status pause() override { return mock_.pause(); }
     [[nodiscard]] audio::Status stop() override {
-        state_.trace.record(Step::StopAudio);
-        if (state_.failStop) {
+        state_.trace_.record(Step::StopAudio);
+        if (state_.failStop_) {
             return failure(domain::ErrorCode::AudioDeviceUnavailable, "test.audio_stop");
         }
         return mock_.stop();
     }
     void close() noexcept override {
-        state_.trace.record(Step::CloseAudio);
+        state_.trace_.record(Step::CloseAudio);
         mock_.close();
     }
-    [[nodiscard]] audio::Status setVolume(float gain) override { return mock_.setVolume(gain); }
+    [[nodiscard]] audio::Status set_volume(float gain) override { return mock_.set_volume(gain); }
 
 private:
     FixtureState&                state_;
@@ -177,29 +178,29 @@ private:
 };
 
 struct Fixture {
-    Fixture() { state.root = &root; }
+    Fixture() { state_.root_ = &root_; }
 
-    FixtureState         state;
-    app::CompositionRoot root{std::make_unique<RecordingServices>(state),
-                              std::make_unique<RecordingAudioOutput>(state)};
+    FixtureState         state_;
+    app::CompositionRoot root_{std::make_unique<RecordingServices>(state_),
+                               std::make_unique<RecordingAudioOutput>(state_)};
 };
 
-constexpr std::array normalOrder{
+constexpr std::array kNormalOrder{
     Step::OpenStorage, Step::StartPlugin, Step::OpenAudio,  Step::NotifyClosing, Step::Quiesce,         Step::Save,
     Step::StopAudio,   Step::CloseAudio,  Step::Checkpoint, Step::CloseStorage,  Step::ReleasePlatform,
 };
 
 TEST_CASE("composition_root.admission_and_shutdown_order", "[core][lifecycle]") {
     Fixture fixture;
-    auto&   root = fixture.root;
-    REQUIRE_FALSE(root.acceptsCommands());
+    auto&   root = fixture.root_;
+    REQUIRE_FALSE(root.accepts_commands());
     REQUIRE_FALSE(root.dispatch([] { return app::Status{}; }).has_value());
 
-    const auto background = root.workCancellation().child();
-    REQUIRE(root.start(format).has_value());
-    REQUIRE(root.acceptsCommands());
-    REQUIRE_FALSE(background.isCancelled());
-    REQUIRE_FALSE(root.start(format).has_value());
+    const auto background = root.work_cancellation().child();
+    REQUIRE(root.start(kFormat).has_value());
+    REQUIRE(root.accepts_commands());
+    REQUIRE_FALSE(background.is_cancelled());
+    REQUIRE_FALSE(root.start(kFormat).has_value());
 
     bool recorded = false;
     REQUIRE(root.dispatch([&] {
@@ -210,220 +211,221 @@ TEST_CASE("composition_root.admission_and_shutdown_order", "[core][lifecycle]") 
     REQUIRE(recorded);
     const auto reentrant = root.dispatch([&] { return root.shutdown(); });
     REQUIRE_FALSE(reentrant.has_value());
-    REQUIRE(reentrant.error().code == domain::ErrorCode::Busy);
+    REQUIRE(reentrant.error().code_ == domain::ErrorCode::Busy);
 
     REQUIRE(root.shutdown().has_value());
-    REQUIRE(background.isCancelled());
-    REQUIRE(fixture.state.admissionClosedAtNotice);
-    REQUIRE(fixture.state.cancellationSeenAtQuiesce);
-    REQUIRE(fixture.state.snapshotAvailableAtSave);
-    REQUIRE(fixture.state.commandRejectedDuringSave);
-    REQUIRE_FALSE(fixture.state.storageOpen);
-    REQUIRE_FALSE(root.acceptsCommands());
+    REQUIRE(background.is_cancelled());
+    REQUIRE(fixture.state_.admissionClosedAtNotice_);
+    REQUIRE(fixture.state_.cancellationSeenAtQuiesce_);
+    REQUIRE(fixture.state_.snapshotAvailableAtSave_);
+    REQUIRE(fixture.state_.commandRejectedDuringSave_);
+    REQUIRE_FALSE(fixture.state_.storageOpen_);
+    REQUIRE_FALSE(root.accepts_commands());
     REQUIRE_FALSE(root.dispatch([] { return app::Status{}; }).has_value());
     REQUIRE(root.shutdown().has_value());
-    REQUIRE_FALSE(fixture.state.trace.overflow);
-    REQUIRE(std::ranges::equal(fixture.state.trace.view(), normalOrder));
+    REQUIRE_FALSE(fixture.state_.trace_.overflow_);
+    REQUIRE(std::ranges::equal(fixture.state_.trace_.view(), kNormalOrder));
 }
 
 TEST_CASE("composition_root.expired_deadline_still_joins_and_cleans_up", "[core][lifecycle]") {
     Fixture fixture;
-    REQUIRE(fixture.root.start(format));
+    REQUIRE(fixture.root_.start(kFormat));
     const auto deadline = domain::SteadyTimePoint::min();
-    const auto result   = fixture.root.shutdown(deadline);
+    const auto result   = fixture.root_.shutdown(deadline);
     REQUIRE_FALSE(result);
-    REQUIRE(result.error().code == domain::ErrorCode::DeadlineExceeded);
-    REQUIRE(result.error().safeDetails.at("phase") == "quiesce");
-    REQUIRE(fixture.state.quiesceDeadline == deadline);
-    REQUIRE(fixture.state.saveDeadline == deadline);
-    REQUIRE(fixture.state.checkpointDeadline == deadline);
-    REQUIRE(fixture.state.cancellationSeenAtQuiesce);
-    REQUIRE(std::ranges::equal(fixture.state.trace.view(), normalOrder));
-    const auto repeated = fixture.root.shutdown();
+    REQUIRE(result.error().code_ == domain::ErrorCode::DeadlineExceeded);
+    REQUIRE(result.error().safeDetails_.at("phase") == "quiesce");
+    REQUIRE(fixture.state_.quiesceDeadline_ == deadline);
+    REQUIRE(fixture.state_.saveDeadline_ == deadline);
+    REQUIRE(fixture.state_.checkpointDeadline_ == deadline);
+    REQUIRE(fixture.state_.cancellationSeenAtQuiesce_);
+    REQUIRE(std::ranges::equal(fixture.state_.trace_.view(), kNormalOrder));
+    const auto repeated = fixture.root_.shutdown();
     REQUIRE_FALSE(repeated);
-    REQUIRE(repeated.error().code == domain::ErrorCode::DeadlineExceeded);
-    REQUIRE(std::ranges::equal(fixture.state.trace.view(), normalOrder));
+    REQUIRE(repeated.error().code_ == domain::ErrorCode::DeadlineExceeded);
+    REQUIRE(std::ranges::equal(fixture.state_.trace_.view(), kNormalOrder));
 }
 
 TEST_CASE("composition_root.shutdown_before_start_honors_deadline", "[core][lifecycle]") {
     Fixture    fixture;
     const auto deadline = GENERATE(domain::SteadyTimePoint::min(), domain::SteadyTimePoint::max());
-    const auto result   = fixture.root.shutdown(deadline);
+    const auto result   = fixture.root_.shutdown(deadline);
     const bool expired  = deadline == domain::SteadyTimePoint::min();
     REQUIRE(result.has_value() == !expired);
     if (expired) {
-        REQUIRE(result.error().code == domain::ErrorCode::DeadlineExceeded);
-        REQUIRE(result.error().safeDetails.at("phase") == "quiesce");
+        REQUIRE(result.error().code_ == domain::ErrorCode::DeadlineExceeded);
+        REQUIRE(result.error().safeDetails_.at("phase") == "quiesce");
     }
-    REQUIRE(fixture.root.workCancellation().isCancelled());
-    REQUIRE_FALSE(fixture.root.acceptsCommands());
-    constexpr std::array expected{Step::ReleasePlatform};
-    REQUIRE(std::ranges::equal(fixture.state.trace.view(), expected));
-    const auto repeated = fixture.root.shutdown();
+    REQUIRE(fixture.root_.work_cancellation().is_cancelled());
+    REQUIRE_FALSE(fixture.root_.accepts_commands());
+    constexpr std::array kExpected{Step::ReleasePlatform};
+    REQUIRE(std::ranges::equal(fixture.state_.trace_.view(), kExpected));
+    const auto repeated = fixture.root_.shutdown();
     REQUIRE(repeated.has_value() == result.has_value());
     if (expired) {
-        REQUIRE(repeated.error().code == domain::ErrorCode::DeadlineExceeded);
-        REQUIRE(repeated.error().safeDetails == result.error().safeDetails);
+        REQUIRE(repeated.error().code_ == domain::ErrorCode::DeadlineExceeded);
+        REQUIRE(repeated.error().safeDetails_ == result.error().safeDetails_);
     }
-    REQUIRE(std::ranges::equal(fixture.state.trace.view(), expected));
+    REQUIRE(std::ranges::equal(fixture.state_.trace_.view(), kExpected));
 }
 
 TEST_CASE("composition_root.adapter_deadline_reports_phase", "[core][lifecycle]") {
     Fixture fixture;
-    REQUIRE(fixture.root.start(format));
+    REQUIRE(fixture.root_.start(kFormat));
     const auto phase = GENERATE(std::string_view{"save"}, std::string_view{"checkpoint"});
     if (phase == "save") {
-        fixture.state.saveError = domain::ErrorCode::DeadlineExceeded;
+        fixture.state_.saveError_ = domain::ErrorCode::DeadlineExceeded;
     } else {
-        fixture.state.checkpointError = domain::ErrorCode::DeadlineExceeded;
+        fixture.state_.checkpointError_ = domain::ErrorCode::DeadlineExceeded;
     }
-    const auto result = fixture.root.shutdown(domain::SteadyTimePoint::max());
+    const auto result = fixture.root_.shutdown(domain::SteadyTimePoint::max());
     REQUIRE_FALSE(result);
-    REQUIRE(result.error().code == domain::ErrorCode::DeadlineExceeded);
-    REQUIRE(result.error().messageKey == (phase == "save" ? "test.save" : "test.checkpoint"));
-    REQUIRE(result.error().safeDetails.contains("phase"));
-    REQUIRE(result.error().safeDetails.at("phase") == phase);
-    REQUIRE(std::ranges::equal(fixture.state.trace.view(), normalOrder));
-    const auto repeated = fixture.root.shutdown();
+    REQUIRE(result.error().code_ == domain::ErrorCode::DeadlineExceeded);
+    REQUIRE(result.error().messageKey_ == (phase == "save" ? "test.save" : "test.checkpoint"));
+    REQUIRE(result.error().safeDetails_.contains("phase"));
+    REQUIRE(result.error().safeDetails_.at("phase") == phase);
+    REQUIRE(std::ranges::equal(fixture.state_.trace_.view(), kNormalOrder));
+    const auto repeated = fixture.root_.shutdown();
     REQUIRE_FALSE(repeated);
-    REQUIRE(repeated.error().safeDetails == result.error().safeDetails);
-    REQUIRE(std::ranges::equal(fixture.state.trace.view(), normalOrder));
+    REQUIRE(repeated.error().safeDetails_ == result.error().safeDetails_);
+    REQUIRE(std::ranges::equal(fixture.state_.trace_.view(), kNormalOrder));
 }
 
 TEST_CASE("execution_domain.bounded_admission", "[core][execution]") {
     const domain::SteadyTimePoint now{};
-    domain::OperationContext      context{.operationId  = domain::OperationId{domain::Uuid::timeV7()},
-                                          .deadline     = now + std::chrono::seconds{1},
-                                          .cancellation = {},
-                                          .retryBudget  = {}};
+    domain::OperationContext      context{.operationId_  = domain::OperationId{domain::Uuid::time_v7()},
+                                          .deadline_     = now + std::chrono::seconds{1},
+                                          .cancellation_ = {},
+                                          .retryBudget_  = {}};
     const auto                    policy =
-        GENERATE(app::uiDomain, app::musicDomain, app::audioDomain, app::databaseDomain, app::pluginDomain);
-    CAPTURE(policy.name);
-    REQUIRE(policy.checkAdmission(context, now, policy.queueCapacity - 1, true));
-    const auto full = policy.checkAdmission(context, now, policy.queueCapacity, true);
+        GENERATE(app::kUiDomain, app::kMusicDomain, app::kAudioDomain, app::kDatabaseDomain, app::kPluginDomain);
+    CAPTURE(policy.name_);
+    REQUIRE(policy.check_admission(context, now, policy.queueCapacity_ - 1, true));
+    const auto full = policy.check_admission(context, now, policy.queueCapacity_, true);
     REQUIRE_FALSE(full);
-    REQUIRE(full.error().code == domain::ErrorCode::Busy);
-    REQUIRE(full.error().operation == context.operationId);
-    REQUIRE(full.error().safeDetails.at("domain") == policy.name);
-    REQUIRE(full.error().safeDetails.at("queueDepth") == std::to_string(policy.queueCapacity));
-    const auto closed = policy.checkAdmission(context, now, 0, false);
+    REQUIRE(full.error().code_ == domain::ErrorCode::Busy);
+    REQUIRE(full.error().operation_ == context.operationId_);
+    REQUIRE(full.error().safeDetails_.at("domain") == policy.name_);
+    REQUIRE(full.error().safeDetails_.at("queueDepth") == std::to_string(policy.queueCapacity_));
+    const auto closed = policy.check_admission(context, now, 0, false);
     REQUIRE_FALSE(closed);
-    REQUIRE(closed.error().code == domain::ErrorCode::InvalidState);
-    const auto expired = policy.checkAdmission(context, context.deadline, 0, true);
+    REQUIRE(closed.error().code_ == domain::ErrorCode::InvalidState);
+    const auto expired = policy.check_admission(context, context.deadline_, 0, true);
     REQUIRE_FALSE(expired);
-    REQUIRE(expired.error().code == domain::ErrorCode::DeadlineExceeded);
-    context.cancellation.cancel();
-    const auto cancelled = policy.checkAdmission(context, now, 0, true);
+    REQUIRE(expired.error().code_ == domain::ErrorCode::DeadlineExceeded);
+    context.cancellation_.cancel();
+    const auto cancelled = policy.check_admission(context, now, 0, true);
     REQUIRE_FALSE(cancelled);
-    REQUIRE(cancelled.error().code == domain::ErrorCode::Cancelled);
+    REQUIRE(cancelled.error().code_ == domain::ErrorCode::Cancelled);
 }
 
 TEST_CASE("composition_root.cancellation_authority_is_scoped", "[core][lifecycle]") {
     Fixture fixture;
-    REQUIRE(fixture.root.start(format).has_value());
+    REQUIRE(fixture.root_.start(kFormat).has_value());
 
-    const auto observer  = fixture.root.workCancellation();
+    const auto observer  = fixture.root_.work_cancellation();
     const auto firstTask = observer.child();
     const auto sibling   = observer.child();
     firstTask.cancel();
-    REQUIRE(firstTask.isCancelled());
-    REQUIRE_FALSE(sibling.isCancelled());
-    REQUIRE_FALSE(observer.isCancelled());
-    REQUIRE(fixture.root.dispatch([] { return app::Status{}; }).has_value());
+    REQUIRE(firstTask.is_cancelled());
+    REQUIRE_FALSE(sibling.is_cancelled());
+    REQUIRE_FALSE(observer.is_cancelled());
+    REQUIRE(fixture.root_.dispatch([] { return app::Status{}; }).has_value());
 
-    REQUIRE(fixture.root.shutdown().has_value());
-    REQUIRE(observer.isCancelled());
-    REQUIRE(sibling.isCancelled());
-    REQUIRE(observer.child().isCancelled());
+    REQUIRE(fixture.root_.shutdown().has_value());
+    REQUIRE(observer.is_cancelled());
+    REQUIRE(sibling.is_cancelled());
+    REQUIRE(observer.child().is_cancelled());
 }
 
 TEST_CASE("composition_root.partial_startup_unwinds", "[core][lifecycle]") {
     Fixture fixture;
     SECTION("plugin startup fails before audio opens") {
-        fixture.state.failPluginStart = true;
-        const auto result             = fixture.root.start(format);
+        fixture.state_.failPluginStart_ = true;
+        const auto result               = fixture.root_.start(kFormat);
         REQUIRE_FALSE(result.has_value());
-        REQUIRE(result.error().code == domain::ErrorCode::PluginFailure);
-        constexpr std::array expected{Step::OpenStorage, Step::StartPlugin, Step::Quiesce, Step::CloseStorage,
-                                      Step::ReleasePlatform};
-        REQUIRE(std::ranges::equal(fixture.state.trace.view(), expected));
+        REQUIRE(result.error().code_ == domain::ErrorCode::PluginFailure);
+        constexpr std::array kExpected{Step::OpenStorage, Step::StartPlugin, Step::Quiesce, Step::CloseStorage,
+                                       Step::ReleasePlatform};
+        REQUIRE(std::ranges::equal(fixture.state_.trace_.view(), kExpected));
     }
     SECTION("failed audio open closes the attempted audio backend") {
-        const auto result = fixture.root.start(audio::PcmFormat{});
+        const auto result = fixture.root_.start(audio::PcmFormat{});
         REQUIRE_FALSE(result.has_value());
-        REQUIRE(result.error().code == domain::ErrorCode::InvalidArgument);
-        constexpr std::array expected{Step::OpenStorage, Step::StartPlugin,  Step::OpenAudio,      Step::Quiesce,
-                                      Step::CloseAudio,  Step::CloseStorage, Step::ReleasePlatform};
-        REQUIRE(std::ranges::equal(fixture.state.trace.view(), expected));
+        REQUIRE(result.error().code_ == domain::ErrorCode::InvalidArgument);
+        constexpr std::array kExpected{Step::OpenStorage, Step::StartPlugin,  Step::OpenAudio,      Step::Quiesce,
+                                       Step::CloseAudio,  Step::CloseStorage, Step::ReleasePlatform};
+        REQUIRE(std::ranges::equal(fixture.state_.trace_.view(), kExpected));
     }
-    REQUIRE_FALSE(fixture.root.acceptsCommands());
-    REQUIRE(fixture.state.cancellationSeenAtQuiesce);
-    REQUIRE(fixture.root.shutdown().has_value());
+    REQUIRE_FALSE(fixture.root_.accepts_commands());
+    REQUIRE(fixture.state_.cancellationSeenAtQuiesce_);
+    REQUIRE(fixture.root_.shutdown().has_value());
 }
 
 TEST_CASE("composition_root.shutdown_errors_preserve_cleanup", "[core][lifecycle]") {
     Fixture fixture;
-    REQUIRE(fixture.root.start(format).has_value());
-    fixture.state.saveError       = domain::ErrorCode::StorageFailure;
-    fixture.state.failStop        = true;
-    fixture.state.checkpointError = domain::ErrorCode::StorageFailure;
-    const auto result             = fixture.root.shutdown();
+    REQUIRE(fixture.root_.start(kFormat).has_value());
+    fixture.state_.saveError_       = domain::ErrorCode::StorageFailure;
+    fixture.state_.failStop_        = true;
+    fixture.state_.checkpointError_ = domain::ErrorCode::StorageFailure;
+    const auto result               = fixture.root_.shutdown();
     REQUIRE_FALSE(result.has_value());
-    REQUIRE(result.error().code == domain::ErrorCode::StorageFailure);
-    REQUIRE(result.error().messageKey == "test.save");
-    const auto repeated = fixture.root.shutdown();
+    REQUIRE(result.error().code_ == domain::ErrorCode::StorageFailure);
+    REQUIRE(result.error().messageKey_ == "test.save");
+    const auto repeated = fixture.root_.shutdown();
     REQUIRE_FALSE(repeated.has_value());
-    REQUIRE(repeated.error().code == result.error().code);
-    REQUIRE(repeated.error().messageKey == result.error().messageKey);
-    REQUIRE(std::ranges::equal(fixture.state.trace.view(), normalOrder));
-    REQUIRE_FALSE(fixture.state.storageOpen);
+    REQUIRE(repeated.error().code_ == result.error().code_);
+    REQUIRE(repeated.error().messageKey_ == result.error().messageKey_);
+    REQUIRE(std::ranges::equal(fixture.state_.trace_.view(), kNormalOrder));
+    REQUIRE_FALSE(fixture.state_.storageOpen_);
 }
 
 TEST_CASE("composition_root.unreconciled_transaction_skips_final_save", "[core][lifecycle]") {
     Fixture fixture;
-    REQUIRE(fixture.root.start(format));
-    fixture.state.quiesceError    = GENERATE(domain::ErrorCode::OutcomeUnknown, domain::ErrorCode::DeadlineExceeded);
-    fixture.state.checkpointError = domain::ErrorCode::StorageFailure;
-    const auto deadline           = domain::SteadyTimePoint::max();
-    const auto result             = fixture.root.shutdown(deadline);
+    REQUIRE(fixture.root_.start(kFormat));
+    fixture.state_.quiesceError_    = GENERATE(domain::ErrorCode::OutcomeUnknown, domain::ErrorCode::DeadlineExceeded);
+    fixture.state_.checkpointError_ = domain::ErrorCode::StorageFailure;
+    const auto deadline             = domain::SteadyTimePoint::max();
+    const auto result               = fixture.root_.shutdown(deadline);
     REQUIRE_FALSE(result);
-    REQUIRE(result.error().code == *fixture.state.quiesceError);
-    REQUIRE(result.error().messageKey == "test.quiesce");
-    REQUIRE(fixture.state.cancellationSeenAtQuiesce);
-    REQUIRE(fixture.state.quiesceDeadline == deadline);
-    REQUIRE(fixture.state.checkpointDeadline == deadline);
-    constexpr std::array expected{Step::OpenStorage,  Step::StartPlugin,    Step::OpenAudio,  Step::NotifyClosing,
-                                  Step::Quiesce,      Step::StopAudio,      Step::CloseAudio, Step::Checkpoint,
-                                  Step::CloseStorage, Step::ReleasePlatform};
-    REQUIRE(std::ranges::equal(fixture.state.trace.view(), expected));
-    REQUIRE_FALSE(fixture.state.storageOpen);
-    const auto repeated = fixture.root.shutdown();
+    REQUIRE(result.error().code_ == *fixture.state_.quiesceError_);
+    REQUIRE(result.error().messageKey_ == "test.quiesce");
+    REQUIRE(fixture.state_.cancellationSeenAtQuiesce_);
+    REQUIRE(fixture.state_.quiesceDeadline_ == deadline);
+    REQUIRE(fixture.state_.checkpointDeadline_ == deadline);
+    constexpr std::array kExpected{Step::OpenStorage,  Step::StartPlugin,    Step::OpenAudio,  Step::NotifyClosing,
+                                   Step::Quiesce,      Step::StopAudio,      Step::CloseAudio, Step::Checkpoint,
+                                   Step::CloseStorage, Step::ReleasePlatform};
+    REQUIRE(std::ranges::equal(fixture.state_.trace_.view(), kExpected));
+    REQUIRE_FALSE(fixture.state_.storageOpen_);
+    const auto repeated = fixture.root_.shutdown();
     REQUIRE_FALSE(repeated);
-    REQUIRE(repeated.error().code == result.error().code);
-    REQUIRE(repeated.error().safeDetails == result.error().safeDetails);
-    REQUIRE(std::ranges::equal(fixture.state.trace.view(), expected));
+    REQUIRE(repeated.error().code_ == result.error().code_);
+    REQUIRE(repeated.error().safeDetails_ == result.error().safeDetails_);
+    REQUIRE(std::ranges::equal(fixture.state_.trace_.view(), kExpected));
 }
 
 TEST_CASE("composition_root.shutdown_exception_releases_resources", "[core][lifecycle]") {
     Fixture fixture;
-    REQUIRE(fixture.root.start(format).has_value());
-    fixture.state.throwOnSave = true;
-    REQUIRE_THROWS_AS(fixture.root.shutdown(), std::runtime_error);
-    constexpr std::array expected{Step::OpenStorage,   Step::StartPlugin,  Step::OpenAudio,
-                                  Step::NotifyClosing, Step::Quiesce,      Step::Save,
-                                  Step::CloseAudio,    Step::CloseStorage, Step::ReleasePlatform};
-    REQUIRE_FALSE(fixture.root.acceptsCommands());
-    REQUIRE_THROWS_WITH(fixture.root.shutdown(), "test.save_exception");
-    REQUIRE(std::ranges::equal(fixture.state.trace.view(), expected));
+    REQUIRE(fixture.root_.start(kFormat).has_value());
+    fixture.state_.throwOnSave_ = true;
+    REQUIRE_THROWS_AS(fixture.root_.shutdown(), std::runtime_error);
+    constexpr std::array kExpected{Step::OpenStorage,   Step::StartPlugin,  Step::OpenAudio,
+                                   Step::NotifyClosing, Step::Quiesce,      Step::Save,
+                                   Step::CloseAudio,    Step::CloseStorage, Step::ReleasePlatform};
+    REQUIRE_FALSE(fixture.root_.accepts_commands());
+    REQUIRE_THROWS_WITH(fixture.root_.shutdown(), "test.save_exception");
+    REQUIRE(std::ranges::equal(fixture.state_.trace_.view(), kExpected));
 }
 
 TEST_CASE("host logs one sanitized failure when shutdown throws", "[core][lifecycle][log]") {
     Fixture fixture;
-    REQUIRE(fixture.root.start(format).has_value());
-    fixture.state.throwOnSave = true;
+    REQUIRE(fixture.root_.start(kFormat).has_value());
+    fixture.state_.throwOnSave_ = true;
     std::ostringstream diagnostics;
-    REQUIRE_FALSE(app::runLoggedHostOperation(diagnostics, app::HostOperation::Shutdown,
-                                              [&] { return fixture.root.shutdown(domain::SteadyTimePoint::max()); }));
+    REQUIRE_FALSE(app::run_logged_host_operation(diagnostics, app::HostOperation::Shutdown, [&] {
+        return fixture.root_.shutdown(domain::SteadyTimePoint::max());
+    }));
     const auto record = diagnostics.str();
     CHECK(record.ends_with("}\n"));
     CHECK(std::ranges::count(record, '\n') == 1);
@@ -436,8 +438,8 @@ public:
     using Lookup =
         std::function<domain::Result<domain::TrackId>(domain::LocalAssetId, const domain::OperationContext&)>;
     explicit SourceStub(Lookup lookup) : lookup_(std::move(lookup)) {}
-    domain::Result<domain::TrackId> findTrack(domain::LocalAssetId            asset,
-                                              const domain::OperationContext& context) override {
+    domain::Result<domain::TrackId> find_track(domain::LocalAssetId            asset,
+                                               const domain::OperationContext& context) override {
         return lookup_(asset, context);
     }
 
@@ -448,95 +450,95 @@ private:
 TEST_CASE("application command port correlates replies and preserves the last selected item", "[application][ports]") {
     Fixture                    fixture;
     app::PlayerService         player;
-    const app::SelectLocalItem selection{domain::LocalAssetId{domain::Uuid::randomV4()},
-                                         domain::QueueItemId{domain::Uuid::randomV4()}};
-    const domain::TrackId      track{domain::Uuid::randomV4()};
+    const app::SelectLocalItem selection{domain::LocalAssetId{domain::Uuid::random_v4()},
+                                         domain::QueueItemId{domain::Uuid::random_v4()}};
+    const domain::TrackId      track{domain::Uuid::random_v4()};
     const auto                 makeContext = [&] {
-        return domain::OperationContext{.operationId  = domain::OperationId{domain::Uuid::randomV4()},
-                                        .deadline     = domain::SteadyTimePoint::max(),
-                                        .cancellation = fixture.root.workCancellation().child(),
-                                        .retryBudget  = {}};
+        return domain::OperationContext{.operationId_  = domain::OperationId{domain::Uuid::random_v4()},
+                                        .deadline_     = domain::SteadyTimePoint::max(),
+                                        .cancellation_ = fixture.root_.work_cancellation().child(),
+                                        .retryBudget_  = {}};
     };
     auto                  request = makeContext();
     unsigned              lookups = 0;
     SourceStub            source{[&](domain::LocalAssetId asset, const domain::OperationContext& context) {
         ++lookups;
-        CHECK(asset == selection.asset);
-        CHECK(context.operationId == request.operationId);
+        CHECK(asset == selection.asset_);
+        CHECK(context.operationId_ == request.operationId_);
         return track;
     }};
-    app::PlaybackCommands commands{fixture.root, player, source};
+    app::PlaybackCommands commands{fixture.root_, player, source};
     const auto            early = commands.submit(selection, request);
-    REQUIRE_FALSE(early.result);
-    CHECK(early.result.error().error.code == domain::ErrorCode::InvalidState);
-    CHECK(early.result.error().error.operation == request.operationId);
-    REQUIRE(fixture.root.start(format));
+    REQUIRE_FALSE(early.result_);
+    CHECK(early.result_.error().error_.code_ == domain::ErrorCode::InvalidState);
+    CHECK(early.result_.error().error_.operation_ == request.operationId_);
+    REQUIRE(fixture.root_.start(kFormat));
 
     SECTION("unstarted and expired work never calls the source") {
-        request.deadline   = domain::SteadyTimePoint::min();
+        request.deadline_  = domain::SteadyTimePoint::min();
         const auto expired = commands.submit(selection, request);
-        REQUIRE_FALSE(expired.result);
-        CHECK(expired.result.error().error.code == domain::ErrorCode::DeadlineExceeded);
-        request.cancellation.cancel();
+        REQUIRE_FALSE(expired.result_);
+        CHECK(expired.result_.error().error_.code_ == domain::ErrorCode::DeadlineExceeded);
+        request.cancellation_.cancel();
         const auto cancelled = commands.submit(selection, request);
-        REQUIRE_FALSE(cancelled.result);
-        CHECK(cancelled.result.error().error.code == domain::ErrorCode::Cancelled);
+        REQUIRE_FALSE(cancelled.result_);
+        CHECK(cancelled.result_.error().error_.code_ == domain::ErrorCode::Cancelled);
         CHECK(lookups == 0);
     }
 
     SECTION("successful lookup and adapter failures use the same caller") {
         auto selected = commands.submit(selection, request);
-        REQUIRE(selected.result);
-        CHECK(selected.operation == request.operationId);
-        CHECK(selected.result->currentItem == selection.item);
-        CHECK(selected.result->track == track);
-        CHECK(selected.result->state == app::PlaybackState::Stopped);
-        CHECK_FALSE(selected.result->session);
+        REQUIRE(selected.result_);
+        CHECK(selected.operation_ == request.operationId_);
+        CHECK(selected.result_->currentItem_ == selection.item_);
+        CHECK(selected.result_->track_ == track);
+        CHECK(selected.result_->state_ == app::PlaybackState::Stopped);
+        CHECK_FALSE(selected.result_->session_);
         CHECK(lookups == 1);
-        const auto                 revision = selected.result->revision;
+        const auto                 revision = selected.result_->revision_;
         const auto                 second   = makeContext();
-        const app::SelectLocalItem replacement{selection.asset, domain::QueueItemId{domain::Uuid::randomV4()}};
+        const app::SelectLocalItem replacement{selection.asset_, domain::QueueItemId{domain::Uuid::random_v4()}};
         const auto code = GENERATE(domain::ErrorCode::ProviderUnavailable, domain::ErrorCode::Cancelled);
         SourceStub substitute{
             [&](domain::LocalAssetId, const domain::OperationContext& ctx) -> domain::Result<domain::TrackId> {
                 if (code == domain::ErrorCode::Cancelled) {
-                    ctx.cancellation.cancel();
+                    ctx.cancellation_.cancel();
                     return track;
                 }
                 return std::unexpected(domain::ServiceError{
-                    .code = code, .messageKey = "test.source_unavailable", .retryable = true, .safeDetails = {}});
+                    .code_ = code, .messageKey_ = "test.source_unavailable", .retryable_ = true, .safeDetails_ = {}});
             }};
-        app::PlaybackCommands substituted{fixture.root, player, substitute};
+        app::PlaybackCommands substituted{fixture.root_, player, substitute};
         const auto            rejected = substituted.submit(replacement, second);
-        REQUIRE_FALSE(rejected.result);
-        CHECK(rejected.operation == second.operationId);
-        CHECK(rejected.result.error().error.operation == second.operationId);
-        CHECK(rejected.result.error().error.code == code);
+        REQUIRE_FALSE(rejected.result_);
+        CHECK(rejected.operation_ == second.operationId_);
+        CHECK(rejected.result_.error().error_.operation_ == second.operationId_);
+        CHECK(rejected.result_.error().error_.code_ == code);
         if (code == domain::ErrorCode::ProviderUnavailable) {
-            CHECK(rejected.result.error().error.retryable);
-            CHECK(rejected.result.error().error.messageKey == "test.source_unavailable");
+            CHECK(rejected.result_.error().error_.retryable_);
+            CHECK(rejected.result_.error().error_.messageKey_ == "test.source_unavailable");
         }
-        CHECK(rejected.result.error().snapshot.revision == revision);
-        CHECK(player.snapshot().currentItem == selection.item);
+        CHECK(rejected.result_.error().snapshot_.revision_ == revision);
+        CHECK(player.snapshot().currentItem_ == selection.item_);
     }
 
     SECTION("player command failures retain the player snapshot") {
         const auto reply = commands.submit(app::PlayerCommand{app::PauseCommand{}}, request);
-        REQUIRE_FALSE(reply.result);
-        CHECK(reply.result.error().error.code == domain::ErrorCode::InvalidState);
-        CHECK(reply.result.error().snapshot.state == app::PlaybackState::Idle);
+        REQUIRE_FALSE(reply.result_);
+        CHECK(reply.result_.error().error_.code_ == domain::ErrorCode::InvalidState);
+        CHECK(reply.result_.error().snapshot_.state_ == app::PlaybackState::Idle);
         CHECK(lookups == 0);
     }
-    REQUIRE(fixture.root.shutdown());
+    REQUIRE(fixture.root_.shutdown());
     const auto closed = commands.submit(selection, request);
-    REQUIRE_FALSE(closed.result);
-    CHECK(closed.result.error().error.code == domain::ErrorCode::Cancelled);
+    REQUIRE_FALSE(closed.result_);
+    CHECK(closed.result_.error().error_.code_ == domain::ErrorCode::Cancelled);
     const auto lookupsBefore = lookups;
     auto       fresh         = makeContext();
-    fresh.cancellation       = domain::CancellationToken{};
+    fresh.cancellation_      = domain::CancellationToken{};
     const auto afterShutdown = commands.submit(selection, fresh);
-    REQUIRE_FALSE(afterShutdown.result);
-    CHECK(afterShutdown.result.error().error.code == domain::ErrorCode::InvalidState);
+    REQUIRE_FALSE(afterShutdown.result_);
+    CHECK(afterShutdown.result_.error().error_.code_ == domain::ErrorCode::InvalidState);
     CHECK(lookups == lookupsBefore);
 }
 

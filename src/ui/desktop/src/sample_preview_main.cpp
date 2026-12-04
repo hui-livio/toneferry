@@ -10,21 +10,21 @@
 #include <cstdlib>
 
 import std;
-import toneferry.platform.arch.sample_playback;
+import ToneFerry.Platform.Arch.SamplePlayback;
 
 namespace {
 
-int checkSampleResource(int& argc, char* argv[]) {
+int check_sample_resource(int& argc, char* argv[]) {
     // 资源冒烟测试不加载图形或音频后端，并复用播放的资源解码入口。
     // The smoke test loads no GUI or audio backend and shares the playback resource decoder.
     const QCoreApplication app(argc, argv);
-    const auto             sample = toneferry::platform::arch::decodeSampleResource();
+    const auto             sample = tone_ferry::platform::arch::decode_sample_resource();
     if (!sample) {
         QTextStream(stderr) << "Could not decode the bundled sample ("
-                            << QString::fromStdString(sample.error().messageKey) << ").\n";
+                            << QString::fromStdString(sample.error().messageKey_) << ").\n";
         return EXIT_FAILURE;
     }
-    QTextStream(stdout) << "Decoded " << sample->frameCount() << " embedded PCM frames.\n";
+    QTextStream(stdout) << "Decoded " << sample->frame_count() << " embedded PCM frames.\n";
     return EXIT_SUCCESS;
 }
 
@@ -32,12 +32,12 @@ int checkSampleResource(int& argc, char* argv[]) {
 
 int main(int argc, char* argv[]) {
     if (argc == 2 && std::string_view(argv[1]) == "--check-sample") {
-        return checkSampleResource(argc, argv);
+        return check_sample_resource(argc, argv);
     }
 
     using namespace std::chrono_literals;
-    using toneferry::platform::arch::SamplePlayback;
-    using toneferry::platform::arch::SamplePlaybackState;
+    using tone_ferry::platform::arch::SamplePlayback;
+    using tone_ferry::platform::arch::SamplePlaybackState;
 
     const QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("ToneFerry Sample Preview"));

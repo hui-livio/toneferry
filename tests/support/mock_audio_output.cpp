@@ -1,14 +1,14 @@
-module toneferry.test.mock_audio_output;
+module ToneFerry.Test.MockAudioOutput;
 
 import std;
-import toneferry.core.audio;
-import toneferry.core.audio.detail.output_state;
-import toneferry.core.domain;
+import ToneFerry.Core.Audio;
+import ToneFerry.Core.Audio.Detail.OutputState;
+import ToneFerry.Core.Domain;
 
-namespace toneferry::core::audio::test {
+namespace tone_ferry::core::audio::test {
 namespace {
 
-std::unexpected<domain::ServiceError> deviceUnavailable() {
+std::unexpected<domain::ServiceError> device_unavailable() {
     return detail::error(domain::ErrorCode::AudioDeviceUnavailable, "audio.device_unavailable");
 }
 
@@ -17,10 +17,10 @@ std::unexpected<domain::ServiceError> deviceUnavailable() {
 MockAudioOutput::MockAudioOutput(std::size_t captureLimit, std::vector<std::size_t> writeLimits, DeviceList devices)
     : captureLimit_(captureLimit), writeLimits_(std::move(writeLimits)), devices_(std::move(devices)) {}
 
-DeviceList MockAudioOutput::enumerateDevices() const { return devices_; }
+DeviceList MockAudioOutput::enumerate_devices() const { return devices_; }
 
-OptionalDevice MockAudioOutput::defaultDevice() const {
-    const auto device = std::ranges::find(devices_, true, &OutputDeviceView::isSystemDefault);
+OptionalDevice MockAudioOutput::default_device() const {
+    const auto device = std::ranges::find(devices_, true, &OutputDeviceView::isSystemDefault_);
     if (device == devices_.end()) {
         return std::nullopt;
     }
@@ -28,36 +28,36 @@ OptionalDevice MockAudioOutput::defaultDevice() const {
 }
 
 domain::Result<PcmFormat> MockAudioOutput::open(DeviceSelection selection, PcmFormat requested) {
-    if (state_.isOpen()) {
-        return detail::OutputState::invalidState();
+    if (state_.is_open()) {
+        return detail::OutputState::invalid_state();
     }
     // 只在 open 时解析路由；默认设备变化由调用方决定何时重开。
     // Resolve the route at open time; the caller chooses when to reopen after a default change.
     std::string deviceId;
-    switch (selection.mode) {
+    switch (selection.mode_) {
     case DeviceRouteMode::FollowSystemDefault: {
-        auto device = defaultDevice();
+        auto device = default_device();
         if (!device) {
-            return deviceUnavailable();
+            return device_unavailable();
         }
-        deviceId = std::move(device->deviceId);
+        deviceId = std::move(device->deviceId_);
         break;
     }
     case DeviceRouteMode::Fixed:
-        if (selection.deviceId.empty()) {
+        if (selection.deviceId_.empty()) {
             return detail::error(domain::ErrorCode::InvalidArgument, "audio.missing_device_id");
         }
-        if (!std::ranges::contains(devices_, selection.deviceId, &OutputDeviceView::deviceId)) {
-            return deviceUnavailable();
+        if (!std::ranges::contains(devices_, selection.deviceId_, &OutputDeviceView::deviceId_)) {
+            return device_unavailable();
         }
-        deviceId = std::move(selection.deviceId);
+        deviceId = std::move(selection.deviceId_);
         break;
     default:
         return detail::error(domain::ErrorCode::InvalidArgument, "audio.invalid_route_mode");
     }
 
-    const auto stride = requested.bytesPerFrame();
-    if (requested.sampleRate == 0 || stride == 0) {
+    const auto stride = requested.bytes_per_frame();
+    if (requested.sampleRate_ == 0 || stride == 0) {
         return detail::error(domain::ErrorCode::InvalidArgument, "audio.invalid_pcm_format");
     }
     // 在控制路径检查容量并预分配，提交路径不会扩容。
@@ -70,56 +70,56 @@ domain::Result<PcmFormat> MockAudioOutput::open(DeviceSelection selection, PcmFo
     return state_.open(requested);
 }
 
-domain::Result<OutputTiming> MockAudioOutput::queryTiming() const {
-    if (!state_.isOpen()) {
-        return detail::OutputState::invalidState();
+domain::Result<OutputTiming> MockAudioOutput::query_timing() const {
+    if (!state_.is_open()) {
+        return detail::OutputState::invalid_state();
     }
     if (deviceLost_) {
-        return deviceUnavailable();
+        return device_unavailable();
     }
-    constexpr long double millisPerSecond = 1000.0L;
+    constexpr long double kMillisPerSecond = 1000.0L;
     // 延迟只由待消费帧数和采样率决定，不依赖墙上时钟或线程休眠。
     // Derive latency from queued frames and sample rate, not wall-clock time or thread sleeps.
     const auto queued = capturedFrames_ - renderedFrames_;
     const auto latency =
-        millisPerSecond * static_cast<long double>(queued) / static_cast<long double>(state_.format().sampleRate);
+        kMillisPerSecond * static_cast<long double>(queued) / static_cast<long double>(state_.format().sampleRate_);
     return OutputTiming{
-        .renderedFrames = renderedFrames_,
-        .queuedFrames   = queued,
-        .latencyMs      = static_cast<std::uint32_t>(
+        .renderedFrames_ = renderedFrames_,
+        .queuedFrames_   = queued,
+        .latencyMs_      = static_cast<std::uint32_t>(
             std::min(latency, static_cast<long double>(std::numeric_limits<std::uint32_t>::max()))),
-        .precise = true,
+        .precise_ = true,
     };
 }
 
 Status MockAudioOutput::start() {
     if (deviceLost_) {
-        return deviceUnavailable();
+        return device_unavailable();
     }
     return state_.start();
 }
 
-WriteResult MockAudioOutput::submitPcm(PcmView pcm) noexcept {
+WriteResult MockAudioOutput::submit_pcm(PcmView pcm) noexcept {
     if (deviceLost_) {
         return {0, WriteStatus::DeviceUnavailable};
     }
-    if (const auto status = state_.validateWrite(pcm); status != WriteStatus::Ok) {
+    if (const auto status = state_.validate_write(pcm); status != WriteStatus::Ok) {
         return {0, status};
     }
-    if (pcm.frameCount == 0) {
+    if (pcm.frameCount_ == 0) {
         return {};
     }
     // 脚本与捕获容量共同限制接收前缀；只复制已接收帧，不保存调用方指针。
     // Bound the accepted prefix by the script and capacity; copy it without retaining PCM pointers.
-    const auto scriptedLimit = nextLimit_ < writeLimits_.size() ? writeLimits_[nextLimit_++] : pcm.frameCount;
-    const auto accepted      = std::min({pcm.frameCount, scriptedLimit, captureLimit_ - capturedFrames_});
+    const auto scriptedLimit = nextLimit_ < writeLimits_.size() ? writeLimits_[nextLimit_++] : pcm.frameCount_;
+    const auto accepted      = std::min({pcm.frameCount_, scriptedLimit, captureLimit_ - capturedFrames_});
     if (accepted != 0) {
-        const auto stride = state_.format().bytesPerFrame();
+        const auto stride = state_.format().bytes_per_frame();
         const auto offset = capturedFrames_ * stride;
-        std::copy_n(pcm.bytes.data(), accepted * stride, capture_.data() + offset);
+        std::copy_n(pcm.bytes_.data(), accepted * stride, capture_.data() + offset);
         capturedFrames_ += accepted;
     }
-    return {accepted, accepted < pcm.frameCount ? WriteStatus::WouldBlock : WriteStatus::Ok};
+    return {accepted, accepted < pcm.frameCount_ ? WriteStatus::WouldBlock : WriteStatus::Ok};
 }
 
 Status MockAudioOutput::pause() { return state_.pause(); }
@@ -127,7 +127,7 @@ Status MockAudioOutput::pause() { return state_.pause(); }
 Status MockAudioOutput::stop() {
     auto result = state_.stop();
     if (result) {
-        resetCapture();
+        reset_capture();
     }
     return result;
 }
@@ -137,22 +137,22 @@ void MockAudioOutput::close() noexcept {
     activeDeviceId_.clear();
     deviceLost_ = false;
     capture_.clear();
-    resetCapture();
+    reset_capture();
 }
 
-Status MockAudioOutput::setVolume(float linearGain) { return detail::OutputState::validateVolume(linearGain); }
+Status MockAudioOutput::set_volume(float linearGain) { return detail::OutputState::validate_volume(linearGain); }
 
-void MockAudioOutput::setDevices(DeviceList devices) {
+void MockAudioOutput::set_devices(DeviceList devices) {
     devices_ = std::move(devices);
-    if (state_.isOpen() && !std::ranges::contains(devices_, activeDeviceId_, &OutputDeviceView::deviceId)) {
+    if (state_.is_open() && !std::ranges::contains(devices_, activeDeviceId_, &OutputDeviceView::deviceId_)) {
         // 丢失状态保持到 close，防止设备重现后未经重开就恢复输出。
         // Latch device loss until close so reappearance cannot resume the old route by itself.
         deviceLost_ = true;
     }
 }
 
-std::size_t MockAudioOutput::advanceFrames(std::size_t frames) noexcept {
-    if (!state_.isRunning() || deviceLost_) {
+std::size_t MockAudioOutput::advance_frames(std::size_t frames) noexcept {
+    if (!state_.is_running() || deviceLost_) {
         return 0;
     }
     // 最多推进到已接收的帧数；捕获历史仍保留供测试断言。
@@ -162,14 +162,14 @@ std::size_t MockAudioOutput::advanceFrames(std::size_t frames) noexcept {
     return consumed;
 }
 
-std::span<const std::byte> MockAudioOutput::capturedBytes() const noexcept {
-    return {capture_.data(), capturedFrames_ * state_.format().bytesPerFrame()};
+std::span<const std::byte> MockAudioOutput::captured_bytes() const noexcept {
+    return {capture_.data(), capturedFrames_ * state_.format().bytes_per_frame()};
 }
 
-void MockAudioOutput::resetCapture() noexcept {
+void MockAudioOutput::reset_capture() noexcept {
     nextLimit_      = 0;
     capturedFrames_ = 0;
     renderedFrames_ = 0;
 }
 
-}  // namespace toneferry::core::audio::test
+}  // namespace tone_ferry::core::audio::test

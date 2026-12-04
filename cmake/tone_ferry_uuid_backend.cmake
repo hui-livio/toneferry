@@ -1,6 +1,6 @@
 set(TONEFERRY_UUID_BACKEND "auto" CACHE STRING "UUID backend (auto, libuuid, custom)")
 set_property(CACHE TONEFERRY_UUID_BACKEND PROPERTY STRINGS auto libuuid custom)
-set(TONEFERRY_UUID_BACKEND_SOURCE "" CACHE FILEPATH "Implementation unit of toneferry.core.domain importing :uuid_backend")
+set(TONEFERRY_UUID_BACKEND_SOURCE "" CACHE FILEPATH "Implementation unit of ToneFerry.Core.Domain importing :uuid_backend")
 
 function(toneferry_configure_uuid_backend target)
     set(backend "${TONEFERRY_UUID_BACKEND}")

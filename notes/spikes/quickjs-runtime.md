@@ -30,7 +30,7 @@
 
 ## 3. 已知验证结果
 
-`src/platform/quickjs` 的 `checkOfficialPluginStartup` 使用宿主配置的绝对路径启动 `toneferry_quickjs_startup_worker`，不继承宿主进程的环境变量。父进程用私有 socket 发送内存包和公钥，在等待期间检查 `OperationContext` 的取消与 deadline；整个检查另有 5 秒上限，不依赖 QuickJS 的原生函数主动轮询。后台监督线程执行进程创建，不让调用线程卡在 `posix_spawn()` 中。如果取消或超时时尚未拿到 PID，调用返回后由监督线程清理迟到的子进程，且不会向它发送包。已启动的子进程会收到 `SIGKILL`；调用不阻塞等待其退出。错误可带 `workerCleanup=pending_launch`、`workerCleanup=pending_reap` 或 `workerCleanup=signal_failed`。后台监督为在途启动检查和待回收子进程共享预留 8 个槽，容量用尽时返回 `Busy`，且不会创建新子进程。只有子进程链接 QuickJS，且先验签、用 `JS_GetVersion()` 检查兼容性，再创建 Runtime/Context。JS 值、异常原文和 Host API 不穿过进程边界。`ctx` 暂为空对象，启动结果不创建可供业务调用的 Provider 实例。
+`src/platform/quickjs` 的 `check_official_plugin_startup` 使用宿主配置的绝对路径启动 `toneferry_quickjs_startup_worker`，不继承宿主进程的环境变量。父进程用私有 socket 发送内存包和公钥，在等待期间检查 `OperationContext` 的取消与 deadline；整个检查另有 5 秒上限，不依赖 QuickJS 的原生函数主动轮询。后台监督线程执行进程创建，不让调用线程卡在 `posix_spawn()` 中。如果取消或超时时尚未拿到 PID，调用返回后由监督线程清理迟到的子进程，且不会向它发送包。已启动的子进程会收到 `SIGKILL`；调用不阻塞等待其退出。错误可带 `workerCleanup=pending_launch`、`workerCleanup=pending_reap` 或 `workerCleanup=signal_failed`。后台监督为在途启动检查和待回收子进程共享预留 8 个槽，容量用尽时返回 `Busy`，且不会创建新子进程。只有子进程链接 QuickJS，且先验签、用 `JS_GetVersion()` 检查兼容性，再创建 Runtime/Context。JS 值、异常原文和 Host API 不穿过进程边界。`ctx` 暂为空对象，启动结果不创建可供业务调用的 Provider 实例。
 
 64 MiB 堆配额在 QuickJS 的底层分配回调中记账，包含引擎向宿主申请的 arena 和分配头。它不是子进程 RSS 上限，不涵盖签名包缓冲区、libc 开销等其他内存。配额拒绝一旦发生，本次启动即失败，即使 JS 捕获异常或拒绝发生在清理阶段；不会根据异常文本猜测，也不把系统分配失败当成配额超限。签名夹具覆盖模块求值、初始化属性读取、累计分配、微任务中捕获的扩容失败，以及缩小和释放缓冲区后复用配额。
 

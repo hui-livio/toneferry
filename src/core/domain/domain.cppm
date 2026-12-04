@@ -1,13 +1,13 @@
-export module toneferry.core.domain;
+export module ToneFerry.Core.Domain;
 
 import std;
 
-export import :identity;
-export import :service_error;
-export import :media_variant;
-export import :operation_context;
+export import :Identity;
+export import :ServiceError;
+export import :MediaVariant;
+export import :OperationContext;
 
-export namespace toneferry::core::domain {
+export namespace tone_ferry::core::domain {
 
 /**
  * @brief Returns the configured project name.
@@ -20,4 +20,4 @@ export namespace toneferry::core::domain {
  */
 [[nodiscard]] std::string_view project_version() noexcept;
 
-} /* namespace toneferry::core::domain */
+} /* namespace tone_ferry::core::domain */

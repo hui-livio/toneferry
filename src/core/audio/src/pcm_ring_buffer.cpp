@@ -1,13 +1,13 @@
-module toneferry.core.audio;
+module ToneFerry.Core.Audio;
 
 import std;
 
-namespace toneferry::core::audio {
+namespace tone_ferry::core::audio {
 namespace {
 
-std::size_t checkedSlots(PcmFormat format, std::size_t capacity) {
-    const auto stride = format.bytesPerFrame();
-    if (format.sampleRate == 0 || stride == 0 || capacity == 0) {
+std::size_t checked_slots(PcmFormat format, std::size_t capacity) {
+    const auto stride = format.bytes_per_frame();
+    if (format.sampleRate_ == 0 || stride == 0 || capacity == 0) {
         throw std::invalid_argument("invalid PCM ring format or capacity");
     }
     if (capacity >= std::vector<std::byte>{}.max_size() / stride) {
@@ -23,30 +23,30 @@ std::size_t occupied(std::size_t read, std::size_t write, std::size_t slots) noe
 }  // namespace
 
 PcmRingBuffer::PcmRingBuffer(PcmFormat format, std::size_t capacityFrames)
-    : format_(format), stride_(format.bytesPerFrame()), slots_(checkedSlots(format, capacityFrames)),
+    : format_(format), stride_(format.bytes_per_frame()), slots_(checked_slots(format, capacityFrames)),
       storage_(slots_ * stride_) {}
 
 WriteResult PcmRingBuffer::write(PcmView pcm) noexcept {
-    if (pcm.bytes.size() % stride_ != 0 || pcm.bytes.size() / stride_ != pcm.frameCount) {
+    if (pcm.bytes_.size() % stride_ != 0 || pcm.bytes_.size() / stride_ != pcm.frameCount_) {
         return {0, WriteStatus::InvalidArgument};
     }
     const auto write = write_.load(std::memory_order_relaxed);
     const auto read  = read_.load(std::memory_order_acquire);
     const auto free  = slots_ - 1 - occupied(read, write, slots_);
-    const auto count = std::min(pcm.frameCount, free);
+    const auto count = std::min(pcm.frameCount_, free);
     if (count != 0) {
         const auto first = std::min(count, slots_ - write);
-        std::memcpy(storage_.data() + write * stride_, pcm.bytes.data(), first * stride_);
+        std::memcpy(storage_.data() + write * stride_, pcm.bytes_.data(), first * stride_);
         if (count > first) {
-            std::memcpy(storage_.data(), pcm.bytes.data() + first * stride_, (count - first) * stride_);
+            std::memcpy(storage_.data(), pcm.bytes_.data() + first * stride_, (count - first) * stride_);
         }
         // Publish both parts only after copying the complete prefix.
         write_.store((write + count) % slots_, std::memory_order_release);
     }
-    return {count, count == pcm.frameCount ? WriteStatus::Ok : WriteStatus::WouldBlock};
+    return {count, count == pcm.frameCount_ ? WriteStatus::Ok : WriteStatus::WouldBlock};
 }
 
-std::size_t PcmRingBuffer::readableFrames() const noexcept {
+std::size_t PcmRingBuffer::readable_frames() const noexcept {
     return occupied(read_.load(std::memory_order_relaxed), write_.load(std::memory_order_acquire), slots_);
 }
 
@@ -72,4 +72,4 @@ void PcmRingBuffer::clear() noexcept {
     offered_ = 0;
 }
 
-}  // namespace toneferry::core::audio
+}  // namespace tone_ferry::core::audio
