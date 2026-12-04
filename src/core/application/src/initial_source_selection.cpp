@@ -1,5 +1,7 @@
 #include "toneferry/core/application/initial_source_selection.hpp"
 
+import std;
+
 namespace toneferry::core::application {
 InitialSourceSelection::InitialSourceSelection(std::span<const SourceProbe> candidates, domain::SteadyTimePoint cutoff,
                                                domain::CancellationView lifetime)

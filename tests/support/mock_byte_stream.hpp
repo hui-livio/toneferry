@@ -2,8 +2,7 @@
 
 #include "toneferry/core/audio/byte_stream.hpp"
 
-#include <atomic>
-#include <vector>
+import std;
 
 namespace toneferry::core::audio::test {
 

@@ -1,13 +1,7 @@
 #pragma once
 
-#include "toneferry/core/domain/service_error.hpp"
-
-#include <cstddef>
-#include <cstdint>
-#include <optional>
-#include <string>
-#include <string_view>
-#include <vector>
+import std;
+import toneferry.core.domain;
 
 namespace toneferry::core::plugin {
 

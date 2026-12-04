@@ -72,16 +72,22 @@ jobs:
         if: matrix.preset == 'debug'
         shell: bash
         run: |
-          set -euo pipefail
-          # Spikes and optional adapters are absent from the default build's database.
-          mapfile -t files < <(git ls-files -- '*.cpp' '*.cppm' ':(exclude)tools/spikes/**' \
-            ':(exclude)src/core/audio/src/sample_decoder.cpp' ':(exclude)tests/component/sample_decoder.cpp' \
-            ':(exclude)src/platform/arch/src/sample_playback.cpp' ':(exclude)src/ui/desktop/src/sample_preview_main.cpp' \
-            ':(exclude)src/platform/quickjs/**' ':(exclude)tests/component/official_plugin_startup.cpp' \
-            ':(exclude)tests/support/quickjs_blocking_worker.cpp')
-          if (( ${#files[@]} > 0 )); then
-            clang-tidy -p build/clangd "${files[@]}" --quiet
-          fi
+          run-clang-tidy -p build/clangd -j 2 -quiet "^$PWD/(src|tests|tools)/"
+
+      - name: Verify an out-of-tree UUID backend without Catch2
+        if: matrix.preset == 'debug'
+        run: |
+          cmake -S tests/architecture/custom_uuid -B build/custom-uuid -G Ninja
+          cmake --build build/custom-uuid --parallel
+          ctest --test-dir build/custom-uuid --output-on-failure --no-tests=error
+
+      - name: Test Qt and FFmpeg module consumers without a device
+        if: matrix.preset == 'debug'
+        run: |
+          sudo apt-get install --no-install-recommends -y qt6-base-dev qt6-multimedia-dev libavcodec-dev libavformat-dev libavutil-dev
+          cmake --preset sample-preview
+          cmake --build --preset sample-preview --parallel
+          ctest --preset sample-preview -R '^toneferry[.]sample[.]' --no-tests=error
 
       - name: Build QuickJS-NG 0.18.0 for startup tests
         if: matrix.preset == 'debug'

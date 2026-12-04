@@ -2,8 +2,7 @@
 
 #include "toneferry/core/application/player_contract.hpp"
 
-#include <algorithm>
-#include <limits>
+import std;
 
 namespace toneferry::test {
 

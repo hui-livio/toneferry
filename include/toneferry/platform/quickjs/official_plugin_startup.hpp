@@ -1,12 +1,9 @@
 #pragma once
 
-#include "toneferry/core/domain/operation_context.hpp"
 #include "toneferry/core/plugin/official_plugin_package.hpp"
 
-#include <cstddef>
-#include <filesystem>
-#include <optional>
-#include <span>
+import std;
+import toneferry.core.domain;
 
 namespace toneferry::platform::quickjs {
 

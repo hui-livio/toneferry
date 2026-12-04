@@ -1,8 +1,8 @@
-#include "toneferry/core/application/host_operation_log.hpp"
-
 #include <catch2/catch_test_macros.hpp>
 
-#include <chrono>
+#include "toneferry/core/application/host_operation_log.hpp"
+
+import std;
 
 namespace {
 using namespace toneferry::core;

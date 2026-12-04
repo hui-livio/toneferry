@@ -6,13 +6,17 @@ add_library(toneferry_core_domain STATIC
     src/operation_context.cpp
 )
 
-target_sources(toneferry_core_domain PUBLIC FILE_SET CXX_MODULES FILES domain.cppm)
+target_sources(toneferry_core_domain
+    PUBLIC FILE_SET CXX_MODULES FILES
+        domain.cppm identity.cppm media_variant.cppm operation_context.cppm service_error.cppm
+    PRIVATE FILE_SET internal_modules TYPE CXX_MODULES FILES src/uuid/uuid_backend.cppm
+)
 set_source_files_properties(src/build_info.cpp PROPERTIES COMPILE_DEFINITIONS "TONEFERRY_BUILD_VERSION=\"${PROJECT_VERSION}\"")
 add_library(toneferry::core_domain ALIAS toneferry_core_domain)
 
 target_compile_features(toneferry_core_domain PUBLIC cxx_std_${CMAKE_CXX_STANDARD})
 if(TONEFERRY_CXX_MSVC_FRONTEND)
-    # Public C++ headers also contain UTF-8, so consumers need the same source encoding.
+    # Module interfaces and legacy consumers use the same source encoding.
     target_compile_options(toneferry_core_domain PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:/utf-8>")
 endif()
 target_include_directories(toneferry_core_domain

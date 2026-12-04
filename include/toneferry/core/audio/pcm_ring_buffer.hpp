@@ -2,8 +2,7 @@
 
 #include "toneferry/core/audio/audio_output.hpp"
 
-#include <atomic>
-#include <vector>
+import std;
 
 namespace toneferry::core::audio {
 

@@ -1,22 +1,13 @@
-#include "toneferry/core/application/composition_root.hpp"
-
-#include "mock_audio_output.hpp"
-#include "toneferry/core/application/execution_domain.hpp"
-#include "toneferry/core/application/host_operation_log.hpp"
-
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 
-#include <algorithm>
-#include <array>
-#include <memory>
-#include <optional>
-#include <span>
-#include <sstream>
-#include <stdexcept>
-#include <string_view>
-#include <utility>
+#include "mock_audio_output.hpp"
+#include "toneferry/core/application/composition_root.hpp"
+#include "toneferry/core/application/execution_domain.hpp"
+#include "toneferry/core/application/host_operation_log.hpp"
+
+import std;
 
 namespace {
 

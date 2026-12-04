@@ -1,9 +1,6 @@
 #include "toneferry/core/plugin/local_media_host.hpp"
 
-#include <algorithm>
-#include <mutex>
-#include <utility>
-#include <vector>
+import std;
 
 namespace toneferry::core::plugin {
 namespace {

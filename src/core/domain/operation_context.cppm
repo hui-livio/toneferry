@@ -1,11 +1,11 @@
-#pragma once
+export module toneferry.core.domain:operation_context;
 
-#include "toneferry/core/domain/service_error.hpp"
+import std;
 
-#include <chrono>
-#include <memory>
+import :service_error;
+import :identity;
 
-namespace toneferry::core::domain {
+export namespace toneferry::core::domain {
 
 /**
  * @brief Defines clock types for operation timing.
@@ -161,4 +161,4 @@ struct OperationContext {
     [[nodiscard]] Result<void> checkActive(SteadyTimePoint now) const;
 };
 
-}  // namespace toneferry::core::domain
+} /* namespace toneferry::core::domain */

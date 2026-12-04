@@ -1,18 +1,14 @@
-#include "toneferry/platform/quickjs/official_plugin_startup.hpp"
-
-#include "toneferry/platform/quickjs/detail/startup_process.hpp"
-#include "toneferry/platform/quickjs/detail/startup_worker.hpp"
-
-#include <algorithm>
-#include <array>
 #include <cerrno>
-#include <chrono>
 #include <csignal>
 #include <poll.h>
-#include <string>
-#include <string_view>
 #include <sys/socket.h>
-#include <utility>
+
+#include "toneferry/platform/quickjs/detail/startup_process.hpp"
+
+#include "toneferry/platform/quickjs/detail/startup_worker.hpp"
+#include "toneferry/platform/quickjs/official_plugin_startup.hpp"
+
+import std;
 
 namespace toneferry::platform::quickjs {
 namespace {

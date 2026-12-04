@@ -1,11 +1,7 @@
 #pragma once
 
-#include "toneferry/core/domain/operation_context.hpp"
-
-#include <cstdint>
-#include <functional>
-#include <iosfwd>
-#include <string>
+import std;
+import toneferry.core.domain;
 
 namespace toneferry::core::application {
 

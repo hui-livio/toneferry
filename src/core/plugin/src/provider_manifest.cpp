@@ -1,11 +1,8 @@
-#include "toneferry/core/plugin/provider_manifest.hpp"
-
 #include "toneferry/core/plugin/detail/bundle_path.hpp"
 
-#include <algorithm>
-#include <span>
-#include <string_view>
-#include <utility>
+#include "toneferry/core/plugin/provider_manifest.hpp"
+
+import std;
 
 namespace toneferry::core::plugin {
 namespace {

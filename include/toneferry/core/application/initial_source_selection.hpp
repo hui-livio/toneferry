@@ -1,10 +1,7 @@
 #pragma once
 
-#include "toneferry/core/domain/media_variant.hpp"
-#include "toneferry/core/domain/operation_context.hpp"
-
-#include <span>
-#include <vector>
+import std;
+import toneferry.core.domain;
 
 namespace toneferry::core::application {
 

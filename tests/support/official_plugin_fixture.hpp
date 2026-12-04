@@ -1,21 +1,12 @@
 #pragma once
 
+#include <catch2/catch_test_macros.hpp>
+#include <sodium.h>
+#include <zip.h>
+
 #include "toneferry/core/plugin/official_plugin_package.hpp"
 
-#include <catch2/catch_test_macros.hpp>
-
-#include <algorithm>
-#include <array>
-#include <cstddef>
-#include <cstdint>
-#include <functional>
-#include <memory>
-#include <sodium.h>
-#include <string>
-#include <string_view>
-#include <utility>
-#include <vector>
-#include <zip.h>
+import std;
 
 namespace toneferry::test::official_plugin {
 

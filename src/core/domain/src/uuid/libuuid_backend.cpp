@@ -1,11 +1,16 @@
-#include "toneferry/core/domain/detail/uuid/uuid_backend.hpp"
+module;
 
 #include <uuid.h>
 
+module toneferry.core.domain;
+
+import std;
+import :uuid_backend;
+
 namespace toneferry::core::domain::detail::uuid_backend {
 
-// 编译时确认系统库与私有接口使用相同大小的字节和文本缓冲区。
-// Verify buffer sizes at compile time before passing storage directly to libuuid.
+/* 编译时确认系统库与私有接口使用相同大小的字节和文本缓冲区。
+ * Verify buffer sizes at compile time before passing storage directly to libuuid. */
 static_assert(sizeof(uuid_t) == Uuid::byteCount);
 static_assert(UUID_STR_LEN == textSize + 1);
 
@@ -23,8 +28,8 @@ Uuid::Bytes generateV7() noexcept {
 
 std::optional<Uuid::Bytes> parse(std::string_view text) noexcept {
     Uuid::Bytes bytes{};
-    // string_view 不保证 NUL 结尾；传入明确的起止地址，不读视图范围外的字节。
-    // A string_view may not end in NUL; pass explicit bounds to constrain reads to the view.
+    /* string_view 不保证 NUL 结尾；传入明确的起止地址，不读视图范围外的字节。
+     * A string_view may not end in NUL; pass explicit bounds to constrain reads to the view. */
     if (uuid_parse_range(text.data(), text.data() + text.size(), bytes.data()) != 0) {
         return std::nullopt;
     }
@@ -37,4 +42,4 @@ Text format(const Uuid::Bytes& bytes) noexcept {
     return text;
 }
 
-}  // namespace toneferry::core::domain::detail::uuid_backend
+} /* namespace toneferry::core::domain::detail::uuid_backend */

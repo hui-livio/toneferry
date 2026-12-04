@@ -1,7 +1,5 @@
 #pragma once
 
-#include "toneferry/core/audio/sample_decoder.hpp"
-
 #include <QAudioSink>
 #include <QBuffer>
 #include <QElapsedTimer>
@@ -11,9 +9,9 @@
 #include <QThreadPool>
 #include <QTimer>
 
-#include <cstdint>
-#include <functional>
-#include <memory>
+#include "toneferry/core/audio/sample_decoder.hpp"
+
+import std;
 
 namespace toneferry::platform::arch {
 

@@ -1,5 +1,3 @@
-#include "toneferry/platform/arch/sample_playback.hpp"
-
 #include <QApplication>
 #include <QCoreApplication>
 #include <QLabel>
@@ -8,11 +6,12 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
-
-#include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <string_view>
+
+#include "toneferry/platform/arch/sample_playback.hpp"
+
+import std;
 
 namespace {
 

@@ -1,13 +1,8 @@
-#include "toneferry/core/audio/sample_decoder.hpp"
-
 #include <catch2/catch_test_macros.hpp>
 
-#include <algorithm>
-#include <array>
-#include <fstream>
-#include <iterator>
-#include <span>
-#include <vector>
+#include "toneferry/core/audio/sample_decoder.hpp"
+
+import std;
 
 namespace {
 

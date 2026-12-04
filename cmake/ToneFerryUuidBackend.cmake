@@ -1,6 +1,6 @@
 set(TONEFERRY_UUID_BACKEND "auto" CACHE STRING "UUID backend (auto, libuuid, custom)")
 set_property(CACHE TONEFERRY_UUID_BACKEND PROPERTY STRINGS auto libuuid custom)
-set(TONEFERRY_UUID_BACKEND_SOURCE "" CACHE FILEPATH "C++ source implementing the custom UUID backend")
+set(TONEFERRY_UUID_BACKEND_SOURCE "" CACHE FILEPATH "Implementation unit of toneferry.core.domain importing :uuid_backend")
 
 function(toneferry_configure_uuid_backend target)
     set(backend "${TONEFERRY_UUID_BACKEND}")
@@ -37,9 +37,6 @@ function(toneferry_configure_uuid_backend target)
         if(NOT EXISTS "${backend_source}" OR IS_DIRECTORY "${backend_source}")
             message(FATAL_ERROR "Custom UUID backend source does not exist: ${backend_source}")
         endif()
-        # Keep legacy custom sources that include "uuid/uuid_backend.hpp" working.
-        target_include_directories("${target}" PRIVATE
-            "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../include/toneferry/core/domain/detail")
         target_sources("${target}" PRIVATE "${backend_source}")
     else()
         message(FATAL_ERROR "Unknown UUID backend '${backend}'. Expected auto, libuuid, or custom.")

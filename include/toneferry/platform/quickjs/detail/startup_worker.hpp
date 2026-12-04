@@ -2,8 +2,7 @@
 
 #include "toneferry/core/plugin/official_plugin_package.hpp"
 
-#include <array>
-#include <cstdint>
+import std;
 
 namespace toneferry::platform::quickjs::detail {
 

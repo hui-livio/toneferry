@@ -1,5 +1,7 @@
 #include "toneferry/core/plugin/official_plugin_load.hpp"
 
+import std;
+
 namespace toneferry::core::plugin {
 namespace {
 

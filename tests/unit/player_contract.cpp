@@ -1,8 +1,9 @@
-#include "toneferry/core/application/player_contract.hpp"
+#include <catch2/catch_test_macros.hpp>
 
 #include "player_clock_sample.hpp"
+#include "toneferry/core/application/player_contract.hpp"
 
-#include <catch2/catch_test_macros.hpp>
+import std;
 
 namespace {
 

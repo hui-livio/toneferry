@@ -2,11 +2,7 @@
 
 #include "toneferry/core/plugin/official_plugin_package.hpp"
 
-#include <memory>
-#include <optional>
-#include <string>
-#include <string_view>
-#include <utility>
+import std;
 
 namespace toneferry::core::plugin {
 

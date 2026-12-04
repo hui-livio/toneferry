@@ -15,9 +15,9 @@ DerivePointerAlignment: false
 PointerAlignment: Left
 ReferenceAlignment: Left
 
-# Keep the matching header first, then project, dependency, and standard headers.
+# Keep explicit blocks: a dependency header must be seen before an import inside a legacy project header.
 SortIncludes: CaseSensitive
-IncludeBlocks: Regroup
+IncludeBlocks: Preserve
 IncludeCategories:
   - Regex: '^"'
     Priority: 1

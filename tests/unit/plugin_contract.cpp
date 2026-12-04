@@ -1,21 +1,12 @@
+#include <catch2/catch_test_macros.hpp>
+
 #include "mock_byte_stream.hpp"
 #include "toneferry/core/audio/byte_stream.hpp"
 #include "toneferry/core/plugin/local_media_host.hpp"
 #include "toneferry/core/plugin/provider_manifest.hpp"
 #include "virtual_clock.hpp"
 
-#include <catch2/catch_test_macros.hpp>
-
-#include <array>
-#include <chrono>
-#include <functional>
-#include <memory>
-#include <optional>
-#include <span>
-#include <thread>
-#include <type_traits>
-#include <utility>
-#include <vector>
+import std;
 
 namespace {
 

@@ -1,13 +1,8 @@
 #include "toneferry/core/plugin/detail/manifest_json_reader.hpp"
+
 #include "toneferry/core/plugin/provider_manifest.hpp"
 
-#include <algorithm>
-#include <cstdint>
-#include <initializer_list>
-#include <limits>
-#include <string>
-#include <string_view>
-#include <utility>
+import std;
 
 namespace toneferry::core::plugin {
 namespace {

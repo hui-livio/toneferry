@@ -2,7 +2,7 @@
 
 #include "toneferry/core/audio/audio_output.hpp"
 
-#include <cmath>
+import std;
 
 namespace toneferry::core::audio::detail {
 

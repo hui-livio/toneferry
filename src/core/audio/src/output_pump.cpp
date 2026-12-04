@@ -1,6 +1,6 @@
 #include "toneferry/core/audio/output_pump.hpp"
 
-#include <stdexcept>
+import std;
 
 namespace toneferry::core::audio {
 

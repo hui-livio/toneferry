@@ -1,28 +1,15 @@
-#include "toneferry/platform/quickjs/official_plugin_startup.hpp"
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <cerrno>
+#include <csignal>
+#include <spawn.h>
+#include <sys/wait.h>
 
 #include "official_plugin_fixture.hpp"
 
-#include <catch2/catch_test_macros.hpp>
-#include <catch2/generators/catch_generators.hpp>
+#include "toneferry/platform/quickjs/official_plugin_startup.hpp"
 
-#include <algorithm>
-#include <array>
-#include <atomic>
-#include <cerrno>
-#include <chrono>
-#include <csignal>
-#include <cstdlib>
-#include <filesystem>
-#include <fstream>
-#include <future>
-#include <memory>
-#include <optional>
-#include <spawn.h>
-#include <string>
-#include <string_view>
-#include <sys/wait.h>
-#include <thread>
-#include <utility>
+import std;
 
 namespace {
 std::atomic<pid_t> rejectSignalFor{0};

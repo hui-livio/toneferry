@@ -1,20 +1,9 @@
-#include "toneferry/core/audio/pcm_ring_buffer.hpp"
-
-#include "mock_audio_output.hpp"
-
 #include <catch2/catch_test_macros.hpp>
 
-#include <algorithm>
-#include <array>
-#include <atomic>
-#include <barrier>
-#include <chrono>
-#include <cstdint>
-#include <limits>
-#include <numeric>
-#include <stdexcept>
-#include <thread>
-#include <vector>
+#include "mock_audio_output.hpp"
+#include "toneferry/core/audio/pcm_ring_buffer.hpp"
+
+import std;
 
 namespace {
 using namespace toneferry::core::audio;

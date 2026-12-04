@@ -1,11 +1,10 @@
-#pragma once
+export module toneferry.core.domain:service_error;
 
-#include "toneferry/core/domain/identity.hpp"
+import std;
 
-#include <expected>
-#include <map>
+import :identity;
 
-namespace toneferry::core::domain {
+export namespace toneferry::core::domain {
 
 /**
  * @brief Stable error categories; external contracts use names, not numeric enum values.
@@ -92,4 +91,4 @@ struct ServiceError {
  */
 template <typename T> using Result = std::expected<T, ServiceError>;
 
-}  // namespace toneferry::core::domain
+} /* namespace toneferry::core::domain */

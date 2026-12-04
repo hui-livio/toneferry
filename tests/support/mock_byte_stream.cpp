@@ -1,7 +1,6 @@
 #include "mock_byte_stream.hpp"
 
-#include <algorithm>
-#include <utility>
+import std;
 
 namespace toneferry::core::audio::test {
 namespace {

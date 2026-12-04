@@ -1,7 +1,9 @@
 #pragma once
 
 #include "toneferry/core/audio/audio_output.hpp"
-#include "toneferry/core/domain/operation_context.hpp"
+
+import std;
+import toneferry.core.domain;
 
 namespace toneferry::core::audio {
 

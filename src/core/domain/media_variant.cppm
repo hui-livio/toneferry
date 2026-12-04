@@ -1,8 +1,10 @@
-#pragma once
+export module toneferry.core.domain:media_variant;
 
-#include "toneferry/core/domain/identity.hpp"
+import std;
 
-namespace toneferry::core::domain {
+import :identity;
+
+export namespace toneferry::core::domain {
 
 /** Host-interned, source-scoped keys; never derive these from a quality label or a signed URL. */
 using VariantId      = StrongId<struct VariantIdTag, Uuid>;

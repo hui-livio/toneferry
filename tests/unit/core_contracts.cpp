@@ -1,17 +1,9 @@
-#include "toneferry/core/domain/operation_context.hpp"
-#include "virtual_clock.hpp"
-
 #include <catch2/catch_test_macros.hpp>
 
-#include <algorithm>
-#include <array>
-#include <atomic>
-#include <chrono>
-#include <cstdint>
-#include <memory>
-#include <string_view>
-#include <thread>
-#include <type_traits>
+#include "virtual_clock.hpp"
+
+import std;
+import toneferry.core.domain;
 
 namespace {
 

@@ -1,16 +1,9 @@
 #pragma once
 
 #include "toneferry/core/audio/audio_clock.hpp"
-#include "toneferry/core/domain/media_variant.hpp"
-#include "toneferry/core/domain/operation_context.hpp"
-#include "toneferry/core/domain/service_error.hpp"
 
-#include <cstdint>
-#include <expected>
-#include <functional>
-#include <optional>
-#include <utility>
-#include <variant>
+import std;
+import toneferry.core.domain;
 
 namespace toneferry::core::application {
 

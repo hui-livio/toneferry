@@ -1,16 +1,9 @@
+#include <quickjs.h>
+
 #include "toneferry/core/plugin/official_plugin_load.hpp"
 #include "toneferry/platform/quickjs/detail/startup_worker.hpp"
 
-#include <quickjs.h>
-
-#include <array>
-#include <cstddef>
-#include <cstdlib>
-#include <cstring>
-#include <memory>
-#include <string>
-#include <string_view>
-#include <utility>
+import std;
 
 namespace toneferry::platform::quickjs {
 namespace {

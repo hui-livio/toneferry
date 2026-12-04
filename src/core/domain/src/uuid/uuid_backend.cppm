@@ -1,6 +1,7 @@
-#pragma once
+module toneferry.core.domain:uuid_backend;
 
-#include "toneferry/core/domain/identity.hpp"
+import std;
+import :identity;
 
 /**
  * @brief Defines the contract for the selected UUID backend.
@@ -37,4 +38,4 @@ using Text                            = std::array<char, textSize + 1>;
  */
 [[nodiscard]] Text format(const Uuid::Bytes& bytes) noexcept;
 
-}  // namespace toneferry::core::domain::detail::uuid_backend
+} /* namespace toneferry::core::domain::detail::uuid_backend */

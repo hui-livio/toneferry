@@ -1,12 +1,7 @@
 #include "toneferry/core/application/player_contract.hpp"
-
 #include "toneferry/core/audio/audio_output.hpp"
 
-#include <algorithm>
-#include <concepts>
-#include <limits>
-#include <stdexcept>
-#include <utility>
+import std;
 
 namespace toneferry::core::application {
 namespace {

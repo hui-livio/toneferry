@@ -1,13 +1,13 @@
-#include "toneferry/platform/quickjs/detail/startup_worker.hpp"
-
-#include <algorithm>
 #include <cerrno>
 #include <csignal>
 #include <cstdlib>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
-#include <vector>
+
+#include "toneferry/platform/quickjs/detail/startup_worker.hpp"
+
+import std;
 
 namespace {
 

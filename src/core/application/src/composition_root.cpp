@@ -1,9 +1,7 @@
 #include "toneferry/core/application/composition_root.hpp"
-
 #include "toneferry/core/application/execution_domain.hpp"
 
-#include <stdexcept>
-#include <utility>
+import std;
 
 namespace toneferry::core::application {
 namespace {

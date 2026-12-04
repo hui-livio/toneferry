@@ -1,19 +1,13 @@
-module;
-
-#include "toneferry/core/domain/service_error.hpp"
-
 export module toneferry.core.domain;
 
 import std;
 
-export namespace toneferry::core::domain {
+export import :identity;
+export import :service_error;
+export import :media_variant;
+export import :operation_context;
 
-/* Until the remaining Domain headers migrate, both kinds of consumer must use the same types. */
-using ::toneferry::core::domain::ErrorCode;
-using ::toneferry::core::domain::Result;
-using ::toneferry::core::domain::ServiceError;
-using ::toneferry::core::domain::TrackId;
-using ::toneferry::core::domain::Uuid;
+export namespace toneferry::core::domain {
 
 /**
  * @brief Returns the configured project name.

@@ -1,4 +1,5 @@
-#include "toneferry/core/audio/sample_decoder.hpp"
+/* Keep the C++ wrapper outside FFmpeg's C linkage block, including when libstdc++ is imported. */
+#include <cerrno>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -6,14 +7,9 @@ extern "C" {
 #include <libavutil/mem.h>
 }
 
-#include <algorithm>
-#include <array>
-#include <cerrno>
-#include <cstdint>
-#include <cstring>
-#include <memory>
-#include <string>
-#include <utility>
+#include "toneferry/core/audio/sample_decoder.hpp"
+
+import std;
 
 namespace toneferry::core::audio {
 namespace {

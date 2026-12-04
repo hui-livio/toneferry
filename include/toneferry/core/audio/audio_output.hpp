@@ -1,14 +1,7 @@
 #pragma once
 
-#include "toneferry/core/domain/service_error.hpp"
-
-#include <cstddef>
-#include <cstdint>
-#include <memory>
-#include <optional>
-#include <span>
-#include <string>
-#include <vector>
+import std;
+import toneferry.core.domain;
 
 namespace toneferry::core::audio {
 

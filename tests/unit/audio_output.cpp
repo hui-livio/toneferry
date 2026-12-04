@@ -1,15 +1,10 @@
-#include "toneferry/core/audio/audio_output.hpp"
-
-#include "mock_audio_output.hpp"
-#include "toneferry/core/audio/output_pump.hpp"
-
 #include <catch2/catch_test_macros.hpp>
 
-#include <algorithm>
-#include <array>
-#include <limits>
-#include <stdexcept>
-#include <string_view>
+#include "mock_audio_output.hpp"
+#include "toneferry/core/audio/audio_output.hpp"
+#include "toneferry/core/audio/output_pump.hpp"
+
+import std;
 
 namespace {
 

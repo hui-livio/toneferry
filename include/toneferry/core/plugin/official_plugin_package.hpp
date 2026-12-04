@@ -2,12 +2,7 @@
 
 #include "toneferry/core/plugin/provider_manifest.hpp"
 
-#include <array>
-#include <cstddef>
-#include <map>
-#include <memory>
-#include <span>
-#include <utility>
+import std;
 
 namespace toneferry::core::plugin {
 

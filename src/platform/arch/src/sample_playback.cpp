@@ -1,15 +1,12 @@
-#include "toneferry/platform/arch/sample_playback.hpp"
-
 #include <QAudioFormat>
 #include <QByteArray>
 #include <QFile>
 #include <QMediaDevices>
 #include <QtConcurrentRun>
 
-#include <chrono>
-#include <exception>
-#include <span>
-#include <utility>
+#include "toneferry/platform/arch/sample_playback.hpp"
+
+import std;
 
 namespace toneferry::platform::arch {
 namespace {

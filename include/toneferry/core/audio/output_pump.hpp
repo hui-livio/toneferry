@@ -1,7 +1,9 @@
 #pragma once
 
 #include "toneferry/core/audio/pcm_ring_buffer.hpp"
-#include "toneferry/core/domain/media_variant.hpp"
+
+import std;
+import toneferry.core.domain;
 
 namespace toneferry::core::audio {
 

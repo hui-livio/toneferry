@@ -1,20 +1,13 @@
+#include <catch2/catch_test_macros.hpp>
+#include <sodium.h>
+#include <zip.h>
+
 #include "official_plugin_fixture.hpp"
+
 #include "toneferry/core/plugin/official_plugin_load.hpp"
 #include "toneferry/core/plugin/official_plugin_package.hpp"
 
-#include <catch2/catch_test_macros.hpp>
-
-#include <algorithm>
-#include <array>
-#include <concepts>
-#include <cstdint>
-#include <memory>
-#include <sodium.h>
-#include <span>
-#include <string>
-#include <utility>
-#include <vector>
-#include <zip.h>
+import std;
 
 namespace {
 

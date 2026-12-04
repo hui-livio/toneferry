@@ -1,6 +1,7 @@
 #pragma once
 
-#include "toneferry/core/domain/media_variant.hpp"
+import std;
+import toneferry.core.domain;
 
 namespace toneferry::ui::presentation {
 

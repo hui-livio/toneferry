@@ -1,14 +1,8 @@
-#pragma once
+export module toneferry.core.domain:identity;
 
-#include <array>
-#include <cstddef>
-#include <cstdint>
-#include <optional>
-#include <string>
-#include <string_view>
-#include <utility>
+import std;
 
-namespace toneferry::core::domain {
+export namespace toneferry::core::domain {
 
 /**
  * @brief Platform-independent 128-bit UUID value stored in standard UUID byte order.
@@ -126,4 +120,4 @@ using PlaybackGeneration = std::uint64_t;
  */
 using SnapshotRevision = std::uint64_t;
 
-}  // namespace toneferry::core::domain
+} /* namespace toneferry::core::domain */
