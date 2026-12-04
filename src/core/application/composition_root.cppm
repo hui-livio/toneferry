@@ -1,6 +1,8 @@
 export module toneferry.core.application:composition_root;
 
 import std;
+import :execution_domain;
+import :playback_checkpoint;
 import toneferry.core.audio;
 import toneferry.core.domain;
 
@@ -26,12 +28,11 @@ public:
      * zh_CN: 即使失败也必须等候在途工作退出；无法确认快照一致性时返回错误，禁止最终保存。
      */
     [[nodiscard]] virtual Status quiesceWork(domain::SteadyTimePoint deadline) noexcept = 0;
-    /**
-     * @brief Saves the final playback snapshot.
-     * zh_CN: 关闭前的唯一最终状态保存入口；音频和数据库此时均可用。
-     */
-    [[nodiscard]] virtual Status savePlaybackState(const audio::IAudioOutput& output,
-                                                   domain::SteadyTimePoint    deadline) = 0;
+    /** Capture on the composition owner while output timing is available. */
+    [[nodiscard]] virtual domain::Result<PlaybackCheckpoint> capturePlaybackState(const audio::IAudioOutput& output,
+                                                                                  domain::SteadyTimePoint deadline) = 0;
+    /** Write the captured value on the same Database thread as open, checkpoint and close. */
+    [[nodiscard]] virtual Status savePlaybackState(PlaybackCheckpoint checkpoint, domain::SteadyTimePoint deadline) = 0;
     /**
      * @brief Finishes final-save transactions and checkpoints storage.
      * zh_CN: 确认最终保存相关事务结束并执行 checkpoint；调用时已经停止提交新写入。
@@ -72,6 +73,11 @@ public:
      * zh_CN: 同步执行命令；关闭请求应安排在该命令返回后执行。
      */
     [[nodiscard]] Status dispatch(const std::function<Status()>& command);
+    /** Thread-safe submission while the root is alive. Rejection never schedules a completion. */
+    [[nodiscard]] Status post(WorkerDomain target, domain::OperationContext context, DomainWork work,
+                              DomainCompletion completion);
+    /** Owner thread only. Waits only while an accepted operation has an outstanding result. */
+    [[nodiscard]] bool deliverOne(bool wait = false);
     /**
      * @brief Returns a read-only view of root cancellation.
      * zh_CN: 共享只读根取消状态；调用方不得取消其他后台任务。
@@ -99,14 +105,16 @@ private:
 
     std::unique_ptr<ICompositionServices> services_;
     std::unique_ptr<audio::IAudioOutput>  output_;
+    ExecutionWorkers                      workers_;
     domain::CancellationToken             cancellation_;
     Status                                shutdownResult_{};
     std::exception_ptr                    shutdownException_;
-    State                                 state_            = State::Created;
-    bool                                  storageAttempted_ = false;
-    bool                                  pluginsAttempted_ = false;
-    bool                                  audioAttempted_   = false;
-    bool                                  dispatching_      = false;
+    State                                 state_{State::Created};
+    bool                                  storageAttempted_{};
+    bool                                  pluginsAttempted_{};
+    bool                                  audioAttempted_{};
+    bool                                  dispatching_{};
+    bool                                  delivering_{};
 };
 
 } /* namespace toneferry::core::application */

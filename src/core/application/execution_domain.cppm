@@ -50,6 +50,34 @@ inline constexpr ExecutionDomainPolicy audioDomain{"audio", 32};
 inline constexpr ExecutionDomainPolicy databaseDomain{"database", 64};
 inline constexpr ExecutionDomainPolicy pluginDomain{"plugin", 16};
 
+enum class WorkerDomain : std::uint8_t { Music, Audio, Database, Plugin };
+
+/** Work executes on the domain thread. Blocking work must observe stop and its operation deadline. */
+using DomainWork = std::move_only_function<domain::Result<void>(const domain::OperationContext&, std::stop_token)>;
+/** Delivered once on the composition owner, including during shutdown. */
+using DomainCompletion = std::move_only_function<void(domain::OperationId, domain::Result<void>) noexcept>;
+
+class CompositionRoot;
+
+class ExecutionWorkers {
+    friend class CompositionRoot;
+    ExecutionWorkers();
+    ~ExecutionWorkers();
+    void start();
+    void openAdmission();
+    /** Synchronous, owner-only control call before admission or after ordinary work is drained. */
+    [[nodiscard]] domain::Result<void> runDatabaseLifecycle(const std::function<domain::Result<void>()>& action);
+    [[nodiscard]] domain::Result<void> post(WorkerDomain target, domain::OperationContext context, DomainWork work,
+                                            DomainCompletion completion);
+    [[nodiscard]] bool deliverOne(bool wait);
+    void closeAdmission() noexcept;
+    void cancelAndDrain() noexcept;
+    void join() noexcept;
+
+    struct State;
+    std::unique_ptr<State> state_;
+};
+
 inline constexpr auto defaultShutdownBudget = std::chrono::seconds{5};
 
 } /* namespace toneferry::core::application */

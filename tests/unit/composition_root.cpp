@@ -100,10 +100,8 @@ public:
         }
         return {};
     }
-    [[nodiscard]] app::Status savePlaybackState(const audio::IAudioOutput& output,
-                                                domain::SteadyTimePoint    deadline) override {
-        state_.saveDeadline = deadline;
-        state_.trace.record(Step::Save);
+    [[nodiscard]] domain::Result<app::PlaybackCheckpoint> capturePlaybackState(const audio::IAudioOutput& output,
+                                                                               domain::SteadyTimePoint) override {
         state_.snapshotAvailableAtSave   = state_.storageOpen && output.queryTiming().has_value();
         bool       called                = false;
         const auto result                = state_.root->dispatch([&] {
@@ -111,6 +109,11 @@ public:
             return app::Status{};
         });
         state_.commandRejectedDuringSave = !called && !result && result.error().code == domain::ErrorCode::InvalidState;
+        return app::PlaybackCheckpoint{};
+    }
+    [[nodiscard]] app::Status savePlaybackState(app::PlaybackCheckpoint, domain::SteadyTimePoint deadline) override {
+        state_.saveDeadline = deadline;
+        state_.trace.record(Step::Save);
         if (state_.throwOnSave) {
             throw std::runtime_error("test.save_exception");
         }

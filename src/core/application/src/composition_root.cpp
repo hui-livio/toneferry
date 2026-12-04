@@ -11,7 +11,18 @@ std::unexpected<domain::ServiceError> error(domain::ErrorCode code, const char* 
     return std::unexpected(domain::ServiceError{.code = code, .messageKey = messageKey, .safeDetails = {}});
 }
 
-}  // namespace
+class ScopedFlag {
+public:
+    explicit ScopedFlag(bool& flag) : flag_(flag) { flag_ = true; }
+    ~ScopedFlag() { flag_ = false; }
+    ScopedFlag(const ScopedFlag&)            = delete;
+    ScopedFlag& operator=(const ScopedFlag&) = delete;
+
+private:
+    bool& flag_;
+};
+
+} /* namespace */
 
 CompositionRoot::CompositionRoot(std::unique_ptr<ICompositionServices> services,
                                  std::unique_ptr<audio::IAudioOutput>  output)
@@ -31,8 +42,9 @@ Status CompositionRoot::start(audio::PcmFormat format) {
     try {
         // 先记下已尝试的步骤，失败时也能回收部分初始化的资源。
         // Record attempted stages so partially initialized resources are cleaned up as well.
+        workers_.start();
         storageAttempted_ = true;
-        if (auto opened = services_->openStorage(); !opened) {
+        if (auto opened{workers_.runDatabaseLifecycle([this] { return services_->openStorage(); })}; !opened) {
             abandon();
             return opened;
         }
@@ -46,6 +58,7 @@ Status CompositionRoot::start(audio::PcmFormat format) {
             abandon();
             return std::unexpected(std::move(opened.error()));
         }
+        workers_.openAdmission();
         state_ = State::Running;
         return {};
     } catch (...) {
@@ -66,13 +79,21 @@ Status CompositionRoot::dispatch(const std::function<Status()>& command) {
     if (!command) {
         return error(domain::ErrorCode::InvalidArgument, "composition.empty_command");
     }
-    struct DispatchGuard {
-        bool& flag;
-        ~DispatchGuard() { flag = false; }
-    };
-    dispatching_ = true;
-    const DispatchGuard reset{dispatching_};
+    const ScopedFlag guard{dispatching_};
     return command();
+}
+
+Status CompositionRoot::post(WorkerDomain target, domain::OperationContext context, DomainWork work,
+                             DomainCompletion completion) {
+    return workers_.post(target, std::move(context), std::move(work), std::move(completion));
+}
+
+bool CompositionRoot::deliverOne(bool wait) {
+    if (!acceptsCommands() || dispatching_ || delivering_) {
+        return false;
+    }
+    const ScopedFlag guard{delivering_};
+    return workers_.deliverOne(wait);
 }
 
 domain::CancellationView CompositionRoot::workCancellation() const noexcept { return cancellation_.observe(); }
@@ -91,7 +112,7 @@ Status CompositionRoot::shutdown(domain::SteadyTimePoint deadline) {
         return error(domain::ErrorCode::InvalidState, "composition.shutdown_invalid_state");
     }
 
-    if (dispatching_) {
+    if (dispatching_ || delivering_) {
         return error(domain::ErrorCode::Busy, "composition.command_in_flight");
     }
     // Preserve the first failure while continuing to join workers and release their resources.
@@ -118,12 +139,20 @@ Status CompositionRoot::shutdown(domain::SteadyTimePoint deadline) {
         finishStage(std::move(quiesced), "quiesce");
         if (wasRunning) {
             if (snapshotReady) {
-                finishStage(services_->savePlaybackState(*output_, deadline), "save");
+                auto checkpoint{services_->capturePlaybackState(*output_, deadline)};
+                if (checkpoint) {
+                    finishStage(workers_.runDatabaseLifecycle(
+                                    [&] { return services_->savePlaybackState(std::move(*checkpoint), deadline); }),
+                                "save");
+                } else {
+                    finishStage(std::unexpected(std::move(checkpoint.error())), "save");
+                }
             }
             finishStage(output_->stop(), "stop_audio");
             closeOutput();
             finishStage({}, "close_audio");
-            finishStage(services_->checkpointStorage(deadline), "checkpoint");
+            finishStage(workers_.runDatabaseLifecycle([&] { return services_->checkpointStorage(deadline); }),
+                        "checkpoint");
         }
         releaseResources();
         finishStage({}, "release");
@@ -140,11 +169,13 @@ Status CompositionRoot::shutdown(domain::SteadyTimePoint deadline) {
 Status CompositionRoot::quiesce(bool notify, domain::SteadyTimePoint deadline) noexcept {
     // 先收口所有入口，再通知外部并取消工作；防止关闭通知重入提交命令。
     // Close admission before notifying or cancelling so callbacks cannot submit new commands.
+    workers_.closeAdmission();
     state_ = State::Closing;
     if (notify) {
         services_->notifyClosing();
     }
     cancellation_.cancel();
+    workers_.cancelAndDrain();
     if (pluginsAttempted_) {
         return services_->quiesceWork(deadline);
     }
@@ -161,9 +192,15 @@ void CompositionRoot::closeOutput() noexcept {
 void CompositionRoot::releaseResources() noexcept {
     closeOutput();
     if (storageAttempted_) {
-        services_->closeStorage();
+        const auto close = [this]() noexcept -> Status {
+            services_->closeStorage();
+            return {};
+        };
+        /* Reference wrapping keeps the noexcept cleanup callback allocation-free. */
+        static_cast<void>(workers_.runDatabaseLifecycle(std::cref(close)));
         storageAttempted_ = false;
     }
+    workers_.join();
     services_->releasePlatform();
     state_ = State::Closed;
 }

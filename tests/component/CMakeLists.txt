@@ -1,3 +1,5 @@
+target_sources(toneferry_tests PRIVATE execution_workers.cpp)
+
 if(TONEFERRY_BUILD_SAMPLE_PREVIEW)
     target_sources(toneferry_tests PRIVATE sample_decoder.cpp)
     target_compile_definitions(toneferry_tests PRIVATE "TONEFERRY_SAMPLE_ASSET=\"${toneferry_sample_asset}\"")
