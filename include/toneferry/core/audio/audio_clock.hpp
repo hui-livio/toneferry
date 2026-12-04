@@ -28,10 +28,16 @@ struct AudioClockSnapshot {
     std::uint64_t              queuedFrames   = 0;
     std::uint32_t              sampleRate;
     std::uint32_t              positionMs;
-    std::uint32_t              latencyMs = 0;
-    bool                       precise   = false;
-    domain::SteadyTimePoint    sampledAt;
+    std::uint32_t confirmedPositionMs = 0; /* Media anchor plus device-confirmed frames, never a latency estimate. */
+    std::uint32_t latencyMs           = 0;
+    bool          precise             = false;
+    bool          exactFrameCount     = false; /* This observation used the backend's exact consumed-frame count. */
+    domain::SteadyTimePoint sampledAt;
+    /* This sample's audible position before holding the display; never below confirmedPositionMs. */
+    std::uint32_t sampledPositionMs = exactFrameCount ? confirmedPositionMs : positionMs;
 
+    /** Restart from the last observation, not from a higher historical display estimate. */
+    [[nodiscard]] std::uint32_t restartPositionMs() const noexcept { return sampledPositionMs; }
     bool operator==(const AudioClockSnapshot&) const = default;
 };
 
@@ -49,7 +55,7 @@ public:
                std::uint32_t startPositionMs, domain::SteadyTimePoint createdAt);
     /**
      * @brief Freeze on pause/buffering or resume sampling. Ignore out-of-order transitions.
-     * zh_CN: 暂停或缓冲时保留最后快照；只接受晚于最近一次控制命令的输出采样。
+     * zh_CN: 首次起播给零帧锚点标记实际起播时刻；后续暂停或恢复保留最后快照，只接受晚于控制的采样。
      */
     [[nodiscard]] bool setRunning(bool running, domain::SteadyTimePoint at) noexcept;
     /**
@@ -60,12 +66,13 @@ public:
     [[nodiscard]] AudioClockSnapshot snapshot() const noexcept { return snapshot_; }
 
 private:
+    enum class Phase { BeforeStart, Running, Frozen };
     std::uint32_t           startPositionMs_;
     AudioClockSnapshot      snapshot_;
     domain::SteadyTimePoint lastControl_;
     std::uint64_t           acceptedFrames_  = 0;
     std::uint64_t           confirmedFrames_ = 0;
-    bool                    running_         = false;
+    Phase                   phase_           = Phase::BeforeStart;
 };
 
-}  // namespace toneferry::core::audio
+} /* namespace toneferry::core::audio */

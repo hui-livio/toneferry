@@ -9,6 +9,7 @@ target_sources(toneferry_tests PRIVATE
     pcm_ring_buffer.cpp
     player_clock.cpp
     player_contract.cpp
+    player_navigation.cpp
     plugin_contract.cpp
     plugin_package.cpp
 )
