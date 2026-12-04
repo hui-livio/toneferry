@@ -1,17 +1,13 @@
 include(ToneFerryUuidBackend)
 
-configure_file(
-    "${PROJECT_SOURCE_DIR}/include/toneferry/core/domain/detail/build_version.hpp.in"
-    "${PROJECT_BINARY_DIR}/generated/toneferry/core/domain/detail/build_version.hpp"
-    @ONLY
-)
-
 add_library(toneferry_core_domain STATIC
     src/build_info.cpp
     src/identity.cpp
     src/operation_context.cpp
 )
 
+target_sources(toneferry_core_domain PUBLIC FILE_SET CXX_MODULES FILES domain.cppm)
+set_source_files_properties(src/build_info.cpp PROPERTIES COMPILE_DEFINITIONS "TONEFERRY_BUILD_VERSION=\"${PROJECT_VERSION}\"")
 add_library(toneferry::core_domain ALIAS toneferry_core_domain)
 
 target_compile_features(toneferry_core_domain PUBLIC cxx_std_${CMAKE_CXX_STANDARD})
@@ -23,8 +19,6 @@ target_include_directories(toneferry_core_domain
     PUBLIC
         "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>"
         "$<INSTALL_INTERFACE:include>"
-    PRIVATE
-        "${PROJECT_BINARY_DIR}/generated"
 )
 
 target_link_libraries(toneferry_core_domain PRIVATE Threads::Threads)

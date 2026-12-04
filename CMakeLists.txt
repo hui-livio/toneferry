@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.24)
+cmake_minimum_required(VERSION 4.5)
 project(toneferry VERSION 0.1.0 LANGUAGES CXX)
 
 if(PROJECT_IS_TOP_LEVEL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git" AND NOT TONEFERRY_GIT_HOOKS_CHECKED)

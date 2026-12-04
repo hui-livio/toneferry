@@ -1215,7 +1215,7 @@ void PlayerService::stopPlayback() noexcept {
     releasePipeline();
     const bool hadTimeline = recovery_.timeline.has_value() || restoreCheckpoint_.has_value();
     restoreCheckpoint_.reset();
-    recovery_              = {};
+    recovery_ = {};
     discardPendingNavigation();
     if (hadTimeline)
         restoreUncommittedDuration();

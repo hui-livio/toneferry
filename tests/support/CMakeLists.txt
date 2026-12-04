@@ -1,4 +1,5 @@
 add_library(toneferry_test_support STATIC mock_byte_stream.cpp mock_audio_output.cpp)
+target_sources(toneferry_test_support PUBLIC FILE_SET CXX_MODULES FILES domain_probe.cppm)
 target_include_directories(toneferry_test_support PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 # Public fixture headers also use Catch2 and the signed plugin package dependencies.
 target_link_libraries(toneferry_test_support PUBLIC toneferry::core_audio

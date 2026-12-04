@@ -5,7 +5,7 @@ usage() {
     cat <<'USAGE'
 Usage: tools/format.sh [--check]
 
-Format C/C++ sources and headers (including .hpp.in) under src/, tests/, and tools/.
+Format project headers, sources and module interfaces under include/, src/, tests/, and tools/.
 Without options, files are updated in place. --check reports differences without editing.
 Set CLANG_FORMAT to use a specific clang-format executable.
 USAGE
@@ -37,7 +37,7 @@ if [[ ! -f .clang-format ]]; then
 fi
 
 # Do not follow symlinks, and pass filenames directly so whitespace is safe.
-find -P src tests tools -type f \
-    \( -name '*.c' -o -name '*.cc' -o -name '*.cpp' -o -name '*.cxx' \
+find -P include src tests tools -type f \
+    \( -name '*.c' -o -name '*.cc' -o -name '*.cpp' -o -name '*.cppm' -o -name '*.cxx' \
        -o -name '*.h' -o -name '*.hh' -o -name '*.hpp' -o -name '*.hxx' -o -name '*.hpp.in' \) \
     -exec "$formatter" "--style=file:$project_root/.clang-format" "${format_options[@]}" -- {} +

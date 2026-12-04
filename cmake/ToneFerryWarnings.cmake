@@ -1,5 +1,4 @@
 # Clang can use either command-line syntax. Check the frontend, not the target ABI.
-# CMake 3.24 may leave the frontend variant empty for the Microsoft compiler itself.
 set(TONEFERRY_CXX_MSVC_FRONTEND OFF)
 if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC"
    OR CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")

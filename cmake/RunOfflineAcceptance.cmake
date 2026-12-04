@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.24)
+cmake_minimum_required(VERSION 4.5)
 
 set(report "${CMAKE_CURRENT_BINARY_DIR}/results.xml")
 file(REMOVE "${report}")

@@ -224,9 +224,9 @@ struct RestoreSeekTarget {
 
 /* The decoder confirmed this target on the bound source, not just a successful reopen. */
 struct SeekLanding {
-    std::uint32_t targetPositionMs;
+    std::uint32_t                   targetPositionMs;
     std::optional<RestoreRequestId> restoreRequest = std::nullopt;
-    bool operator==(const SeekLanding&) const = default;
+    bool operator==(const SeekLanding&) const      = default;
 };
 using PlaybackStartEvidence = std::variant<std::monostate, SeekLanding, SourceSwitchPermit>;
 
@@ -285,7 +285,7 @@ struct DrainedSeekEnd {
     std::uint32_t                          targetPositionMs;
     std::uint32_t                          endPositionMs;
     std::optional<SwitchDrainConfirmation> switchConfirmation = std::nullopt;
-    domain::MediaEdition edition{}; /* Actual drained media, including for a seek without a first frame. */
+    domain::MediaEdition            edition{}; /* Actual drained media, including for a seek without a first frame. */
     std::optional<RestoreRequestId> restoreRequest = std::nullopt;
 };
 struct DrainedOutput {

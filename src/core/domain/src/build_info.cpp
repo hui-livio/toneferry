@@ -1,11 +1,11 @@
-#include "toneferry/core/domain/build_info.hpp"
+module toneferry.core.domain;
 
-#include "toneferry/core/domain/detail/build_version.hpp"
+import std;
 
 namespace toneferry::core::domain {
 
 std::string_view project_name() noexcept { return "ToneFerry"; }
 
-std::string_view project_version() noexcept { return detail::build_version; }
+std::string_view project_version() noexcept { return TONEFERRY_BUILD_VERSION; }
 
-}  // namespace toneferry::core::domain
+} /* namespace toneferry::core::domain */

@@ -26,7 +26,10 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y cmake ninja-build clang-format clang-tidy pkg-config uuid-dev catch2 libsodium-dev libzip-dev
+          sudo apt-get install --no-install-recommends -y python3-venv ninja-build clang clang-tools clangd clang-tidy pkg-config uuid-dev catch2 libsodium-dev libzip-dev
+          python3 -m venv "$RUNNER_TEMP/cmake-tools"
+          "$RUNNER_TEMP/cmake-tools/bin/pip" install --only-binary=:all: cmake==4.5.1 clang-format==23.1.5
+          echo "$RUNNER_TEMP/cmake-tools/bin" >> "$GITHUB_PATH"
 
       - name: Configure
         run: |
@@ -52,10 +55,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -t files < <(git ls-files '*.cpp' '*.hpp' '*.hpp.in')
+          mapfile -t files < <(git ls-files '*.cpp' '*.cppm' '*.hpp' '*.hpp.in')
           if (( ${#files[@]} > 0 )); then
             clang-format --dry-run --Werror "${files[@]}"
           fi
+
+      - name: Build and test with Clang for module-aware tools
+        if: matrix.preset == 'debug'
+        run: |
+          cmake --preset clangd
+          cmake --build --preset clangd --parallel
+          ctest --preset clangd --no-tests=error
+          clangd --compile-commands-dir="$PWD/build/clangd" --check="$PWD/tests/unit/core_smoke.cpp"
 
       - name: Run clang-tidy
         if: matrix.preset == 'debug'
@@ -63,13 +74,13 @@ jobs:
         run: |
           set -euo pipefail
           # Spikes and optional adapters are absent from the default build's database.
-          mapfile -t files < <(git ls-files -- '*.cpp' ':(exclude)tools/spikes/**' \
+          mapfile -t files < <(git ls-files -- '*.cpp' '*.cppm' ':(exclude)tools/spikes/**' \
             ':(exclude)src/core/audio/src/sample_decoder.cpp' ':(exclude)tests/component/sample_decoder.cpp' \
             ':(exclude)src/platform/arch/src/sample_playback.cpp' ':(exclude)src/ui/desktop/src/sample_preview_main.cpp' \
             ':(exclude)src/platform/quickjs/**' ':(exclude)tests/component/official_plugin_startup.cpp' \
             ':(exclude)tests/support/quickjs_blocking_worker.cpp')
           if (( ${#files[@]} > 0 )); then
-            clang-tidy -p build/debug "${files[@]}" --quiet
+            clang-tidy -p build/clangd "${files[@]}" --quiet
           fi
 
       - name: Build QuickJS-NG 0.18.0 for startup tests

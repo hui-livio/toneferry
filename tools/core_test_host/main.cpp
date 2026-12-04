@@ -1,12 +1,12 @@
 #include "toneferry/core/application/composition_root.hpp"
 #include "toneferry/core/application/host_operation_log.hpp"
-#include "toneferry/core/domain/build_info.hpp"
-#include "toneferry/core/domain/identity.hpp"
 
 #include <cstdlib>
 #include <iostream>
 #include <memory>
 #include <utility>
+
+import toneferry.core.domain;
 
 namespace {
 

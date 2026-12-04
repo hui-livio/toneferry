@@ -1,9 +1,4 @@
 function(toneferry_export_dependency_metadata)
-    # Codemodel 2.9 distinguishes effective link edges from build ordering and
-    # identifies directory-local imported targets. Only the audit needs 4.2.
-    if(CMAKE_VERSION VERSION_LESS 4.2)
-        message(FATAL_ERROR "The Core dependency audit requires CMake 4.2 or later (codemodel 2.9).")
-    endif()
     cmake_file_api(QUERY API_VERSION 1 CODEMODEL 2.9)
 
     # The expanded trace records this ID only for the configure that generates it.

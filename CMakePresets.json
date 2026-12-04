@@ -1,8 +1,8 @@
 {
   "version": 5,
   "cmakeMinimumRequired": {
-    "major": 3,
-    "minor": 24,
+    "major": 4,
+    "minor": 5,
     "patch": 0
   },
   "configurePresets": [
@@ -15,6 +15,15 @@
         "CMAKE_BUILD_TYPE": "Debug",
         "TONEFERRY_BUILD_TESTS": "ON",
         "TONEFERRY_ENABLE_WARNINGS_AS_ERRORS": "ON"
+      }
+    },
+    {
+      "name": "clangd",
+      "displayName": "Clang tools and module checks",
+      "inherits": "debug",
+      "binaryDir": "${sourceDir}/build/clangd",
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "clang++"
       }
     },
     {
@@ -65,6 +74,10 @@
   ],
   "buildPresets": [
     {
+      "name": "clangd",
+      "configurePreset": "clangd"
+    },
+    {
       "name": "debug",
       "configurePreset": "debug"
     },
@@ -90,6 +103,13 @@
     }
   ],
   "testPresets": [
+    {
+      "name": "clangd",
+      "configurePreset": "clangd",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
     {
       "name": "debug",
       "configurePreset": "debug",

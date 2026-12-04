@@ -10,7 +10,7 @@ import unittest
 CHECKER = Path(__file__).resolve().parents[2] / "tools/check_core_dependencies.py"
 EXPORTER = CHECKER.parents[1] / "cmake/ToneFerryDependencyAudit.cmake"
 FIXTURE = """
-cmake_minimum_required(VERSION 3.24)
+cmake_minimum_required(VERSION 4.5)
 project(BoundaryFixture LANGUAGES CXX)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/plugin.cpp" "// Target graph fixture.\n")
 add_library(toneferry_core_plugin STATIC "${CMAKE_CURRENT_BINARY_DIR}/plugin.cpp")

@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.24)
+cmake_minimum_required(VERSION 4.5)
 project(ToneFerryDependencySpikes LANGUAGES CXX)
 
 option(TONEFERRY_SPIKE_SQLITE "Build the SQLite transaction probe" OFF)
@@ -22,11 +22,7 @@ enable_testing()
 if(TONEFERRY_SPIKE_SQLITE)
     find_package(SQLite3 REQUIRED)
     add_executable(toneferry_sqlite_spike sqlite_transaction.cpp)
-    if(TARGET SQLite3::SQLite3)
-        target_link_libraries(toneferry_sqlite_spike PRIVATE SQLite3::SQLite3)
-    else() # Older FindSQLite3 modules, including the CMake 3.24 baseline.
-        target_link_libraries(toneferry_sqlite_spike PRIVATE SQLite::SQLite3)
-    endif()
+    target_link_libraries(toneferry_sqlite_spike PRIVATE SQLite3::SQLite3)
     toneferry_enable_warnings(toneferry_sqlite_spike)
     add_test(NAME toneferry.spike.sqlite COMMAND toneferry_sqlite_spike)
 endif()
