@@ -48,7 +48,7 @@
 | FFmpeg libavutil | 61.19.100 | 已通过依赖探针 |
 | Qt | 6.12.1 | `qt6-base`、`qt6-multimedia` 可用 |
 | SQLite | 3.54.1 | 系统包 `sqlite 3.54.1-1` |
-| QuickJS-NG | 探针记录为 0.18.0；当前 shell 未发现 `qjs`/`qjs-ng` 命令或已安装包 | S0 必须重新确认安装来源、CMake 前缀和版本 |
+| QuickJS-NG | 2026-12-04 在本次开发机以 `pacman -Q quickjs-ng` 确认系统包 `0.18.0-1`，提供 `/usr/bin/qjs` | 从空构建目录运行 `cmake --preset quickjs`，自动找到 `qjs_DIR=/usr/lib/cmake/qjs`。该配置构建成功，CTest 通过 249 项，两项离线占位禁用。运行时能力和边界见[启动检查](spikes/quickjs-runtime.md)。 |
 
 插件 Manifest 使用 Iguana 头文件。CMake 优先查找系统头文件，也可通过 `TONEFERRY_IGUANA_INCLUDE_DIR` 指定包含 `iguana/json_reader.hpp` 的目录。配置时会用候选头文件试编译 Manifest 读取器；缺少所需 API 时，自动使用已初始化的锁定子模块。使用仓库锁定版本时，先执行 `git submodule update --init third_party/iguana`，再运行 `cmake --preset debug`。
 
@@ -66,7 +66,7 @@
 - 设备断开和恢复操作步骤；
 - MPRIS 控制与观察工具；
 - 全新用户目录和安装包验证脚本；
-- QuickJS-NG 的可重复安装和 CMake 查找方式。
+- 在候选 Arch 安装包的干净环境复验 QuickJS-NG 运行时依赖。
 
 ## 6. 更新规则
 
