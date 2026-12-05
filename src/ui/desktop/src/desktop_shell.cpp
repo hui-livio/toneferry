@@ -94,6 +94,7 @@ public:
         });
     }
 
+    /* 关停会交付在途结果。先关停，再析构被完成回调借用的 Presenter。 */
     ~Impl() override { static_cast<void>(shutdown()); }
 
     [[nodiscard]] app::Status start(core::audio::PcmFormat format) {
@@ -101,6 +102,7 @@ public:
         if (!started) {
             return started;
         }
+        /* 即使冒烟选择被同步拒绝，窗口也要交付组合根接收的其他任务。 */
         pump_.start(kDeliveryInterval);
         show();
         QTimer::singleShot(0ms, this, [this] {
@@ -127,6 +129,7 @@ public:
             stopped = internal_error();
         }
         if (root_.accepts_commands()) {
+            /* 组合根拒绝了本次关停，仍须交付它接收的任务。 */
             closing_ = wasClosing;
         } else {
             pump_.stop();
@@ -138,6 +141,7 @@ private:
     void closeEvent(QCloseEvent* event) override {
         static_cast<void>(shutdown());
         if (root_.accepts_commands()) {
+            /* 保持窗口可见，由定时器在当前命令或完成回调退出后再次关窗。 */
             closeRequested_ = true;
             event->ignore();
             return;

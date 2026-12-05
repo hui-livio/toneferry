@@ -302,6 +302,13 @@ TEST_CASE("LocalMediaHost routes each validated reference to its own asset", "[p
     }
     const auto playback = host.create_playback_ref(a->assetRef_, context);
     REQUIRE(playback);
+    /* 保留操作、会话和代次，只改变 Provider，单独验证引用的归属检查。 */
+    auto unrelatedProvider{context};
+    unrelatedProvider.provider_ = domain::ProviderId{"other.provider"};
+    const auto foreignStream{host.open_stream(*playback, unrelatedProvider)};
+    REQUIRE_FALSE(foreignStream);
+    CHECK(foreignStream.error().code_ == domain::ErrorCode::Forbidden);
+    CHECK(foreignStream.error().messageKey_ == "local_media.reference_forbidden");
     REQUIRE(host.revoke(a->assetRef_, context));
     CHECK_FALSE(host.describe(a->assetRef_, context));
     CHECK_FALSE(host.open_stream(*playback, context));
@@ -358,7 +365,7 @@ TEST_CASE("LocalMediaHost does not hand off streams after an operation becomes i
     const auto stream = host.open_stream(*playback, context);
     REQUIRE_FALSE(stream);
     if (expected == domain::ErrorCode::Forbidden) {
-        // Cleanup may already have erased the revoked reference.
+        /* 清理可能已删除撤销的引用，因此也允许返回 NotFound。 */
         CHECK((stream.error().code_ == expected || stream.error().code_ == domain::ErrorCode::NotFound));
     } else {
         CHECK(stream.error().code_ == expected);
@@ -395,7 +402,7 @@ TEST_CASE("LocalMediaHost retries failed revocation without reactivating referen
     CHECK_FALSE(host.revoke(grant->assetRef_, other));
     CHECK(host.revokeCalls_ == 1);
     host.failRevoke_              = false;
-    host.failPersistBeforeCommit_ = true;  // This live alias remembers that the denial is durable.
+    host.failPersistBeforeCommit_ = true; /* 保留的重试别名已记录拒绝状态持久化。 */
     REQUIRE(host.revoke(grant->assetRef_, next));
     CHECK(host.revokeCalls_ == 2);
     CHECK(host.assets_.front().authorization_ == HostProbe::Authorization::Revoked);
@@ -523,7 +530,7 @@ TEST_CASE("revocation durability and cleanup are distinguished across host resta
         CHECK(saved->front().authorization_ == HostProbe::Authorization::CleanupPending);
         restarted.failPersistBeforeCommit_ = true;
     } else {
-        // No durable write means no promise of revocation across restart. Retry the unconfirmed operation by ID.
+        /* 拒绝状态未持久化时，重启后需按资产 ID 重试未确认的撤销。 */
         CHECK(saved->front().authorization_ == HostProbe::Authorization::Active);
     }
     REQUIRE(restarted.revoke_asset(*id, context));
@@ -588,7 +595,7 @@ TEST_CASE("failed authorization leaves no active record even when rollback fails
 
 TEST_CASE("committed authorization is preserved without delivering an unusable reference", "[plugin][local-media]") {
     using namespace std::chrono_literals;
-    // A single live slot also verifies that the unpublished reference is discarded.
+    /* 只留一个活动引用配额，以便确认未交付的引用已被释放。 */
     HostProbe host(std::make_shared<HostProbe::Assets>(), plugin::LocalMediaCapabilityStore{1s, 1s, 1});
     auto      context  = host_context(host.clock_.now() + 1s);
     auto      expected = domain::ErrorCode::DeadlineExceeded;
@@ -655,7 +662,7 @@ TEST_CASE("unconfirmed activation returns a stable ID for trusted recovery", "[p
     const auto recovered = host.reissue_asset_ref(id, host_context());
     CHECK(recovered.has_value() == committed);
     if (!committed) {
-        // Even an inactive record must not retain the unpublished reference's only live slot.
+        /* 未激活的记录也要释放未交付引用占用的活动配额。 */
         host.unknownActivationBeforeCommit_ = false;
         const auto otherGrant = host.authorize({.path_ = "other.flac", .displayName_ = "other"}, host_context());
         REQUIRE(otherGrant);
@@ -667,7 +674,7 @@ TEST_CASE("unconfirmed activation returns a stable ID for trusted recovery", "[p
     host.unknownActivationBeforeCommit_ = false;
     host.unknownActivationAfterCommit_  = false;
     host.afterActivation_               = {};
-    // Both recovery paths must leave the live slot reusable after revocation.
+    /* 两条恢复路径都必须在撤销后归还活动引用配额。 */
     REQUIRE(host.authorize({.path_ = "b.flac", .displayName_ = "b"}, host_context()));
 }
 
@@ -683,7 +690,7 @@ TEST_CASE("a full revocation retry cache does not block durable cleanup by asset
     REQUIRE(active);
     const auto playback = host.create_playback_ref(committed->assetRef_, context);
     REQUIRE(playback);
-    // Recovery may find a committed denial with no local retry slot, even with stale in-memory references.
+    /* 恢复时可能已有持久化拒绝和尚未清理的内存引用，但没有本地重试条目。 */
     REQUIRE(host.assets_.front().description_.asset_ == committed->asset_);
     host.assets_.front().authorization_ = HostProbe::Authorization::CleanupPending;
     host.failPersistBeforeCommit_       = true;
@@ -711,11 +718,11 @@ TEST_CASE("a full revocation retry cache does not block durable cleanup by asset
     REQUIRE(host.revoke_asset(committed->asset_, context));
     CHECK(host.assets_.front().authorization_ == HostProbe::Authorization::Revoked);
     CHECK(host.revokeCalls_ == 2);
-    CHECK(host.persistCalls_ == 1);  // Never repeat the durable denial write.
+    CHECK(host.persistCalls_ == 1); /* 已确认的拒绝只写入一次。 */
     const auto stale = host.open_stream(*playback, context);
     REQUIRE_FALSE(stale);
     CHECK(stale.error().code_ == domain::ErrorCode::NotFound);
-    CHECK_FALSE(host.reissue_asset_ref(unconfirmed->asset_, context));  // Its unconfirmed slot is still intact.
+    CHECK_FALSE(host.reissue_asset_ref(unconfirmed->asset_, context)); /* 未确认的撤销条目仍保留。 */
 }
 
 TEST_CASE("playback references cannot outlive their parent asset reference", "[plugin][local-media]") {
@@ -868,12 +875,12 @@ TEST_CASE("revocation retry slots are bounded separately from live references", 
     CHECK_FALSE(store.grant(a, context, now));
     CHECK(store.validate_asset_ref(*second, context, now));
 
-    // Once committed, the old retry alias can be evicted safely. The durable backend handles retries by ID.
+    /* 拒绝状态持久化后可淘汰旧别名，后端仍支持按资产 ID 重试。 */
     store.confirm_revocation(a, *context.provider_);
     REQUIRE(store.suspend_asset(c, context, now));
     CHECK_FALSE(store.revoke(*first, context, now));
     CHECK(store.validate_asset_ref(*second, context, now));
-    store.confirm_revocation(c, *context.provider_);  // No alias to retain.
+    store.confirm_revocation(c, *context.provider_); /* 该资产没有需要保留的别名。 */
     REQUIRE(store.suspend_asset(b, context, now));
     CHECK_FALSE(store.validate_asset_ref(*second, context, now));
 }
@@ -1396,4 +1403,4 @@ TEST_CASE("manifest validation rejects unsafe bundle paths", "[plugin][manifest]
     }
 }
 
-}  // namespace
+} /* namespace */

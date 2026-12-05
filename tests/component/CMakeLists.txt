@@ -30,6 +30,7 @@ if(TONEFERRY_BUILD_QUICKJS_ADAPTER)
     add_dependencies(toneferry_quickjs_tests toneferry_quickjs_startup_worker toneferry_quickjs_blocking_worker_fixture)
     target_link_options(toneferry_quickjs_tests PRIVATE "LINKER:--wrap=kill" "LINKER:--wrap=posix_spawn")
     target_compile_definitions(toneferry_quickjs_tests PRIVATE
+        "TONE_FERRY_LOCAL_FILE_PROVIDER_SOURCE=\"${PROJECT_SOURCE_DIR}/plugins/local_file/index.js\""
         "TONE_FERRY_QUICKJS_STARTUP_WORKER=\"$<TARGET_FILE:toneferry_quickjs_startup_worker>\""
         "TONE_FERRY_QUICKJS_BLOCKING_WORKER_FIXTURE=\"$<TARGET_FILE:toneferry_quickjs_blocking_worker_fixture>\"")
     toneferry_enable_warnings(toneferry_quickjs_tests)

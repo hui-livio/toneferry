@@ -21,7 +21,7 @@ struct SpawnGate {
 };
 std::atomic<std::shared_ptr<SpawnGate>>   nextSpawnGate;
 std::atomic<std::shared_ptr<std::string>> blockingWorkerEnvironmentEntry;
-}  // namespace
+} /* namespace */
 
 extern "C" int __real_posix_spawn(pid_t* pid, const char* path, const posix_spawn_file_actions_t* actions,
                                   const posix_spawnattr_t* attributes, char* const* argv, char* const* envp);
@@ -30,13 +30,13 @@ extern "C" int __wrap_posix_spawn(pid_t* pid, const char* path, const posix_spaw
     const auto gate = nextSpawnGate.exchange({});
     if (gate) {
         gate->enteredWithEmptyEnvironment_.set_value(envp != nullptr && envp[0] == nullptr);
-        // Stand in for a pre-exec action that stalls posix_spawn() before it can return a PID.
+        /* 模拟执行前动作阻塞 posix_spawn()，使其暂时无法返回 PID。 */
         if (gate->release_.get_future().wait_for(std::chrono::seconds{3}) != std::future_status::ready) {
             gate->spawned_.set_value(-1);
             return ETIMEDOUT;
         }
     }
-    // Give only the test fixture its synchronization directory, without changing the host environment.
+    /* 同步目录只传给测试 Worker，避免更改宿主环境。 */
     const auto                 entry = std::string_view{path} == TONE_FERRY_QUICKJS_BLOCKING_WORKER_FIXTURE
                                            ? blockingWorkerEnvironmentEntry.load()
                                            : nullptr;
@@ -100,6 +100,67 @@ TEST_CASE("signed entry and bundle modules initialize to completion", "[plugin][
         {"modules/value.mjs", "export const data = 42;"            },
     };
     const auto archive = fixture::archive_bytes(fixture::sign_files(key, std::move(payload)));
+    REQUIRE(check_startup(archive, key.publicKey_, operation()));
+}
+
+TEST_CASE("signed local provider uses only scoped media references for import and playback", "[plugin][quickjs]") {
+    std::ifstream source{TONE_FERRY_LOCAL_FILE_PROVIDER_SOURCE, std::ios::binary};
+    REQUIRE(source.is_open());
+    const std::string provider{std::istreambuf_iterator<char>{source}, std::istreambuf_iterator<char>{}};
+    REQUIRE_FALSE(provider.empty());
+
+    /* 用签名入口装配本地媒体 Host 替身，并调用包内实际 Provider。 */
+    constexpr auto            kEntry{R"(
+        import provider from './local_file.js';
+
+        function check(value) {
+            if (!value) throw Error('local provider contract');
+        }
+
+        export default {
+            async initialize(ctx) {
+                await provider.initialize(ctx);
+                const assetRef = 'asset-scope-a';
+                const nextAssetRef = 'asset-scope-b';
+                const playbackRef = 'playback-scope-b';
+                const stableId = 'ae0d0102-64bd-48cd-a901-584cdc7a322e';
+                const denied = Object.freeze({ ok: false, error: { code: 'forbidden',
+                    messageKey: 'local_media.reference_forbidden' } });
+                const calls = [];
+                const host = {
+                    localMedia: {
+                        async describe(ref) {
+                            calls.push(['describe', ref]);
+                            return ref === assetRef ? { ok: true, value: { asset: stableId,
+                                displayName: 'Sample.flac', mediaType: 'audio/flac', sizeBytes: 26,
+                                path: '/private/probe.flac' } } : denied;
+                        },
+                        async createPlaybackRef(ref) {
+                            calls.push(['resolve', ref]);
+                            return ref === nextAssetRef ? { ok: true, value: playbackRef } : denied;
+                        }
+                    }
+                };
+                const context = Object.freeze({ host });
+                const imported = await provider.importLocal(context, { assetRef, path: '/ignored' });
+                check(imported.ok && imported.value.stableId === stableId && imported.value.title === 'Sample.flac');
+                check(Object.keys(imported.value).length === 2);
+                const resolved = await provider.resolvePlayback(context, { assetRef: nextAssetRef });
+                check(resolved.ok && resolved.value.kind === 'local' && resolved.value.playbackRef === playbackRef);
+                check(Object.keys(resolved.value).length === 2);
+                check(await provider.importLocal(context, { assetRef: 'revoked' }) === denied);
+                check(await provider.resolvePlayback(context, { assetRef: 'other-provider' }) === denied);
+                check(JSON.stringify(calls) === JSON.stringify([['describe', assetRef], ['resolve', nextAssetRef],
+                    ['describe', 'revoked'], ['resolve', 'other-provider']]));
+            }
+        };
+    )"};
+    const fixture::FixtureKey key{1};
+    fixture::Files            payload{
+        {"index.js",      kEntry  },
+        {"local_file.js", provider},
+    };
+    const auto archive{fixture::archive_bytes(fixture::sign_files(key, std::move(payload)))};
     REQUIRE(check_startup(archive, key.publicKey_, operation()));
 }
 
@@ -485,7 +546,7 @@ TEST_CASE("startup checks heap quota after QuickJS teardown", "[plugin][quickjs]
     const auto deadline = std::chrono::steady_clock::now() + 1s;
     do {
         siginfo_t info{};
-        // WNOWAIT observes exit without taking ownership away from the background reaper.
+        /* WNOWAIT 只观察退出状态，子进程仍由后台回收器负责回收。 */
         if (::waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) < 0 && errno == ECHILD) {
             return true;
         }
@@ -517,7 +578,7 @@ TEST_CASE("startup stops waiting while initialize is blocked in a native JS call
         delivered.set_value(runtime::check_official_plugin_startup(TONE_FERRY_QUICKJS_BLOCKING_WORKER_FIXTURE, archive,
                                                                    key.publicKey_, context));
     }};
-    // No trigger based on an arbitrary sleep: fail if JS has not entered the native callback.
+    /* 等待 JS 进入原生回调的握手信号，确保测试从实际阻塞点触发关停。 */
     const auto pid = blockingWorker.await_entry(std::min(context.deadline_, Clock::now() + 1s));
     REQUIRE(pid > 0);
     if (rejectSignal) {
@@ -531,7 +592,7 @@ TEST_CASE("startup stops waiting while initialize is blocked in a native JS call
     }
     REQUIRE(result.wait_until(latestReturn) == std::future_status::ready);
     const auto status = result.get();
-    caller.join();  // The caller's exit must not kill a child owned by the supervisor.
+    caller.join(); /* 调用线程退出后，监督器仍须持有子进程。 */
     REQUIRE_FALSE(status);
     CHECK(status.error().code_ == (cancel ? domain::ErrorCode::Cancelled : domain::ErrorCode::DeadlineExceeded));
     CHECK(status.error().operation_ == context.operationId_);
@@ -541,7 +602,7 @@ TEST_CASE("startup stops waiting while initialize is blocked in a native JS call
         CHECK(cleanup->second == "signal_failed");
         siginfo_t info{};
         REQUIRE(::waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0);
-        CHECK(info.si_pid == 0);  // The worker is still blocked when the caller returns.
+        CHECK(info.si_pid == 0); /* 调用返回时，Worker 应仍阻塞在原生回调内。 */
         blockingWorker.release();
     }
     CHECK(await_reap(pid));
@@ -587,7 +648,7 @@ TEST_CASE("startup returns before a stalled spawn completes", "[plugin][quickjs]
     CHECK(cleanup->second == "pending_launch");
     CHECK(spawned.wait_for(0ms) == std::future_status::timeout);
 
-    // An abandoned spawn must not prevent a different request from starting a worker.
+    /* 另一个请求应能启动 Worker，即使上一次放弃的 spawn 仍在阻塞。 */
     auto unrelated      = operation();
     unrelated.deadline_ = Clock::now() + 500ms;
     CHECK(check_startup(archive, key.publicKey_, unrelated));
@@ -683,4 +744,4 @@ TEST_CASE("startup observes preflight cancellation and deadline", "[plugin][quic
     CHECK(result.error().code_ == expectedCode);
 }
 
-}  // namespace
+} /* namespace */

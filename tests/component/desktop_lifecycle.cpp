@@ -69,6 +69,7 @@ int main(int argc, char* argv[]) {
     bool       closed{};
     QTimer     probe;
     if (closeFromCompletion) {
+        /* 保持事件循环运行，验证桌面壳自行关停，而不是由退出流程补做关停。 */
         QApplication::setQuitOnLastWindowClosed(false);
     }
     QObject::connect(&probe, &QTimer::timeout, &window, [&] {
@@ -76,6 +77,7 @@ int main(int argc, char* argv[]) {
             return;
         }
         if (closePending) {
+            /* 状态文字先于提交更新。通过命令端口的在途拒绝确认选择已获准。 */
             const auto reply{
                 session.commands().submit(application::PlayerCommand{application::StopCommand{}}, makeContext())};
             acceptedSelection =
