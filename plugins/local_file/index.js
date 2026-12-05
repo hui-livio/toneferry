@@ -4,7 +4,7 @@ export default {
 
   /** 用本次调用的资产引用导入曲目，只返回稳定标识和显示标题。 */
   async importLocal(ctx, { assetRef }) {
-    const result = await ctx.host.localMedia.describe(assetRef);
+    const result = await ctx.localMedia.describe(assetRef);
     if (!result.ok) {
       return result;
     }
@@ -15,7 +15,7 @@ export default {
 
   /** 为当前播放尝试申请短期引用，后续开流和授权复核由宿主处理。 */
   async resolvePlayback(ctx, { assetRef }) {
-    const result = await ctx.host.localMedia.createPlaybackRef(assetRef);
+    const result = await ctx.localMedia.createPlaybackRef(assetRef);
     if (!result.ok) {
       return result;
     }

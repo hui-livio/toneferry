@@ -74,6 +74,7 @@ public:
     bool                  failRevocationRead_            = false;
     unsigned              revokeCalls_                   = 0;
     unsigned              destroyedStreams_              = 0;
+    unsigned              openStreamCalls_{};
     std::function<void()> afterOpen_;
     std::function<void()> afterDescribe_;
     std::function<void()> afterActivation_;
@@ -184,6 +185,7 @@ private:
     }
     domain::Result<ByteStream> do_open_stream(domain::LocalAssetId            id,
                                               const domain::OperationContext& context) override {
+        ++openStreamCalls_;
         const auto description = do_describe(id, context);
         if (!description) {
             return std::unexpected(description.error());
@@ -300,6 +302,7 @@ TEST_CASE("LocalMediaHost routes each validated reference to its own asset", "[p
         CHECK(read->bytes_ == 1);
         CHECK(data.front() == static_cast<std::byte>(grant->description_.displayName_.front()));
     }
+    REQUIRE(host.openStreamCalls_ == 2);
     const auto playback = host.create_playback_ref(a->assetRef_, context);
     REQUIRE(playback);
     /* 保留操作、会话和代次，只改变 Provider，单独验证引用的归属检查。 */
@@ -309,9 +312,11 @@ TEST_CASE("LocalMediaHost routes each validated reference to its own asset", "[p
     REQUIRE_FALSE(foreignStream);
     CHECK(foreignStream.error().code_ == domain::ErrorCode::Forbidden);
     CHECK(foreignStream.error().messageKey_ == "local_media.reference_forbidden");
+    CHECK(host.openStreamCalls_ == 2);
     REQUIRE(host.revoke(a->assetRef_, context));
     CHECK_FALSE(host.describe(a->assetRef_, context));
     CHECK_FALSE(host.open_stream(*playback, context));
+    CHECK(host.openStreamCalls_ == 2);
     CHECK(host.describe(b->assetRef_, context));
 }
 

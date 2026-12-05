@@ -127,8 +127,8 @@ TEST_CASE("signed local provider uses only scoped media references for import an
                 const denied = Object.freeze({ ok: false, error: { code: 'forbidden',
                     messageKey: 'local_media.reference_forbidden' } });
                 const calls = [];
-                const host = {
-                    localMedia: {
+                const context = Object.freeze({
+                    localMedia: Object.freeze({
                         async describe(ref) {
                             calls.push(['describe', ref]);
                             return ref === assetRef ? { ok: true, value: { asset: stableId,
@@ -139,9 +139,8 @@ TEST_CASE("signed local provider uses only scoped media references for import an
                             calls.push(['resolve', ref]);
                             return ref === nextAssetRef ? { ok: true, value: playbackRef } : denied;
                         }
-                    }
-                };
-                const context = Object.freeze({ host });
+                    })
+                });
                 const imported = await provider.importLocal(context, { assetRef, path: '/ignored' });
                 check(imported.ok && imported.value.stableId === stableId && imported.value.title === 'Sample.flac');
                 check(Object.keys(imported.value).length === 2);
