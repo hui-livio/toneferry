@@ -1,5 +1,16 @@
 target_sources(toneferry_tests PRIVATE execution_workers.cpp local_selection.cpp)
 
+if(TONEFERRY_BUILD_DESKTOP)
+    qt_add_executable(toneferry_desktop_lifecycle desktop_lifecycle.cpp)
+    target_link_libraries(toneferry_desktop_lifecycle PRIVATE toneferry_desktop_shell toneferry_smoke_session Qt6::Widgets)
+    set_target_properties(toneferry_desktop_lifecycle PROPERTIES CXX_SCAN_FOR_MODULES ON)
+    toneferry_enable_warnings(toneferry_desktop_lifecycle)
+    foreach(scenario success missing_track close_pending)
+        add_test(NAME toneferry.desktop.${scenario} COMMAND toneferry_desktop_lifecycle ${scenario})
+        set_tests_properties(toneferry.desktop.${scenario} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 10)
+    endforeach()
+endif()
+
 if(TONEFERRY_BUILD_SAMPLE_PREVIEW)
     target_sources(toneferry_tests PRIVATE sample_decoder.cpp)
     target_compile_definitions(toneferry_tests PRIVATE "TONE_FERRY_SAMPLE_ASSET=\"${toneferry_sample_asset}\"")

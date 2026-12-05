@@ -69,6 +69,15 @@
       }
     },
     {
+      "name": "desktop",
+      "displayName": "Qt Widgets desktop shell",
+      "inherits": "debug",
+      "binaryDir": "${sourceDir}/build/desktop",
+      "cacheVariables": {
+        "TONEFERRY_BUILD_DESKTOP": "ON"
+      }
+    },
+    {
       "name": "sample-preview",
       "displayName": "Offline sample preview",
       "inherits": "debug",
@@ -115,6 +124,10 @@
     {
       "name": "quickjs",
       "configurePreset": "quickjs"
+    },
+    {
+      "name": "desktop",
+      "configurePreset": "desktop"
     },
     {
       "name": "sample-preview",
@@ -171,6 +184,13 @@
     {
       "name": "quickjs",
       "configurePreset": "quickjs",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "desktop",
+      "configurePreset": "desktop",
       "output": {
         "outputOnFailure": true
       }

@@ -22,4 +22,17 @@ ctest --preset debug --output-on-failure
 
 [CI](.github/workflows/ci.yml) 分别运行 Clang 的 `debug`、`release`、`asan` 和 GCC 的 `gcc-debug`、`gcc-rel`。每个配置独立构建并运行 CTest。需要在本地复现 GCC 检查时，可将上面三个命令中的预设改为 `gcc-debug` 或 `gcc-rel`。
 
+## 运行 Qt 桌面壳
+
+安装 Qt 6.8 或以上的 Widgets 开发包，然后运行：
+
+```sh
+cmake --preset desktop
+cmake --build --preset desktop
+ctest --preset desktop -R '^toneferry[.]desktop[.]' --no-tests=error
+./build/desktop/toneferry_desktop
+```
+
+窗口显示内存曲目的播放链路检查结果。关闭窗口会取消并结清在途操作，再保存内存检查点。
+
 开发测试通过不等于离线首播验收通过。发布候选必须在[对应版本的门禁](docs/07-测试与验收文档.md#4-发布门禁)中实际执行所需场景。开发与提交遵守 [AGENTS.md](AGENTS.md)。

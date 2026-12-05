@@ -91,6 +91,13 @@ jobs:
           cmake --build --preset sample-preview --parallel
           ctest --preset sample-preview -R '^toneferry[.]sample[.]' --no-tests=error
 
+      - name: Test the Qt desktop shell offscreen
+        if: matrix.preset == 'debug'
+        run: |
+          cmake --preset desktop
+          cmake --build --preset desktop --target toneferry_desktop toneferry_desktop_lifecycle --parallel
+          ctest --preset desktop -R '^toneferry[.]desktop[.]' --no-tests=error
+
       - name: Build QuickJS-NG 0.18.0 for startup tests
         if: matrix.preset == 'debug'
         run: |
