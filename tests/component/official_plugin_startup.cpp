@@ -774,7 +774,7 @@ TEST_CASE("a local provider session checks its signature and declared methods", 
     CHECK(provider.error().messageKey_ == expected);
 }
 
-TEST_CASE("the signed local file provider shuts down without a dispose hook", "[plugin][quickjs]") {
+TEST_CASE("the signed local file provider completes its lifecycle hooks", "[plugin][quickjs]") {
     std::ifstream source{TONE_FERRY_LOCAL_FILE_PROVIDER_SOURCE, std::ios::binary};
     REQUIRE(source.is_open());
     std::string providerCode{std::istreambuf_iterator<char>{source}, std::istreambuf_iterator<char>{}};
@@ -1121,6 +1121,116 @@ TEST_CASE("the Linux local file host rechecks authorization and the opened file 
         REQUIRE_FALSE(host->reissue_asset_ref(grant->asset_, context));
         REQUIRE_FALSE(host->open_stream(*playback, context));
     }
+}
+
+TEST_CASE("local provider logger accepts only the current allowlisted event", "[plugin][quickjs]") {
+    constexpr auto            kProvider{R"(
+        let previous;
+        function check(value) { if (!value) throw Error("logger contract"); }
+        export default {
+            async initialize(ctx) {
+                check(!Object.isExtensible(ctx.logger) && !ctx.storage);
+                previous = ctx.logger.info;
+                this.imports = 0;
+                await Promise.resolve();
+                previous("provider.initialized");
+                previous("provider.initialized");
+            },
+            async importLocal(ctx, { assetRef }) {
+                previous("local_media.imported");
+                ctx.logger.info("/home/user/private.flac");
+                ctx.logger.info("provider.disposed");
+                const metadata = { get path() { throw Error("logger inspected an unapproved field"); } };
+                ctx.logger.info("local_media.imported", metadata);
+                if (++this.imports > 1) ctx.logger.info("local_media.imported");
+                const result = await ctx.localMedia.describe(assetRef);
+                if (!result.ok) return result;
+                return { ok: true, value: { stableId: result.value.asset, title: result.value.displayName } };
+            },
+            resolvePlayback() {},
+            dispose(ctx) { ctx.logger.info("provider.disposed"); }
+        };
+    )"};
+    const fixture::FixtureKey key{1};
+    auto files{fixture::sign_files(key, {{"index.js", kProvider}})};
+    const auto archive{fixture::archive_bytes(files)};
+    const auto started{operation()};
+    const auto stopped{operation()};
+    auto       first{operation()};
+    auto       failed{operation()};
+    auto       second{operation()};
+    first.provider_  = domain::ProviderId{std::string{fixture::plugin::kOfficialLocalPluginId}};
+    failed.provider_ = first.provider_;
+    second.provider_ = first.provider_;
+    const std::array expectedNames{std::string_view{"provider.initialized"}, std::string_view{"local_media.imported"},
+                                   std::string_view{"provider.disposed"}};
+    const std::array expectedOperations{started.operationId_, second.operationId_, stopped.operationId_};
+    std::size_t      count{};
+    bool             unexpected{};
+    const auto       session{runtime::LocalProviderSession::start(
+        TONE_FERRY_QUICKJS_STARTUP_WORKER, archive, key.publicKey_, started,
+        [&](const runtime::ProviderLogEvent& event) noexcept {
+            unexpected = unexpected || count >= expectedNames.size() || event.event_ != expectedNames[count] ||
+                         event.operation_ != expectedOperations[count] || event.version_ != "1.0.0" ||
+                         event.pluginId_ != "toneferry.local-file" || event.providerId_ != "toneferry.local-file";
+            ++count;
+        })};
+    REQUIRE(session);
+    SessionMediaHost host;
+    const auto       grant{host.authorize({.path_ = "test.flac", .displayName_ = "Local.flac"}, first)};
+    REQUIRE(grant);
+    REQUIRE((*session)->import_local(host, grant->assetRef_, first));
+    CHECK(count == 1);
+    const auto invalid{host.reissue_asset_ref(grant->asset_, failed)};
+    REQUIRE(invalid);
+    host.identityChanged_ = true;
+    const auto denied{(*session)->import_local(host, *invalid, failed)};
+    REQUIRE_FALSE(denied);
+    CHECK(denied.error().code_ == domain::ErrorCode::IntegrityFailure);
+    CHECK(count == 1);
+    host.identityChanged_ = false;
+    const auto fresh{host.reissue_asset_ref(grant->asset_, second)};
+    REQUIRE(fresh);
+    REQUIRE((*session)->import_local(host, *fresh, second));
+    REQUIRE((*session)->shutdown(stopped));
+    REQUIRE((*session)->shutdown(operation()));
+    CHECK(count == expectedNames.size());
+    CHECK_FALSE(unexpected);
+}
+
+TEST_CASE("local provider logger drops events after the session quota", "[plugin][quickjs]") {
+    constexpr auto            kProvider{R"(
+        export default {
+            initialize(ctx) { ctx.logger.info("provider.initialized"); },
+            async importLocal(ctx, { assetRef }) {
+                const result = await ctx.localMedia.describe(assetRef);
+                if (!result.ok) return result;
+                ctx.logger.info("local_media.imported");
+                return { ok: true, value: { stableId: result.value.asset, title: result.value.displayName } };
+            },
+            resolvePlayback() {},
+            dispose(ctx) { ctx.logger.info("provider.disposed"); }
+        };
+    )"};
+    const fixture::FixtureKey key{1};
+    auto files{fixture::sign_files(key, {{"index.js", kProvider}})};
+    const auto archive{fixture::archive_bytes(files)};
+    unsigned   count{};
+    const auto session{
+        runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive, key.publicKey_, operation(),
+                                             [&](const runtime::ProviderLogEvent&) noexcept { ++count; })};
+    REQUIRE(session);
+    SessionMediaHost host;
+    auto             context{operation()};
+    context.provider_ = domain::ProviderId{std::string{fixture::plugin::kOfficialLocalPluginId}};
+    const auto grant{host.authorize({.path_ = "test.flac", .displayName_ = "Local.flac"}, context)};
+    REQUIRE(grant);
+    for (unsigned call{}; call < 100; ++call) {
+        REQUIRE((*session)->import_local(host, grant->assetRef_, context));
+    }
+    REQUIRE((*session)->shutdown(operation()));
+    CHECK(host.descriptions_ == 100);
+    CHECK(count == 100);
 }
 
 TEST_CASE("local provider session cannot reuse an earlier host callback", "[plugin][quickjs]") {
