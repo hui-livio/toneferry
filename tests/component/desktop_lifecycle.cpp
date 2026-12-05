@@ -23,17 +23,21 @@ int main(int argc, char* argv[]) {
     if (arguments.size() != 2) {
         return EXIT_FAILURE;
     }
-    const auto                  scenario{arguments.at(1)};
-    const bool                  closePending{scenario == QStringLiteral("close_pending")};
-    const bool                  expectSelection{scenario == QStringLiteral("success")};
-    std::mutex                  gate;
-    std::condition_variable_any wake;
-    std::binary_semaphore       entered{0};
-    bool                        stopped{};
-    bool                        followUpPassed{};
-    unsigned                    followUpReplies{};
-    tools::SmokeSession         session;
-    auto                        selection{session.selection()};
+    const auto scenario{arguments.at(1)};
+    const bool closePending{scenario == QStringLiteral("close_pending")};
+    const bool shutdownFromCompletion{scenario == QStringLiteral("shutdown_from_completion")};
+    const bool closeFromCompletion{scenario == QStringLiteral("close_from_completion")};
+    const bool expectSelection{scenario == QStringLiteral("success") || shutdownFromCompletion || closeFromCompletion};
+    std::mutex gate;
+    std::condition_variable_any        wake;
+    std::binary_semaphore              entered{0};
+    bool                               stopped{};
+    bool                               followUpPassed{};
+    unsigned                           followUpReplies{};
+    bool                               reentrantRequestDeferred{};
+    std::optional<application::Status> afterBusy{};
+    tools::SmokeSession                session;
+    auto                               selection{session.selection()};
     if (scenario == QStringLiteral("missing_track")) {
         selection.asset_ = core::domain::LocalAssetId{core::domain::Uuid::random_v4()};
     }
@@ -64,6 +68,9 @@ int main(int argc, char* argv[]) {
     bool       followUpSubmitted{};
     bool       closed{};
     QTimer     probe;
+    if (closeFromCompletion) {
+        QApplication::setQuitOnLastWindowClosed(false);
+    }
     QObject::connect(&probe, &QTimer::timeout, &window, [&] {
         if (status->text() != expected) {
             return;
@@ -75,21 +82,50 @@ int main(int argc, char* argv[]) {
                 !reply.result_ && reply.result_.error().error_.messageKey_ == "player.selection_in_progress";
         } else if (!followUpSubmitted) {
             const auto context{makeContext()};
+            const auto work{[](const auto&, std::stop_token) -> application::Status { return {}; }};
             followUpSubmitted =
                 session.root()
-                    .post(
-                        application::WorkerDomain::Plugin, context,
-                        [](const auto&, std::stop_token) -> application::Status { return {}; },
-                        [&, expectedId = context.operationId_](auto id, application::Status result) noexcept {
-                            ++followUpReplies;
-                            followUpPassed = id == expectedId && result.has_value();
-                        })
+                    .post(application::WorkerDomain::Plugin, context, work,
+                          [&, work, expectedId = context.operationId_](auto id, application::Status result) noexcept {
+                              ++followUpReplies;
+                              followUpPassed = id == expectedId && result.has_value();
+                              if (closeFromCompletion) {
+                                  reentrantRequestDeferred = !window.close() && window.isVisible();
+                              } else if (shutdownFromCompletion) {
+                                  const auto busy{shell.shutdown()};
+                                  reentrantRequestDeferred = !busy && busy.error().code_ == domain::ErrorCode::Busy;
+                                  try {
+                                      auto admitted{session.root().post(application::WorkerDomain::Plugin,
+                                                                        makeContext(), work,
+                                                                        [&](auto, application::Status reply) noexcept {
+                                                                            afterBusy = std::move(reply);
+                                                                        })};
+                                      if (!admitted) {
+                                          afterBusy = std::move(admitted);
+                                      }
+                                  } catch (...) {
+                                      QApplication::exit(EXIT_FAILURE);
+                                  }
+                              }
+                          })
                     .has_value();
             if (!followUpSubmitted) {
                 QApplication::exit(EXIT_FAILURE);
             }
             return;
         } else if (!followUpReplies) {
+            return;
+        }
+        if (closeFromCompletion) {
+            if (!reentrantRequestDeferred || !window.isVisible()) {
+                closed = !window.isVisible();
+                probe.stop();
+                QApplication::exit(reentrantRequestDeferred && !session.root().accepts_commands() ? EXIT_SUCCESS
+                                                                                                  : EXIT_FAILURE);
+            }
+            return;
+        }
+        if (shutdownFromCompletion && !afterBusy) {
             return;
         }
         probe.stop();
@@ -123,5 +159,6 @@ int main(int argc, char* argv[]) {
         return EXIT_FAILURE;
     }
     const bool verified{closePending ? acceptedSelection && stopped : followUpPassed && followUpReplies == 1};
-    return verified && session.has_saved_selection() == expectSelection ? exitCode : EXIT_FAILURE;
+    const bool shutdownRecovered{!shutdownFromCompletion || (reentrantRequestDeferred && *afterBusy)};
+    return verified && shutdownRecovered && session.has_saved_selection() == expectSelection ? exitCode : EXIT_FAILURE;
 }

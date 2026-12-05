@@ -82,6 +82,13 @@ public:
         layout->addWidget(&close_, 0, Qt::AlignRight);
         connect(&close_, &QPushButton::clicked, this, &QWidget::close);
         connect(&pump_, &QTimer::timeout, this, [this] {
+            if (closing_) {
+                return;
+            }
+            if (std::exchange(closeRequested_, false)) {
+                close();
+                return;
+            }
             static_cast<void>(root_.deliver_one());
             show_result();
         });
@@ -112,18 +119,29 @@ public:
     }
 
     [[nodiscard]] app::Status shutdown() {
-        closing_ = true;
-        pump_.stop();
+        const bool  wasClosing{std::exchange(closing_, true)};
+        app::Status stopped{};
         try {
-            return root_.shutdown();
+            stopped = root_.shutdown();
         } catch (...) {
-            return internal_error();
+            stopped = internal_error();
         }
+        if (root_.accepts_commands()) {
+            closing_ = wasClosing;
+        } else {
+            pump_.stop();
+        }
+        return stopped;
     }
 
 private:
     void closeEvent(QCloseEvent* event) override {
         static_cast<void>(shutdown());
+        if (root_.accepts_commands()) {
+            closeRequested_ = true;
+            event->ignore();
+            return;
+        }
         QWidget::closeEvent(event);
     }
 
@@ -147,6 +165,7 @@ private:
     QPushButton           close_{this};
     QTimer                pump_{};
     bool                  closing_{};
+    bool                  closeRequested_{};
 };
 
 DesktopShell::DesktopShell(app::CompositionRoot& root, app::PlaybackCommands& commands, app::SelectLocalItem selection)
