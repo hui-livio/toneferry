@@ -554,6 +554,147 @@ TEST_CASE("startup checks heap quota after QuickJS teardown", "[plugin][quickjs]
     return false;
 }
 
+TEST_CASE("a signed local provider keeps its worker and state until shutdown", "[plugin][quickjs]") {
+    const auto failDispose{GENERATE(false, true)};
+    CAPTURE(failDispose);
+    const fixture::FixtureKey key{1};
+    const std::string_view    script{failDispose ? R"(
+        export default { initialize() {}, importLocal() {}, resolvePlayback() {},
+            dispose() { throw Error('private provider state'); } };
+    )"
+                                                 : R"(
+        export default {
+            async initialize() { this.ready = await Promise.resolve(42); },
+            importLocal() {}, resolvePlayback() {},
+            async dispose(ctx) {
+                await Promise.resolve();
+                if (this.ready !== 42 || Object.isExtensible(ctx)) throw Error('wrong provider instance');
+                this.ready = 0;
+            }
+        };
+    )"};
+    fixture::Files            payload{
+        {"index.js", std::string{script}}
+    };
+    const auto archive{fixture::archive_bytes(fixture::sign_files(key, std::move(payload)))};
+    const auto gate{std::make_shared<SpawnGate>()};
+    auto       spawned{gate->spawned_.get_future()};
+    gate->release_.set_value();
+    nextSpawnGate.store(gate);
+    auto provider{
+        runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive, key.publicKey_, operation())};
+    nextSpawnGate.store({});
+    REQUIRE(provider);
+    REQUIRE(spawned.wait_for(1s) == std::future_status::ready);
+    const auto pid{spawned.get()};
+    REQUIRE(pid > 0);
+    siginfo_t info{};
+    REQUIRE(::waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0);
+    REQUIRE(info.si_pid == 0);
+
+    const auto context{operation()};
+    const auto stopped{(*provider)->shutdown(context)};
+    REQUIRE(stopped.has_value() == !failDispose);
+    if (failDispose) {
+        CHECK(stopped.error().code_ == domain::ErrorCode::PluginFailure);
+        CHECK(stopped.error().messageKey_ == "plugin.runtime_dispose_failed");
+        CHECK(stopped.error().operation_ == context.operationId_);
+    }
+    const auto repeated{(*provider)->shutdown(operation())};
+    REQUIRE(repeated.has_value() == stopped.has_value());
+    if (failDispose) {
+        CHECK(repeated.error().code_ == stopped.error().code_);
+        CHECK(repeated.error().messageKey_ == stopped.error().messageKey_);
+        CHECK(repeated.error().operation_ == stopped.error().operation_);
+    }
+    CHECK(await_reap(pid));
+}
+
+TEST_CASE("a local provider session checks its signature and declared methods", "[plugin][quickjs]") {
+    enum class Fault { Tampered, MissingMethod, RemovedByInitializer, RejectionFromGetter };
+    const auto fault{
+        GENERATE(Fault::Tampered, Fault::MissingMethod, Fault::RemovedByInitializer, Fault::RejectionFromGetter)};
+    CAPTURE(std::to_underlying(fault));
+    const fixture::FixtureKey key{1};
+    std::string               script{"export default { initialize() {}, importLocal() {} };"};
+    if (fault == Fault::RemovedByInitializer) {
+        script =
+            "export default { initialize() { delete this.resolvePlayback; }, importLocal() {}, resolvePlayback() {} };";
+    } else if (fault == Fault::RejectionFromGetter) {
+        script = "export default { initialize() {}, importLocal() {}, get resolvePlayback() {"
+                 " Promise.resolve().then(() => { throw Error('private'); }); return () => {}; } };";
+    }
+    fixture::Files payload{
+        {"index.js", std::move(script)}
+    };
+    auto       files{fixture::sign_files(key, std::move(payload))};
+    const bool tamper{fault == Fault::Tampered};
+    if (tamper) {
+        files.front().second += " x";
+    }
+    const auto archive{fixture::archive_bytes(files)};
+    const auto provider{
+        runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive, key.publicKey_, operation())};
+    REQUIRE_FALSE(provider);
+    CHECK(provider.error().code_ == (tamper ? domain::ErrorCode::IntegrityFailure : domain::ErrorCode::PluginFailure));
+    const auto expected{tamper                                ? "plugin.package_signature_invalid"
+                        : fault == Fault::RejectionFromGetter ? "plugin.runtime_unhandled_rejection"
+                                                              : "plugin.runtime_provider_capability_missing"};
+    CHECK(provider.error().messageKey_ == expected);
+}
+
+TEST_CASE("the signed local file provider shuts down without a dispose hook", "[plugin][quickjs]") {
+    std::ifstream source{TONE_FERRY_LOCAL_FILE_PROVIDER_SOURCE, std::ios::binary};
+    REQUIRE(source.is_open());
+    std::string providerCode{std::istreambuf_iterator<char>{source}, std::istreambuf_iterator<char>{}};
+    REQUIRE_FALSE(providerCode.empty());
+    const fixture::FixtureKey key{1};
+    fixture::Files            payload{
+        {"index.js", std::move(providerCode)}
+    };
+    const auto archive{fixture::archive_bytes(fixture::sign_files(key, std::move(payload)))};
+    const auto provider{
+        runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive, key.publicKey_, operation())};
+    REQUIRE(provider);
+    REQUIRE((*provider)->shutdown(operation()));
+}
+
+TEST_CASE("a local provider session reaps a worker blocked in dispose", "[plugin][quickjs]") {
+    using Clock = std::chrono::steady_clock;
+    const bool cancel{GENERATE(true, false)};
+    CAPTURE(cancel);
+    const BlockingWorkerFixture worker;
+    const fixture::FixtureKey   key{1};
+    fixture::Files              payload{
+        {"index.js", "export default { initialize() {}, importLocal() {}, resolvePlayback() {},"
+                     " dispose() { blockInNative(); } };"}
+    };
+    const auto                         archive{fixture::archive_bytes(fixture::sign_files(key, std::move(payload)))};
+    std::promise<domain::Result<void>> delivered;
+    auto                               result{delivered.get_future()};
+    auto                               context{operation()};
+    if (!cancel) {
+        context.deadline_ = Clock::now() + 2s;
+    }
+    std::jthread caller{[&] {
+        auto provider{runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_BLOCKING_WORKER_FIXTURE, archive,
+                                                           key.publicKey_, operation())};
+        delivered.set_value(provider ? (*provider)->shutdown(context) : std::unexpected(provider.error()));
+    }};
+    const auto   pid{worker.await_entry(std::min(context.deadline_, Clock::now() + 3s))};
+    REQUIRE(pid > 0);
+    if (cancel) {
+        context.cancellation_.cancel();
+    }
+    const auto waitUntil{cancel ? Clock::now() + 1s : context.deadline_ + 1s};
+    REQUIRE(result.wait_until(waitUntil) == std::future_status::ready);
+    const auto stopped{result.get()};
+    REQUIRE_FALSE(stopped);
+    CHECK(stopped.error().code_ == (cancel ? domain::ErrorCode::Cancelled : domain::ErrorCode::DeadlineExceeded));
+    CHECK(stopped.error().operation_ == context.operationId_);
+    CHECK(await_reap(pid));
+}
+
 TEST_CASE("startup stops waiting while initialize is blocked in a native JS call", "[plugin][quickjs]") {
     using Clock             = std::chrono::steady_clock;
     const auto cancel       = GENERATE(false, true);

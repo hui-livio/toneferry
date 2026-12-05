@@ -46,6 +46,14 @@ bool send_reply(const StartupReply& reply) noexcept {
     return true;
 }
 
+bool await_shutdown() noexcept {
+    if (!send_reply({.version_ = kStartupProtocolVersion, .status_ = StartupStatus::Ok})) {
+        return false;
+    }
+    SessionCommand command{};
+    return read_exactly(std::as_writable_bytes(std::span{&command, 1})) && command == SessionCommand::Shutdown;
+}
+
 StartupStatus encode_status(domain::ErrorCode code) noexcept {
     switch (code) {
     case domain::ErrorCode::IntegrityFailure:
@@ -62,14 +70,15 @@ StartupStatus encode_status(domain::ErrorCode code) noexcept {
 }
 
 int run_worker() {
-    // A host that exits without its normal SIGKILL/reap path must not leave a native JS call running.
+    /* 宿主异常退出时，子进程也应终止，即使正在执行阻塞的原生调用。 */
     if (::prctl(PR_SET_PDEATHSIG, static_cast<unsigned long>(SIGKILL), 0UL, 0UL, 0UL) != 0) {
         return EXIT_FAILURE;
     }
     StartupRequest request{};
     if (!read_exactly(std::as_writable_bytes(std::span{&request, 1})) || request.version_ != kStartupProtocolVersion ||
         request.parentPid_ != static_cast<std::uint32_t>(::getppid()) || request.archiveSize_ == 0 ||
-        request.archiveSize_ > plugin::kOfficialPluginArchiveMaxBytes) {
+        request.archiveSize_ > plugin::kOfficialPluginArchiveMaxBytes ||
+        (request.mode_ != StartupMode::Check && request.mode_ != StartupMode::Session)) {
         return EXIT_FAILURE;
     }
     std::vector<std::byte> archive(request.archiveSize_);
@@ -77,7 +86,8 @@ int run_worker() {
         return EXIT_FAILURE;
     }
     StartupReply reply{.version_ = kStartupProtocolVersion, .status_ = StartupStatus::Ok};
-    if (auto status = run_official_plugin_startup(archive, request.key_); !status) {
+    const auto   wait{request.mode_ == StartupMode::Session ? &await_shutdown : nullptr};
+    if (auto status{run_official_plugin(std::move(archive), request.key_, wait)}; !status) {
         const auto& error = status.error();
         if (error.messageKey_.size() >= reply.messageKey_.size()) {
             return EXIT_FAILURE;
@@ -88,7 +98,7 @@ int run_worker() {
     return send_reply(reply) ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
-}  // namespace
+} /* namespace */
 
 int main() {
     try {

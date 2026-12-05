@@ -5,7 +5,10 @@ import ToneFerry.Core.Plugin;
 
 export namespace tone_ferry::platform::quickjs::detail {
 
-inline constexpr std::uint32_t kStartupProtocolVersion = 1;
+inline constexpr std::uint32_t kStartupProtocolVersion{2};
+
+enum class StartupMode : std::uint32_t { Check = 0, Session = 1 };
+enum class SessionCommand : std::uint8_t { Shutdown = 1 };
 
 /**
  * @brief Carries a request over the private startup worker protocol.
@@ -15,6 +18,7 @@ struct StartupRequest {
     std::uint32_t                  version_;
     std::uint32_t                  archiveSize_;
     std::uint32_t                  parentPid_;
+    StartupMode                    mode_;
     core::plugin::Ed25519PublicKey key_;
 };
 
@@ -37,6 +41,6 @@ struct StartupReply {
     std::array<char, 94> messageKey_{};
 };
 
-static_assert(sizeof(StartupRequest) == 44 && sizeof(StartupReply) == 96);
+static_assert(sizeof(StartupRequest) == 48 && sizeof(StartupReply) == 96);
 
 } /* namespace tone_ferry::platform::quickjs::detail */

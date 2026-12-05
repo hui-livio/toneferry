@@ -365,14 +365,73 @@ void deny_dynamic_import(JSContext* context, const char* /*importer*/, const cha
     }
 }
 
-[[nodiscard]] domain::Result<void> run_startup(Startup& startup, JSContext* context) {
+[[nodiscard]] domain::Result<void> settle_result(JSContext* context, JSValue result, Startup& startup,
+                                                 const RejectionTracker& rejections, const char* failure) {
+    if (auto status{check_step(result, startup, failure)}; !status) {
+        return status;
+    }
+    /* 使用引擎的 Promise 解析器，统一处理同步结果、Promise 和 thenable。 */
+    const JsValue promise{context, JS_NewSettledPromise(context, false, result)};
+    if (auto status{settle(context, promise.get(), startup, rejections, failure)}; !status) {
+        return status;
+    }
+    if (rejections.has_unhandled()) {
+        return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_unhandled_rejection");
+    }
+    return {};
+}
+
+[[nodiscard]] domain::Result<void> call_hook(JSContext* context, JSValue provider, JSValue hook, Startup& startup,
+                                             const RejectionTracker& rejections, const char* failure) {
+    const JsValue argument{context, JS_NewObjectProto(context, JS_NULL)};
+    const bool    contextReady{!JS_IsException(argument.get()) && JS_PreventExtensions(context, argument.get()) >= 0};
+    if (auto status{startup.check()}; !status) {
+        return status;
+    }
+    if (!contextReady) {
+        return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_context_failed");
+    }
+    JSValue       value{argument.get()};
+    const JsValue result{context, JS_Call(context, hook, provider, 1, &value)};
+    return settle_result(context, result.get(), startup, rejections, failure);
+}
+
+[[nodiscard]] domain::Result<void> check_capabilities(JSContext* context, JSValue provider,
+                                                      const plugin::ProviderManifest& manifest,
+                                                      const Startup&                  startup) {
+    using enum plugin::ProviderCapability;
+    constexpr std::array kMethods{
+        std::pair{ImportLocal, "importLocal"    },
+        std::pair{Search,      "search"         },
+        std::pair{TrackDetail, "getTrackDetail" },
+        std::pair{Playback,    "resolvePlayback"},
+        std::pair{Lyrics,      "getLyrics"      },
+    };
+    for (const auto capability : manifest.capabilities_) {
+        const auto method{std::ranges::find(kMethods, capability, &decltype(kMethods)::value_type::first)};
+        if (method == kMethods.end()) {
+            return startup.fail(domain::ErrorCode::Unsupported, "plugin.runtime_provider_capability_unsupported");
+        }
+        const JsValue value{context, JS_GetPropertyStr(context, provider, method->second)};
+        if (auto status{check_step(value.get(), startup, "plugin.runtime_provider_capability_invalid")}; !status) {
+            return status;
+        }
+        if (!JS_IsFunction(context, value.get())) {
+            return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_provider_capability_missing");
+        }
+    }
+    return {};
+}
+
+[[nodiscard]] domain::Result<void> run_startup(Startup& startup, JSContext* context,
+                                               detail::AwaitShutdown awaitShutdown) {
     RejectionTracker rejections{context};
-    const auto       bytes     = startup.plan_.entry_bytes();
-    const auto       entryPath = startup.plan_.manifest().entry_;
+    const auto       bytes = startup.plan_.entry_bytes();
+    const auto       manifest{startup.plan_.manifest()};
     if (auto status = startup.check(); !status) {
         return status;
     }
-    const JsValue module{context, compile_module(context, *bytes, entryPath.c_str(), startup)};
+    const JsValue module{context, compile_module(context, *bytes, manifest.entry_.c_str(), startup)};
     if (auto status = check_step(module.get(), startup, "plugin.runtime_compile_failed"); !status) {
         return status;
     }
@@ -402,33 +461,46 @@ void deny_dynamic_import(JSContext* context, const char* /*importer*/, const cha
     if (!JS_IsFunction(context, initialize.get())) {
         return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_initialize_missing");
     }
-    const JsValue startupContext{context, JS_NewObjectProto(context, JS_NULL)};
-    const bool    contextReady =
-        !JS_IsException(startupContext.get()) && JS_PreventExtensions(context, startupContext.get()) >= 0;
-    if (auto status = startup.check(); !status) {
+    if (auto status{call_hook(context, provider.get(), initialize.get(), startup, rejections,
+                              "plugin.runtime_initialize_failed")};
+        !status) {
         return status;
     }
-    if (!contextReady) {
-        return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_context_failed");
+    if (!awaitShutdown) {
+        return {};
     }
-    JSValue        argument = startupContext.get();
-    const JsValue  result{context, JS_Call(context, initialize.get(), provider.get(), 1, &argument)};
-    constexpr auto kFailure = "plugin.runtime_initialize_failed";
-    if (auto status = check_step(result.get(), startup, kFailure); !status) {
+    if (auto status{check_capabilities(context, provider.get(), manifest, startup)}; !status) {
         return status;
     }
-    // Use the intrinsic Promise resolver so synchronous results and thenables follow await semantics.
-    const JsValue promise{context, JS_NewSettledPromise(context, false, result.get())};
-    if (auto status = settle(context, promise.get(), startup, rejections, kFailure); !status) {
+    /* 在初始化后检查可调用的方法，并在报告就绪前处理属性读取排入的任务。 */
+    if (auto status{
+            settle_result(context, JS_UNDEFINED, startup, rejections, "plugin.runtime_provider_capability_invalid")};
+        !status) {
         return status;
     }
-    if (rejections.has_unhandled()) {
-        return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_unhandled_rejection");
+    if (!awaitShutdown()) {
+        return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_worker_session_interrupted");
     }
-    return {};
+
+    /* dispose 是独立的生命周期调用，拥有自己的指令与微任务预算。 */
+    startup.pollsRemaining_ = kInterruptLimit;
+    startup.jobsRemaining_  = kJobLimit;
+    constexpr auto kDisposeFailure{"plugin.runtime_dispose_failed"};
+    const JsValue  dispose{context, JS_GetPropertyStr(context, provider.get(), "dispose")};
+    if (auto status{check_step(dispose.get(), startup, kDisposeFailure)}; !status) {
+        return status;
+    }
+    if (JS_IsUndefined(dispose.get())) {
+        /* 读取钩子可能触发 getter，仍要处理由它排入的任务。 */
+        return settle_result(context, JS_UNDEFINED, startup, rejections, kDisposeFailure);
+    }
+    if (!JS_IsFunction(context, dispose.get())) {
+        return startup.fail(domain::ErrorCode::PluginFailure, kDisposeFailure);
+    }
+    return call_hook(context, provider.get(), dispose.get(), startup, rejections, kDisposeFailure);
 }
 
-[[nodiscard]] domain::Result<void> run_with_runtime(Startup& startup) {
+[[nodiscard]] domain::Result<void> run_with_runtime(Startup& startup, detail::AwaitShutdown awaitShutdown) {
     const std::unique_ptr<JSRuntime, decltype(&JS_FreeRuntime)> runtime{
         JS_NewRuntime2(&HeapBudget::kFunctions, &startup.heap_), &JS_FreeRuntime};
     if (auto status = startup.check(); !status) {
@@ -450,14 +522,17 @@ void deny_dynamic_import(JSContext* context, const char* /*importer*/, const cha
     if (!context) {
         return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_context_failed");
     }
-    return run_startup(startup, context.get());
+    return run_startup(startup, context.get(), awaitShutdown);
 }
 
-}  // namespace
+} /* namespace */
 
-domain::Result<void> detail::run_official_plugin_startup(std::span<const std::byte>      archive,
-                                                         const plugin::Ed25519PublicKey& officialKey) {
-    auto verified = plugin::verify_official_local_plugin(archive, officialKey);
+domain::Result<void> detail::run_official_plugin(std::vector<std::byte>          archive,
+                                                 const plugin::Ed25519PublicKey& officialKey,
+                                                 AwaitShutdown                   awaitShutdown) {
+    auto verified{plugin::verify_official_local_plugin(archive, officialKey)};
+    /* 验签结果已拥有载荷，长期会话无需保留原 ZIP 缓冲区。 */
+    std::vector<std::byte>{}.swap(archive);
     if (!verified) {
         return std::unexpected(std::move(verified.error()));
     }
@@ -467,12 +542,12 @@ domain::Result<void> detail::run_official_plugin_startup(std::span<const std::by
     }
 
     Startup startup{.plan_ = *plan};
-    auto    result = run_with_runtime(startup);
+    auto    result{run_with_runtime(startup, awaitShutdown)};
     if (!result) {
-        return result;  // Preserve the failure that already stopped startup.
+        return result;
     }
-    // Releasing JS values or the engine can allocate. Do not report success until teardown completes.
+    /* 引擎释放也可能触发分配，销毁后再检查堆配额。 */
     return startup.check();
 }
 
-}  // namespace tone_ferry::platform::quickjs
+} /* namespace tone_ferry::platform::quickjs */

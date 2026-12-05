@@ -21,13 +21,14 @@ namespace plugin = core::plugin;
 using Clock      = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
-constexpr auto        kStartupLimit      = 5s;
+constexpr auto        kLifecycleLimit    = 5s;
 constexpr auto        kCancellationPoll  = 5ms;
 constexpr std::size_t kChannelChunkBytes = 64U * 1024U;
 
-struct StartupWait {
+struct WorkerWait {
     const domain::OperationContext& operation_;
     domain::SteadyTimePoint         deadline_;
+    std::string_view                deadlineKey_;
 
     [[nodiscard]] bool active() const noexcept {
         return !operation_.cancellation_.is_cancelled() && Clock::now() < deadline_;
@@ -49,7 +50,7 @@ struct StartupWait {
             return status;
         }
         if (now >= deadline_) {
-            return fail(domain::ErrorCode::DeadlineExceeded, "plugin.runtime_startup_deadline");
+            return fail(domain::ErrorCode::DeadlineExceeded, deadlineKey_);
         }
         return {};
     }
@@ -60,7 +61,7 @@ struct StartupWait {
     }
 };
 
-[[nodiscard]] detail::Launch wait_for_launch(detail::WorkerProcess& worker, const StartupWait& wait) noexcept {
+[[nodiscard]] detail::Launch wait_for_launch(detail::WorkerProcess& worker, const WorkerWait& wait) noexcept {
     while (wait.active()) {
         if (const auto launch = worker.wait_for_launch(std::chrono::milliseconds{wait.poll_timeout()});
             launch != detail::Launch::Pending) {
@@ -70,7 +71,7 @@ struct StartupWait {
     return detail::Launch::Pending;
 }
 
-[[nodiscard]] bool wait_for_success(detail::WorkerProcess& worker, const StartupWait& wait) noexcept {
+[[nodiscard]] bool wait_for_success(detail::WorkerProcess& worker, const WorkerWait& wait) noexcept {
     while (wait.active()) {
         if (const auto exit = worker.poll_exit(); exit != detail::Exit::Pending) {
             return exit == detail::Exit::Success;
@@ -102,7 +103,7 @@ struct StartupWait {
 }
 
 template <typename Byte, std::size_t Extent, typename Io>
-[[nodiscard]] bool transfer(int channel, std::span<Byte, Extent> data, short event, const StartupWait& wait,
+[[nodiscard]] bool transfer(int channel, std::span<Byte, Extent> data, short event, const WorkerWait& wait,
                             Io io) noexcept {
     std::span<Byte> remaining = data;
     while (!remaining.empty() && wait.active()) {
@@ -126,17 +127,22 @@ template <typename Byte, std::size_t Extent, typename Io>
     return remaining.empty();
 }
 
+constexpr auto kSend{[](int fd, const std::byte* data, std::size_t size) noexcept {
+    return ::send(fd, data, size, MSG_DONTWAIT | MSG_NOSIGNAL);
+}};
+
+constexpr auto kReceive{
+    [](int fd, std::byte* data, std::size_t size) noexcept { return ::recv(fd, data, size, MSG_DONTWAIT); }};
+
 bool send_request(int channel, std::span<const std::byte> archive, const plugin::Ed25519PublicKey& key,
-                  const StartupWait& wait) {
+                  detail::StartupMode mode, const WorkerWait& wait) {
     const detail::StartupRequest request{.version_     = detail::kStartupProtocolVersion,
                                          .archiveSize_ = static_cast<std::uint32_t>(archive.size()),
                                          .parentPid_   = static_cast<std::uint32_t>(::getpid()),
+                                         .mode_        = mode,
                                          .key_         = key};
-    const auto                   send = [](int fd, const std::byte* data, std::size_t size) noexcept {
-        return ::send(fd, data, size, MSG_DONTWAIT | MSG_NOSIGNAL);
-    };
-    return transfer(channel, std::as_bytes(std::span{&request, 1}), POLLOUT, wait, send) &&
-           transfer(channel, archive, POLLOUT, wait, send);
+    return transfer(channel, std::as_bytes(std::span{&request, 1}), POLLOUT, wait, kSend) &&
+           transfer(channel, archive, POLLOUT, wait, kSend);
 }
 
 std::optional<domain::ErrorCode> decode_status(detail::StartupStatus status) noexcept {
@@ -156,7 +162,7 @@ std::optional<domain::ErrorCode> decode_status(detail::StartupStatus status) noe
     }
 }
 
-domain::Result<void> decode_reply(const detail::StartupReply& reply, const StartupWait& wait) {
+domain::Result<void> decode_reply(const detail::StartupReply& reply, const WorkerWait& wait) {
     const auto             end = std::ranges::find(reply.messageKey_, '\0');
     const std::string_view key{reply.messageKey_.data(), static_cast<std::size_t>(end - reply.messageKey_.begin())};
     if (reply.version_ == detail::kStartupProtocolVersion && end != reply.messageKey_.end()) {
@@ -172,14 +178,10 @@ domain::Result<void> decode_reply(const detail::StartupReply& reply, const Start
     return wait.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_worker_reply_invalid");
 }
 
-}  // namespace
-
-domain::Result<void> check_official_plugin_startup(const std::filesystem::path&                   trustedWorker,
-                                                   std::span<const std::byte>                     archive,
-                                                   const std::optional<plugin::Ed25519PublicKey>& officialKey,
-                                                   const domain::OperationContext&                operation) {
-    const StartupWait wait{.operation_ = operation,
-                           .deadline_  = std::min(operation.deadline_, Clock::now() + kStartupLimit)};
+domain::Result<void> start_worker(const std::filesystem::path& trustedWorker, std::span<const std::byte> archive,
+                                  const std::optional<plugin::Ed25519PublicKey>& officialKey, detail::StartupMode mode,
+                                  const WorkerWait& wait, detail::WorkerProcess& worker,
+                                  std::optional<detail::Fd>& channel) {
     if (auto status = wait.check(); !status) {
         return status;
     }
@@ -202,13 +204,12 @@ domain::Result<void> check_official_plugin_startup(const std::filesystem::path& 
     if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, channels.data()) != 0) {
         return wait.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_worker_channel_failed");
     }
-    const detail::Fd parentChannel{channels[0]};
-    detail::Fd       childChannel{channels[1]};
+    channel.emplace(channels[0]);
+    detail::Fd childChannel{channels[1]};
     if (auto status = wait.check(); !status) {
         return status;
     }
-    detail::WorkerProcess worker;
-    const auto            dispatch = worker.start(trustedWorker.native(), std::move(childChannel));
+    const auto dispatch = worker.start(trustedWorker.native(), std::move(childChannel));
     if (auto status = wait.check(); !status) {
         return report_cleanup(std::move(status), worker.stop());
     }
@@ -227,13 +228,10 @@ domain::Result<void> check_official_plugin_startup(const std::filesystem::path& 
     }
 
     detail::StartupReply reply{};
-    const auto           receive = [](int fd, std::byte* data, std::size_t size) noexcept {
-        return ::recv(fd, data, size, MSG_DONTWAIT);
-    };
-    const bool completed =
-        send_request(parentChannel.get(), archive, *officialKey, wait) &&
-        transfer(parentChannel.get(), std::as_writable_bytes(std::span{&reply, 1}), POLLIN, wait, receive) &&
-        wait_for_success(worker, wait);
+    const bool           completed{
+        send_request(channel->get(), archive, *officialKey, mode, wait) &&
+        transfer(channel->get(), std::as_writable_bytes(std::span{&reply, 1}), POLLIN, wait, kReceive) &&
+        (mode == detail::StartupMode::Session || wait_for_success(worker, wait))};
     if (auto status = wait.check(); !status) {
         return report_cleanup(std::move(status), worker.stop());
     }
@@ -241,7 +239,80 @@ domain::Result<void> check_official_plugin_startup(const std::filesystem::path& 
         return report_cleanup(wait.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_worker_failed"),
                               worker.stop());
     }
-    return decode_reply(reply, wait);
+    auto status{decode_reply(reply, wait)};
+    if (!status && mode == detail::StartupMode::Session) {
+        /* 初始化失败时，Worker 写完错误后自行退出。 */
+        if (!wait_for_success(worker, wait)) {
+            return report_cleanup(std::move(status), worker.stop());
+        }
+    }
+    return status;
 }
 
-}  // namespace tone_ferry::platform::quickjs
+} /* namespace */
+
+domain::Result<void> check_official_plugin_startup(const std::filesystem::path&                   trustedWorker,
+                                                   std::span<const std::byte>                     archive,
+                                                   const std::optional<plugin::Ed25519PublicKey>& officialKey,
+                                                   const domain::OperationContext&                operation) {
+    const WorkerWait          wait{.operation_   = operation,
+                                   .deadline_    = std::min(operation.deadline_, Clock::now() + kLifecycleLimit),
+                                   .deadlineKey_ = "plugin.runtime_startup_deadline"};
+    detail::WorkerProcess     worker;
+    std::optional<detail::Fd> channel;
+    return start_worker(trustedWorker, archive, officialKey, detail::StartupMode::Check, wait, worker, channel);
+}
+
+struct LocalProviderSession::State {
+    detail::WorkerProcess               worker_;
+    std::optional<detail::Fd>           channel_;
+    std::optional<domain::Result<void>> shutdownResult_;
+};
+
+LocalProviderSession::LocalProviderSession() : state_{std::make_unique<State>()} {}
+LocalProviderSession::~LocalProviderSession() = default;
+
+domain::Result<std::unique_ptr<LocalProviderSession>>
+LocalProviderSession::start(const std::filesystem::path& trustedWorker, std::span<const std::byte> archive,
+                            const std::optional<plugin::Ed25519PublicKey>& officialKey,
+                            const domain::OperationContext&                operation) {
+    const WorkerWait wait{.operation_   = operation,
+                          .deadline_    = std::min(operation.deadline_, Clock::now() + kLifecycleLimit),
+                          .deadlineKey_ = "plugin.runtime_startup_deadline"};
+    std::unique_ptr<LocalProviderSession> session{new LocalProviderSession};
+    auto&                                 state{*session->state_};
+    if (auto status{start_worker(trustedWorker, archive, officialKey, detail::StartupMode::Session, wait, state.worker_,
+                                 state.channel_)};
+        !status) {
+        return std::unexpected(std::move(status.error()));
+    }
+    return session;
+}
+
+domain::Result<void> LocalProviderSession::shutdown(const domain::OperationContext& operation) {
+    auto& state{*state_};
+    if (state.shutdownResult_) {
+        return *state.shutdownResult_;
+    }
+
+    const WorkerWait     wait{.operation_   = operation,
+                              .deadline_    = std::min(operation.deadline_, Clock::now() + kLifecycleLimit),
+                              .deadlineKey_ = "plugin.runtime_shutdown_deadline"};
+    const auto           command{detail::SessionCommand::Shutdown};
+    detail::StartupReply reply{};
+    const int            channel{state.channel_->get()};
+    const bool completed{transfer(channel, std::as_bytes(std::span{&command, 1}), POLLOUT, wait, kSend) &&
+                         transfer(channel, std::as_writable_bytes(std::span{&reply, 1}), POLLIN, wait, kReceive) &&
+                         wait_for_success(state.worker_, wait)};
+    state.channel_->close();
+    const auto cleanup{state.worker_.stop()};
+    auto       status{wait.check()};
+    if (status) {
+        status = completed ? decode_reply(reply, wait)
+                           : wait.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_worker_failed");
+    }
+    state.shutdownResult_.emplace(report_cleanup(std::move(status), cleanup));
+    return *state.shutdownResult_;
+}
+
+} /* namespace tone_ferry::platform::quickjs */

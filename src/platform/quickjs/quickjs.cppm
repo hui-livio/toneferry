@@ -19,4 +19,29 @@ check_official_plugin_startup(const std::filesystem::path& trustedWorker, std::s
                               const std::optional<core::plugin::Ed25519PublicKey>& officialKey,
                               const core::domain::OperationContext&                operation);
 
+/**
+ * @brief 持有已验签且完成初始化的本地 Provider 进程。
+ * start 使用宿主配置的 Worker 绝对路径和官方公钥。调用方在同一 Plugin 执行域串行调用。
+ * 显式关停会在原实例上运行可选的 dispose。析构仅触发进程清理兜底。
+ */
+class LocalProviderSession {
+public:
+    [[nodiscard]] static core::domain::Result<std::unique_ptr<LocalProviderSession>>
+    start(const std::filesystem::path& trustedWorker, std::span<const std::byte> archive,
+          const std::optional<core::plugin::Ed25519PublicKey>& officialKey,
+          const core::domain::OperationContext&                operation);
+
+    LocalProviderSession(const LocalProviderSession&)            = delete;
+    LocalProviderSession& operator=(const LocalProviderSession&) = delete;
+    ~LocalProviderSession();
+
+    /** 到期或取消时请求终止和回收子进程。重复调用返回首次关停的结果。 */
+    [[nodiscard]] core::domain::Result<void> shutdown(const core::domain::OperationContext& operation);
+
+private:
+    LocalProviderSession();
+    struct State;
+    std::unique_ptr<State> state_;
+};
+
 } /* namespace tone_ferry::platform::quickjs */
