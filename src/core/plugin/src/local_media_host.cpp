@@ -370,6 +370,11 @@ void LocalMediaCapabilityStore::discard_unpublished(const AssetRef& assetRef) {
     std::erase_if(state_->assets_, [&](const auto& grant) { return grant.ref_ == assetRef; });
 }
 
+void LocalMediaCapabilityStore::discard_unpublished(const PlaybackRef& playbackRef) {
+    std::scoped_lock lock{state_->mutex_};
+    std::erase_if(state_->playbacks_, [&](const auto& grant) { return grant.ref_ == playbackRef; });
+}
+
 domain::Result<LocalMediaGrant> LocalMediaHost::authorize(const LocalFileSelection&       selection,
                                                           const domain::OperationContext& context) {
     std::scoped_lock lock(authorizationMutex_);
@@ -489,6 +494,10 @@ domain::Result<PlaybackRef> LocalMediaHost::create_playback_ref(const AssetRef& 
         return std::unexpected(playback.error());
     }
     return std::move(*playback);
+}
+
+void LocalMediaHost::discard_unpublished_playback_ref(const PlaybackRef& playbackRef) {
+    capabilityStore_.discard_unpublished(playbackRef);
 }
 
 domain::Result<LocalMediaHost::ByteStream> LocalMediaHost::open_stream(const PlaybackRef&              playbackRef,

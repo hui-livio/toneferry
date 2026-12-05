@@ -267,7 +267,248 @@ struct LocalProviderSession::State {
     detail::WorkerProcess               worker_;
     std::optional<detail::Fd>           channel_;
     std::optional<domain::Result<void>> shutdownResult_;
+    bool                                calling_{};
+
+    [[nodiscard]] detail::Cleanup close() noexcept {
+        channel_->close();
+        return worker_.stop();
+    }
+
+    template <typename HostCall>
+    [[nodiscard]] domain::Result<void> call(detail::SessionCommand command, const WorkerWait& wait, HostCall hostCall);
 };
+
+namespace {
+
+detail::MediaTicket make_media_ticket() {
+    detail::MediaTicket ticket{};
+    std::ranges::copy(domain::Uuid::random_v4().to_string(), ticket.begin());
+    return ticket;
+}
+
+std::string_view media_error_code(domain::ErrorCode code) noexcept {
+    using enum domain::ErrorCode;
+    switch (code) {
+    case InvalidArgument:
+        return "invalid_argument";
+    case InvalidState:
+        return "invalid_state";
+    case NotFound:
+        return "not_found";
+    case Conflict:
+        return "conflict";
+    case Cancelled:
+        return "cancelled";
+    case DeadlineExceeded:
+        return "deadline_exceeded";
+    case Busy:
+        return "busy";
+    case Unsupported:
+        return "unsupported";
+    case Unauthorized:
+        return "unauthorized";
+    case Forbidden:
+        return "forbidden";
+    case NetworkUnavailable:
+        return "network_unavailable";
+    case RateLimited:
+        return "rate_limited";
+    case ProviderUnavailable:
+        return "provider_unavailable";
+    case ResolveFailed:
+        return "resolve_failed";
+    case StreamOpenFailed:
+        return "stream_open_failed";
+    case DecodeFailed:
+        return "decode_failed";
+    case AudioDeviceUnavailable:
+        return "audio_device_unavailable";
+    case StorageFailure:
+        return "storage_failure";
+    case PluginFailure:
+        return "plugin_failure";
+    case IntegrityFailure:
+        return "integrity_failure";
+    case CredentialExpired:
+        return "credential_expired";
+    case ReauthRequired:
+        return "reauth_required";
+    case CredentialStoreUnavailable:
+        return "credential_store_unavailable";
+    case AuthMethodUnsupported:
+        return "auth_method_unsupported";
+    case AuthActionExpired:
+        return "auth_action_expired";
+    case AuthUserCancelled:
+        return "auth_user_cancelled";
+    case AuthInputInvalid:
+        return "auth_input_invalid";
+    case AuthRateLimited:
+        return "auth_rate_limited";
+    case AuthBrowserCallbackRejected:
+        return "auth_browser_callback_rejected";
+    case AuthCredentialRejected:
+        return "auth_credential_rejected";
+    case AuthProviderUnavailable:
+        return "auth_provider_unavailable";
+    case OutcomeUnknown:
+        return "outcome_unknown";
+    case Internal:
+        return "internal";
+    }
+    return "internal";
+}
+
+detail::MediaReply media_error(const domain::ServiceError& error) {
+    detail::MediaReply reply{.retryable_ = error.retryable_, .userActionRequired_ = error.userActionRequired_};
+    std::ranges::copy(media_error_code(error.code_), reply.code_.begin());
+    const std::string_view key{error.messageKey_};
+    const bool             stableKey{
+        !key.empty() && key.size() < reply.messageKey_.size() && std::ranges::all_of(key, [](char value) {
+            return (value >= 'a' && value <= 'z') || (value >= '0' && value <= '9') || value == '_' || value == '.';
+        })};
+    std::ranges::copy(stableKey ? key : "local_media.host_failure", reply.messageKey_.begin());
+    return reply;
+}
+
+domain::Result<void> check_media_call(const domain::OperationContext& context) {
+    if (auto status{plugin::validate_local_media_context(context, Clock::now())}; !status) {
+        return status;
+    }
+    if (context.provider_->value() != plugin::kOfficialLocalPluginId) {
+        return std::unexpected(domain::ServiceError{.code_        = domain::ErrorCode::Forbidden,
+                                                    .messageKey_  = "plugin.runtime_provider_scope_mismatch",
+                                                    .provider_    = context.provider_,
+                                                    .operation_   = context.operationId_,
+                                                    .safeDetails_ = {}});
+    }
+    return {};
+}
+
+} /* namespace */
+
+template <typename HostCall>
+domain::Result<void> LocalProviderSession::State::call(detail::SessionCommand command, const WorkerWait& wait,
+                                                       HostCall hostCall) {
+    if (auto status{wait.check()}; !status) {
+        return status;
+    }
+    if (auto status{check_media_call(wait.operation_)}; !status) {
+        return status;
+    }
+    if (calling_) {
+        return wait.fail(domain::ErrorCode::Busy, "plugin.runtime_provider_call_in_progress");
+    }
+    const int channel{channel_->get()};
+    if (channel < 0) {
+        return wait.fail(domain::ErrorCode::InvalidState, "plugin.runtime_provider_session_closed");
+    }
+    const auto ticket{make_media_ticket()};
+    const auto send{[&]<typename T>(const T& message) {
+        return transfer(channel, std::as_bytes(std::span{&message, 1}), POLLOUT, wait, kSend);
+    }};
+    const auto receive{[&]<typename T>(T& message) {
+        return transfer(channel, std::as_writable_bytes(std::span{&message, 1}), POLLIN, wait, kReceive);
+    }};
+    calling_ = true;
+    struct EndCall {
+        State& state_;
+        bool   keep_{};
+        ~EndCall() {
+            if (!keep_) {
+                static_cast<void>(state_.close());
+            }
+            state_.calling_ = false;
+        }
+    } end{*this};
+    detail::ProviderEvent event{};
+    bool                  complete{};
+    bool                  dispatched{};
+    detail::StartupReply  reply{};
+    if (send(command) && send(ticket) && receive(event)) {
+        if (event == detail::ProviderEvent::HostCall && wait.active()) {
+            dispatched = true;
+            const auto payload{hostCall()};
+            complete = wait.active() && send(payload) && receive(event);
+        } else {
+            complete = true;
+        }
+        complete = complete && event == detail::ProviderEvent::Complete && receive(reply);
+    }
+    auto status{wait.check()};
+    if (status) {
+        status = complete ? decode_reply(reply, wait)
+                          : wait.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_worker_failed");
+    }
+    if (status && !dispatched) {
+        status = wait.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_provider_result_invalid");
+    }
+    if (status || (complete && status.error().code_ == domain::ErrorCode::Unsupported)) {
+        end.keep_ = true;
+        return status;
+    }
+    const auto cleanup{close()};
+    end.keep_ = true;
+    return report_cleanup(std::move(status), cleanup);
+}
+
+domain::Result<plugin::LocalMediaDescription>
+LocalProviderSession::import_local(plugin::LocalMediaHost& host, const plugin::AssetRef& asset,
+                                   const domain::OperationContext& operation) {
+    auto context{operation};
+    context.deadline_ = std::min(context.deadline_, Clock::now() + kLifecycleLimit);
+    const WorkerWait wait{
+        .operation_ = operation, .deadline_ = context.deadline_, .deadlineKey_ = "plugin.runtime_provider_deadline"};
+    std::optional<domain::Result<plugin::LocalMediaDescription>> reply{};
+    auto status{state_->call(detail::SessionCommand::ImportLocal, wait, [&] {
+        reply.emplace(host.describe(asset, context));
+        if (*reply && (*reply)->displayName_.size() > detail::MediaReply{}.title_.size()) {
+            reply.emplace(wait.fail(domain::ErrorCode::InvalidArgument, "local_media.display_name_too_long"));
+        }
+        if (!*reply) {
+            return media_error(reply->error());
+        }
+        detail::MediaReply result{.titleSize_ = static_cast<std::uint32_t>((*reply)->displayName_.size()), .ok_ = 1};
+        std::ranges::copy((*reply)->asset_.value().to_string(), result.value_.begin());
+        std::ranges::copy((*reply)->displayName_, result.title_.begin());
+        return result;
+    })};
+    if (!status) {
+        return std::unexpected(std::move(status.error()));
+    }
+    return std::move(*reply);
+}
+
+domain::Result<plugin::PlaybackRef> LocalProviderSession::resolve_playback(plugin::LocalMediaHost&         host,
+                                                                           const plugin::AssetRef&         asset,
+                                                                           const domain::OperationContext& operation) {
+    const WorkerWait wait{.operation_   = operation,
+                          .deadline_    = std::min(operation.deadline_, Clock::now() + kLifecycleLimit),
+                          .deadlineKey_ = "plugin.runtime_provider_deadline"};
+    std::optional<domain::Result<plugin::PlaybackRef>> reply{};
+    const auto                                         discard{[&] {
+        if (reply && *reply) {
+            host.discard_unpublished_playback_ref(**reply);
+        }
+    }};
+    auto                                               status{[&] {
+        try {
+            return state_->call(detail::SessionCommand::ResolvePlayback, wait, [&] {
+                const auto alias{make_media_ticket()};
+                reply.emplace(host.create_playback_ref(asset, operation));
+                return *reply ? detail::MediaReply{.ok_ = 1, .value_ = alias} : media_error(reply->error());
+            });
+        } catch (...) {
+            discard();
+            throw;
+        }
+    }()};
+    if (!status) {
+        discard();
+        return std::unexpected(std::move(status.error()));
+    }
+    return std::move(*reply);
+}
 
 LocalProviderSession::LocalProviderSession() : state_{std::make_unique<State>()} {}
 LocalProviderSession::~LocalProviderSession() = default;
@@ -295,9 +536,16 @@ domain::Result<void> LocalProviderSession::shutdown(const domain::OperationConte
         return *state.shutdownResult_;
     }
 
-    const WorkerWait     wait{.operation_   = operation,
-                              .deadline_    = std::min(operation.deadline_, Clock::now() + kLifecycleLimit),
-                              .deadlineKey_ = "plugin.runtime_shutdown_deadline"};
+    const WorkerWait wait{.operation_   = operation,
+                          .deadline_    = std::min(operation.deadline_, Clock::now() + kLifecycleLimit),
+                          .deadlineKey_ = "plugin.runtime_shutdown_deadline"};
+    if (state.calling_) {
+        return wait.fail(domain::ErrorCode::Busy, "plugin.runtime_provider_call_in_progress");
+    }
+    if (state.channel_->get() < 0) {
+        state.shutdownResult_.emplace();
+        return {};
+    }
     const auto           command{detail::SessionCommand::Shutdown};
     detail::StartupReply reply{};
     const int            channel{state.channel_->get()};

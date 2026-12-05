@@ -6,9 +6,12 @@
 #include <sys/wait.h>
 
 import std;
+import ToneFerry.Core.Application;
+import ToneFerry.Core.Audio;
 import ToneFerry.Core.Domain;
 import ToneFerry.Core.Plugin;
 import ToneFerry.Platform.QuickJS;
+import ToneFerry.Test.MockByteStream;
 import ToneFerry.Test.OfficialPluginFixture;
 
 namespace {
@@ -60,10 +63,74 @@ extern "C" int __wrap_kill(pid_t pid, int signal) {
 
 namespace {
 
+namespace app     = tone_ferry::core::application;
+namespace audio   = tone_ferry::core::audio;
 namespace domain  = tone_ferry::core::domain;
 namespace runtime = tone_ferry::platform::quickjs;
 namespace fixture = tone_ferry::test::official_plugin;
 using namespace std::chrono_literals;
+
+class SessionMediaHost final : public fixture::plugin::LocalMediaHost {
+public:
+    explicit SessionMediaHost(Clock clock = domain::SteadyTimePoint::clock::now)
+        : LocalMediaHost(std::move(clock), fixture::plugin::LocalMediaCapabilityStore{5min, 5min, 64, 1}) {}
+
+    const domain::LocalAssetId asset_{domain::Uuid::random_v4()};
+    unsigned                   descriptions_{};
+    unsigned                   opens_{};
+    bool                       revoked_{};
+    bool                       identityChanged_{};
+    bool                       streamAvailable_{};
+    std::thread::id            describedOn_{};
+
+private:
+    domain::Result<fixture::plugin::LocalMediaDescription>
+    do_prepare_authorization(const fixture::plugin::LocalFileSelection&, const domain::OperationContext&) override {
+        return fixture::plugin::LocalMediaDescription{
+            .asset_ = asset_, .displayName_ = "Local.flac", .mediaType_ = "audio/flac", .sizeBytes_ = 8};
+    }
+    domain::Result<void> do_activate_authorization(domain::LocalAssetId, const domain::OperationContext&) override {
+        return {};
+    }
+    domain::Result<void> do_rollback_authorize(const fixture::plugin::LocalMediaDescription&,
+                                               const domain::OperationContext&) override {
+        return {};
+    }
+    domain::Result<void> do_check_authorization(domain::LocalAssetId, const domain::OperationContext&) override {
+        return {};
+    }
+    domain::Result<fixture::plugin::LocalMediaDescription> do_describe(domain::LocalAssetId,
+                                                                       const domain::OperationContext&) override {
+        describedOn_ = std::this_thread::get_id();
+        ++descriptions_;
+        if (identityChanged_) {
+            return std::unexpected(domain::ServiceError{
+                .code_        = domain::ErrorCode::IntegrityFailure,
+                .messageKey_  = "test.file_identity_changed",
+                .safeDetails_ = {}});
+        }
+        return fixture::plugin::LocalMediaDescription{
+            .asset_ = asset_, .displayName_ = "Local.flac", .mediaType_ = "audio/flac", .sizeBytes_ = 8};
+    }
+    domain::Result<ByteStream> do_open_stream(domain::LocalAssetId, const domain::OperationContext&) override {
+        ++opens_;
+        if (streamAvailable_) {
+            return std::make_unique<audio::test::MockByteStream>(std::vector{std::byte{0x42}});
+        }
+        return std::unexpected(domain::ServiceError{
+            .code_ = domain::ErrorCode::StreamOpenFailed, .messageKey_ = "test.no_file", .safeDetails_ = {}});
+    }
+    domain::Result<void> do_persist_revocation(domain::LocalAssetId, const domain::OperationContext&) override {
+        revoked_ = true;
+        return {};
+    }
+    domain::Result<bool> do_is_revocation_persisted(domain::LocalAssetId, const domain::OperationContext&) override {
+        return revoked_;
+    }
+    domain::Result<void> do_cleanup_revoked_asset(domain::LocalAssetId, const domain::OperationContext&) override {
+        return {};
+    }
+};
 
 [[nodiscard]] domain::OperationContext operation() {
     return {.operationId_ = domain::OperationId{domain::Uuid::random_v4()},
@@ -71,6 +138,51 @@ using namespace std::chrono_literals;
             .cancellation_{},
             .retryBudget_{}};
 }
+
+struct ProviderServices final : app::ICompositionServices {
+    std::vector<std::byte>                          archive_;
+    fixture::plugin::Ed25519PublicKey               key_;
+    std::unique_ptr<runtime::LocalProviderSession>  session_{};
+    std::thread::id                               startedOn_{};
+    std::thread::id                               stoppedOn_{};
+    unsigned                                      stops_{};
+
+    ProviderServices(std::vector<std::byte> archive, fixture::plugin::Ed25519PublicKey key)
+        : archive_{std::move(archive)}, key_{key} {}
+
+    app::Status open_storage() override { return {}; }
+    app::Status start_plugin_worker() override {
+        startedOn_ = std::this_thread::get_id();
+        auto started{
+            runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive_, key_, operation())};
+        if (!started) {
+            return std::unexpected(std::move(started.error()));
+        }
+        session_ = std::move(*started);
+        return {};
+    }
+    app::Status stop_plugin_worker(domain::SteadyTimePoint deadline) override {
+        stoppedOn_ = std::this_thread::get_id();
+        ++stops_;
+        auto session{std::move(session_)};
+        if (!session) {
+            return {};
+        }
+        auto context{operation()};
+        context.deadline_ = deadline;
+        return session->shutdown(context);
+    }
+    void notify_closing() noexcept override {}
+    app::Status quiesce_work(domain::SteadyTimePoint) noexcept override { return {}; }
+    domain::Result<app::PlaybackCheckpoint>
+    capture_playback_state(const domain::Result<audio::OutputTiming>&, domain::SteadyTimePoint) override {
+        return app::PlaybackCheckpoint{};
+    }
+    app::Status save_playback_state(app::PlaybackCheckpoint, domain::SteadyTimePoint) override { return {}; }
+    app::Status checkpoint_storage(domain::SteadyTimePoint) override { return {}; }
+    void close_storage() noexcept override {}
+    void release_platform() noexcept override {}
+};
 
 [[nodiscard]] domain::Result<void> check_startup(std::span<const std::byte>                              archive,
                                                  const std::optional<fixture::plugin::Ed25519PublicKey>& key,
@@ -657,6 +769,365 @@ TEST_CASE("the signed local file provider shuts down without a dispose hook", "[
         runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive, key.publicKey_, operation())};
     REQUIRE(provider);
     REQUIRE((*provider)->shutdown(operation()));
+}
+
+TEST_CASE("local provider session calls the host with operation-scoped capabilities", "[plugin][quickjs]") {
+    std::ifstream source{TONE_FERRY_LOCAL_FILE_PROVIDER_SOURCE, std::ios::binary};
+    REQUIRE(source.is_open());
+    const std::string         code{std::istreambuf_iterator<char>{source}, std::istreambuf_iterator<char>{}};
+    const fixture::FixtureKey key{1};
+    fixture::Files            payload{
+        {"index.js", code}
+    };
+    const auto archive{fixture::archive_bytes(fixture::sign_files(key, std::move(payload)))};
+    auto       context{operation()};
+    context.provider_           = domain::ProviderId{std::string{fixture::plugin::kOfficialLocalPluginId}};
+    context.playbackSessionId_  = domain::PlaybackSessionId{domain::Uuid::random_v4()};
+    context.playbackGeneration_ = 1;
+    SessionMediaHost host;
+    const auto       grant{host.authorize({.path_ = "test.flac", .displayName_ = "Local.flac"}, context)};
+    REQUIRE(grant);
+    const auto session{
+        runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive, key.publicKey_, operation())};
+    REQUIRE(session);
+    const auto imported{(*session)->import_local(host, grant->assetRef_, context)};
+    REQUIRE(imported);
+    CHECK(imported->asset_ == host.asset_);
+    CHECK(imported->displayName_ == "Local.flac");
+    CHECK(host.descriptions_ == 1);
+
+    auto playbackContext{context};
+    playbackContext.operationId_ = domain::OperationId{domain::Uuid::random_v4()};
+    const auto stale{(*session)->resolve_playback(host, grant->assetRef_, playbackContext)};
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code_ == domain::ErrorCode::Forbidden);
+    const auto fresh{host.reissue_asset_ref(host.asset_, playbackContext)};
+    REQUIRE(fresh);
+    auto other{playbackContext};
+    other.provider_ = domain::ProviderId{"fixture.other"};
+    const auto foreign{(*session)->resolve_playback(host, *fresh, other)};
+    REQUIRE_FALSE(foreign);
+    CHECK(foreign.error().code_ == domain::ErrorCode::Forbidden);
+    const auto playback{(*session)->resolve_playback(host, *fresh, playbackContext)};
+    REQUIRE(playback);
+    CHECK(host.opens_ == 0);
+    CHECK_FALSE(host.open_stream(*playback, playbackContext));
+    CHECK(host.opens_ == 1);
+
+    REQUIRE(host.revoke(grant->assetRef_, context));
+    const auto revoked{(*session)->import_local(host, grant->assetRef_, context)};
+    REQUIRE_FALSE(revoked);
+    CHECK(revoked.error().operation_ == context.operationId_);
+    CHECK(host.descriptions_ == 1);
+    CHECK_FALSE(host.open_stream(*playback, playbackContext));
+    CHECK(host.opens_ == 1);
+    REQUIRE((*session)->shutdown(operation()));
+}
+
+TEST_CASE("a playback reference keeps the playback operation deadline after provider resolution", "[plugin][quickjs]") {
+    using Clock = domain::SteadyTimePoint::clock;
+    constexpr auto kProvider{R"(
+        export default {
+            initialize() {},
+            importLocal() {},
+            async resolvePlayback(ctx, { assetRef }) {
+                const result = await ctx.localMedia.createPlaybackRef(assetRef);
+                if (!result.ok) return result;
+                return { ok: true, value: { kind: "local", playbackRef: result.value } };
+            }
+        };
+    )"};
+    const fixture::FixtureKey key{1};
+    const auto archive{fixture::archive_bytes(fixture::sign_files(key, {{"index.js", kProvider}}))};
+    const auto session{
+        runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive, key.publicKey_, operation())};
+    REQUIRE(session);
+    const auto now{Clock::now()};
+    auto hostNow{now};
+    SessionMediaHost host{[&]() noexcept { return hostNow; }};
+    auto context{operation()};
+    context.deadline_           = now + 30s;
+    context.provider_           = domain::ProviderId{std::string{fixture::plugin::kOfficialLocalPluginId}};
+    context.playbackSessionId_  = domain::PlaybackSessionId{domain::Uuid::random_v4()};
+    context.playbackGeneration_ = 1;
+    const auto grant{host.authorize({.path_ = "test.flac", .displayName_ = "Local.flac"}, context)};
+    REQUIRE(grant);
+    const auto playback{(*session)->resolve_playback(host, grant->assetRef_, context)};
+    REQUIRE(playback);
+
+    hostNow = now + 20s;
+    const auto opened{host.open_stream(*playback, context)};
+    REQUIRE_FALSE(opened);
+    CHECK(opened.error().code_ == domain::ErrorCode::StreamOpenFailed);
+    CHECK(host.opens_ == 1);
+
+    hostNow = context.deadline_;
+    auto later{context};
+    later.deadline_ += 30s;
+    const auto expired{host.open_stream(*playback, later)};
+    REQUIRE_FALSE(expired);
+    CHECK(expired.error().code_ == domain::ErrorCode::DeadlineExceeded);
+    CHECK(expired.error().messageKey_ == "local_media.reference_expired");
+    CHECK(host.opens_ == 1);
+    REQUIRE((*session)->shutdown(operation()));
+}
+
+TEST_CASE("local provider receives the stable code for a file identity failure", "[plugin][quickjs]") {
+    constexpr auto kProvider{R"(
+        export default {
+            initialize() {},
+            async importLocal(ctx, { assetRef }) {
+                const result = await ctx.localMedia.describe(assetRef);
+                if (!result.ok) {
+                    if (result.error.code !== "integrity_failure") throw Error("unexpected Host error");
+                    return result;
+                }
+                return { ok: true, value: { stableId: result.value.asset, title: result.value.displayName } };
+            },
+            resolvePlayback() {}
+        };
+    )"};
+    const fixture::FixtureKey key{1};
+    const auto archive{fixture::archive_bytes(fixture::sign_files(key, {{"index.js", kProvider}}))};
+    const auto session{
+        runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive, key.publicKey_, operation())};
+    REQUIRE(session);
+    SessionMediaHost host;
+    auto context{operation()};
+    context.provider_ = domain::ProviderId{std::string{fixture::plugin::kOfficialLocalPluginId}};
+    const auto grant{host.authorize({.path_ = "test.flac", .displayName_ = "Local.flac"}, context)};
+    REQUIRE(grant);
+    host.identityChanged_ = true;
+    const auto changed{(*session)->import_local(host, grant->assetRef_, context)};
+    REQUIRE_FALSE(changed);
+    CHECK(changed.error().code_ == domain::ErrorCode::IntegrityFailure);
+    CHECK(changed.error().messageKey_ == "test.file_identity_changed");
+
+    host.identityChanged_ = false;
+    REQUIRE((*session)->import_local(host, grant->assetRef_, context));
+    REQUIRE((*session)->shutdown(operation()));
+}
+
+TEST_CASE("the composition root runs a signed provider on the Plugin domain", "[plugin][quickjs]") {
+    std::ifstream source{TONE_FERRY_LOCAL_FILE_PROVIDER_SOURCE, std::ios::binary};
+    REQUIRE(source.is_open());
+    const std::string provider{std::istreambuf_iterator<char>{source}, std::istreambuf_iterator<char>{}};
+    REQUIRE_FALSE(provider.empty());
+    constexpr auto kEntry{R"(
+        import provider from './local_file.js';
+        export default {
+            initialize(ctx) {
+                this.calls = 0;
+                return provider.initialize(ctx);
+            },
+            importLocal(ctx, request) {
+                ++this.calls;
+                return provider.importLocal(ctx, request);
+            },
+            resolvePlayback(ctx, request) {
+                ++this.calls;
+                return provider.resolvePlayback(ctx, request);
+            },
+            dispose() { if (this.calls !== 2) throw Error("expected both calls on the original instance"); }
+        };
+    )"};
+    const fixture::FixtureKey key{1};
+    auto archive{fixture::archive_bytes(fixture::sign_files(key, {{"index.js", kEntry}, {"local_file.js", provider}}))};
+    auto services{std::make_unique<ProviderServices>(std::move(archive), key.publicKey_)};
+    auto& owned{*services};
+    SessionMediaHost host;
+    host.streamAvailable_ = true;
+    std::optional<fixture::plugin::LocalMediaDescription> imported{};
+    std::optional<fixture::plugin::PlaybackRef> playback{};
+    std::optional<app::Status> completed{};
+    std::thread::id openedOn{};
+    std::array<std::byte, 1> bytes{};
+    app::CompositionRoot root{std::move(services), audio::make_null_audio_output()};
+    REQUIRE(root.start({.sampleRate_ = 48000}));
+    auto context{operation()};
+    context.provider_           = domain::ProviderId{std::string{fixture::plugin::kOfficialLocalPluginId}};
+    context.playbackSessionId_  = domain::PlaybackSessionId{domain::Uuid::random_v4()};
+    context.playbackGeneration_ = 1;
+    const auto grant{host.authorize({.path_ = "test.flac", .displayName_ = "Local.flac"}, context)};
+    REQUIRE(grant);
+    REQUIRE(root.post(
+        app::WorkerDomain::Plugin, context,
+        [&, asset = grant->assetRef_](const domain::OperationContext& current, std::stop_token stop) -> app::Status {
+            const std::stop_callback cancel{stop, [&current] { current.cancellation_.cancel(); }};
+            auto description{owned.session_->import_local(host, asset, current)};
+            if (!description) {
+                return std::unexpected(std::move(description.error()));
+            }
+            imported.emplace(std::move(*description));
+            auto resolved{owned.session_->resolve_playback(host, asset, current)};
+            if (!resolved) {
+                return std::unexpected(std::move(resolved.error()));
+            }
+            playback.emplace(std::move(*resolved));
+            return {};
+        },
+        [&](domain::OperationId, app::Status status) noexcept { completed.emplace(std::move(status)); }));
+    REQUIRE(root.deliver_one(true));
+    REQUIRE(completed);
+    REQUIRE(*completed);
+    REQUIRE(imported);
+    CHECK(imported->asset_ == host.asset_);
+    CHECK(imported->displayName_ == "Local.flac");
+    REQUIRE(playback);
+    CHECK(host.describedOn_ != std::this_thread::get_id());
+    CHECK(owned.startedOn_ == host.describedOn_);
+
+    completed.reset();
+    REQUIRE(root.post_audio(
+        context,
+        [&, ref = *playback](audio::IAudioOutput&, audio::PcmFormat, const domain::OperationContext& current,
+                            std::stop_token stop) -> app::Status {
+            const std::stop_callback cancel{stop, [&current] { current.cancellation_.cancel(); }};
+            openedOn = std::this_thread::get_id();
+            auto stream{host.open_stream(ref, current)};
+            if (!stream) {
+                return std::unexpected(std::move(stream.error()));
+            }
+            return (*stream)->read(bytes).transform([](audio::ReadResult) {});
+        },
+        [&](domain::OperationId, app::Status status) noexcept { completed.emplace(std::move(status)); }));
+    REQUIRE(root.deliver_one(true));
+    REQUIRE(completed);
+    REQUIRE(*completed);
+    CHECK(bytes.front() == std::byte{0x42});
+    CHECK(openedOn != host.describedOn_);
+    CHECK(openedOn != std::this_thread::get_id());
+
+    REQUIRE(root.shutdown());
+    REQUIRE(root.shutdown());
+    CHECK(owned.stops_ == 1);
+    CHECK(owned.stoppedOn_ == host.describedOn_);
+}
+
+TEST_CASE("local provider session cannot reuse an earlier host callback", "[plugin][quickjs]") {
+    constexpr auto            kProvider{R"(
+        let previous;
+        export default {
+            initialize() {},
+            async importLocal(ctx, { assetRef }) {
+                if (previous) {
+                    let denied = false;
+                    try { await previous(assetRef); } catch { denied = true; }
+                    if (!denied) throw Error("old callback still active");
+                }
+                previous = ctx.localMedia.describe;
+                const result = await ctx.localMedia.describe(assetRef);
+                return { ok: true, value: { stableId: result.value.asset, title: result.value.displayName } };
+            },
+            resolvePlayback() {}
+        };
+    )"};
+    const fixture::FixtureKey key{1};
+    fixture::Files            payload{
+        {"index.js", kProvider}
+    };
+    const auto archive{fixture::archive_bytes(fixture::sign_files(key, std::move(payload)))};
+    const auto session{
+        runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive, key.publicKey_, operation())};
+    REQUIRE(session);
+    SessionMediaHost host;
+    for (const auto index : {1U, 2U}) {
+        auto context{operation()};
+        context.provider_ = domain::ProviderId{std::string{fixture::plugin::kOfficialLocalPluginId}};
+        const auto grant{host.authorize({.path_ = "test.flac", .displayName_ = "Local.flac"}, context)};
+        REQUIRE(grant);
+        REQUIRE((*session)->import_local(host, grant->assetRef_, context));
+        CHECK(host.descriptions_ == index);
+    }
+    REQUIRE((*session)->shutdown(operation()));
+}
+
+TEST_CASE("local provider session rejects playback aliases not returned by the host", "[plugin][quickjs]") {
+    constexpr auto            kProvider{R"(
+        export default {
+            initialize() {},
+            importLocal() {},
+            async resolvePlayback(ctx, { assetRef }) {
+                const result = await ctx.localMedia.createPlaybackRef(assetRef);
+                if (!result.ok) return result;
+                return { ok: true, value: { kind: "local", playbackRef: assetRef } };
+            }
+        };
+    )"};
+    const fixture::FixtureKey key{1};
+    fixture::Files            payload{
+        {"index.js", kProvider}
+    };
+    const auto archive{fixture::archive_bytes(fixture::sign_files(key, std::move(payload)))};
+    const auto session{
+        runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive, key.publicKey_, operation())};
+    REQUIRE(session);
+    auto context{operation()};
+    context.provider_           = domain::ProviderId{std::string{fixture::plugin::kOfficialLocalPluginId}};
+    context.playbackSessionId_  = domain::PlaybackSessionId{domain::Uuid::random_v4()};
+    context.playbackGeneration_ = 1;
+    SessionMediaHost host;
+    const auto       grant{host.authorize({.path_ = "test.flac", .displayName_ = "Local.flac"}, context)};
+    REQUIRE(grant);
+    const auto result{(*session)->resolve_playback(host, grant->assetRef_, context)};
+    REQUIRE_FALSE(result);
+    CHECK(result.error().messageKey_ == "plugin.runtime_provider_result_invalid");
+    REQUIRE(host.create_playback_ref(grant->assetRef_, context));
+    REQUIRE((*session)->shutdown(operation()));
+}
+
+TEST_CASE("cancelling a local provider call releases its unpublished playback reference", "[plugin][quickjs]") {
+    using Clock = std::chrono::steady_clock;
+    constexpr auto              kProvider{R"(
+        export default {
+            initialize() {},
+            importLocal() {},
+            async resolvePlayback(ctx, { assetRef }) {
+                const result = await ctx.localMedia.createPlaybackRef(assetRef);
+                if (result.ok) blockInNative();
+                return { ok: true, value: { kind: "local", playbackRef: result.value } };
+            }
+        };
+    )"};
+    const BlockingWorkerFixture worker;
+    const fixture::FixtureKey   key{1};
+    fixture::Files              payload{
+        {"index.js", kProvider}
+    };
+    const auto archive{fixture::archive_bytes(fixture::sign_files(key, std::move(payload)))};
+    auto       context{operation()};
+    context.provider_           = domain::ProviderId{std::string{fixture::plugin::kOfficialLocalPluginId}};
+    context.playbackSessionId_  = domain::PlaybackSessionId{domain::Uuid::random_v4()};
+    context.playbackGeneration_ = 1;
+    SessionMediaHost host;
+    const auto       grant{host.authorize({.path_ = "test.flac", .displayName_ = "Local.flac"}, context)};
+    REQUIRE(grant);
+    std::promise<domain::Result<fixture::plugin::PlaybackRef>> delivered;
+    auto                                                       result{delivered.get_future()};
+    std::jthread                                               caller{[&] {
+        const auto session{runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_BLOCKING_WORKER_FIXTURE, archive,
+                                                                key.publicKey_, operation())};
+        delivered.set_value(session ? (*session)->resolve_playback(host, grant->assetRef_, context)
+                                    : std::unexpected(session.error()));
+    }};
+    const auto                                                 pid{worker.await_entry(Clock::now() + 3s)};
+    REQUIRE(pid > 0);
+    context.cancellation_.cancel();
+    REQUIRE(result.wait_for(1s) == std::future_status::ready);
+    const auto stopped{result.get()};
+    caller.join();
+    REQUIRE_FALSE(stopped);
+    CHECK(stopped.error().code_ == domain::ErrorCode::Cancelled);
+    CHECK(stopped.error().operation_ == context.operationId_);
+    CHECK(await_reap(pid));
+
+    auto next{operation()};
+    next.provider_           = context.provider_;
+    next.playbackSessionId_  = context.playbackSessionId_;
+    next.playbackGeneration_ = context.playbackGeneration_;
+    const auto again{host.reissue_asset_ref(host.asset_, next)};
+    REQUIRE(again);
+    REQUIRE(host.create_playback_ref(*again, next));
 }
 
 TEST_CASE("a local provider session reaps a worker blocked in dispose", "[plugin][quickjs]") {

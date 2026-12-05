@@ -19,8 +19,14 @@ class ICompositionServices {
 public:
     virtual ~ICompositionServices()                    = default;
     [[nodiscard]] virtual Status open_storage()        = 0;
-    [[nodiscard]] virtual Status start_plugin_worker() = 0;
     virtual void notify_closing() noexcept             = 0;
+    /** Runs on Plugin before ordinary work is admitted. */
+    [[nodiscard]] virtual Status start_plugin_worker() = 0;
+    /**
+     * @brief Releases the Provider on Plugin after accepted work drains.
+     * zh_CN: 部分启动失败、到期或 dispose 失败时同样释放会话。
+     */
+    [[nodiscard]] virtual Status stop_plugin_worker(domain::SteadyTimePoint) { return {}; }
     /**
      * @brief Drains accepted work before shutdown.
      * zh_CN: 等待插件后台任务及所有 PCM 生产者、在途写入退出，不关闭音频设备和数据库。
@@ -114,8 +120,9 @@ private:
     };
 
     [[nodiscard]] Status quiesce(bool notify, domain::SteadyTimePoint deadline) noexcept;
+    [[nodiscard]] Status stop_plugins(domain::SteadyTimePoint deadline);
     void close_output() noexcept;
-    void release_resources() noexcept;
+    void release_resources(domain::SteadyTimePoint deadline) noexcept;
     void abandon() noexcept;
 
     std::unique_ptr<ICompositionServices> services_;

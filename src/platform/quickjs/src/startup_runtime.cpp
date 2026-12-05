@@ -423,8 +423,187 @@ void deny_dynamic_import(JSContext* context, const char* /*importer*/, const cha
     return {};
 }
 
-[[nodiscard]] domain::Result<void> run_startup(Startup& startup, JSContext* context,
-                                               detail::AwaitShutdown awaitShutdown) {
+using detail::MediaReply;
+using detail::MediaTicket;
+using detail::ProviderEvent;
+using detail::SessionCommand;
+using detail::SessionIo;
+
+template <typename T> bool read_message(const SessionIo& io, T& message) noexcept {
+    return io.read_(std::as_writable_bytes(std::span{&message, 1}));
+}
+
+template <typename T> bool write_message(const SessionIo& io, const T& message) noexcept {
+    return io.write_(std::as_bytes(std::span{&message, 1}));
+}
+
+template <std::size_t Size> std::string_view wire_text(const std::array<char, Size>& text) noexcept {
+    const auto end{std::ranges::find(text, '\0')};
+    return {text.data(), static_cast<std::size_t>(end - text.begin())};
+}
+
+struct MediaCall {
+    const SessionIo& io_;
+    JSValue          ticket_;
+    bool             importing_;
+    bool             called_{};
+    bool             failed_{};
+    MediaReply       reply_{};
+    JSValue          denied_{JS_UNDEFINED};
+
+    static JSValue invoke(JSContext* context, JSValueConst, int count, JSValueConst* args, int,
+                          JSValueConst* data) noexcept {
+        auto* call{static_cast<MediaCall*>(JS_GetContextOpaque(context))};
+        if (!call || call->called_ || count != 1 || !JS_IsString(args[0]) ||
+            !JS_IsStrictEqual(context, args[0], data[0]) || !JS_IsStrictEqual(context, data[0], call->ticket_)) {
+            return JS_ThrowTypeError(context, "Invalid local media reference");
+        }
+        call->called_ = true;
+        if (!write_message(call->io_, ProviderEvent::HostCall) || !read_message(call->io_, call->reply_) ||
+            call->reply_.titleSize_ > call->reply_.title_.size() || call->reply_.ok_ > 1) {
+            call->failed_ = true;
+            return JS_ThrowInternalError(context, "Local media service unavailable");
+        }
+        const JsValue result{context, call->make_reply(context)};
+        return JS_IsException(result.get()) ? JS_EXCEPTION : JS_NewSettledPromise(context, false, result.get());
+    }
+
+    static bool matches(JSContext* context, JSValue value, std::string_view expected) noexcept {
+        if (!JS_IsString(value)) {
+            return false;
+        }
+        const JsValue text{context, JS_NewStringLen(context, expected.data(), expected.size())};
+        return !JS_IsException(text.get()) && JS_IsStrictEqual(context, value, text.get());
+    }
+
+    JSValue make_reply(JSContext* context) noexcept {
+        const bool ok{reply_.ok_ == 1};
+        JSValue    result{JS_NewObjectProto(context, JS_NULL)};
+        if (JS_IsException(result)) {
+            return result;
+        }
+        const auto set{[context](JSValue obj, const char* name, JSValue value) {
+            return !JS_IsException(value) &&
+                   JS_DefinePropertyValueStr(context, obj, name, value, JS_PROP_ENUMERABLE) >= 0;
+        }};
+        JSValue    value{JS_UNDEFINED};
+        if (ok && !importing_) {
+            value = JS_NewStringLen(context, reply_.value_.data(), reply_.value_.size());
+        } else {
+            value = JS_NewObjectProto(context, JS_NULL);
+            if (!JS_IsException(value)) {
+                const auto str{[context, value, &set](const char* name, std::string_view text) {
+                    return set(value, name, JS_NewStringLen(context, text.data(), text.size()));
+                }};
+                const bool ready{
+                    ok ? str("asset", {reply_.value_.data(), reply_.value_.size()}) &&
+                             str("displayName", {reply_.title_.data(), reply_.titleSize_})
+                       : str("code", wire_text(reply_.code_)) && str("messageKey", wire_text(reply_.messageKey_)) &&
+                             set(value, "retryable", JS_NewBool(context, reply_.retryable_ != 0)) &&
+                             set(value, "userActionRequired", JS_NewBool(context, reply_.userActionRequired_ != 0)) &&
+                             set(value, "safeDetails", JS_NewObjectProto(context, JS_NULL))};
+                if (!ready) {
+                    JS_FreeValue(context, value);
+                    value = JS_EXCEPTION;
+                }
+            }
+        }
+        if (!set(result, ok ? "value" : "error", value) || !set(result, "ok", JS_NewBool(context, ok))) {
+            JS_FreeValue(context, result);
+            return JS_EXCEPTION;
+        }
+        if (!ok) {
+            denied_ = JS_DupValue(context, result);
+        }
+        return result;
+    }
+};
+
+[[nodiscard]] domain::Result<void> call_media(JSContext* context, JSValue provider, SessionCommand command,
+                                              const MediaTicket& ticket, const SessionIo& io, Startup& startup,
+                                              const RejectionTracker& rejections) {
+    constexpr auto kFailure{"plugin.runtime_provider_call_failed"};
+    const bool     importing{command == SessionCommand::ImportLocal};
+    const JsValue  method{context, JS_GetPropertyStr(context, provider, importing ? "importLocal" : "resolvePlayback")};
+    if (auto status{check_step(method.get(), startup, kFailure)}; !status) {
+        return status;
+    }
+    if (!JS_IsFunction(context, method.get())) {
+        return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_provider_capability_missing");
+    }
+
+    const JsValue handle{context, JS_NewStringLen(context, ticket.data(), ticket.size())};
+    const JsValue request{context, JS_NewObjectProto(context, JS_NULL)};
+    const JsValue argument{context, JS_NewObjectProto(context, JS_NULL)};
+    const JsValue media{context, JS_NewObjectProto(context, JS_NULL)};
+    const auto    name{importing ? "describe" : "createPlaybackRef"};
+    auto          data{handle.get()};
+    const JsValue callback{context, JS_IsException(data)
+                                        ? JS_EXCEPTION
+                                        : JS_NewCFunctionData(context, &MediaCall::invoke, 1, 0, 1, &data)};
+    if (JS_IsException(callback.get()) || JS_IsException(request.get()) || JS_IsException(argument.get()) ||
+        JS_IsException(media.get()) ||
+        JS_DefinePropertyValueStr(context, request.get(), "assetRef", JS_DupValue(context, data), JS_PROP_ENUMERABLE) <
+            0 ||
+        JS_DefinePropertyValueStr(context, media.get(), name, JS_DupValue(context, callback.get()),
+                                  JS_PROP_ENUMERABLE) < 0 ||
+        JS_DefinePropertyValueStr(context, argument.get(), "localMedia", JS_DupValue(context, media.get()),
+                                  JS_PROP_ENUMERABLE) < 0 ||
+        JS_PreventExtensions(context, request.get()) < 0 || JS_PreventExtensions(context, media.get()) < 0 ||
+        JS_PreventExtensions(context, argument.get()) < 0) {
+        return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_context_failed");
+    }
+    MediaCall call{.io_ = io, .ticket_ = handle.get(), .importing_ = importing};
+    /* 旧调用保存的函数仍带旧别名，且仅在当前调用的同步栈和微任务队列中启用 Host 连接。 */
+    JS_SetContextOpaque(context, &call);
+    struct ClearCall {
+        JSContext* context_;
+        MediaCall& call_;
+        ~ClearCall() {
+            JS_SetContextOpaque(context_, nullptr);
+            JS_FreeValue(context_, call_.denied_);
+        }
+    } clear{context, call};
+    std::array    arguments{argument.get(), request.get()};
+    const JsValue returned{context, JS_Call(context, method.get(), provider, arguments.size(), arguments.data())};
+    if (auto status{check_step(returned.get(), startup, kFailure)}; !status) {
+        return status;
+    }
+    const JsValue promise{context, JS_NewSettledPromise(context, false, returned.get())};
+    if (auto status{settle(context, promise.get(), startup, rejections, kFailure)}; !status) {
+        return status;
+    }
+    JS_SetContextOpaque(context, nullptr);
+    const JsValue result{context, JS_PromiseResult(context, promise.get())};
+    bool          valid{};
+    if (call.called_ && !call.failed_ && JS_IsObject(result.get())) {
+        if (call.reply_.ok_ == 0) {
+            valid = JS_IsStrictEqual(context, result.get(), call.denied_);
+        } else {
+            const JsValue ok{context, JS_GetPropertyStr(context, result.get(), "ok")};
+            const JsValue value{context, JS_GetPropertyStr(context, result.get(), "value")};
+            if (JS_IsBool(ok.get()) && JS_ToBool(context, ok.get()) == 1 && JS_IsObject(value.get())) {
+                const JsValue id{context,
+                                 JS_GetPropertyStr(context, value.get(), importing ? "stableId" : "playbackRef")};
+                const JsValue field{context, JS_GetPropertyStr(context, value.get(), importing ? "title" : "kind")};
+                valid =
+                    MediaCall::matches(context, id.get(), {call.reply_.value_.data(), call.reply_.value_.size()}) &&
+                    MediaCall::matches(context, field.get(),
+                                       importing ? std::string_view{call.reply_.title_.data(), call.reply_.titleSize_}
+                                                 : std::string_view{"local"});
+            }
+        }
+    }
+    if (auto status{startup.check()}; !status) {
+        return status;
+    }
+    if (!valid) {
+        return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_provider_result_invalid");
+    }
+    return settle_result(context, JS_UNDEFINED, startup, rejections, kFailure);
+}
+
+[[nodiscard]] domain::Result<void> run_startup(Startup& startup, JSContext* context, const SessionIo* session) {
     RejectionTracker rejections{context};
     const auto       bytes = startup.plan_.entry_bytes();
     const auto       manifest{startup.plan_.manifest()};
@@ -466,7 +645,7 @@ void deny_dynamic_import(JSContext* context, const char* /*importer*/, const cha
         !status) {
         return status;
     }
-    if (!awaitShutdown) {
+    if (!session) {
         return {};
     }
     if (auto status{check_capabilities(context, provider.get(), manifest, startup)}; !status) {
@@ -478,8 +657,44 @@ void deny_dynamic_import(JSContext* context, const char* /*importer*/, const cha
         !status) {
         return status;
     }
-    if (!awaitShutdown()) {
-        return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_worker_session_interrupted");
+    constexpr auto kInterrupted{"plugin.runtime_worker_session_interrupted"};
+    if (!write_message(*session, detail::encode_reply({}))) {
+        return startup.fail(domain::ErrorCode::PluginFailure, kInterrupted);
+    }
+    for (;;) {
+        SessionCommand command{};
+        if (!read_message(*session, command)) {
+            return startup.fail(domain::ErrorCode::PluginFailure, kInterrupted);
+        }
+        if (command == SessionCommand::Shutdown) {
+            break;
+        }
+        const bool importing{command == SessionCommand::ImportLocal};
+        if (!importing && command != SessionCommand::ResolvePlayback) {
+            return startup.fail(domain::ErrorCode::PluginFailure, kInterrupted);
+        }
+        MediaTicket ticket{};
+        if (!read_message(*session, ticket)) {
+            return startup.fail(domain::ErrorCode::PluginFailure, kInterrupted);
+        }
+        startup.pollsRemaining_ = kInterruptLimit;
+        startup.jobsRemaining_  = kJobLimit;
+        const auto capability{importing ? plugin::ProviderCapability::ImportLocal
+                                        : plugin::ProviderCapability::Playback};
+        const bool allowed{startup.plan_.host_grants().localMedia_ &&
+                           std::ranges::find(manifest.capabilities_, capability) != manifest.capabilities_.end()};
+        auto result{allowed ? call_media(context, provider.get(), command, ticket, *session, startup, rejections)
+                            : domain::Result<void>{startup.fail(domain::ErrorCode::Unsupported,
+                                                                "plugin.runtime_provider_capability_unsupported")}};
+        if (!write_message(*session, ProviderEvent::Complete)) {
+            return startup.fail(domain::ErrorCode::PluginFailure, kInterrupted);
+        }
+        if (allowed && !result) {
+            return result;
+        }
+        if (!write_message(*session, detail::encode_reply(result))) {
+            return startup.fail(domain::ErrorCode::PluginFailure, kInterrupted);
+        }
     }
 
     /* dispose 是独立的生命周期调用，拥有自己的指令与微任务预算。 */
@@ -500,7 +715,7 @@ void deny_dynamic_import(JSContext* context, const char* /*importer*/, const cha
     return call_hook(context, provider.get(), dispose.get(), startup, rejections, kDisposeFailure);
 }
 
-[[nodiscard]] domain::Result<void> run_with_runtime(Startup& startup, detail::AwaitShutdown awaitShutdown) {
+[[nodiscard]] domain::Result<void> run_with_runtime(Startup& startup, const SessionIo* session) {
     const std::unique_ptr<JSRuntime, decltype(&JS_FreeRuntime)> runtime{
         JS_NewRuntime2(&HeapBudget::kFunctions, &startup.heap_), &JS_FreeRuntime};
     if (auto status = startup.check(); !status) {
@@ -522,14 +737,43 @@ void deny_dynamic_import(JSContext* context, const char* /*importer*/, const cha
     if (!context) {
         return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_context_failed");
     }
-    return run_startup(startup, context.get(), awaitShutdown);
+    return run_startup(startup, context.get(), session);
 }
 
 } /* namespace */
 
+detail::StartupReply detail::encode_reply(const domain::Result<void>& status) noexcept {
+    StartupReply reply{.version_ = kStartupProtocolVersion, .status_ = StartupStatus::Ok};
+    if (status) {
+        return reply;
+    }
+    using enum domain::ErrorCode;
+    switch (status.error().code_) {
+    case IntegrityFailure:
+        reply.status_ = StartupStatus::IntegrityFailure;
+        break;
+    case Unsupported:
+        reply.status_ = StartupStatus::Unsupported;
+        break;
+    case Forbidden:
+        reply.status_ = StartupStatus::Forbidden;
+        break;
+    case InvalidState:
+        reply.status_ = StartupStatus::InvalidState;
+        break;
+    default:
+        reply.status_ = StartupStatus::PluginFailure;
+        break;
+    }
+    const std::string_view key{status.error().messageKey_};
+    std::ranges::copy(key.size() < reply.messageKey_.size() ? key : "plugin.runtime_worker_reply_invalid",
+                      reply.messageKey_.begin());
+    return reply;
+}
+
 domain::Result<void> detail::run_official_plugin(std::vector<std::byte>          archive,
                                                  const plugin::Ed25519PublicKey& officialKey,
-                                                 AwaitShutdown                   awaitShutdown) {
+                                                 const SessionIo*                session) {
     auto verified{plugin::verify_official_local_plugin(archive, officialKey)};
     /* 验签结果已拥有载荷，长期会话无需保留原 ZIP 缓冲区。 */
     std::vector<std::byte>{}.swap(archive);
@@ -542,7 +786,7 @@ domain::Result<void> detail::run_official_plugin(std::vector<std::byte>         
     }
 
     Startup startup{.plan_ = *plan};
-    auto    result{run_with_runtime(startup, awaitShutdown)};
+    auto    result{run_with_runtime(startup, session)};
     if (!result) {
         return result;
     }

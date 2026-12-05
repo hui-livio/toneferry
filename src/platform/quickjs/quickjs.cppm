@@ -35,6 +35,16 @@ public:
     LocalProviderSession& operator=(const LocalProviderSession&) = delete;
     ~LocalProviderSession();
 
+    /** 导入本次操作的资产。文件授权和曲目元数据由父进程的 Host 校验。 */
+    [[nodiscard]] core::domain::Result<core::plugin::LocalMediaDescription>
+    import_local(core::plugin::LocalMediaHost& host, const core::plugin::AssetRef& asset,
+                 const core::domain::OperationContext& operation);
+
+    /** 返回父进程签发的播放引用。Worker 不接触真实引用、路径或媒体流。 */
+    [[nodiscard]] core::domain::Result<core::plugin::PlaybackRef>
+    resolve_playback(core::plugin::LocalMediaHost& host, const core::plugin::AssetRef& asset,
+                     const core::domain::OperationContext& operation);
+
     /** 到期或取消时请求终止和回收子进程。重复调用返回首次关停的结果。 */
     [[nodiscard]] core::domain::Result<void> shutdown(const core::domain::OperationContext& operation);
 

@@ -205,6 +205,7 @@ public:
 private:
     friend class LocalMediaHost;
     void discard_unpublished(const AssetRef& assetRef);
+    void discard_unpublished(const PlaybackRef& playbackRef);
     [[nodiscard]] bool is_revocation_confirmed(domain::LocalAssetId asset, const domain::ProviderId& provider) const;
     struct State;
     std::unique_ptr<State> state_;
@@ -251,6 +252,9 @@ public:
      */
     [[nodiscard]] domain::Result<PlaybackRef> create_playback_ref(const AssetRef&                 assetRef,
                                                                   const domain::OperationContext& context);
+
+    /** 仅供可信宿主释放未交付的播放引用。取消或到期后仍可清理，不撤销资产授权。 */
+    void discard_unpublished_playback_ref(const PlaybackRef& playbackRef);
 
     /**
      * @brief Opens a checked stream for local playback.

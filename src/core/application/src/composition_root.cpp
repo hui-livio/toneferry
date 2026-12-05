@@ -49,7 +49,9 @@ Status CompositionRoot::start(audio::PcmFormat format) {
             return opened;
         }
         pluginsAttempted_ = true;
-        if (auto started{services_->start_plugin_worker()}; !started) {
+        if (auto started{
+                workers_.run_lifecycle(WorkerDomain::Plugin, [this] { return services_->start_plugin_worker(); })};
+            !started) {
             abandon();
             return started;
         }
@@ -158,6 +160,7 @@ Status CompositionRoot::shutdown(domain::SteadyTimePoint deadline) {
     try {
         const bool snapshotReady{quiesced.has_value()};
         finishStage(std::move(quiesced), "quiesce");
+        finishStage(stop_plugins(deadline), "stop_plugin");
         if (wasRunning) {
             if (snapshotReady) {
                 audio::OutputTiming timing{};
@@ -188,12 +191,12 @@ Status CompositionRoot::shutdown(domain::SteadyTimePoint deadline) {
                 workers_.run_lifecycle(WorkerDomain::Database, [&] { return services_->checkpoint_storage(deadline); }),
                 "checkpoint");
         }
-        release_resources();
+        release_resources(deadline);
         finishStage({}, "release");
     } catch (...) {
         shutdownException_ = std::current_exception();
         if (state_ != State::Closed) {
-            release_resources();
+            release_resources(deadline);
         }
         throw;
     }
@@ -215,6 +218,14 @@ Status CompositionRoot::quiesce(bool notify, domain::SteadyTimePoint deadline) n
     return {};
 }
 
+Status CompositionRoot::stop_plugins(domain::SteadyTimePoint deadline) {
+    if (!std::exchange(pluginsAttempted_, false)) {
+        return {};
+    }
+    const auto stop{[&] { return services_->stop_plugin_worker(deadline); }};
+    return workers_.run_lifecycle(WorkerDomain::Plugin, std::cref(stop));
+}
+
 void CompositionRoot::close_output() noexcept {
     if (audioAttempted_) {
         const auto close{[this]() noexcept -> Status {
@@ -226,7 +237,12 @@ void CompositionRoot::close_output() noexcept {
     }
 }
 
-void CompositionRoot::release_resources() noexcept {
+void CompositionRoot::release_resources(domain::SteadyTimePoint deadline) noexcept {
+    try {
+        static_cast<void>(stop_plugins(deadline));
+    } catch (...) {
+        /* Keep unwinding the remaining services after a plugin cleanup exception. */
+    }
     close_output();
     if (storageAttempted_) {
         const auto close{[this]() noexcept -> Status {
@@ -246,8 +262,9 @@ void CompositionRoot::abandon() noexcept {
     if (state_ == State::Closed) {
         return;
     }
-    static_cast<void>(quiesce(false, domain::SteadyTimePoint::clock::now() + kDefaultShutdownBudget));
-    release_resources();
+    const auto deadline{domain::SteadyTimePoint::clock::now() + kDefaultShutdownBudget};
+    static_cast<void>(quiesce(false, deadline));
+    release_resources(deadline);
 }
 
 } /* namespace tone_ferry::core::application */

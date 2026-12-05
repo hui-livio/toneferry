@@ -13,7 +13,6 @@ import ToneFerry.Platform.QuickJS.Worker;
 
 namespace {
 
-namespace domain = tone_ferry::core::domain;
 namespace plugin = tone_ferry::core::plugin;
 using namespace tone_ferry::platform::quickjs::detail;
 
@@ -31,8 +30,7 @@ bool read_exactly(std::span<std::byte> buffer) noexcept {
     return true;
 }
 
-bool send_reply(const StartupReply& reply) noexcept {
-    auto buffer = std::as_bytes(std::span{&reply, 1});
+bool write_exactly(std::span<const std::byte> buffer) noexcept {
     while (!buffer.empty()) {
         const auto size = send(STDIN_FILENO, buffer.data(), buffer.size(), MSG_NOSIGNAL);
         if (size < 0 && errno == EINTR) {
@@ -44,29 +42,6 @@ bool send_reply(const StartupReply& reply) noexcept {
         buffer = buffer.subspan(static_cast<std::size_t>(size));
     }
     return true;
-}
-
-bool await_shutdown() noexcept {
-    if (!send_reply({.version_ = kStartupProtocolVersion, .status_ = StartupStatus::Ok})) {
-        return false;
-    }
-    SessionCommand command{};
-    return read_exactly(std::as_writable_bytes(std::span{&command, 1})) && command == SessionCommand::Shutdown;
-}
-
-StartupStatus encode_status(domain::ErrorCode code) noexcept {
-    switch (code) {
-    case domain::ErrorCode::IntegrityFailure:
-        return StartupStatus::IntegrityFailure;
-    case domain::ErrorCode::Unsupported:
-        return StartupStatus::Unsupported;
-    case domain::ErrorCode::Forbidden:
-        return StartupStatus::Forbidden;
-    case domain::ErrorCode::InvalidState:
-        return StartupStatus::InvalidState;
-    default:
-        return StartupStatus::PluginFailure;
-    }
 }
 
 int run_worker() {
@@ -85,17 +60,11 @@ int run_worker() {
     if (!read_exactly(archive)) {
         return EXIT_FAILURE;
     }
-    StartupReply reply{.version_ = kStartupProtocolVersion, .status_ = StartupStatus::Ok};
-    const auto   wait{request.mode_ == StartupMode::Session ? &await_shutdown : nullptr};
-    if (auto status{run_official_plugin(std::move(archive), request.key_, wait)}; !status) {
-        const auto& error = status.error();
-        if (error.messageKey_.size() >= reply.messageKey_.size()) {
-            return EXIT_FAILURE;
-        }
-        reply.status_ = encode_status(error.code_);
-        std::ranges::copy(error.messageKey_, reply.messageKey_.begin());
-    }
-    return send_reply(reply) ? EXIT_SUCCESS : EXIT_FAILURE;
+    const SessionIo io{.read_ = read_exactly, .write_ = write_exactly};
+    const auto      status{
+        run_official_plugin(std::move(archive), request.key_, request.mode_ == StartupMode::Session ? &io : nullptr)};
+    const auto reply{encode_reply(status)};
+    return write_exactly(std::as_bytes(std::span{&reply, 1})) ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
 } /* namespace */

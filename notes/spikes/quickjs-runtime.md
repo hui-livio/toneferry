@@ -1,7 +1,7 @@
 # QuickJS-NG Runtime 决策与验证记录
 
 **记录日期：** 2026-12-01
-**状态：** 已验证签名包启动和本地 Provider 会话关停，业务调用与生产 Host API 待接入
+**状态：** 已验证签名包启动、本地 Provider 会话关停和本地媒体 Host 调用，生产装配待接入
 
 ## 1. 当前候选
 
@@ -44,7 +44,7 @@ cmake --build --preset quickjs
 ctest --preset quickjs -R '^toneferry\.quickjs\.'
 ```
 
-默认构建不寻找或链接 QuickJS；CI 在独立的可选配置中用固定的上游 `0.18.0` 源码构建适配器并运行 Worker 测试，同时审核 Core 仍不链接 QuickJS。会话的业务调用、Host API 注入、正式公钥和 Provider 安装仍待接入。
+默认构建不寻找或链接 QuickJS；CI 在独立的可选配置中用固定的上游 `0.18.0` 源码构建适配器并运行 Worker 测试，同时审核 Core 仍不链接 QuickJS。会话业务测试从签名包调用 `LocalMediaHost`，生产文件后端、正式公钥和 Provider 安装仍待接入。
 
 ## 4. 这些证据在哪个阶段使用
 

@@ -27,6 +27,7 @@ enum class Step {
     StartAudio,
     NotifyClosing,
     Quiesce,
+    StopPlugin,
     Save,
     StopAudio,
     CloseAudio,
@@ -53,10 +54,11 @@ struct Trace {
 struct FixtureState {
     Trace                            trace_;
     std::thread::id                  openAudioOn_{}, queryAudioOn_{}, closeAudioOn_{}, stopAudioOn_{};
-    domain::SteadyTimePoint          quiesceDeadline_{}, saveDeadline_{}, checkpointDeadline_{};
+    domain::SteadyTimePoint          quiesceDeadline_{}, pluginDeadline_{}, saveDeadline_{}, checkpointDeadline_{};
     app::CompositionRoot*            root_            = nullptr;
     bool                             failPluginStart_ = false;
     std::optional<domain::ErrorCode> quiesceError_;
+    bool                             failPluginStop_{};
     std::optional<domain::ErrorCode> saveError_;
     bool                             failTiming_{};
     std::optional<domain::ErrorCode> captureTimingError_;
@@ -88,6 +90,14 @@ public:
         state_.trace_.record(Step::StartPlugin);
         if (state_.failPluginStart_) {
             return failure(domain::ErrorCode::PluginFailure, "test.plugin_start");
+        }
+        return {};
+    }
+    [[nodiscard]] app::Status stop_plugin_worker(domain::SteadyTimePoint deadline) override {
+        state_.pluginDeadline_ = deadline;
+        state_.trace_.record(Step::StopPlugin);
+        if (state_.failPluginStop_) {
+            return failure(domain::ErrorCode::PluginFailure, "test.plugin_stop");
         }
         return {};
     }
@@ -207,8 +217,8 @@ struct Fixture {
 };
 
 constexpr std::array kNormalOrder{
-    Step::OpenStorage, Step::StartPlugin, Step::OpenAudio,  Step::NotifyClosing, Step::Quiesce,         Step::Save,
-    Step::StopAudio,   Step::CloseAudio,  Step::Checkpoint, Step::CloseStorage,  Step::ReleasePlatform,
+    Step::OpenStorage, Step::StartPlugin, Step::OpenAudio,  Step::NotifyClosing, Step::Quiesce, Step::StopPlugin,
+    Step::Save, Step::StopAudio, Step::CloseAudio, Step::Checkpoint, Step::CloseStorage, Step::ReleasePlatform,
 };
 
 TEST_CASE("composition_root.admission_and_shutdown_order", "[core][lifecycle]") {
@@ -262,6 +272,7 @@ TEST_CASE("composition_root.expired_deadline_still_joins_and_cleans_up", "[core]
     REQUIRE(result.error().code_ == domain::ErrorCode::DeadlineExceeded);
     REQUIRE(result.error().safeDetails_.at("phase") == "quiesce");
     REQUIRE(fixture.state_.quiesceDeadline_ == deadline);
+    REQUIRE(fixture.state_.pluginDeadline_ == deadline);
     REQUIRE(fixture.state_.saveDeadline_ == deadline);
     REQUIRE(fixture.state_.checkpointDeadline_ == deadline);
     REQUIRE(fixture.state_.cancellationSeenAtQuiesce_);
@@ -371,16 +382,16 @@ TEST_CASE("composition_root.partial_startup_unwinds", "[core][lifecycle]") {
         const auto result               = fixture.root_.start(kFormat);
         REQUIRE_FALSE(result.has_value());
         REQUIRE(result.error().code_ == domain::ErrorCode::PluginFailure);
-        constexpr std::array kExpected{Step::OpenStorage, Step::StartPlugin, Step::Quiesce, Step::CloseStorage,
-                                       Step::ReleasePlatform};
+        constexpr std::array kExpected{Step::OpenStorage, Step::StartPlugin, Step::Quiesce, Step::StopPlugin,
+                                       Step::CloseStorage, Step::ReleasePlatform};
         REQUIRE(std::ranges::equal(fixture.state_.trace_.view(), kExpected));
     }
     SECTION("failed audio open closes the attempted audio backend") {
         const auto result = fixture.root_.start(audio::PcmFormat{});
         REQUIRE_FALSE(result.has_value());
         REQUIRE(result.error().code_ == domain::ErrorCode::InvalidArgument);
-        constexpr std::array kExpected{Step::OpenStorage, Step::StartPlugin,  Step::OpenAudio,      Step::Quiesce,
-                                       Step::CloseAudio,  Step::CloseStorage, Step::ReleasePlatform};
+        constexpr std::array kExpected{Step::OpenStorage, Step::StartPlugin, Step::OpenAudio, Step::Quiesce,
+                                       Step::StopPlugin, Step::CloseAudio, Step::CloseStorage, Step::ReleasePlatform};
         REQUIRE(std::ranges::equal(fixture.state_.trace_.view(), kExpected));
     }
     REQUIRE_FALSE(fixture.root_.accepts_commands());
@@ -391,13 +402,15 @@ TEST_CASE("composition_root.partial_startup_unwinds", "[core][lifecycle]") {
 TEST_CASE("composition_root.shutdown_errors_preserve_cleanup", "[core][lifecycle]") {
     Fixture fixture;
     REQUIRE(fixture.root_.start(kFormat).has_value());
+    fixture.state_.failPluginStop_  = GENERATE(false, true);
     fixture.state_.saveError_       = domain::ErrorCode::StorageFailure;
     fixture.state_.failStop_        = true;
     fixture.state_.checkpointError_ = domain::ErrorCode::StorageFailure;
     const auto result               = fixture.root_.shutdown();
     REQUIRE_FALSE(result.has_value());
-    REQUIRE(result.error().code_ == domain::ErrorCode::StorageFailure);
-    REQUIRE(result.error().messageKey_ == "test.save");
+    CHECK(result.error().code_ ==
+          (fixture.state_.failPluginStop_ ? domain::ErrorCode::PluginFailure : domain::ErrorCode::StorageFailure));
+    CHECK(result.error().messageKey_ == (fixture.state_.failPluginStop_ ? "test.plugin_stop" : "test.save"));
     const auto repeated = fixture.root_.shutdown();
     REQUIRE_FALSE(repeated.has_value());
     REQUIRE(repeated.error().code_ == result.error().code_);
@@ -443,9 +456,9 @@ TEST_CASE("composition_root.unreconciled_transaction_skips_final_save", "[core][
     REQUIRE(fixture.state_.cancellationSeenAtQuiesce_);
     REQUIRE(fixture.state_.quiesceDeadline_ == deadline);
     REQUIRE(fixture.state_.checkpointDeadline_ == deadline);
-    constexpr std::array kExpected{Step::OpenStorage,  Step::StartPlugin,    Step::OpenAudio,  Step::NotifyClosing,
-                                   Step::Quiesce,      Step::StopAudio,      Step::CloseAudio, Step::Checkpoint,
-                                   Step::CloseStorage, Step::ReleasePlatform};
+    constexpr std::array kExpected{Step::OpenStorage, Step::StartPlugin, Step::OpenAudio, Step::NotifyClosing,
+                                   Step::Quiesce, Step::StopPlugin, Step::StopAudio, Step::CloseAudio,
+                                   Step::Checkpoint, Step::CloseStorage, Step::ReleasePlatform};
     REQUIRE(std::ranges::equal(fixture.state_.trace_.view(), kExpected));
     REQUIRE_FALSE(fixture.state_.storageOpen_);
     const auto repeated = fixture.root_.shutdown();
@@ -461,7 +474,7 @@ TEST_CASE("composition_root.shutdown_exception_releases_resources", "[core][life
     fixture.state_.throwOnSave_ = true;
     REQUIRE_THROWS_AS(fixture.root_.shutdown(), std::runtime_error);
     constexpr std::array kExpected{Step::OpenStorage,   Step::StartPlugin,  Step::OpenAudio,
-                                   Step::NotifyClosing, Step::Quiesce,      Step::Save,
+                                   Step::NotifyClosing, Step::Quiesce, Step::StopPlugin, Step::Save,
                                    Step::CloseAudio,    Step::CloseStorage, Step::ReleasePlatform};
     REQUIRE_FALSE(fixture.root_.accepts_commands());
     REQUIRE_THROWS_WITH(fixture.root_.shutdown(), "test.save_exception");
