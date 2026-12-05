@@ -36,7 +36,7 @@ struct Services final : app::ICompositionServices {
     app::Status start_plugin_worker() override { return {}; }
     void notify_closing() noexcept override {}
     app::Status quiesce_work(Clock::time_point) noexcept override { return {}; }
-    domain::Result<app::PlaybackCheckpoint> capture_playback_state(const audio::IAudioOutput&,
+    domain::Result<app::PlaybackCheckpoint> capture_playback_state(const domain::Result<audio::OutputTiming>&,
                                                                    Clock::time_point) override {
         captureThread_ = std::this_thread::get_id();
         if (failCapture_) {

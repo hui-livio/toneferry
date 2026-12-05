@@ -15,7 +15,7 @@ struct Task {
     Status                   result_{};
 };
 
-struct DatabaseCall {
+struct LifecycleCall {
     const std::function<Status()>& action_;
     Status                         result_{};
     std::exception_ptr             exception_{};
@@ -30,7 +30,7 @@ struct DatabaseCall {
 };
 
 struct Lane {
-    DatabaseCall*           lifecycle_{};
+    LifecycleCall*          lifecycle_{};
     std::list<Task>         pending_;
     std::size_t             outstanding_{};
     std::condition_variable ready_;
@@ -116,9 +116,9 @@ void ExecutionWorkers::open_admission() {
     state_->accepting_ = true;
 }
 
-Status ExecutionWorkers::run_database_lifecycle(const std::function<Status()>& action) {
-    DatabaseCall call{action};
-    auto&        lane{state_->lanes_[std::to_underlying(WorkerDomain::Database)]};
+Status ExecutionWorkers::run_lifecycle(WorkerDomain target, const std::function<Status()>& action) {
+    LifecycleCall call{action};
+    auto&         lane{state_->lanes_[std::to_underlying(target)]};
     {
         std::unique_lock lock{state_->mutex_};
         lane.lifecycle_ = &call;

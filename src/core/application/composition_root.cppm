@@ -3,6 +3,7 @@ export module ToneFerry.Core.Application:CompositionRoot;
 import std;
 import :ExecutionDomain;
 import :PlaybackCheckpoint;
+import :PlayerContract;
 import ToneFerry.Core.Audio;
 import ToneFerry.Core.Domain;
 
@@ -28,9 +29,9 @@ public:
      * zh_CN: 即使失败也必须等候在途工作退出；无法确认快照一致性时返回错误，禁止最终保存。
      */
     [[nodiscard]] virtual Status quiesce_work(domain::SteadyTimePoint deadline) noexcept = 0;
-    /** Capture on the composition owner while output timing is available. */
+    /** Capture on the composition owner. On a timing error, use confirmed state or return an error. */
     [[nodiscard]] virtual domain::Result<PlaybackCheckpoint>
-    capture_playback_state(const audio::IAudioOutput& output, domain::SteadyTimePoint deadline) = 0;
+    capture_playback_state(const domain::Result<audio::OutputTiming>& timing, domain::SteadyTimePoint deadline) = 0;
     /** Write the captured value on the same Database thread as open, checkpoint and close. */
     [[nodiscard]] virtual Status save_playback_state(PlaybackCheckpoint      checkpoint,
                                                      domain::SteadyTimePoint deadline) = 0;
@@ -50,6 +51,8 @@ public:
      */
     virtual void release_platform() noexcept = 0;
 };
+
+class PlaybackCommands;
 
 /**
  * @brief Owns the one-shot lifecycle of a headless composition root.
@@ -77,6 +80,10 @@ public:
     /** Thread-safe submission while the root is alive. Rejection never schedules a completion. */
     [[nodiscard]] Status post(WorkerDomain target, domain::OperationContext context, DomainWork work,
                               DomainCompletion completion);
+    using AudioWork = std::move_only_function<Status(audio::IAudioOutput&, audio::PcmFormat,
+                                                     const domain::OperationContext&, std::stop_token)>;
+    /** Queues work against the opened output on Audio. The output and views must stay within the callback. */
+    [[nodiscard]] Status post_audio(domain::OperationContext context, AudioWork work, DomainCompletion completion);
     /** Owner thread only. Waits only while an accepted operation has an outstanding result. */
     [[nodiscard]] bool deliver_one(bool wait = false);
     /**
@@ -97,7 +104,14 @@ public:
     [[nodiscard]] Status shutdown(domain::SteadyTimePoint deadline);
 
 private:
+    friend class PlaybackCommands;
+
     enum class State : std::uint8_t { Created, Starting, Running, Closing, Closed };
+
+    struct PendingSelection {
+        const PlayerService& player_;
+        PlaybackSnapshot     before_;
+    };
 
     [[nodiscard]] Status quiesce(bool notify, domain::SteadyTimePoint deadline) noexcept;
     void close_output() noexcept;
@@ -107,6 +121,8 @@ private:
     std::unique_ptr<ICompositionServices> services_;
     std::unique_ptr<audio::IAudioOutput>  output_;
     ExecutionWorkers                      workers_;
+    audio::PcmFormat                      outputFormat_{};
+    std::optional<PendingSelection>       pendingSelection_{};
     domain::CancellationToken             cancellation_;
     Status                                shutdownResult_{};
     std::exception_ptr                    shutdownException_;

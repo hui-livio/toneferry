@@ -66,7 +66,8 @@ class ExecutionWorkers {
     void start();
     void open_admission();
     /** Synchronous, owner-only control call before admission or after ordinary work is drained. */
-    [[nodiscard]] domain::Result<void> run_database_lifecycle(const std::function<domain::Result<void>()>& action);
+    [[nodiscard]] domain::Result<void> run_lifecycle(WorkerDomain                                 target,
+                                                     const std::function<domain::Result<void>()>& action);
     [[nodiscard]] domain::Result<void> post(WorkerDomain target, domain::OperationContext context, DomainWork work,
                                             DomainCompletion completion);
     [[nodiscard]] bool deliver_one(bool wait);

@@ -52,11 +52,15 @@ struct Trace {
 
 struct FixtureState {
     Trace                            trace_;
+    std::thread::id                  openAudioOn_{}, queryAudioOn_{}, closeAudioOn_{}, stopAudioOn_{};
     domain::SteadyTimePoint          quiesceDeadline_{}, saveDeadline_{}, checkpointDeadline_{};
     app::CompositionRoot*            root_            = nullptr;
     bool                             failPluginStart_ = false;
     std::optional<domain::ErrorCode> quiesceError_;
     std::optional<domain::ErrorCode> saveError_;
+    bool                             failTiming_{};
+    std::optional<domain::ErrorCode> captureTimingError_;
+    bool                             requireTiming_{};
     bool                             failStop_ = false;
     std::optional<domain::ErrorCode> checkpointError_;
     bool                             throwOnSave_               = false;
@@ -100,9 +104,15 @@ public:
         }
         return {};
     }
-    [[nodiscard]] domain::Result<app::PlaybackCheckpoint> capture_playback_state(const audio::IAudioOutput& output,
-                                                                                 domain::SteadyTimePoint) override {
-        state_.snapshotAvailableAtSave_ = state_.storageOpen_ && output.query_timing().has_value();
+    [[nodiscard]] domain::Result<app::PlaybackCheckpoint>
+    capture_playback_state(const domain::Result<audio::OutputTiming>& timing, domain::SteadyTimePoint) override {
+        if (!timing) {
+            state_.captureTimingError_ = timing.error().code_;
+            if (state_.requireTiming_) {
+                return std::unexpected(timing.error());
+            }
+        }
+        state_.snapshotAvailableAtSave_ = state_.storageOpen_;
         bool       called               = false;
         const auto result               = state_.root_->dispatch([&] {
             called = true;
@@ -149,10 +159,19 @@ public:
     [[nodiscard]] audio::OptionalDevice default_device() const override { return mock_.default_device(); }
     [[nodiscard]] domain::Result<audio::PcmFormat> open(audio::DeviceSelection selection,
                                                         audio::PcmFormat       requested) override {
+        state_.openAudioOn_ = std::this_thread::get_id();
         state_.trace_.record(Step::OpenAudio);
         return mock_.open(std::move(selection), requested);
     }
-    [[nodiscard]] domain::Result<audio::OutputTiming> query_timing() const override { return mock_.query_timing(); }
+    [[nodiscard]] domain::Result<audio::OutputTiming> query_timing() const override {
+        state_.queryAudioOn_ = std::this_thread::get_id();
+        if (state_.failTiming_) {
+            return std::unexpected(domain::ServiceError{.code_        = domain::ErrorCode::AudioDeviceUnavailable,
+                                                        .messageKey_  = "test.audio_timing",
+                                                        .safeDetails_ = {}});
+        }
+        return mock_.query_timing();
+    }
     [[nodiscard]] audio::Status start() override {
         state_.trace_.record(Step::StartAudio);
         return mock_.start();
@@ -160,6 +179,7 @@ public:
     [[nodiscard]] audio::WriteResult submit_pcm(audio::PcmView pcm) noexcept override { return mock_.submit_pcm(pcm); }
     [[nodiscard]] audio::Status pause() override { return mock_.pause(); }
     [[nodiscard]] audio::Status stop() override {
+        state_.stopAudioOn_ = std::this_thread::get_id();
         state_.trace_.record(Step::StopAudio);
         if (state_.failStop_) {
             return failure(domain::ErrorCode::AudioDeviceUnavailable, "test.audio_stop");
@@ -167,6 +187,7 @@ public:
         return mock_.stop();
     }
     void close() noexcept override {
+        state_.closeAudioOn_ = std::this_thread::get_id();
         state_.trace_.record(Step::CloseAudio);
         mock_.close();
     }
@@ -218,6 +239,11 @@ TEST_CASE("composition_root.admission_and_shutdown_order", "[core][lifecycle]") 
     REQUIRE(fixture.state_.admissionClosedAtNotice_);
     REQUIRE(fixture.state_.cancellationSeenAtQuiesce_);
     REQUIRE(fixture.state_.snapshotAvailableAtSave_);
+    CHECK(fixture.state_.openAudioOn_ != std::thread::id{});
+    CHECK(fixture.state_.openAudioOn_ != std::this_thread::get_id());
+    CHECK(fixture.state_.queryAudioOn_ == fixture.state_.openAudioOn_);
+    CHECK(fixture.state_.stopAudioOn_ == fixture.state_.openAudioOn_);
+    CHECK(fixture.state_.closeAudioOn_ == fixture.state_.openAudioOn_);
     REQUIRE(fixture.state_.commandRejectedDuringSave_);
     REQUIRE_FALSE(fixture.state_.storageOpen_);
     REQUIRE_FALSE(root.accepts_commands());
@@ -378,6 +404,30 @@ TEST_CASE("composition_root.shutdown_errors_preserve_cleanup", "[core][lifecycle
     REQUIRE(repeated.error().messageKey_ == result.error().messageKey_);
     REQUIRE(std::ranges::equal(fixture.state_.trace_.view(), kNormalOrder));
     REQUIRE_FALSE(fixture.state_.storageOpen_);
+}
+
+TEST_CASE("composition_root.saves_a_confirmed_checkpoint_when_audio_timing_is_unavailable", "[core][lifecycle]") {
+    Fixture fixture;
+    REQUIRE(fixture.root_.start(kFormat));
+    fixture.state_.failTiming_      = true;
+    fixture.state_.checkpointError_ = domain::ErrorCode::StorageFailure;
+    fixture.state_.requireTiming_   = GENERATE(false, true);
+    const auto result{fixture.root_.shutdown()};
+    REQUIRE_FALSE(result);
+    CHECK(result.error().code_ == domain::ErrorCode::AudioDeviceUnavailable);
+    CHECK(result.error().messageKey_ == "test.audio_timing");
+    CHECK(fixture.state_.captureTimingError_ == domain::ErrorCode::AudioDeviceUnavailable);
+    CHECK(fixture.state_.snapshotAvailableAtSave_ == !fixture.state_.requireTiming_);
+    auto expected{std::vector(kNormalOrder.begin(), kNormalOrder.end())};
+    if (fixture.state_.requireTiming_) {
+        std::erase(expected, Step::Save);
+    }
+    CHECK(std::ranges::equal(fixture.state_.trace_.view(), expected));
+    CHECK_FALSE(fixture.state_.storageOpen_);
+    const auto repeated{fixture.root_.shutdown()};
+    REQUIRE_FALSE(repeated);
+    CHECK(repeated.error().messageKey_ == result.error().messageKey_);
+    CHECK(std::ranges::equal(fixture.state_.trace_.view(), expected));
 }
 
 TEST_CASE("composition_root.unreconciled_transaction_skips_final_save", "[core][lifecycle]") {

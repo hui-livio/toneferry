@@ -1,4 +1,4 @@
-target_sources(toneferry_tests PRIVATE execution_workers.cpp)
+target_sources(toneferry_tests PRIVATE execution_workers.cpp local_selection.cpp)
 
 if(TONEFERRY_BUILD_SAMPLE_PREVIEW)
     target_sources(toneferry_tests PRIVATE sample_decoder.cpp)
