@@ -5,6 +5,13 @@ if(NOT Catch2_FOUND OR NOT TARGET Catch2::Catch2WithMain)
         "provide Catch2_DIR, or configure with -DTONEFERRY_BUILD_TESTS=OFF.")
 endif()
 include(Catch)
+
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 22
+   AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 23)
+    # Catch2 3.7 expands __COUNTER__ under Clang 22's C2y extension warning.
+    add_compile_definitions(CATCH_CONFIG_NO_COUNTER)
+endif()
+
 add_subdirectory(support)
 
 add_executable(toneferry_tests)

@@ -24,10 +24,28 @@
       "inherits": "debug"
     },
     {
+      "name": "gcc-debug",
+      "displayName": "Debug (GCC compatibility)",
+      "inherits": "debug",
+      "binaryDir": "${sourceDir}/build/gcc-debug",
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "g++"
+      }
+    },
+    {
       "name": "release",
       "displayName": "Release",
       "inherits": "debug",
       "binaryDir": "${sourceDir}/build/release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "gcc-rel",
+      "displayName": "Release (GCC compatibility)",
+      "inherits": "gcc-debug",
+      "binaryDir": "${sourceDir}/build/gcc-rel",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }
@@ -79,8 +97,16 @@
       "configurePreset": "debug"
     },
     {
+      "name": "gcc-debug",
+      "configurePreset": "gcc-debug"
+    },
+    {
       "name": "release",
       "configurePreset": "release"
+    },
+    {
+      "name": "gcc-rel",
+      "configurePreset": "gcc-rel"
     },
     {
       "name": "asan",
@@ -115,8 +141,22 @@
       }
     },
     {
+      "name": "gcc-debug",
+      "configurePreset": "gcc-debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
       "name": "release",
       "configurePreset": "release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "gcc-rel",
+      "configurePreset": "gcc-rel",
       "output": {
         "outputOnFailure": true
       }

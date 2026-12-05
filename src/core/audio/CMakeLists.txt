@@ -11,6 +11,11 @@ add_library(toneferry::core_audio ALIAS toneferry_core_audio)
 target_link_libraries(toneferry_core_audio PUBLIC toneferry::core_domain)
 toneferry_enable_warnings(toneferry_core_audio)
 
+# GCC 16.0.1 on Ubuntu 26.04 crashes when optimizing memcpy imported from std.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_EQUAL "16.0.1")
+    set_property(SOURCE src/pcm_ring_buffer.cpp APPEND PROPERTY COMPILE_OPTIONS -fno-builtin-memcpy)
+endif()
+
 if(TONEFERRY_BUILD_SAMPLE_PREVIEW)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(TONEFERRY_FFMPEG REQUIRED IMPORTED_TARGET
