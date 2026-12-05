@@ -12,9 +12,11 @@ import ToneFerry.UI.Desktop;
 
 int main(int argc, char* argv[]) {
     const QApplication app{argc, argv};
-    namespace core    = tone_ferry::core;
-    namespace desktop = tone_ferry::ui::desktop;
-    namespace tools   = tone_ferry::tools;
+    namespace core        = tone_ferry::core;
+    namespace application = core::application;
+    namespace domain      = core::domain;
+    namespace desktop     = tone_ferry::ui::desktop;
+    namespace tools       = tone_ferry::tools;
     using namespace std::chrono_literals;
 
     const auto arguments{QApplication::arguments()};
@@ -28,6 +30,8 @@ int main(int argc, char* argv[]) {
     std::condition_variable_any wake;
     std::binary_semaphore       entered{0};
     bool                        stopped{};
+    bool                        followUpPassed{};
+    unsigned                    followUpReplies{};
     tools::SmokeSession         session;
     auto                        selection{session.selection()};
     if (scenario == QStringLiteral("missing_track")) {
@@ -50,23 +54,50 @@ int main(int argc, char* argv[]) {
     const auto expected{closePending      ? QStringLiteral("Checking playback…")
                         : expectSelection ? QStringLiteral("Playback check passed.")
                                           : QStringLiteral("Test track unavailable.")};
+    const auto makeContext{[] {
+        return domain::OperationContext{.operationId_  = domain::OperationId{domain::Uuid::random_v4()},
+                                        .deadline_     = domain::SteadyTimePoint::clock::now() + 5s,
+                                        .cancellation_ = {},
+                                        .retryBudget_  = {}};
+    }};
+    bool       acceptedSelection{};
+    bool       followUpSubmitted{};
     bool       closed{};
     QTimer     probe;
     QObject::connect(&probe, &QTimer::timeout, &window, [&] {
-        if (status->text() == expected) {
-            probe.stop();
-            closed = window.close();
+        if (status->text() != expected) {
+            return;
         }
+        if (closePending) {
+            const auto reply{
+                session.commands().submit(application::PlayerCommand{application::StopCommand{}}, makeContext())};
+            acceptedSelection =
+                !reply.result_ && reply.result_.error().error_.messageKey_ == "player.selection_in_progress";
+        } else if (!followUpSubmitted) {
+            const auto context{makeContext()};
+            followUpSubmitted =
+                session.root()
+                    .post(
+                        application::WorkerDomain::Plugin, context,
+                        [](const auto&, std::stop_token) -> application::Status { return {}; },
+                        [&, expectedId = context.operationId_](auto id, application::Status result) noexcept {
+                            ++followUpReplies;
+                            followUpPassed = id == expectedId && result.has_value();
+                        })
+                    .has_value();
+            if (!followUpSubmitted) {
+                QApplication::exit(EXIT_FAILURE);
+            }
+            return;
+        } else if (!followUpReplies) {
+            return;
+        }
+        probe.stop();
+        closed = window.close();
     });
     if (closePending) {
-        const core::domain::OperationContext blocker{
-            .operationId_  = core::domain::OperationId{core::domain::Uuid::random_v4()},
-            .deadline_     = core::domain::SteadyTimePoint::clock::now() + 5s,
-            .cancellation_ = {},
-            .retryBudget_  = {},
-        };
         if (!session.root().post(
-                core::application::WorkerDomain::Plugin, blocker,
+                application::WorkerDomain::Plugin, makeContext(),
                 [&](const auto&, std::stop_token stop) -> core::application::Status {
                     std::unique_lock lock{gate};
                     entered.release();
@@ -86,7 +117,11 @@ int main(int argc, char* argv[]) {
     QTimer::singleShot(5s, &app, [] { QApplication::exit(EXIT_FAILURE); });
     const auto exitCode{QApplication::exec()};
     if (!closed || session.root().accepts_commands() || !shell.shutdown()) {
+        if (followUpSubmitted && !closed) {
+            std::cerr << "Desktop did not deliver follow-up work before closing\n";
+        }
         return EXIT_FAILURE;
     }
-    return (!closePending || stopped) && session.has_saved_selection() == expectSelection ? exitCode : EXIT_FAILURE;
+    const bool verified{closePending ? acceptedSelection && stopped : followUpPassed && followUpReplies == 1};
+    return verified && session.has_saved_selection() == expectSelection ? exitCode : EXIT_FAILURE;
 }

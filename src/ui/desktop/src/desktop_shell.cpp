@@ -56,7 +56,7 @@ public:
         }
     }
 
-    [[nodiscard]] const std::optional<app::Status>& result() const noexcept { return result_; }
+    [[nodiscard]] std::optional<app::Status> take_result() noexcept { return std::exchange(result_, std::nullopt); }
 
 private:
     app::CompositionRoot&      root_;
@@ -94,6 +94,7 @@ public:
         if (!started) {
             return started;
         }
+        pump_.start(kDeliveryInterval);
         show();
         QTimer::singleShot(0ms, this, [this] {
             if (closing_) {
@@ -102,11 +103,7 @@ public:
             status_.setText(translate("Checking playback…"));
             try {
                 presenter_.select();
-                if (presenter_.result()) {
-                    show_result();
-                } else {
-                    pump_.start(kDeliveryInterval);
-                }
+                show_result();
             } catch (...) {
                 status_.setText(translate("Playback check failed."));
             }
@@ -131,11 +128,10 @@ private:
     }
 
     void show_result() {
-        const auto& result{presenter_.result()};
+        const auto result{presenter_.take_result()};
         if (!result) {
             return;
         }
-        pump_.stop();
         if (*result) {
             status_.setText(translate("Playback check passed."));
         } else if (result->error().code_ == domain::ErrorCode::NotFound) {
