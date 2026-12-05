@@ -5,11 +5,29 @@ import ToneFerry.Core.Plugin;
 
 export namespace tone_ferry::platform::quickjs::detail {
 
-inline constexpr std::uint32_t kStartupProtocolVersion{3};
+inline constexpr std::uint32_t kStartupProtocolVersion{4};
+inline constexpr std::size_t   kProviderVersionMaxBytes{64 * 1024};
 
 enum class StartupMode : std::uint32_t { Check = 0, Session = 1 };
 enum class SessionCommand : std::uint8_t { Shutdown = 1, ImportLocal, ResolvePlayback };
 enum class ProviderEvent : std::uint8_t { HostCall = 1, Complete };
+
+enum class LogEvent : std::uint8_t { None, Initialized, Imported, PlaybackResolved, Disposed };
+
+[[nodiscard]] constexpr std::string_view log_name(LogEvent event) noexcept {
+    switch (event) {
+    case LogEvent::Initialized:
+        return "provider.initialized";
+    case LogEvent::Imported:
+        return "local_media.imported";
+    case LogEvent::PlaybackResolved:
+        return "local_media.playback_resolved";
+    case LogEvent::Disposed:
+        return "provider.disposed";
+    default:
+        return {};
+    }
+}
 
 /** UUID 文本形式的临时别名，仅在当前业务调用有效。 */
 using MediaTicket = std::array<char, 36>;
@@ -55,11 +73,15 @@ enum class StartupStatus : std::uint8_t {
 };
 
 struct StartupReply {
+    std::uint32_t        providerVersionSize_{};
     std::uint8_t         version_;
     StartupStatus        status_;
+    LogEvent             log_{};
+    std::uint8_t         reserved_{};
     std::array<char, 94> messageKey_{};
+    std::array<char, 2>  padding_{};
 };
 
-static_assert(sizeof(StartupRequest) == 48 && sizeof(StartupReply) == 96);
+static_assert(sizeof(StartupRequest) == 48 && sizeof(StartupReply) == 104);
 
 } /* namespace tone_ferry::platform::quickjs::detail */

@@ -61,9 +61,13 @@ int run_worker() {
         return EXIT_FAILURE;
     }
     const SessionIo io{.read_ = read_exactly, .write_ = write_exactly};
-    const auto      status{
-        run_official_plugin(std::move(archive), request.key_, request.mode_ == StartupMode::Session ? &io : nullptr)};
-    const auto reply{encode_reply(status)};
+    LogEvent        finalLog{};
+    const auto      status{run_official_plugin(std::move(archive), request.key_,
+                                               request.mode_ == StartupMode::Session ? &io : nullptr, finalLog)};
+    auto            reply{encode_reply(status)};
+    if (status) {
+        reply.log_ = finalLog;
+    }
     return write_exactly(std::as_bytes(std::span{&reply, 1})) ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 

@@ -26,10 +26,12 @@ endif()
 if(TONEFERRY_BUILD_QUICKJS_ADAPTER)
     add_executable(toneferry_quickjs_tests official_plugin_startup.cpp)
     target_link_libraries(toneferry_quickjs_tests PRIVATE
-        toneferry_test_support toneferry::quickjs_adapter Threads::Threads Catch2::Catch2WithMain)
+        toneferry_test_support toneferry::quickjs_adapter toneferry_arch_local_file_host Threads::Threads
+        Catch2::Catch2WithMain)
     add_dependencies(toneferry_quickjs_tests toneferry_quickjs_startup_worker toneferry_quickjs_blocking_worker_fixture)
     target_link_options(toneferry_quickjs_tests PRIVATE "LINKER:--wrap=kill" "LINKER:--wrap=posix_spawn")
     target_compile_definitions(toneferry_quickjs_tests PRIVATE
+        "TONE_FERRY_LOCAL_MEDIA_SAMPLE=\"${PROJECT_SOURCE_DIR}/assets/audio/sample.flac\""
         "TONE_FERRY_LOCAL_FILE_PROVIDER_SOURCE=\"${PROJECT_SOURCE_DIR}/plugins/local_file/index.js\""
         "TONE_FERRY_QUICKJS_STARTUP_WORKER=\"$<TARGET_FILE:toneferry_quickjs_startup_worker>\""
         "TONE_FERRY_QUICKJS_BLOCKING_WORKER_FIXTURE=\"$<TARGET_FILE:toneferry_quickjs_blocking_worker_fixture>\"")

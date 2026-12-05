@@ -1,6 +1,8 @@
 export default {
   /** 启动钩子。宿主按每次调用绑定授权上下文，初始化阶段无需缓存引用。 */
-  initialize() {},
+  initialize(ctx) {
+    ctx.logger?.info("provider.initialized");
+  },
 
   /** 用本次调用的资产引用导入曲目，只返回稳定标识和显示标题。 */
   async importLocal(ctx, { assetRef }) {
@@ -10,6 +12,7 @@ export default {
     }
 
     const { asset, displayName } = result.value;
+    ctx.logger?.info("local_media.imported");
     return { ok: true, value: { stableId: asset, title: displayName } };
   },
 
@@ -20,6 +23,11 @@ export default {
       return result;
     }
 
+    ctx.logger?.info("local_media.playback_resolved");
     return { ok: true, value: { kind: "local", playbackRef: result.value } };
+  },
+
+  dispose(ctx) {
+    ctx.logger?.info("provider.disposed");
   },
 };
