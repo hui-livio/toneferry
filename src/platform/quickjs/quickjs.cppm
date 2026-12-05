@@ -19,6 +19,18 @@ check_official_plugin_startup(const std::filesystem::path& trustedWorker, std::s
                               const std::optional<core::plugin::Ed25519PublicKey>& officialKey,
                               const core::domain::OperationContext&                operation);
 
+/** Structured diagnostics from an allowlisted event and host-owned context. */
+struct ProviderLogEvent {
+    std::string_view          event_;
+    std::string_view          pluginId_;
+    std::string_view          providerId_;
+    std::string_view          version_;
+    core::domain::OperationId operation_;
+};
+
+/** Runs inline on Plugin. Consume borrowed strings during the callback and do not reenter the session. */
+using ProviderLogSink = std::move_only_function<void(const ProviderLogEvent&) noexcept>;
+
 /**
  * @brief 持有已验签且完成初始化的本地 Provider 进程。
  * start 使用宿主配置的 Worker 绝对路径和官方公钥。调用方在同一 Plugin 执行域串行调用。
@@ -29,7 +41,7 @@ public:
     [[nodiscard]] static core::domain::Result<std::unique_ptr<LocalProviderSession>>
     start(const std::filesystem::path& trustedWorker, std::span<const std::byte> archive,
           const std::optional<core::plugin::Ed25519PublicKey>& officialKey,
-          const core::domain::OperationContext&                operation);
+          const core::domain::OperationContext& operation, ProviderLogSink logger = {});
 
     LocalProviderSession(const LocalProviderSession&)            = delete;
     LocalProviderSession& operator=(const LocalProviderSession&) = delete;

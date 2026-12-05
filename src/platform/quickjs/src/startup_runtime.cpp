@@ -181,12 +181,15 @@ private:
     bool                                 overflowed_ = false;
 };
 
+struct CallLog;
+
 struct Startup {
     const plugin::OfficialLocalPluginLoadPlan& plan_;
     HeapBudget                                 heap_{};
     std::size_t                                pollsRemaining_ = kInterruptLimit;
     std::size_t                                jobsRemaining_  = kJobLimit;
     bool                                       deniedImport_   = false;
+    CallLog*                                   activeLog_{};
 
     [[nodiscard]] std::unexpected<domain::ServiceError> fail(domain::ErrorCode code, const char* key) const {
         return std::unexpected(domain::ServiceError{
@@ -381,10 +384,67 @@ void deny_dynamic_import(JSContext* context, const char* /*importer*/, const cha
     return {};
 }
 
+using detail::LogEvent;
+
+struct CallLog {
+    CallLog(JSContext* context, Startup& startup, LogEvent allowed, LogEvent& event)
+        : startup_{startup}, allowed_{allowed}, event_{event}, token_{context, JS_NewObjectProto(context, JS_NULL)} {
+        startup_.activeLog_ = this;
+    }
+    CallLog(const CallLog&)            = delete;
+    CallLog& operator=(const CallLog&) = delete;
+    ~CallLog() { startup_.activeLog_ = nullptr; }
+
+    bool attach(JSContext* context, JSValue argument) const {
+        if (!startup_.plan_.host_grants().logger_) {
+            return true;
+        }
+        const JsValue logger{context, JS_NewObjectProto(context, JS_NULL)};
+        auto          token{token_.get()};
+        if (JS_IsException(logger.get()) || JS_IsException(token)) {
+            return false;
+        }
+        const auto info{JS_NewCFunctionData(context, &CallLog::info, 1, 0, 1, &token)};
+        return !JS_IsException(info) &&
+               JS_DefinePropertyValueStr(context, logger.get(), "info", info, JS_PROP_ENUMERABLE) >= 0 &&
+               JS_PreventExtensions(context, logger.get()) >= 0 &&
+               JS_DefinePropertyValueStr(context, argument, "logger", JS_DupValue(context, logger.get()),
+                                         JS_PROP_ENUMERABLE) >= 0;
+    }
+
+private:
+    static JSValue info(JSContext* context, JSValueConst, int count, JSValueConst* args, int,
+                        JSValueConst* data) noexcept {
+        auto& startup{*static_cast<Startup*>(JS_GetRuntimeOpaque(JS_GetRuntime(context)))};
+        auto* log{startup.activeLog_};
+        if (!log || log->event_ != LogEvent::None || count != 1 || !JS_IsString(args[0]) ||
+            !JS_IsStrictEqual(context, data[0], log->token_.get())) {
+            return JS_UNDEFINED;
+        }
+        const auto    name{detail::log_name(log->allowed_)};
+        const JsValue expected{context, JS_NewStringLen(context, name.data(), name.size())};
+        if (JS_IsException(expected.get())) {
+            return JS_EXCEPTION;
+        }
+        if (JS_IsStrictEqual(context, args[0], expected.get())) {
+            log->event_ = log->allowed_;
+        }
+        return JS_UNDEFINED;
+    }
+
+    Startup&  startup_;
+    LogEvent  allowed_;
+    LogEvent& event_;
+    JsValue   token_;
+};
+
 [[nodiscard]] domain::Result<void> call_hook(JSContext* context, JSValue provider, JSValue hook, Startup& startup,
-                                             const RejectionTracker& rejections, const char* failure) {
+                                             const RejectionTracker& rejections, const char* failure, LogEvent allowed,
+                                             LogEvent& event) {
+    const CallLog log{context, startup, allowed, event};
     const JsValue argument{context, JS_NewObjectProto(context, JS_NULL)};
-    const bool    contextReady{!JS_IsException(argument.get()) && JS_PreventExtensions(context, argument.get()) >= 0};
+    const bool    contextReady{!JS_IsException(argument.get()) && log.attach(context, argument.get()) &&
+                               JS_PreventExtensions(context, argument.get()) >= 0};
     if (auto status{startup.check()}; !status) {
         return status;
     }
@@ -521,7 +581,7 @@ struct MediaCall {
 
 [[nodiscard]] domain::Result<void> call_media(JSContext* context, JSValue provider, SessionCommand command,
                                               const MediaTicket& ticket, const SessionIo& io, Startup& startup,
-                                              const RejectionTracker& rejections) {
+                                              const RejectionTracker& rejections, LogEvent& event) {
     constexpr auto kFailure{"plugin.runtime_provider_call_failed"};
     const bool     importing{command == SessionCommand::ImportLocal};
     const JsValue  method{context, JS_GetPropertyStr(context, provider, importing ? "importLocal" : "resolvePlayback")};
@@ -532,6 +592,7 @@ struct MediaCall {
         return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_provider_capability_missing");
     }
 
+    const CallLog log{context, startup, importing ? LogEvent::Imported : LogEvent::PlaybackResolved, event};
     const JsValue handle{context, JS_NewStringLen(context, ticket.data(), ticket.size())};
     const JsValue request{context, JS_NewObjectProto(context, JS_NULL)};
     const JsValue argument{context, JS_NewObjectProto(context, JS_NULL)};
@@ -542,7 +603,7 @@ struct MediaCall {
                                         ? JS_EXCEPTION
                                         : JS_NewCFunctionData(context, &MediaCall::invoke, 1, 0, 1, &data)};
     if (JS_IsException(callback.get()) || JS_IsException(request.get()) || JS_IsException(argument.get()) ||
-        JS_IsException(media.get()) ||
+        JS_IsException(media.get()) || !log.attach(context, argument.get()) ||
         JS_DefinePropertyValueStr(context, request.get(), "assetRef", JS_DupValue(context, data), JS_PROP_ENUMERABLE) <
             0 ||
         JS_DefinePropertyValueStr(context, media.get(), name, JS_DupValue(context, callback.get()),
@@ -600,10 +661,15 @@ struct MediaCall {
     if (!valid) {
         return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_provider_result_invalid");
     }
-    return settle_result(context, JS_UNDEFINED, startup, rejections, kFailure);
+    auto status{settle_result(context, JS_UNDEFINED, startup, rejections, kFailure)};
+    if (call.reply_.ok_ == 0) {
+        event = LogEvent::None;
+    }
+    return status;
 }
 
-[[nodiscard]] domain::Result<void> run_startup(Startup& startup, JSContext* context, const SessionIo* session) {
+[[nodiscard]] domain::Result<void> run_startup(Startup& startup, JSContext* context, const SessionIo* session,
+                                               LogEvent& finalLog) {
     RejectionTracker rejections{context};
     const auto       bytes = startup.plan_.entry_bytes();
     const auto       manifest{startup.plan_.manifest()};
@@ -640,8 +706,9 @@ struct MediaCall {
     if (!JS_IsFunction(context, initialize.get())) {
         return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_initialize_missing");
     }
+    LogEvent initialized{};
     if (auto status{call_hook(context, provider.get(), initialize.get(), startup, rejections,
-                              "plugin.runtime_initialize_failed")};
+                              "plugin.runtime_initialize_failed", LogEvent::Initialized, initialized)};
         !status) {
         return status;
     }
@@ -658,7 +725,11 @@ struct MediaCall {
         return status;
     }
     constexpr auto kInterrupted{"plugin.runtime_worker_session_interrupted"};
-    if (!write_message(*session, detail::encode_reply({}))) {
+    auto           ready{detail::encode_reply({})};
+    ready.log_                 = initialized;
+    ready.providerVersionSize_ = static_cast<std::uint32_t>(manifest.version_.size());
+    if (!write_message(*session, ready) ||
+        !session->write_(std::as_bytes(std::span{manifest.version_.data(), manifest.version_.size()}))) {
         return startup.fail(domain::ErrorCode::PluginFailure, kInterrupted);
     }
     for (;;) {
@@ -683,7 +754,8 @@ struct MediaCall {
                                         : plugin::ProviderCapability::Playback};
         const bool allowed{startup.plan_.host_grants().localMedia_ &&
                            std::ranges::find(manifest.capabilities_, capability) != manifest.capabilities_.end()};
-        auto result{allowed ? call_media(context, provider.get(), command, ticket, *session, startup, rejections)
+        LogEvent   event{};
+        auto result{allowed ? call_media(context, provider.get(), command, ticket, *session, startup, rejections, event)
                             : domain::Result<void>{startup.fail(domain::ErrorCode::Unsupported,
                                                                 "plugin.runtime_provider_capability_unsupported")}};
         if (!write_message(*session, ProviderEvent::Complete)) {
@@ -692,7 +764,9 @@ struct MediaCall {
         if (allowed && !result) {
             return result;
         }
-        if (!write_message(*session, detail::encode_reply(result))) {
+        auto reply{detail::encode_reply(result)};
+        reply.log_ = event;
+        if (!write_message(*session, reply)) {
             return startup.fail(domain::ErrorCode::PluginFailure, kInterrupted);
         }
     }
@@ -712,10 +786,11 @@ struct MediaCall {
     if (!JS_IsFunction(context, dispose.get())) {
         return startup.fail(domain::ErrorCode::PluginFailure, kDisposeFailure);
     }
-    return call_hook(context, provider.get(), dispose.get(), startup, rejections, kDisposeFailure);
+    return call_hook(context, provider.get(), dispose.get(), startup, rejections, kDisposeFailure, LogEvent::Disposed,
+                     finalLog);
 }
 
-[[nodiscard]] domain::Result<void> run_with_runtime(Startup& startup, const SessionIo* session) {
+[[nodiscard]] domain::Result<void> run_with_runtime(Startup& startup, const SessionIo* session, LogEvent& finalLog) {
     const std::unique_ptr<JSRuntime, decltype(&JS_FreeRuntime)> runtime{
         JS_NewRuntime2(&HeapBudget::kFunctions, &startup.heap_), &JS_FreeRuntime};
     if (auto status = startup.check(); !status) {
@@ -725,6 +800,7 @@ struct MediaCall {
         return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_create_failed");
     }
     JS_SetMaxStackSize(runtime.get(), kStackLimit);
+    JS_SetRuntimeOpaque(runtime.get(), &startup);
     JS_SetCanBlock(runtime.get(), false);
     JS_SetInterruptHandler(runtime.get(), &interrupt, &startup);
     JS_SetModuleLoaderFunc2(runtime.get(), &normalize_module, &load_module, &deny_import_attributes, &startup);
@@ -737,7 +813,7 @@ struct MediaCall {
     if (!context) {
         return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_context_failed");
     }
-    return run_startup(startup, context.get(), session);
+    return run_startup(startup, context.get(), session, finalLog);
 }
 
 } /* namespace */
@@ -772,8 +848,8 @@ detail::StartupReply detail::encode_reply(const domain::Result<void>& status) no
 }
 
 domain::Result<void> detail::run_official_plugin(std::vector<std::byte>          archive,
-                                                 const plugin::Ed25519PublicKey& officialKey,
-                                                 const SessionIo*                session) {
+                                                 const plugin::Ed25519PublicKey& officialKey, const SessionIo* session,
+                                                 LogEvent& finalLog) {
     auto verified{plugin::verify_official_local_plugin(archive, officialKey)};
     /* 验签结果已拥有载荷，长期会话无需保留原 ZIP 缓冲区。 */
     std::vector<std::byte>{}.swap(archive);
@@ -786,7 +862,7 @@ domain::Result<void> detail::run_official_plugin(std::vector<std::byte>         
     }
 
     Startup startup{.plan_ = *plan};
-    auto    result{run_with_runtime(startup, session)};
+    auto    result{run_with_runtime(startup, session, finalLog)};
     if (!result) {
         return result;
     }

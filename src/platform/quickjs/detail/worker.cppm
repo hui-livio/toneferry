@@ -17,6 +17,6 @@ struct SessionIo {
 
 [[nodiscard]] core::domain::Result<void> run_official_plugin(std::vector<std::byte>                archive,
                                                              const core::plugin::Ed25519PublicKey& officialKey,
-                                                             const SessionIo*                      session);
+                                                             const SessionIo* session, LogEvent& finalLog);
 
 } /* namespace tone_ferry::platform::quickjs::detail */
