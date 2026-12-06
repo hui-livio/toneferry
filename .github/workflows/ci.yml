@@ -113,12 +113,13 @@ jobs:
           cmake --build "$RUNNER_TEMP/quickjs-ng-build" --parallel
           cmake --install "$RUNNER_TEMP/quickjs-ng-build"
 
-      - name: Test signed plugin startup
+      - name: Test signed plugin startup and local FLAC decoding
         if: matrix.preset == 'debug'
         run: |
           mkdir -p build/quickjs
-          cmake --preset quickjs -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/quickjs-ng" -DTONEFERRY_EXPORT_DEPENDENCY_AUDIT=ON \
+          cmake --preset quickjs -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/quickjs-ng" \
+            -DTONEFERRY_BUILD_FFMPEG_ADAPTER=ON -DTONEFERRY_EXPORT_DEPENDENCY_AUDIT=ON \
             --trace-expand --trace-format=json-v1 --trace-redirect=build/quickjs/core-audit-trace.jsonl
           python3 tools/check_core_dependencies.py build/quickjs
-          cmake --build --preset quickjs --target toneferry_quickjs_tests --parallel
-          ctest --preset quickjs -R '^toneferry\.quickjs\.' --no-tests=error
+          cmake --build --preset quickjs --target toneferry_quickjs_tests toneferry_tests --parallel
+          ctest --preset quickjs -R '^toneferry\.(quickjs\.|local FLAC )' --no-tests=error

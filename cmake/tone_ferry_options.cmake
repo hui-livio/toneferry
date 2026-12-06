@@ -1,5 +1,6 @@
 option(TONEFERRY_BUILD_TESTS "Build ToneFerry tests" ON)
 option(TONEFERRY_BUILD_QUICKJS_ADAPTER "Build the opt-in QuickJS-NG official plugin startup adapter" OFF)
+option(TONEFERRY_BUILD_FFMPEG_ADAPTER "Build the opt-in FFmpeg local stream decoder" OFF)
 option(TONEFERRY_BUILD_SAMPLE_PREVIEW "Build the opt-in Qt/FFmpeg bundled sample preview" OFF)
 option(TONEFERRY_BUILD_DESKTOP "Build the opt-in Qt Widgets desktop shell" OFF)
 option(TONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE "Fail if FIRST-01 or LOCAL-01 is not wired" OFF)
