@@ -86,7 +86,7 @@ jobs:
       - name: Test Qt and FFmpeg module consumers without a device
         if: matrix.preset == 'debug'
         run: |
-          sudo apt-get install --no-install-recommends -y qt6-base-dev qt6-multimedia-dev libavcodec-dev libavformat-dev libavutil-dev
+          sudo apt-get install --no-install-recommends -y qt6-base-dev qt6-multimedia-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev
           cmake --preset sample-preview
           cmake --build --preset sample-preview --parallel
           ctest --preset sample-preview -R '^toneferry[.]sample[.]' --no-tests=error

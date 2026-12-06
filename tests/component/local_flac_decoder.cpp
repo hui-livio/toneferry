@@ -4,6 +4,7 @@ import std;
 import ToneFerry.Core.Audio;
 import ToneFerry.Core.Domain;
 import ToneFerry.Platform.FFmpeg.LocalFlacDecoder;
+import ToneFerry.Test.MockAudioOutput;
 import ToneFerry.Test.MockByteStream;
 
 namespace {
@@ -11,6 +12,7 @@ namespace {
 namespace audio  = tone_ferry::core::audio;
 namespace domain = tone_ferry::core::domain;
 using tone_ferry::platform::ffmpeg::decode_local_flac;
+using tone_ferry::platform::ffmpeg::submit_local_flac;
 
 TEST_CASE("local FLAC distinguishes short reads, EOF and stream errors", "[audio][ffmpeg]") {
     std::ifstream file{TONE_FERRY_LOCAL_MEDIA_SAMPLE, std::ios::binary};
@@ -119,6 +121,74 @@ TEST_CASE("local FLAC limits parser read-ahead on damaged input", "[audio][ffmpe
     REQUIRE_FALSE(result);
     CHECK(result.error().code_ == domain::ErrorCode::DecodeFailed);
     CHECK(result.error().messageKey_ == "audio.flac_read_budget_exceeded");
+}
+
+TEST_CASE("local FLAC submits the complete resampled PCM through short writes", "[audio][ffmpeg]") {
+    std::ifstream file{TONE_FERRY_LOCAL_MEDIA_SAMPLE, std::ios::binary};
+    REQUIRE(file.is_open());
+    const std::vector<char>    encoded{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
+    const auto                 bytes{std::as_bytes(std::span{encoded})};
+    constexpr std::size_t      kOutputFrames{86'400};
+    constexpr audio::PcmFormat kFormat{
+        .sampleRate_ = 48'000, .layout_ = audio::ChannelLayout::Mono, .sampleType_ = audio::SampleType::Float32};
+    const auto                   submit{[&](audio::test::MockAudioOutput& output) {
+        audio::test::MockByteStream stream{
+            std::vector<std::byte>{bytes.begin(), bytes.end()}
+        };
+        const domain::OperationContext context{.operationId_ = domain::OperationId{domain::Uuid::random_v4()},
+                                               .deadline_ =
+                                                   domain::SteadyTimePoint::clock::now() + std::chrono::seconds{2},
+                                               .cancellation_{},
+                                               .retryBudget_{}};
+        REQUIRE(output.open({}, kFormat) == kFormat);
+        REQUIRE(output.start());
+        const auto result{submit_local_flac(stream, output, kFormat, context)};
+        INFO((result ? "Submitted PCM" : result.error().messageKey_));
+        REQUIRE(result);
+        CHECK(output.captured_bytes().size() == kOutputFrames * sizeof(float));
+    }};
+    audio::test::MockAudioOutput uninterrupted{kOutputFrames, {}};
+    audio::test::MockAudioOutput shortWrites{
+        kOutputFrames, {2, 0, 7, 1, 0, 3}
+    };
+    submit(uninterrupted);
+    submit(shortWrites);
+    REQUIRE_FALSE(uninterrupted.captured_bytes().empty());
+    CHECK(std::ranges::any_of(uninterrupted.captured_bytes(), [](std::byte value) { return value != std::byte{}; }));
+    CHECK(std::ranges::equal(uninterrupted.captured_bytes(), shortWrites.captured_bytes()));
+}
+
+TEST_CASE("local FLAC rejects a stalled output or an extreme rate ratio", "[audio][ffmpeg]") {
+    std::ifstream file{TONE_FERRY_LOCAL_MEDIA_SAMPLE, std::ios::binary};
+    REQUIRE(file.is_open());
+    const std::vector<char>     encoded{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
+    const auto                  bytes{std::as_bytes(std::span{encoded})};
+    audio::test::MockByteStream stream{
+        std::vector<std::byte>{bytes.begin(), bytes.end()}
+    };
+    audio::PcmFormat             format{.sampleRate_ = 44'100, .sampleType_ = audio::SampleType::Signed16};
+    constexpr std::size_t        kAcceptedFrames{2};
+    audio::test::MockAudioOutput output{kAcceptedFrames, {}};
+    bool                         unsupportedRatio{};
+    SECTION("a permanently full output reaches the operation deadline") {}
+    SECTION("an extreme negotiated rate is rejected before submitting frames") {
+        format.sampleRate_ = 1;
+        unsupportedRatio   = true;
+    }
+    REQUIRE(output.open({}, format) == format);
+    REQUIRE(output.start());
+    const domain::OperationContext context{
+        .operationId_ = domain::OperationId{domain::Uuid::random_v4()},
+        .deadline_    = domain::SteadyTimePoint::clock::now() + std::chrono::milliseconds{250},
+        .cancellation_{},
+        .retryBudget_{},
+    };
+    const auto result{submit_local_flac(stream, output, format, context)};
+    REQUIRE_FALSE(result);
+    CHECK(result.error().code_ ==
+          (unsupportedRatio ? domain::ErrorCode::Unsupported : domain::ErrorCode::DeadlineExceeded));
+    CHECK(result.error().operation_ == context.operationId_);
+    CHECK(output.captured_bytes().size() == (unsupportedRatio ? 0 : kAcceptedFrames * format.bytes_per_frame()));
 }
 
 } /* namespace */
