@@ -27,6 +27,7 @@ std::unexpected<domain::ServiceError> fail(domain::ErrorCode code, std::string k
 struct LocalInput {
     audio::IByteStream&                 stream_;
     const domain::CancellationToken&    cancellation_;
+    const domain::SteadyTimePoint       deadline_;
     std::optional<domain::ServiceError> error_;
     std::size_t                         remaining_{kReadBudget};
     bool                                budgetExceeded_{};
@@ -36,6 +37,9 @@ struct LocalInput {
     [[nodiscard]] audio::Status status() {
         if (cancellation_.is_cancelled()) {
             return fail(Cancelled, "stream.cancelled");
+        }
+        if (expired()) {
+            return fail(DeadlineExceeded, "audio.flac_deadline_exceeded");
         }
         if (error_) {
             return std::unexpected(std::move(*error_));
@@ -52,9 +56,11 @@ struct LocalInput {
         return {};
     }
 
+    [[nodiscard]] bool expired() const noexcept { return domain::SteadyTimePoint::clock::now() >= deadline_; }
+
     static int read(void* opaque, std::uint8_t* buffer, int capacity) noexcept {
         auto& input{*static_cast<LocalInput*>(opaque)};
-        if (input.cancellation_.is_cancelled()) {
+        if (input.cancellation_.is_cancelled() || input.expired()) {
             return AVERROR_EXIT;
         }
         if (input.error_ || input.callbackFailed_ || input.wouldBlock_) {
@@ -193,12 +199,13 @@ audio::Status decode_frames(AVFormatContext& format, const AVStream& stream, Loc
 } /* namespace */
 
 core::audio::Status decode_local_flac(core::audio::IByteStream&              stream,
-                                      const core::domain::CancellationToken& cancellation, const PcmSink& sink) {
+                                      const core::domain::CancellationToken& cancellation, const PcmSink& sink,
+                                      core::domain::SteadyTimePoint deadline) {
     const auto capabilities{stream.capabilities()};
     if (!sink || !capabilities.readable_ || !capabilities.finite_) {
         return fail(InvalidArgument, "audio.local_input_invalid");
     }
-    LocalInput input{.stream_ = stream, .cancellation_ = cancellation, .error_ = {}};
+    LocalInput input{.stream_ = stream, .cancellation_ = cancellation, .deadline_ = deadline, .error_ = {}};
     if (auto status{input.status()}; !status) {
         return status;
     }

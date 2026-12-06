@@ -14,6 +14,7 @@ import ToneFerry.Core.Plugin;
 import ToneFerry.Platform.Arch.LocalFileHost;
 #if defined(TONE_FERRY_TEST_LOCAL_FLAC)
 import ToneFerry.Platform.FFmpeg.LocalFlacDecoder;
+import ToneFerry.Test.MockAudioOutput;
 #endif
 import ToneFerry.Platform.QuickJS;
 import ToneFerry.Test.OfficialPluginFixture;
@@ -967,15 +968,14 @@ TEST_CASE("the composition root reads a signed provider's controlled file stream
     std::thread::id calledOn{};
     std::thread::id openedOn{};
 #if defined(TONE_FERRY_TEST_LOCAL_FLAC)
-    std::size_t                pcmFrames{};
-    std::size_t                pcmBlocks{};
-    bool                       expectedPcm{true};
-    bool                       nonSilent{};
-    constexpr audio::PcmFormat kFormat{.sampleRate_ = 44'100, .sampleType_ = audio::SampleType::Signed16};
+    constexpr std::size_t kExpectedFrames{86'400};
+    auto output{std::make_unique<audio::test::MockAudioOutput>(kExpectedFrames, std::vector<std::size_t>{2, 0, 7})};
+    const auto& captured{*output};
 #else
     std::array<std::byte, 4> bytes{};
+    auto                     output{audio::make_null_audio_output()};
 #endif
-    app::CompositionRoot root{std::move(services), audio::make_null_audio_output()};
+    app::CompositionRoot root{std::move(services), std::move(output)};
     REQUIRE(root.start({.sampleRate_ = 48000}));
     auto context{operation()};
     context.provider_           = domain::ProviderId{std::string{fixture::plugin::kOfficialLocalPluginId}};
@@ -1013,29 +1013,24 @@ TEST_CASE("the composition root reads a signed provider's controlled file stream
     CHECK(owned.startedOn_ == calledOn);
 
     completed.reset();
-    auto openAndRead{[&, ref = *playback](audio::IAudioOutput&, audio::PcmFormat,
-                                        const domain::OperationContext& current,
-                                        std::stop_token stop) -> app::Status {
-        const std::stop_callback cancel{stop, [&current] { current.cancellation_.cancel(); }};
-        openedOn = std::this_thread::get_id();
-        auto stream{host->open_stream(ref, current)};
-        if (!stream) {
-            return std::unexpected(std::move(stream.error()));
-        }
+    auto openAndRead{
+        [&, ref = *playback]([[maybe_unused]] audio::IAudioOutput& device, [[maybe_unused]] audio::PcmFormat format,
+                             const domain::OperationContext& current, std::stop_token stop) -> app::Status {
+            const std::stop_callback cancel{stop, [&current] { current.cancellation_.cancel(); }};
+            openedOn = std::this_thread::get_id();
+            auto stream{host->open_stream(ref, current)};
+            if (!stream) {
+                return std::unexpected(std::move(stream.error()));
+            }
 #if defined(TONE_FERRY_TEST_LOCAL_FLAC)
-        return tone_ferry::platform::ffmpeg::decode_local_flac(
-            **stream, current.cancellation_, [&](audio::PcmFormat format, audio::PcmView pcm) -> app::Status {
-                pcmFrames += pcm.frameCount_;
-                ++pcmBlocks;
-                expectedPcm  = expectedPcm && format == kFormat && pcm.frameCount_ > 0 &&
-                               pcm.bytes_.size() == pcm.frameCount_ * kFormat.bytes_per_frame();
-                nonSilent   |= std::ranges::any_of(pcm.bytes_, [](std::byte value) { return value != std::byte{}; });
-                return {};
-            });
+            if (auto started{device.start()}; !started) {
+                return started;
+            }
+            return tone_ferry::platform::ffmpeg::submit_local_flac(**stream, device, format, current);
 #else
-        return (*stream)->read(bytes).transform([](audio::ReadResult) {});
+            return (*stream)->read(bytes).transform([](audio::ReadResult) {});
 #endif
-    }};
+        }};
     REQUIRE(root.post_audio(context, std::move(openAndRead), [&](domain::OperationId, app::Status status) noexcept {
         completed.emplace(std::move(status));
     }));
@@ -1044,10 +1039,8 @@ TEST_CASE("the composition root reads a signed provider's controlled file stream
     INFO((*completed ? "Audio completed" : completed->error().messageKey_));
     REQUIRE(*completed);
 #if defined(TONE_FERRY_TEST_LOCAL_FLAC)
-    CHECK(pcmFrames == 79'380);
-    CHECK(pcmBlocks > 1);
-    CHECK(expectedPcm);
-    CHECK(nonSilent);
+    CHECK(captured.captured_bytes().size() == kExpectedFrames * 2 * sizeof(float));
+    CHECK(std::ranges::any_of(captured.captured_bytes(), [](std::byte value) { return value != std::byte{}; }));
 #else
     constexpr std::array kFlacMagic{std::byte{0x66}, std::byte{0x4c}, std::byte{0x61}, std::byte{0x43}};
     CHECK(bytes == kFlacMagic);
