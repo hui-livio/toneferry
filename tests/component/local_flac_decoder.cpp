@@ -1,0 +1,124 @@
+#include <catch2/catch_test_macros.hpp>
+
+import std;
+import ToneFerry.Core.Audio;
+import ToneFerry.Core.Domain;
+import ToneFerry.Platform.FFmpeg.LocalFlacDecoder;
+import ToneFerry.Test.MockByteStream;
+
+namespace {
+
+namespace audio  = tone_ferry::core::audio;
+namespace domain = tone_ferry::core::domain;
+using tone_ferry::platform::ffmpeg::decode_local_flac;
+
+TEST_CASE("local FLAC distinguishes short reads, EOF and stream errors", "[audio][ffmpeg]") {
+    std::ifstream file{TONE_FERRY_LOCAL_MEDIA_SAMPLE, std::ios::binary};
+    REQUIRE(file.is_open());
+    const std::vector<char> encoded{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
+    const auto              bytes{std::as_bytes(std::span{encoded})};
+    REQUIRE(bytes.size() > 4096);
+
+    std::size_t                     frames{};
+    const auto                      collect{[&](audio::PcmFormat, audio::PcmView pcm) -> audio::Status {
+        frames += pcm.frameCount_;
+        return {};
+    }};
+    const domain::CancellationToken cancellation;
+
+    SECTION("positive short reads decode the full file") {
+        audio::test::MockByteStream stream{
+            {bytes.begin(), bytes.end()},
+            {1, 2, 1, 32, 64}
+        };
+        const auto result{decode_local_flac(stream, cancellation, collect)};
+        INFO((result ? "Decoded FLAC" : result.error().messageKey_));
+        REQUIRE(result);
+        CHECK(frames == 79'380);
+    }
+    SECTION("would block is reported distinctly from end of stream") {
+        audio::test::MockByteStream stream{
+            {bytes.begin(), bytes.end()},
+            {0}
+        };
+        const auto result{decode_local_flac(stream, cancellation, collect)};
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code_ == domain::ErrorCode::Busy);
+        CHECK(frames == 0);
+    }
+    SECTION("truncation cannot complete playback") {
+        const auto                  truncated{bytes.first(bytes.size() / 2)};
+        audio::test::MockByteStream stream{
+            {truncated.begin(), truncated.end()}
+        };
+        const auto result{decode_local_flac(stream, cancellation, collect)};
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code_ == domain::ErrorCode::DecodeFailed);
+        CHECK(frames < 79'380);
+    }
+    SECTION("a cancelled stream preserves the adapter error") {
+        audio::test::MockByteStream stream{
+            std::vector<std::byte>{bytes.begin(), bytes.end()}
+        };
+        REQUIRE(stream.cancel());
+        const auto result{decode_local_flac(stream, cancellation, collect)};
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code_ == domain::ErrorCode::Cancelled);
+        CHECK(result.error().messageKey_ == "stream.cancelled");
+        CHECK(frames == 0);
+    }
+}
+
+TEST_CASE("local FLAC stops delivering PCM at cancellation or a sink error", "[audio][ffmpeg]") {
+    std::ifstream file{TONE_FERRY_LOCAL_MEDIA_SAMPLE, std::ios::binary};
+    REQUIRE(file.is_open());
+    const std::vector<char>     encoded{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
+    const auto                  bytes{std::as_bytes(std::span{encoded})};
+    audio::test::MockByteStream stream{
+        {bytes.begin(), bytes.end()}
+    };
+    const domain::CancellationToken cancellation;
+    unsigned                        blocks{};
+    const auto                      sinkError{
+        domain::ServiceError{.code_        = domain::ErrorCode::AudioDeviceUnavailable,
+                             .messageKey_  = "audio.test_sink_unavailable",
+                             .safeDetails_ = {}}
+    };
+    bool reject{};
+    SECTION("cancellation ends the decode after the current block") {}
+    SECTION("the consumer error ends the decode and reaches the caller") { reject = true; }
+    const auto result{decode_local_flac(stream, cancellation, [&](audio::PcmFormat, audio::PcmView) -> audio::Status {
+        ++blocks;
+        if (reject) {
+            return std::unexpected(sinkError);
+        }
+        cancellation.cancel();
+        return {};
+    })};
+    REQUIRE_FALSE(result);
+    if (reject) {
+        CHECK(result.error().code_ == sinkError.code_);
+        CHECK(result.error().messageKey_ == sinkError.messageKey_);
+    } else {
+        CHECK(result.error().code_ == domain::ErrorCode::Cancelled);
+    }
+    CHECK(blocks == 1);
+}
+
+TEST_CASE("local FLAC limits parser read-ahead on damaged input", "[audio][ffmpeg]") {
+    std::ifstream file{TONE_FERRY_LOCAL_MEDIA_SAMPLE, std::ios::binary};
+    REQUIRE(file.is_open());
+    constexpr std::size_t  kStreamInfoEnd{42};
+    constexpr std::size_t  kDamagedSize{33 * 1024 * 1024};
+    std::vector<std::byte> encoded(kDamagedSize);
+    REQUIRE(file.read(reinterpret_cast<char*>(encoded.data()), kStreamInfoEnd));
+    REQUIRE(encoded[4] == std::byte{0});
+    encoded[4] = std::byte{0x80}; /* Mark STREAMINFO as the last metadata block. */
+    audio::test::MockByteStream stream{std::move(encoded)};
+    const auto result{decode_local_flac(stream, {}, [](audio::PcmFormat, audio::PcmView) { return audio::Status{}; })};
+    REQUIRE_FALSE(result);
+    CHECK(result.error().code_ == domain::ErrorCode::DecodeFailed);
+    CHECK(result.error().messageKey_ == "audio.flac_read_budget_exceeded");
+}
+
+} /* namespace */

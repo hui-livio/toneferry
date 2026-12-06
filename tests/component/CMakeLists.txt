@@ -23,11 +23,22 @@ if(TONEFERRY_BUILD_SAMPLE_PREVIEW)
     set_tests_properties(toneferry.sample.embedded_resource toneferry.sample.lifecycle PROPERTIES TIMEOUT 15)
 endif()
 
+if(TONEFERRY_BUILD_FFMPEG_ADAPTER)
+    target_sources(toneferry_tests PRIVATE local_flac_decoder.cpp)
+    target_compile_definitions(toneferry_tests PRIVATE
+        "TONE_FERRY_LOCAL_MEDIA_SAMPLE=\"${PROJECT_SOURCE_DIR}/assets/audio/sample.flac\"")
+    target_link_libraries(toneferry_tests PRIVATE toneferry_platform_ffmpeg)
+endif()
+
 if(TONEFERRY_BUILD_QUICKJS_ADAPTER)
     add_executable(toneferry_quickjs_tests official_plugin_startup.cpp)
     target_link_libraries(toneferry_quickjs_tests PRIVATE
         toneferry_test_support toneferry::quickjs_adapter toneferry_arch_local_file_host Threads::Threads
         Catch2::Catch2WithMain)
+    if(TONEFERRY_BUILD_FFMPEG_ADAPTER)
+        target_compile_definitions(toneferry_quickjs_tests PRIVATE TONE_FERRY_TEST_LOCAL_FLAC)
+        target_link_libraries(toneferry_quickjs_tests PRIVATE toneferry_platform_ffmpeg)
+    endif()
     add_dependencies(toneferry_quickjs_tests toneferry_quickjs_startup_worker toneferry_quickjs_blocking_worker_fixture)
     target_link_options(toneferry_quickjs_tests PRIVATE "LINKER:--wrap=kill" "LINKER:--wrap=posix_spawn")
     target_compile_definitions(toneferry_quickjs_tests PRIVATE
