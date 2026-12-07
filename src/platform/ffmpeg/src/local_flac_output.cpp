@@ -92,7 +92,8 @@ struct Resampler
 };
 
 audio::Status submit_block(audio::PcmView pcm, audio::PcmRingBuffer& ring, audio::OutputPump& pump,
-                           const domain::OperationContext& operation, std::function<void()>& onFirstPcm)
+                           const domain::OperationContext& operation, std::function<void()>& onFirstPcm,
+                           const std::function<audio::Status()>& beforeWrite)
 {
     const auto stride{ring.format().bytes_per_frame()};
     auto       progressDeadline{domain::SteadyTimePoint::clock::now() + 5s};
@@ -101,6 +102,23 @@ audio::Status submit_block(audio::PcmView pcm, audio::PcmRingBuffer& ring, audio
         if (auto active{operation.check_active(domain::SteadyTimePoint::clock::now())}; !active)
         {
             return active;
+        }
+        if (beforeWrite)
+        {
+            const auto began{domain::SteadyTimePoint::clock::now()};
+            if (auto ready{beforeWrite()}; !ready)
+            {
+                return ready;
+            }
+            const auto now{domain::SteadyTimePoint::clock::now()};
+            /* en: A successful control callback does not extend the operation's lifetime.
+ * zh_CN: 控制回调成功并不延长操作有效期。
+ */
+            if (auto active{operation.check_active(now)}; !active)
+            {
+                return active;
+            }
+            progressDeadline += now - began;
         }
         if (pcm.frameCount_ != 0)
         {
@@ -153,7 +171,8 @@ audio::Status submit_block(audio::PcmView pcm, audio::PcmRingBuffer& ring, audio
 
 core::audio::Status submit_local_flac(core::audio::IByteStream& stream, core::audio::IAudioOutput& output,
                                       core::audio::PcmFormat                outputFormat,
-                                      const core::domain::OperationContext& operation, std::function<void()> onFirstPcm)
+                                      const core::domain::OperationContext& operation, std::function<void()> onFirstPcm,
+                                      std::function<core::audio::Status()> beforeWrite)
 {
     if (auto active{operation.check_active(domain::SteadyTimePoint::clock::now())}; !active)
     {
@@ -171,7 +190,7 @@ core::audio::Status submit_local_flac(core::audio::IByteStream& stream, core::au
     const auto            onPcm{[&](audio::PcmFormat inputFormat, audio::PcmView pcm) -> audio::Status {
         if (inputFormat == outputFormat)
         {
-            return submit_block(pcm, ring, pump, operation, onFirstPcm);
+            return submit_block(pcm, ring, pump, operation, onFirstPcm, beforeWrite);
         }
         if (!resampler.context_)
         {
@@ -191,7 +210,7 @@ core::audio::Status submit_local_flac(core::audio::IByteStream& stream, core::au
             }
         }
         const auto converted{resampler.convert(pcm)};
-        return converted ? submit_block(*converted, ring, pump, operation, onFirstPcm)
+        return converted ? submit_block(*converted, ring, pump, operation, onFirstPcm, beforeWrite)
                          : output_error(domain::ErrorCode::DecodeFailed, "audio.resampler_convert_failed", operation);
     }};
     if (auto decoded{decode_local_flac(stream, operation.cancellation_, onPcm, operation.deadline_)}; !decoded)
@@ -216,7 +235,7 @@ core::audio::Status submit_local_flac(core::audio::IByteStream& stream, core::au
         {
             break;
         }
-        if (auto status{submit_block(*tail, ring, pump, operation, onFirstPcm)}; !status)
+        if (auto status{submit_block(*tail, ring, pump, operation, onFirstPcm, beforeWrite)}; !status)
         {
             return status;
         }

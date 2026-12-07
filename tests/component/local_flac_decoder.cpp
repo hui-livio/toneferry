@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 import std;
 import ToneFerry.Core.Audio;
@@ -232,6 +233,41 @@ TEST_CASE("local FLAC rejects a stalled output or an extreme rate ratio", "[audi
           (unsupportedRatio ? domain::ErrorCode::Unsupported : domain::ErrorCode::DeadlineExceeded));
     CHECK(result.error().operation_ == context.operationId_);
     CHECK(output.captured_bytes().size() == (unsupportedRatio ? 0 : kAcceptedFrames * format.bytes_per_frame()));
+}
+
+TEST_CASE("local FLAC rechecks operation after waiting for output control", "[audio][ffmpeg]")
+{
+    std::ifstream file{TONE_FERRY_LOCAL_MEDIA_SAMPLE, std::ios::binary};
+    REQUIRE(file.is_open());
+    const std::vector<char>     encoded{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
+    const auto                  bytes{std::as_bytes(std::span{encoded})};
+    audio::test::MockByteStream stream{
+        std::vector<std::byte>{bytes.begin(), bytes.end()}
+    };
+    constexpr audio::PcmFormat   kFormat{.sampleRate_ = 48000};
+    audio::test::MockAudioOutput output{200'000, {}};
+    REQUIRE(output.open({}, kFormat));
+    REQUIRE(output.start());
+    const auto                     expires{GENERATE(false, true)};
+    const domain::OperationContext context{.operationId_ = domain::OperationId{domain::Uuid::random_v4()},
+                                           .deadline_ =
+                                               domain::SteadyTimePoint::clock::now() + std::chrono::milliseconds{500},
+                                           .cancellation_{},
+                                           .retryBudget_{}};
+    const auto result{submit_local_flac(stream, output, kFormat, context, {}, [&]() -> audio::Status {
+        if (expires)
+        {
+            std::this_thread::sleep_until(context.deadline_);
+        }
+        else
+        {
+            context.cancellation_.cancel();
+        }
+        return {};
+    })};
+    REQUIRE_FALSE(result);
+    CHECK(result.error().code_ == (expires ? domain::ErrorCode::DeadlineExceeded : domain::ErrorCode::Cancelled));
+    CHECK(output.captured_bytes().empty());
 }
 
 } /* namespace */

@@ -47,6 +47,12 @@ public:
     }
     domain::Result<audio::OutputTiming> query_timing() const override
     {
+        if (failTiming_)
+        {
+            return std::unexpected(domain::ServiceError{.code_        = domain::ErrorCode::AudioDeviceUnavailable,
+                                                        .messageKey_  = "test.device_lost",
+                                                        .safeDetails_ = {}});
+        }
         return mock_.query_timing();
     }
     audio::Status start() override
@@ -55,7 +61,12 @@ public:
     }
     audio::Status pause() override
     {
-        return mock_.pause();
+        auto paused{mock_.pause()};
+        if (paused)
+        {
+            ++pauses_;
+        }
+        return paused;
     }
     audio::Status stop() override
     {
@@ -65,6 +76,8 @@ public:
                                                         .messageKey_  = "test.stop_failed",
                                                         .safeDetails_ = {}});
         }
+        const auto bytes{mock_.captured_bytes()};
+        lastPcm_.assign(bytes.begin(), bytes.end());
         auto stopped{mock_.stop()};
         if (stopped)
         {
@@ -100,8 +113,11 @@ public:
     std::atomic<std::size_t> frames_{};
     std::atomic<bool>        block_{};
     std::atomic<unsigned>    stops_{};
+    std::atomic<unsigned>    pauses_{};
+    std::vector<std::byte>   lastPcm_;
     std::atomic<unsigned>    writes_{};
     std::atomic<bool>        failWrites_{};
+    std::atomic<bool>        failTiming_{};
     std::atomic<bool>        failStop_{};
     std::atomic<bool>        closed_{};
 
@@ -292,6 +308,7 @@ bool run(bool realDevice, bool failStop = false)
         {
             return false;
         }
+        const auto expectedPcm{recording->lastPcm_};
         recording->frames_ = 0;
         recording->block_  = true;
         sample->click();
@@ -303,6 +320,40 @@ bool run(bool realDevice, bool failStop = false)
         {
             return false;
         }
+        auto* pause{window->findChild<QPushButton*>(QStringLiteral("pausePlayback"))};
+        REQUIRE(pause);
+        REQUIRE(pause->isEnabled());
+        pause->click();
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Paused"); }));
+        CHECK(recording->pauses_ == 1);
+        const auto pausedWrites{recording->writes_.load()};
+        recording->block_ = false;
+        std::this_thread::sleep_for(5200ms);
+        QApplication::processEvents();
+        CHECK(recording->writes_ == pausedWrites);
+        CHECK_FALSE(sample->isEnabled());
+        pause->click();
+        REQUIRE(wait_for([&] { return sample->isEnabled(); }));
+        CHECK(status->text() == QStringLiteral("Playback finished."));
+        CHECK(recording->frames_ == 86'400 + 48'000);
+        CHECK(recording->lastPcm_ == expectedPcm);
+        recording->frames_ = 0;
+        recording->block_  = true;
+        sample->click();
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
+        pause->click();
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Paused"); }));
+        const auto lostWrites{recording->writes_.load()};
+        recording->failTiming_ = true;
+        REQUIRE(wait_for([&] { return status->text().contains(QStringLiteral("Audio output is unavailable")); }));
+        CHECK(recording->writes_ == lostWrites);
+        CHECK_FALSE(pause->isEnabled());
+        recording->failTiming_ = false;
+        recording->frames_     = 0;
+        sample->click();
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
+        pause->click();
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Paused"); }));
         const auto stopsBefore{recording->stops_.load()};
         REQUIRE(stop->isEnabled());
         CHECK(window->focusWidget() == stop);
@@ -354,10 +405,18 @@ bool run(bool realDevice, bool failStop = false)
         recording->block_  = true;
         sample->click();
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
+        pause->click();
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Paused"); }));
     }
     else
     {
+        auto* pause{window->findChild<QPushButton*>(QStringLiteral("pausePlayback"))};
+        REQUIRE(pause);
         sample->click();
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
+        pause->click();
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Paused"); }));
+        pause->click();
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
         stop->click();
         REQUIRE(wait_for([&] { return sample->isEnabled(); }));

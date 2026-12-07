@@ -9,7 +9,7 @@ INTERFACES = {
     "platform/arch/local_playback_session.cppm": (
         "enum class LocalPlaybackState", "struct LocalPlaybackSnapshot", "class LocalPlaybackSession",
         "LocalPlaybackSession(std::filesystem", "~LocalPlaybackSession();", "Status start();",
-        "Status open_file(", "Status stop();", "LocalPlaybackSnapshot poll();", "Status shutdown();",
+        "Status open_file(", "Status pause();", "Status resume();", "Status stop();", "LocalPlaybackSnapshot poll();", "Status shutdown();",
     ),
     "platform/arch/qt_audio_output.cppm": ("make_qt_audio_output();",),
     "platform/ffmpeg/local_flac_decoder.cppm": ("using PcmSink", "decode_local_flac(", "submit_local_flac("),
