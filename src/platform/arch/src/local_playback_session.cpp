@@ -40,12 +40,19 @@ public:
 
     app::Status start_plugin_worker() override
     {
+        return ensure_provider(operation(domain::SteadyTimePoint::clock::now() + 5s));
+    }
+    app::Status ensure_provider(const domain::OperationContext& context)
+    {
+        if (provider_)
+        {
+            return {};
+        }
         if (!key_ || archive_.empty())
         {
             return failure(domain::ErrorCode::Forbidden, "local_playback.local_provider_unconfigured");
         }
-        auto session{quickjs::LocalProviderSession::start(worker_, archive_, key_,
-                                                          operation(domain::SteadyTimePoint::clock::now() + 5s))};
+        auto session{quickjs::LocalProviderSession::start(worker_, archive_, key_, context)};
         if (!session)
         {
             return std::unexpected(std::move(session.error()));
@@ -89,6 +96,17 @@ public:
     {
     }
 
+    void discard_failed_provider(domain::ErrorCode error) noexcept
+    {
+        /* en: A cancelled or failed exchange can close the Worker channel; retry through normal verification.
+ * zh_CN: 取消或通信失败可能关闭 Worker 通道；下次仍走正常验签流程。
+ */
+        if (error != domain::ErrorCode::Unsupported)
+        {
+            provider_.reset();
+        }
+    }
+
     quickjs::LocalProviderSession& provider() noexcept
     {
         return *provider_;
@@ -103,12 +121,15 @@ private:
 
 struct Track
 {
+    app::PlaybackEventContext attempt_;
     /* en: Keep each grant only for its track so repeated opens do not accumulate authorization.
  * zh_CN: 授权仅随本次曲目存活；连续打开不会累积授权。
  */
     std::unique_ptr<plugin::LocalMediaHost> host_{platform::arch::make_local_file_host()};
     std::optional<plugin::PlaybackRef>      playback_{};
-    std::atomic<bool>                       started_{};
+    std::optional<app::OutputCheckpoint>    checkpoint_{};
+    std::optional<domain::ErrorCode>        stopError_{};
+    std::atomic<bool>                       startReady_{};
 };
 
 app::Status finish_tail(audio::IAudioOutput& output, audio::PcmFormat format, const domain::OperationContext& current)
@@ -167,8 +188,27 @@ app::Status play_track(Track& track, audio::IAudioOutput& output, audio::PcmForm
         played = output.start();
         if (played)
         {
-            played = platform::ffmpeg::submit_local_flac(**stream, output, format, current,
-                                                         [&track] { track.started_.store(true); });
+            std::optional<audio::AudioClock> clock;
+            played = platform::ffmpeg::submit_local_flac(**stream, output, format, current, [&] {
+                const auto now{domain::SteadyTimePoint::clock::now()};
+                clock.emplace(track.attempt_.session_, track.attempt_.generation_, format.sampleRate_, 0, now);
+                static_cast<void>(clock->set_running(true, now));
+                track.checkpoint_.emplace(app::PlaybackStarted{track.attempt_, now, 0}, clock->snapshot());
+                track.startReady_.store(true, std::memory_order_release);
+            });
+            if (clock)
+            {
+                /* en: Sample before adding the silence tail; padding is not media position.
+ * zh_CN: 在追加静音前采样；补帧不计入媒体位置。
+ */
+                if (const auto timing{output.query_timing()})
+                {
+                    static_cast<void>(clock->observe({track.attempt_.session_, track.attempt_.generation_,
+                                                      timing->renderedFrames_ + timing->queuedFrames_, *timing,
+                                                      domain::SteadyTimePoint::clock::now()}));
+                    track.checkpoint_->finalClock_ = clock->snapshot();
+                }
+            }
         }
         if (played)
         {
@@ -177,14 +217,28 @@ app::Status play_track(Track& track, audio::IAudioOutput& output, audio::PcmForm
     }
     catch (...)
     {
-        static_cast<void>(output.stop());
-        throw;
+        played = failure(domain::ErrorCode::Internal, "local_playback.audio_task_failed", current.operationId_);
     }
-    /* en: Stop even on failure, but preserve the earlier playback error if stopping also fails.
- * zh_CN: 失败时也要停止设备；如果停止同样失败，优先报告原播放错误。
+    /* en: Stop before returning completion. If stop fails, close rather than leaving PCM queued.
+ * zh_CN: 交付完成回执前先停止；若停止失败，关闭设备以免队列仍有 PCM。
  */
-    auto stopped{output.stop()};
-    return played ? std::move(stopped) : std::move(played);
+    try
+    {
+        auto stopped{output.stop()};
+        if (stopped)
+        {
+            return played;
+        }
+    }
+    catch (...)
+    {
+        /* en: Closing is also required when the backend throws during stop.
+ * zh_CN: 后端在停止时抛出异常也必须关闭设备。
+ */
+    }
+    output.close();
+    track.stopError_ = domain::ErrorCode::AudioDeviceUnavailable;
+    return failure(*track.stopError_, "local_playback.audio_stop_failed", current.operationId_);
 }
 
 } /* namespace */
@@ -211,16 +265,38 @@ public:
         {
             return failure(domain::ErrorCode::Busy, "local_playback.busy");
         }
+        if (stopError_)
+        {
+            return failure(*stopError_, "local_playback.audio_closed");
+        }
         try
         {
-            auto track{std::make_shared<Track>()};
+            const auto loaded{
+                player_.handle(app::LoadCommand{.item_ = {.queueItem_  = domain::QueueItemId{domain::Uuid::random_v4()},
+                                                          .track_      = domain::TrackId{domain::Uuid::random_v4()},
+                                                          .durationMs_ = std::nullopt},
+                                                .playImmediately_ = true}
+                )
+            };
+            if (!loaded)
+            {
+                return std::unexpected(loaded.error().error_);
+            }
+            auto attempt{player_.event_context()};
             /* en: shortcut: cap the track at one hour until reads and output have separate timeouts.
  * zh_CN: 整轨上限一小时；读取和输出具备独立超时后移除。
  */
-            auto context{operation(domain::SteadyTimePoint::clock::now() + 1h, root_.work_cancellation().child())};
-            context.provider_           = domain::ProviderId{std::string{plugin::kOfficialLocalPluginId}};
-            context.playbackSessionId_  = domain::PlaybackSessionId{domain::Uuid::random_v4()};
-            context.playbackGeneration_ = 1;
+            attempt.deadline_ = domain::SteadyTimePoint::clock::now() + 1h;
+            const domain::OperationContext context{.operationId_        = *attempt.operation_,
+                                                   .playbackSessionId_  = attempt.session_,
+                                                   .playbackGeneration_ = attempt.generation_,
+                                                   .deadline_           = attempt.deadline_,
+                                                   .cancellation_       = attempt.cancellation_.child(),
+                                                   .retryBudget_        = {},
+                                                   .provider_ =
+                                                       domain::ProviderId{std::string{plugin::kOfficialLocalPluginId}}};
+            auto                           track{std::make_shared<Track>(attempt)};
+            finished_ = false;
             /* en: Authorize and resolve on Plugin; the worker only receives scoped references.
  * zh_CN: 在 Plugin 域授权和解析；Worker 只接收作用域受限的引用。
  */
@@ -235,36 +311,35 @@ public:
                     {
                         return std::unexpected(grant.error());
                     }
+                    if (auto ready{services_.ensure_provider(current)}; !ready)
+                    {
+                        return ready;
+                    }
                     auto&      provider{services_.provider()};
                     const auto imported{provider.import_local(*track->host_, grant->assetRef_, current)};
                     if (!imported)
                     {
+                        services_.discard_failed_provider(imported.error().code_);
                         return std::unexpected(imported.error());
                     }
                     auto resolved{provider.resolve_playback(*track->host_, grant->assetRef_, current)};
                     if (!resolved)
                     {
+                        services_.discard_failed_provider(resolved.error().code_);
                         return std::unexpected(std::move(resolved.error()));
                     }
                     track->playback_.emplace(std::move(*resolved));
                     return {};
                 },
                 [this, track, context](domain::OperationId, app::Status status) noexcept {
-                    if (!status || closing_)
+                    if (!status || closing_ || track->attempt_.cancellation_.is_cancelled())
                     {
-                        if (status)
-                        {
-                            snapshot_ = {.state_ = LocalPlaybackState::Failed, .error_ = domain::ErrorCode::Cancelled};
-                            track_.reset();
-                        }
-                        else
-                        {
-                            finish(std::move(status));
-                        }
+                        finish(*track, std::move(status));
                         return;
                     }
                     try
                     {
+                        static_cast<void>(player_.handle(app::BufferingStarted{track->attempt_}));
                         /* en: Reuse the operation context so Audio can redeem the same scoped reference.
  * zh_CN: 沿用同一操作上下文，使 Audio 能凭同一作用域的引用开流。
  */
@@ -273,40 +348,79 @@ public:
                             [track](audio::IAudioOutput& output, audio::PcmFormat format,
                                     const domain::OperationContext& current,
                                     std::stop_token stop) { return play_track(*track, output, format, current, stop); },
-                            [this](domain::OperationId, app::Status result) noexcept { finish(std::move(result)); })};
+                            [this, track](domain::OperationId, app::Status result) noexcept {
+                                finish(*track, std::move(result));
+                            })};
                         if (!queued)
                         {
-                            finish(std::move(queued));
+                            finish(*track, std::move(queued));
                         }
                     }
                     catch (...)
                     {
-                        finish(failure(domain::ErrorCode::Internal, "local_playback.audio_dispatch_failed"));
+                        finish(*track, failure(domain::ErrorCode::Internal, "local_playback.audio_dispatch_failed"));
                     }
                 })};
             if (!admitted)
             {
+                finish(*track, std::unexpected(admitted.error()));
                 return admitted;
             }
-            track_    = std::move(track);
-            snapshot_ = {.state_ = LocalPlaybackState::Opening};
+            track_ = std::move(track);
             return {};
         }
         catch (...)
         {
+            if (player_.snapshot().session_)
+            {
+                static_cast<void>(player_.handle(app::StopCommand{}));
+            }
             return failure(domain::ErrorCode::Internal, "local_playback.selection_failed");
         }
+    }
+    app::Status stop()
+    {
+        if (closing_ || !track_ || track_->attempt_.cancellation_.is_cancelled())
+        {
+            return failure(domain::ErrorCode::InvalidState, "local_playback.nothing_to_stop");
+        }
+        return root_.dispatch([this] -> app::Status {
+            auto stopped{player_.handle(app::StopCommand{})};
+            return stopped ? app::Status{} : std::unexpected(std::move(stopped.error().error_));
+        });
     }
     LocalPlaybackSnapshot poll()
     {
         while (root_.deliver_one())
         {
         }
-        if (track_ && track_->started_.load())
+        /* en: The start record is immutable once published; only completion reads the final clock.
+ * zh_CN: 起播记录发布后不再改写；最终时钟只在任务完成后读取。
+ */
+        if (track_ && track_->startReady_.exchange(false, std::memory_order_acquire))
         {
-            snapshot_.state_ = LocalPlaybackState::Playing;
+            static_cast<void>(player_.handle(track_->checkpoint_->start_));
         }
-        return snapshot_;
+        if (stopError_)
+        {
+            return {.state_ = LocalPlaybackState::OutputClosed, .error_ = stopError_};
+        }
+        const auto snapshot{player_.snapshot()};
+        switch (snapshot.state_)
+        {
+        case app::PlaybackState::Idle:
+            return {};
+        case app::PlaybackState::Playing:
+            return {.state_ = LocalPlaybackState::Playing};
+        case app::PlaybackState::Stopped:
+            return {.state_ = track_      ? LocalPlaybackState::Stopping
+                              : finished_ ? LocalPlaybackState::Finished
+                                          : LocalPlaybackState::Stopped};
+        case app::PlaybackState::Failed:
+            return {.state_ = LocalPlaybackState::Failed, .error_ = snapshot.error_->code_};
+        default:
+            return {.state_ = LocalPlaybackState::Opening};
+        }
     }
     app::Status shutdown()
     {
@@ -315,19 +429,44 @@ public:
     }
 
 private:
-    void finish(app::Status result) noexcept
+    void finish(const Track& track, app::Status result) noexcept
     {
         track_.reset();
-        snapshot_ = result
-                        ? LocalPlaybackSnapshot{.state_ = LocalPlaybackState::Finished}
-                        : LocalPlaybackSnapshot{.state_ = LocalPlaybackState::Failed, .error_ = result.error().code_};
+        if (closing_)
+        {
+            return;
+        }
+        stopError_ = track.stopError_;
+        if (track.attempt_.cancellation_.is_cancelled())
+        {
+            /* en: Stop already invalidated this attempt; completion only settles the physical output.
+ * zh_CN: 停止命令已使本代失效；完成回执只确认底层输出收尾。
+ */
+            return;
+        }
+        if (result)
+        {
+            /* en: The Alpha tail is not hardware-drain evidence. Report only the observed device stop.
+ * zh_CN: Alpha 的静音尾部不证明硬件排空；仅报告已观察到的设备停止。
+ */
+            static_cast<void>(player_.handle(app::PlaybackStopped{track.attempt_}));
+            finished_ = true;
+        }
+        else
+        {
+            static_cast<void>(player_.handle(app::PlaybackFailed{
+                track.attempt_, {.error_ = std::move(result.error()), .checkpoint_ = track.checkpoint_}
+            }));
+        }
     }
 
-    LocalServices&         services_;
-    app::CompositionRoot   root_;
-    std::shared_ptr<Track> track_;
-    LocalPlaybackSnapshot  snapshot_{};
-    bool                   closing_{};
+    LocalServices&                   services_;
+    app::CompositionRoot             root_;
+    app::PlayerService               player_;
+    std::shared_ptr<Track>           track_;
+    std::optional<domain::ErrorCode> stopError_{};
+    bool                             finished_{};
+    bool                             closing_{};
 };
 
 LocalPlaybackSession::LocalPlaybackSession(std::filesystem::path worker, std::vector<std::byte> archive,
@@ -357,6 +496,10 @@ app::Status LocalPlaybackSession::start()
 app::Status LocalPlaybackSession::open_file(std::filesystem::path path, std::string displayName)
 {
     return impl_->open_file(std::move(path), std::move(displayName));
+}
+app::Status LocalPlaybackSession::stop()
+{
+    return impl_->stop();
 }
 LocalPlaybackSnapshot LocalPlaybackSession::poll()
 {

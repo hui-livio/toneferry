@@ -3,6 +3,7 @@
 #include <QElapsedTimer>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -58,11 +59,23 @@ public:
     }
     audio::Status stop() override
     {
-        return mock_.stop();
+        if (failStop_)
+        {
+            return std::unexpected(domain::ServiceError{.code_        = domain::ErrorCode::AudioDeviceUnavailable,
+                                                        .messageKey_  = "test.stop_failed",
+                                                        .safeDetails_ = {}});
+        }
+        auto stopped{mock_.stop()};
+        if (stopped)
+        {
+            ++stops_;
+        }
+        return stopped;
     }
     void close() noexcept override
     {
         mock_.close();
+        closed_ = true;
     }
     audio::Status set_volume(float volume) override
     {
@@ -70,6 +83,11 @@ public:
     }
     audio::WriteResult submit_pcm(audio::PcmView pcm) noexcept override
     {
+        ++writes_;
+        if (failWrites_)
+        {
+            return {0, audio::WriteStatus::DeviceUnavailable};
+        }
         if (block_ && frames_ != 0)
         {
             return {0, audio::WriteStatus::WouldBlock};
@@ -81,6 +99,11 @@ public:
 
     std::atomic<std::size_t> frames_{};
     std::atomic<bool>        block_{};
+    std::atomic<unsigned>    stops_{};
+    std::atomic<unsigned>    writes_{};
+    std::atomic<bool>        failWrites_{};
+    std::atomic<bool>        failStop_{};
+    std::atomic<bool>        closed_{};
 
 private:
     audio::test::MockAudioOutput mock_{
@@ -109,7 +132,7 @@ bool check(bool condition, const char* description)
     return condition;
 }
 
-bool run(bool realDevice)
+bool run(bool realDevice, bool failStop = false)
 {
     const QTemporaryDir tracks;
     if (!tracks.isValid())
@@ -183,13 +206,30 @@ bool run(bool realDevice)
     {
         return false;
     }
-    auto*       open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
-    auto*       sample{window->findChild<QPushButton*>(QStringLiteral("playSample"))};
+    auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
+    auto* sample{window->findChild<QPushButton*>(QStringLiteral("playSample"))};
+    auto* stop{window->findChild<QPushButton*>(QStringLiteral("stopPlayback"))};
+    REQUIRE(stop);
+    CHECK_FALSE(stop->isEnabled());
     const auto* status{window->findChild<QLabel*>(QStringLiteral("playbackStatus"))};
     const auto* title{window->findChild<QLabel*>(QStringLiteral("playbackTitle"))};
     if (!open || !sample || !status || !title)
     {
         return false;
+    }
+    if (failStop)
+    {
+        recording->block_ = true;
+        sample->click();
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
+        recording->failStop_ = true;
+        stop->click();
+        REQUIRE(wait_for([&] { return status->text().contains(QStringLiteral("restart ToneFerry")); }));
+        CHECK(recording->closed_);
+        CHECK_FALSE(stop->isEnabled());
+        CHECK_FALSE(open->isEnabled());
+        CHECK_FALSE(sample->isEnabled());
+        return window->close();
     }
     auto select = [&](const QString& path) {
         open->click();
@@ -263,6 +303,67 @@ bool run(bool realDevice)
         {
             return false;
         }
+        const auto stopsBefore{recording->stops_.load()};
+        REQUIRE(stop->isEnabled());
+        CHECK(window->focusWidget() == stop);
+        auto pressSpace = [&](QEvent::Type type) {
+            QKeyEvent keyEvent{type, Qt::Key_Space, Qt::NoModifier};
+            QApplication::sendEvent(stop, &keyEvent);
+        };
+        pressSpace(QEvent::KeyPress);
+        pressSpace(QEvent::KeyRelease);
+        CHECK(status->text() == QStringLiteral("Stopping playback…"));
+        CHECK_FALSE(sample->isEnabled());
+        const auto busyStopping{session.open_file(TONE_FERRY_SAMPLE, "Too early")};
+        REQUIRE_FALSE(busyStopping);
+        CHECK(busyStopping.error().code_ == domain::ErrorCode::Busy);
+        REQUIRE(wait_for([&] { return sample->isEnabled(); }));
+        CHECK(recording->stops_ == stopsBefore + 1);
+        CHECK(status->text() == QStringLiteral("Playback stopped."));
+        CHECK_FALSE(stop->isEnabled());
+        CHECK(window->focusWidget() == sample);
+        const auto stoppedFrames{recording->frames_.load()};
+        const auto stoppedWrites{recording->writes_.load()};
+        recording->block_ = false;
+        QApplication::processEvents();
+        CHECK(recording->frames_ == stoppedFrames);
+        CHECK(recording->writes_ == stoppedWrites);
+
+        sample->click();
+        REQUIRE(stop->isEnabled());
+        stop->click();
+        REQUIRE(wait_for([&] { return sample->isEnabled(); }));
+        CHECK(status->text() == QStringLiteral("Playback stopped."));
+        CHECK(recording->writes_ == stoppedWrites);
+
+        sample->click();
+        REQUIRE(wait_for([&] { return sample->isEnabled(); }));
+        CHECK(status->text() == QStringLiteral("Playback finished."));
+        CHECK(recording->frames_ == stoppedFrames + 86'400 + 48'000);
+
+        recording->frames_ = 0;
+        recording->block_  = true;
+        sample->click();
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
+        recording->failWrites_ = true;
+        REQUIRE(wait_for([&] { return sample->isEnabled(); }));
+        CHECK(status->text().contains(QStringLiteral("Audio output is unavailable")));
+        recording->failWrites_ = false;
+
+        recording->frames_ = 0;
+        recording->block_  = true;
+        sample->click();
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
+    }
+    else
+    {
+        sample->click();
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
+        stop->click();
+        REQUIRE(wait_for([&] { return sample->isEnabled(); }));
+        CHECK(status->text() == QStringLiteral("Playback stopped."));
+        sample->click();
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
     }
     return check(window->close() && shell.shutdown().has_value(), "closing didn't cancel and reap playback");
 }
@@ -271,6 +372,11 @@ bool run(bool realDevice)
 TEST_CASE("desktop opens a selected FLAC and the bundled sample through the signed provider")
 {
     REQUIRE(run(qEnvironmentVariableIsSet("TONEFERRY_TEST_DESKTOP_DEVICE")));
+}
+
+TEST_CASE("desktop disables playback after stop failure closes the output")
+{
+    REQUIRE(run(false, true));
 }
 
 int main(int argc, char** argv)

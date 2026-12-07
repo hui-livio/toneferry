@@ -73,7 +73,10 @@ public:
             label->setWordWrap(true);
             bottom->addWidget(label);
         }
+        bottom->addWidget(&stop_);
         home->addWidget(player);
+        stop_.setObjectName(QStringLiteral("stopPlayback"));
+        stop_.setEnabled(false);
         open_.setObjectName(QStringLiteral("openLocalFile"));
         playSample_.setObjectName(QStringLiteral("playSample"));
         picker_.setWindowModality(Qt::WindowModal);
@@ -84,10 +87,18 @@ public:
         connect(&picker_, &QFileDialog::fileSelected, this, [this](const QString& path) {
             if (!path.isEmpty())
             {
-                begin(std::filesystem::path{QFile::encodeName(path).constData()}, QFileInfo{path}.fileName());
+                begin(std::filesystem::path{QFile::encodeName(path).constData()}, QFileInfo{path}.fileName(), open_);
             }
         });
-        connect(&playSample_, &QPushButton::clicked, this, [this] { begin(sample_, text("Bundled sample")); });
+        connect(&playSample_, &QPushButton::clicked, this,
+                [this] { begin(sample_, text("Bundled sample"), playSample_); });
+        connect(&stop_, &QPushButton::clicked, this, [this] {
+            if (const auto stopped{session_.stop()}; stopped)
+            {
+                stop_.setEnabled(false);
+                show_status(text("Stopping playback…"));
+            }
+        });
         connect(&pump_, &QTimer::timeout, this, [this] {
             const auto snapshot{session_.poll()};
             if (snapshot.state_ == arch::LocalPlaybackState::Playing && !playing_)
@@ -96,11 +107,21 @@ public:
                 show_status(text("Playing"));
             }
             else if (snapshot.state_ == arch::LocalPlaybackState::Finished ||
-                     snapshot.state_ == arch::LocalPlaybackState::Failed)
+                     snapshot.state_ == arch::LocalPlaybackState::Failed ||
+                     snapshot.state_ == arch::LocalPlaybackState::Stopped ||
+                     snapshot.state_ == arch::LocalPlaybackState::OutputClosed)
             {
                 pump_.stop();
-                set_enabled(true);
-                show_status(snapshot.error_ ? playback_error(*snapshot.error_) : text("Playback finished."));
+                stop_.setEnabled(false);
+                const bool canOpen{snapshot.state_ != arch::LocalPlaybackState::OutputClosed};
+                set_enabled(canOpen);
+                if (canOpen)
+                {
+                    returnFocus_->setFocus();
+                }
+                show_status(snapshot.error_                                        ? playback_error(*snapshot.error_)
+                            : snapshot.state_ == arch::LocalPlaybackState::Stopped ? text("Playback stopped.")
+                                                                                   : text("Playback finished."));
             }
         });
     }
@@ -140,6 +161,7 @@ public:
     {
         closing_ = true;
         pump_.stop();
+        stop_.setEnabled(false);
         set_enabled(false);
         picker_.reject();
         return session_.shutdown();
@@ -175,7 +197,7 @@ private:
         QAccessible::updateAccessibility(&announcement);
     }
 
-    void begin(const std::filesystem::path& path, const QString& title)
+    void begin(const std::filesystem::path& path, const QString& title, QPushButton& trigger)
     {
         if (closing_ || pump_.isActive())
         {
@@ -189,7 +211,10 @@ private:
         }
         playing_ = false;
         title_.setText(title);
+        returnFocus_ = &trigger;
         set_enabled(false);
+        stop_.setEnabled(true);
+        stop_.setFocus();
         pump_.start(10);
         show_status(text("Opening audio…"));
     }
@@ -200,6 +225,8 @@ private:
     QLabel                      status_{text("Choose a file or play the bundled sample."), this};
     QPushButton                 playSample_{text("Play sample"), this};
     QPushButton                 open_{text("Open file…"), this};
+    QPushButton                 stop_{text("Stop playback"), this};
+    QPushButton*                returnFocus_{};
     QShortcut                   openShortcut_{QKeySequence::Open, this};
     QFileDialog                 picker_{this, text("Open local FLAC")};
     QTimer                      pump_;
