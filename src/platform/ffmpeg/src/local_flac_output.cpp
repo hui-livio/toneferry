@@ -75,8 +75,9 @@ struct Resampler {
 };
 
 audio::Status submit_block(audio::PcmView pcm, audio::PcmRingBuffer& ring, audio::OutputPump& pump,
-                           const domain::OperationContext& operation) {
+                           const domain::OperationContext& operation, std::function<void()>& onFirstPcm) {
     const auto stride{ring.format().bytes_per_frame()};
+    auto       progressDeadline{domain::SteadyTimePoint::clock::now() + 5s};
     while (pcm.frameCount_ != 0 || ring.readable_frames() != 0) {
         if (auto active{operation.check_active(domain::SteadyTimePoint::clock::now())}; !active) {
             return active;
@@ -96,7 +97,15 @@ audio::Status submit_block(audio::PcmView pcm, audio::PcmRingBuffer& ring, audio
                                 : domain::ErrorCode::InvalidState};
             return output_error(code, "audio.local_output_write_failed", operation);
         }
-        if (write.acceptedFrames_ == 0) {
+        if (write.acceptedFrames_ != 0) {
+            progressDeadline = domain::SteadyTimePoint::clock::now() + 5s;
+            if (onFirstPcm) {
+                std::exchange(onFirstPcm, {})();
+            }
+        } else {
+            if (domain::SteadyTimePoint::clock::now() >= progressDeadline) {
+                return output_error(domain::ErrorCode::DeadlineExceeded, "audio.local_output_stalled", operation);
+            }
             /* shortcut: poll the synchronous output with a deadline until device readiness can drive the pump. */
             std::this_thread::sleep_until(std::min(operation.deadline_, domain::SteadyTimePoint::clock::now() + 1ms));
         }
@@ -108,7 +117,8 @@ audio::Status submit_block(audio::PcmView pcm, audio::PcmRingBuffer& ring, audio
 
 core::audio::Status submit_local_flac(core::audio::IByteStream& stream, core::audio::IAudioOutput& output,
                                       core::audio::PcmFormat                outputFormat,
-                                      const core::domain::OperationContext& operation) {
+                                      const core::domain::OperationContext& operation,
+                                      std::function<void()>                 onFirstPcm) {
     if (auto active{operation.check_active(domain::SteadyTimePoint::clock::now())}; !active) {
         return active;
     }
@@ -122,7 +132,7 @@ core::audio::Status submit_local_flac(core::audio::IByteStream& stream, core::au
     Resampler             resampler{.outputFormat_ = outputFormat, .buffer_ = {}};
     const auto            onPcm{[&](audio::PcmFormat inputFormat, audio::PcmView pcm) -> audio::Status {
         if (inputFormat == outputFormat) {
-            return submit_block(pcm, ring, pump, operation);
+            return submit_block(pcm, ring, pump, operation, onFirstPcm);
         }
         if (!resampler.context_) {
             /* Extreme downsampling ratios can allocate a large filter table during swr_init. */
@@ -137,7 +147,7 @@ core::audio::Status submit_local_flac(core::audio::IByteStream& stream, core::au
             }
         }
         const auto converted{resampler.convert(pcm)};
-        return converted ? submit_block(*converted, ring, pump, operation)
+        return converted ? submit_block(*converted, ring, pump, operation, onFirstPcm)
                          : output_error(domain::ErrorCode::DecodeFailed, "audio.resampler_convert_failed", operation);
     }};
     if (auto decoded{decode_local_flac(stream, operation.cancellation_, onPcm, operation.deadline_)}; !decoded) {
@@ -154,7 +164,7 @@ core::audio::Status submit_local_flac(core::audio::IByteStream& stream, core::au
         if (tail->frameCount_ == 0) {
             break;
         }
-        if (auto status{submit_block(*tail, ring, pump, operation)}; !status) {
+        if (auto status{submit_block(*tail, ring, pump, operation, onFirstPcm)}; !status) {
             return status;
         }
     }

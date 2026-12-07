@@ -142,14 +142,22 @@ TEST_CASE("local FLAC submits the complete resampled PCM through short writes", 
                                                .retryBudget_{}};
         REQUIRE(output.open({}, kFormat) == kFormat);
         REQUIRE(output.start());
-        const auto result{submit_local_flac(stream, output, kFormat, context)};
+        unsigned    firstPcm{};
+        std::size_t firstFrames{};
+        const auto  result{submit_local_flac(stream, output, kFormat, context, [&] {
+            ++firstPcm;
+            firstFrames = output.captured_bytes().size() / kFormat.bytes_per_frame();
+        })};
+        CHECK(firstPcm == 1);
+        CHECK(firstFrames > 0);
+        CHECK(firstFrames < kOutputFrames);
         INFO((result ? "Submitted PCM" : result.error().messageKey_));
         REQUIRE(result);
         CHECK(output.captured_bytes().size() == kOutputFrames * sizeof(float));
     }};
     audio::test::MockAudioOutput uninterrupted{kOutputFrames, {}};
     audio::test::MockAudioOutput shortWrites{
-        kOutputFrames, {2, 0, 7, 1, 0, 3}
+        kOutputFrames, {0, 2, 0, 7, 1, 0, 3}
     };
     submit(uninterrupted);
     submit(shortWrites);
@@ -170,7 +178,9 @@ TEST_CASE("local FLAC rejects a stalled output or an extreme rate ratio", "[audi
     constexpr std::size_t        kAcceptedFrames{2};
     audio::test::MockAudioOutput output{kAcceptedFrames, {}};
     bool                         unsupportedRatio{};
+    bool                         stalled{};
     SECTION("a permanently full output reaches the operation deadline") {}
+    SECTION("a long playback operation exits when output stops accepting frames") { stalled = true; }
     SECTION("an extreme negotiated rate is rejected before submitting frames") {
         format.sampleRate_ = 1;
         unsupportedRatio   = true;
@@ -179,11 +189,18 @@ TEST_CASE("local FLAC rejects a stalled output or an extreme rate ratio", "[audi
     REQUIRE(output.start());
     const domain::OperationContext context{
         .operationId_ = domain::OperationId{domain::Uuid::random_v4()},
-        .deadline_    = domain::SteadyTimePoint::clock::now() + std::chrono::milliseconds{250},
+        .deadline_    = domain::SteadyTimePoint::clock::now() +
+                        (stalled ? std::chrono::milliseconds{30'000} : std::chrono::milliseconds{250}),
         .cancellation_{},
         .retryBudget_{},
     };
+    const auto started{domain::SteadyTimePoint::clock::now()};
     const auto result{submit_local_flac(stream, output, format, context)};
+    if (stalled) {
+        CHECK(domain::SteadyTimePoint::clock::now() - started < std::chrono::seconds{10});
+        REQUIRE_FALSE(result);
+        CHECK(result.error().messageKey_ == "audio.local_output_stalled");
+    }
     REQUIRE_FALSE(result);
     CHECK(result.error().code_ ==
           (unsupportedRatio ? domain::ErrorCode::Unsupported : domain::ErrorCode::DeadlineExceeded));

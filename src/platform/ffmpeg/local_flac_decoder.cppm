@@ -23,10 +23,12 @@ decode_local_flac(core::audio::IByteStream& stream, const core::domain::Cancella
  * @brief Submit a complete authorized local track using the already-started output's negotiated format.
  * zh_CN: 在 Audio 域串行调用。返回成功表示设备已接收全部 PCM，消费完毕由调用方另行确认。
  * zh_CN: 调用方负责设备的启停。失败或取消后调用方须停止该次输出并丢弃设备内的尾部。
+ * zh_CN: onFirstPcm 在 Audio 域首次有 PCM 被接收时调用一次。
  */
 [[nodiscard]] core::audio::Status submit_local_flac(core::audio::IByteStream& stream, core::audio::IAudioOutput& output,
                                                     core::audio::PcmFormat                outputFormat,
-                                                    const core::domain::OperationContext& operation);
+                                                    const core::domain::OperationContext& operation,
+                                                    std::function<void()>                 onFirstPcm = {});
 }
 
 } /* namespace tone_ferry::platform::ffmpeg */

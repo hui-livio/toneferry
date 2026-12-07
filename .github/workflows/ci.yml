@@ -119,12 +119,12 @@ jobs:
         run: |
           mkdir -p build/quickjs
           cmake --preset quickjs -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/quickjs-ng" \
-            -DTONEFERRY_BUILD_FFMPEG_ADAPTER=ON -DTONEFERRY_BUILD_QT_AUDIO_OUTPUT=ON \
+            -DTONEFERRY_BUILD_FFMPEG_ADAPTER=ON -DTONEFERRY_BUILD_QT_AUDIO_OUTPUT=ON -DTONEFERRY_BUILD_DESKTOP=ON \
             -DTONEFERRY_EXPORT_DEPENDENCY_AUDIT=ON \
             --trace-expand --trace-format=json-v1 --trace-redirect=build/quickjs/core-audit-trace.jsonl
           python3 tools/check_core_dependencies.py build/quickjs
-          cmake --build --preset quickjs --target toneferry_quickjs_tests toneferry_tests toneferry_qt_audio_tests --parallel
-          ctest --preset quickjs -R '^toneferry\.(quickjs\.|qt_audio\.|local FLAC )' --no-tests=error
+          cmake --build --preset quickjs --target toneferry_quickjs_tests toneferry_tests toneferry_qt_audio_tests toneferry_desktop toneferry_desktop_local_playback_tests --parallel
+          ctest --preset quickjs -R '^toneferry\.(quickjs\.|qt_audio\.|local FLAC |desktop\.local_playback$)' --no-tests=error
 
       - name: Verify Qt refuses a live PulseAudio output
         if: matrix.preset == 'debug'
