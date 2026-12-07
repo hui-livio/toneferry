@@ -12,10 +12,47 @@ if(TONEFERRY_BUILD_DESKTOP)
     target_link_libraries(toneferry_desktop_shell PUBLIC toneferry::core_application PRIVATE Qt6::Widgets)
     toneferry_enable_warnings(toneferry_desktop_shell)
 
-    qt_add_executable(toneferry_desktop src/desktop_main.cpp)
-    target_link_libraries(toneferry_desktop PRIVATE toneferry_desktop_shell toneferry_smoke_session Qt6::Widgets)
-    toneferry_enable_warnings(toneferry_desktop)
+    set_target_properties(toneferry_desktop_shell PROPERTIES CXX_SCAN_FOR_MODULES ON AUTOMOC OFF AUTOUIC OFF)
+endif()
 
-    set_target_properties(toneferry_desktop_shell toneferry_desktop
-        PROPERTIES CXX_SCAN_FOR_MODULES ON AUTOMOC OFF AUTOUIC OFF)
+if(TARGET toneferry_arch_local_playback_session)
+    add_library(toneferry_desktop_local_playback STATIC src/local_playback.cpp)
+    target_sources(toneferry_desktop_local_playback PUBLIC FILE_SET CXX_MODULES FILES local_playback.cppm)
+    target_link_libraries(toneferry_desktop_local_playback PUBLIC toneferry_arch_local_playback_session
+        PRIVATE Qt6::Widgets)
+    toneferry_enable_warnings(toneferry_desktop_local_playback)
+    set_target_properties(toneferry_desktop_local_playback PROPERTIES AUTOMOC OFF AUTOUIC OFF)
+endif()
+
+if(TONEFERRY_BUILD_DESKTOP)
+    if(TARGET toneferry_desktop_local_playback)
+        set(TONEFERRY_LOCAL_PROVIDER_ARCHIVE "" CACHE FILEPATH "Signed official local provider ZIP for the desktop Alpha")
+        set(TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY "" CACHE STRING "Pinned Ed25519 public key as 64 hexadecimal digits")
+        if(TONEFERRY_LOCAL_PROVIDER_ARCHIVE OR TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY)
+            string(LENGTH "${TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY}" key_length)
+            if(NOT EXISTS "${TONEFERRY_LOCAL_PROVIDER_ARCHIVE}" OR IS_DIRECTORY "${TONEFERRY_LOCAL_PROVIDER_ARCHIVE}"
+               OR NOT key_length EQUAL 64 OR NOT TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY MATCHES "^[0-9A-Fa-f]+$")
+                message(FATAL_ERROR "Set both TONEFERRY_LOCAL_PROVIDER_ARCHIVE (signed ZIP) and a 64-digit TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY.")
+            endif()
+        endif()
+        qt_add_executable(toneferry_desktop src/local_playback_main.cpp)
+        target_link_libraries(toneferry_desktop PRIVATE
+            toneferry_desktop_local_playback toneferry_arch_qt_audio_output Qt6::Widgets)
+        add_dependencies(toneferry_desktop toneferry_quickjs_startup_worker)
+        target_compile_definitions(toneferry_desktop PRIVATE
+            "TONE_FERRY_PROVIDER_PUBLIC_KEY=\"${TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY}\"")
+        set(sample_file "${PROJECT_SOURCE_DIR}/assets/audio/sample.flac")
+        qt_add_resources(toneferry_desktop toneferry_desktop_sample
+            PREFIX "/toneferry" BASE "${PROJECT_SOURCE_DIR}/assets/audio" FILES "${sample_file}")
+        if(TONEFERRY_LOCAL_PROVIDER_ARCHIVE)
+            set_source_files_properties("${TONEFERRY_LOCAL_PROVIDER_ARCHIVE}" PROPERTIES QT_RESOURCE_ALIAS "local-provider.zip")
+            qt_add_resources(toneferry_desktop toneferry_local_provider
+                PREFIX "/toneferry" FILES "${TONEFERRY_LOCAL_PROVIDER_ARCHIVE}")
+        endif()
+    else()
+        qt_add_executable(toneferry_desktop src/desktop_main.cpp)
+        target_link_libraries(toneferry_desktop PRIVATE toneferry_desktop_shell toneferry_smoke_session Qt6::Widgets)
+    endif()
+    toneferry_enable_warnings(toneferry_desktop)
+    set_target_properties(toneferry_desktop PROPERTIES CXX_SCAN_FOR_MODULES ON AUTOMOC OFF AUTOUIC OFF)
 endif()

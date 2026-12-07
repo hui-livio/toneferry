@@ -1,0 +1,190 @@
+module;
+
+#include <QAccessible>
+#include <QCloseEvent>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFrame>
+#include <QKeySequence>
+#include <QLabel>
+#include <QPushButton>
+#include <QShortcut>
+#include <QTimer>
+#include <QVBoxLayout>
+
+module ToneFerry.UI.Desktop.LocalPlayback;
+
+import ToneFerry.Core.Domain;
+import ToneFerry.Platform.Arch.LocalPlaybackSession;
+
+namespace tone_ferry::ui::desktop {
+namespace {
+
+namespace app    = core::application;
+namespace domain = core::domain;
+namespace arch   = platform::arch;
+
+QString text(const char* message) { return QCoreApplication::translate("LocalPlayback", message); }
+
+QString playback_error(domain::ErrorCode code) {
+    switch (code) {
+    case domain::ErrorCode::AudioDeviceUnavailable:
+        return text("Audio output is unavailable. Check the output device and restart ToneFerry.");
+    case domain::ErrorCode::Cancelled:
+        return text("Playback cancelled.");
+    case domain::ErrorCode::DeadlineExceeded:
+        return text("Playback timed out. Try opening the file again.");
+    default:
+        return text("The file could not be played. Choose a readable, supported FLAC file.");
+    }
+}
+
+} /* namespace */
+
+class LocalPlayback::Impl final : public QWidget {
+public:
+    Impl(arch::LocalPlaybackSession& session, std::filesystem::path sample)
+        : session_{session}, sample_{std::move(sample)} {
+        setObjectName(QStringLiteral("localPlaybackWindow"));
+        setWindowTitle(QCoreApplication::applicationName());
+        resize(480, 230);
+        auto* home{new QVBoxLayout{this}};
+        home->addWidget(new QLabel{text("Local playback"), this});
+        home->addWidget(&playSample_);
+        home->addWidget(&open_);
+        home->addStretch();
+        auto* player{new QFrame{this}};
+        player->setFrameShape(QFrame::StyledPanel);
+        auto* bottom{new QVBoxLayout{player}};
+        title_.setObjectName(QStringLiteral("playbackTitle"));
+        status_.setObjectName(QStringLiteral("playbackStatus"));
+        for (auto* label : {&title_, &status_}) {
+            label->setTextFormat(Qt::PlainText);
+            label->setWordWrap(true);
+            bottom->addWidget(label);
+        }
+        home->addWidget(player);
+        open_.setObjectName(QStringLiteral("openLocalFile"));
+        playSample_.setObjectName(QStringLiteral("playSample"));
+        picker_.setWindowModality(Qt::WindowModal);
+        picker_.setFileMode(QFileDialog::ExistingFile);
+        picker_.setNameFilter(text("FLAC audio (*.flac *.FLAC)"));
+        connect(&open_, &QPushButton::clicked, this, [this] { picker_.open(); });
+        connect(&openShortcut_, &QShortcut::activated, &open_, &QPushButton::click);
+        connect(&picker_, &QFileDialog::fileSelected, this, [this](const QString& path) {
+            if (!path.isEmpty()) {
+                begin(std::filesystem::path{QFile::encodeName(path).constData()}, QFileInfo{path}.fileName());
+            }
+        });
+        connect(&playSample_, &QPushButton::clicked, this, [this] { begin(sample_, text("Bundled sample")); });
+        connect(&pump_, &QTimer::timeout, this, [this] {
+            const auto snapshot{session_.poll()};
+            if (snapshot.state_ == arch::LocalPlaybackState::Playing && !playing_) {
+                playing_ = true;
+                show_status(text("Playing"));
+            } else if (snapshot.state_ == arch::LocalPlaybackState::Finished ||
+                       snapshot.state_ == arch::LocalPlaybackState::Failed) {
+                pump_.stop();
+                set_enabled(true);
+                show_status(snapshot.error_ ? playback_error(*snapshot.error_) : text("Playback finished."));
+            }
+        });
+    }
+
+    app::Status start() {
+        app::Status started;
+        try {
+            started = session_.start();
+        } catch (...) {
+            started = std::unexpected(domain::ServiceError{
+                .code_ = domain::ErrorCode::Internal, .messageKey_ = "desktop.start_failed", .safeDetails_ = {}});
+        }
+        set_enabled(started.has_value());
+        if (!started) {
+            status_.setText(
+                (started.error().code_ == domain::ErrorCode::AudioDeviceUnavailable ||
+                 started.error().messageKey_.starts_with("audio."))
+                    ? playback_error(domain::ErrorCode::AudioDeviceUnavailable)
+                : started.error().code_ == domain::ErrorCode::Internal
+                    ? text("Local playback could not start. Restart ToneFerry.")
+                    : text("The signed local source is unavailable. Check the installed provider package."));
+        } else if (sample_.empty()) {
+            status_.setText(text("The bundled sample is unavailable. You can still open a FLAC file."));
+        }
+        show();
+        return started;
+    }
+
+    app::Status shutdown() {
+        closing_ = true;
+        pump_.stop();
+        set_enabled(false);
+        picker_.reject();
+        return session_.shutdown();
+    }
+
+private:
+    void closeEvent(QCloseEvent* event) override {
+        try {
+            static_cast<void>(shutdown());
+        } catch (...) {
+            /* The entry point reports the recorded shutdown failure. */
+        }
+        QWidget::closeEvent(event);
+    }
+
+    void set_enabled(bool enabled) {
+        open_.setEnabled(enabled);
+        openShortcut_.setEnabled(enabled);
+        playSample_.setEnabled(enabled && !sample_.empty());
+    }
+
+    void show_status(const QString& message) {
+        status_.setText(message);
+        QAccessibleAnnouncementEvent announcement{&status_, message};
+        QAccessible::updateAccessibility(&announcement);
+    }
+
+    void begin(const std::filesystem::path& path, const QString& title) {
+        if (closing_ || pump_.isActive()) {
+            return;
+        }
+        auto accepted{session_.open_file(path, title.toUtf8().toStdString())};
+        if (!accepted) {
+            show_status(playback_error(accepted.error().code_));
+            return;
+        }
+        playing_ = false;
+        title_.setText(title);
+        set_enabled(false);
+        pump_.start(10);
+        show_status(text("Opening audio…"));
+    }
+
+    arch::LocalPlaybackSession& session_;
+    const std::filesystem::path sample_;
+    QLabel                      title_{text("No track playing"), this};
+    QLabel                      status_{text("Choose a file or play the bundled sample."), this};
+    QPushButton                 playSample_{text("Play sample"), this};
+    QPushButton                 open_{text("Open file…"), this};
+    QShortcut                   openShortcut_{QKeySequence::Open, this};
+    QFileDialog                 picker_{this, text("Open local FLAC")};
+    QTimer                      pump_;
+    bool                        playing_{};
+    bool                        closing_{};
+};
+
+LocalPlayback::LocalPlayback(arch::LocalPlaybackSession& session, std::filesystem::path sample)
+    : impl_{std::make_unique<Impl>(session, std::move(sample))} {}
+
+LocalPlayback::~LocalPlayback() {
+    try {
+        static_cast<void>(shutdown());
+    } catch (...) {
+        /* CompositionRoot has released resources before propagating a shutdown exception. */
+    }
+}
+app::Status LocalPlayback::start() { return impl_->start(); }
+app::Status LocalPlayback::shutdown() { return impl_->shutdown(); }
+
+} /* namespace tone_ferry::ui::desktop */

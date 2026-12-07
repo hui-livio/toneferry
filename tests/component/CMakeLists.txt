@@ -75,3 +75,18 @@ if(TONEFERRY_BUILD_QUICKJS_ADAPTER)
     catch_discover_tests(toneferry_quickjs_tests TEST_SPEC "~[qt-device]" TEST_PREFIX "toneferry.quickjs." DISCOVERY_MODE PRE_TEST
                         PROPERTIES TIMEOUT 15)
 endif()
+
+if(TARGET toneferry_desktop_local_playback)
+    qt_add_executable(toneferry_desktop_local_playback_tests desktop_local_playback.cpp)
+    target_link_libraries(toneferry_desktop_local_playback_tests PRIVATE
+        toneferry_desktop_local_playback toneferry_test_support toneferry_arch_qt_audio_output Qt6::Widgets Catch2::Catch2)
+    add_dependencies(toneferry_desktop_local_playback_tests toneferry_quickjs_startup_worker)
+    target_compile_definitions(toneferry_desktop_local_playback_tests PRIVATE
+        "TONE_FERRY_SAMPLE=\"${PROJECT_SOURCE_DIR}/assets/audio/sample.flac\""
+        "TONE_FERRY_PROVIDER=\"${PROJECT_SOURCE_DIR}/plugins/local_file/index.js\""
+        "TONE_FERRY_WORKER=\"$<TARGET_FILE:toneferry_quickjs_startup_worker>\"")
+    set_target_properties(toneferry_desktop_local_playback_tests PROPERTIES CXX_SCAN_FOR_MODULES ON)
+    toneferry_enable_warnings(toneferry_desktop_local_playback_tests)
+    add_test(NAME toneferry.desktop.local_playback COMMAND toneferry_desktop_local_playback_tests)
+    set_tests_properties(toneferry.desktop.local_playback PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 20)
+endif()
