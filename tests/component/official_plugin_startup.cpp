@@ -107,10 +107,9 @@ private:
                                                                        const domain::OperationContext&) override {
         ++descriptions_;
         if (identityChanged_) {
-            return std::unexpected(domain::ServiceError{
-                .code_        = domain::ErrorCode::IntegrityFailure,
-                .messageKey_  = "test.file_identity_changed",
-                .safeDetails_ = {}});
+            return std::unexpected(domain::ServiceError{.code_        = domain::ErrorCode::IntegrityFailure,
+                                                        .messageKey_  = "test.file_identity_changed",
+                                                        .safeDetails_ = {}});
         }
         return fixture::plugin::LocalMediaDescription{
             .asset_ = asset_, .displayName_ = "Local.flac", .mediaType_ = "audio/flac", .sizeBytes_ = 8};
@@ -150,7 +149,7 @@ public:
         std::error_code ignored;
         std::filesystem::remove_all(path_, ignored);
     }
-    TemporaryDirectory(const TemporaryDirectory&) = delete;
+    TemporaryDirectory(const TemporaryDirectory&)            = delete;
     TemporaryDirectory& operator=(const TemporaryDirectory&) = delete;
     std::filesystem::path path_;
 };
@@ -163,12 +162,12 @@ void write_file(const std::filesystem::path& path, std::string_view bytes) {
 }
 
 struct ProviderServices final : app::ICompositionServices {
-    std::vector<std::byte>                          archive_;
-    fixture::plugin::Ed25519PublicKey               key_;
-    std::unique_ptr<runtime::LocalProviderSession>  session_{};
-    std::thread::id                               startedOn_{};
-    std::thread::id                               stoppedOn_{};
-    unsigned                                      stops_{};
+    std::vector<std::byte>                         archive_;
+    fixture::plugin::Ed25519PublicKey              key_;
+    std::unique_ptr<runtime::LocalProviderSession> session_{};
+    std::thread::id                                startedOn_{};
+    std::thread::id                                stoppedOn_{};
+    unsigned                                       stops_{};
 
     ProviderServices(std::vector<std::byte> archive, fixture::plugin::Ed25519PublicKey key)
         : archive_{std::move(archive)}, key_{key} {}
@@ -197,8 +196,8 @@ struct ProviderServices final : app::ICompositionServices {
     }
     void notify_closing() noexcept override {}
     app::Status quiesce_work(domain::SteadyTimePoint) noexcept override { return {}; }
-    domain::Result<app::PlaybackCheckpoint>
-    capture_playback_state(const domain::Result<audio::OutputTiming>&, domain::SteadyTimePoint) override {
+    domain::Result<app::PlaybackCheckpoint> capture_playback_state(const domain::Result<audio::OutputTiming>&,
+                                                                   domain::SteadyTimePoint) override {
         return app::PlaybackCheckpoint{};
     }
     app::Status save_playback_state(app::PlaybackCheckpoint, domain::SteadyTimePoint) override { return {}; }
@@ -849,7 +848,7 @@ TEST_CASE("local provider session calls the host with operation-scoped capabilit
 
 TEST_CASE("a playback reference keeps the playback operation deadline after provider resolution", "[plugin][quickjs]") {
     using Clock = domain::SteadyTimePoint::clock;
-    constexpr auto kProvider{R"(
+    constexpr auto            kProvider{R"(
         export default {
             initialize() {},
             importLocal() {},
@@ -861,14 +860,17 @@ TEST_CASE("a playback reference keeps the playback operation deadline after prov
         };
     )"};
     const fixture::FixtureKey key{1};
-    const auto archive{fixture::archive_bytes(fixture::sign_files(key, {{"index.js", kProvider}}))};
+    const auto                archive{
+        fixture::archive_bytes(fixture::sign_files(key, {{"index.js", kProvider}}
+         ))
+    };
     const auto session{
         runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive, key.publicKey_, operation())};
     REQUIRE(session);
-    const auto now{Clock::now()};
-    auto hostNow{now};
+    const auto       now{Clock::now()};
+    auto             hostNow{now};
     SessionMediaHost host{[&]() noexcept { return hostNow; }};
-    auto context{operation()};
+    auto             context{operation()};
     context.deadline_           = now + 30s;
     context.provider_           = domain::ProviderId{std::string{fixture::plugin::kOfficialLocalPluginId}};
     context.playbackSessionId_  = domain::PlaybackSessionId{domain::Uuid::random_v4()};
@@ -896,7 +898,7 @@ TEST_CASE("a playback reference keeps the playback operation deadline after prov
 }
 
 TEST_CASE("local provider receives the stable code for a file identity failure", "[plugin][quickjs]") {
-    constexpr auto kProvider{R"(
+    constexpr auto            kProvider{R"(
         export default {
             initialize() {},
             async importLocal(ctx, { assetRef }) {
@@ -911,12 +913,15 @@ TEST_CASE("local provider receives the stable code for a file identity failure",
         };
     )"};
     const fixture::FixtureKey key{1};
-    const auto archive{fixture::archive_bytes(fixture::sign_files(key, {{"index.js", kProvider}}))};
+    const auto                archive{
+        fixture::archive_bytes(fixture::sign_files(key, {{"index.js", kProvider}}
+         ))
+    };
     const auto session{
         runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive, key.publicKey_, operation())};
     REQUIRE(session);
     SessionMediaHost host;
-    auto context{operation()};
+    auto             context{operation()};
     context.provider_ = domain::ProviderId{std::string{fixture::plugin::kOfficialLocalPluginId}};
     const auto grant{host.authorize({.path_ = "test.flac", .displayName_ = "Local.flac"}, context)};
     REQUIRE(grant);
@@ -936,7 +941,7 @@ TEST_CASE("the composition root reads a signed provider's controlled file stream
     REQUIRE(source.is_open());
     const std::string provider{std::istreambuf_iterator<char>{source}, std::istreambuf_iterator<char>{}};
     REQUIRE_FALSE(provider.empty());
-    constexpr auto kEntry{R"(
+    constexpr auto            kEntry{R"(
         import provider from './local_file.js';
         export default {
             initialize(ctx) {
@@ -955,18 +960,21 @@ TEST_CASE("the composition root reads a signed provider's controlled file stream
         };
     )"};
     const fixture::FixtureKey key{1};
-    auto archive{fixture::archive_bytes(fixture::sign_files(key, {{"index.js", kEntry}, {"local_file.js", provider}}))};
-    auto services{std::make_unique<ProviderServices>(std::move(archive), key.publicKey_)};
-    auto& owned{*services};
+    auto                      archive{
+        fixture::archive_bytes(fixture::sign_files(key, {{"index.js", kEntry}, {"local_file.js", provider}}
+         ))
+    };
+    auto                     services{std::make_unique<ProviderServices>(std::move(archive), key.publicKey_)};
+    auto&                    owned{*services};
     const TemporaryDirectory temp;
-    const auto path{temp.path_ / "private.flac"};
+    const auto               path{temp.path_ / "private.flac"};
     REQUIRE(std::filesystem::copy_file(TONE_FERRY_LOCAL_MEDIA_SAMPLE, path));
-    auto host{arch::make_local_file_host()};
+    auto                                                  host{arch::make_local_file_host()};
     std::optional<fixture::plugin::LocalMediaDescription> imported{};
-    std::optional<fixture::plugin::PlaybackRef> playback{};
-    std::optional<app::Status> completed{};
-    std::thread::id calledOn{};
-    std::thread::id openedOn{};
+    std::optional<fixture::plugin::PlaybackRef>           playback{};
+    std::optional<app::Status>                            completed{};
+    std::thread::id                                       calledOn{};
+    std::thread::id                                       openedOn{};
 #if defined(TONE_FERRY_TEST_LOCAL_FLAC)
     constexpr std::size_t kExpectedFrames{86'400};
     auto output{std::make_unique<audio::test::MockAudioOutput>(kExpectedFrames, std::vector<std::size_t>{2, 0, 7})};
@@ -1056,14 +1064,14 @@ TEST_CASE("the composition root reads a signed provider's controlled file stream
 
 TEST_CASE("the Linux local file host rechecks authorization and the opened file identity", "[plugin][quickjs]") {
     const TemporaryDirectory temp;
-    const auto folder{temp.path_ / "selected"};
+    const auto               folder{temp.path_ / "selected"};
     REQUIRE(std::filesystem::create_directory(folder));
     const auto path{folder / "track.flac"};
     write_file(path, "ABC");
     auto host{arch::make_local_file_host()};
     auto context{operation()};
-    context.provider_ = domain::ProviderId{std::string{fixture::plugin::kOfficialLocalPluginId}};
-    context.playbackSessionId_ = domain::PlaybackSessionId{domain::Uuid::random_v4()};
+    context.provider_           = domain::ProviderId{std::string{fixture::plugin::kOfficialLocalPluginId}};
+    context.playbackSessionId_  = domain::PlaybackSessionId{domain::Uuid::random_v4()};
     context.playbackGeneration_ = 1;
     const auto grant{host->authorize({.path_ = path, .displayName_ = "Track"}, context)};
     REQUIRE(grant);
@@ -1078,7 +1086,7 @@ TEST_CASE("the Linux local file host rechecks authorization and the opened file 
         REQUIRE(seek);
         CHECK(seek->position_ == 2);
         std::array<std::byte, 2> bytes{};
-        const auto tail{(*stream)->read(bytes)};
+        const auto               tail{(*stream)->read(bytes)};
         REQUIRE(tail);
         CHECK(tail->bytes_ == 1);
         CHECK(bytes.front() == std::byte{0x43});
@@ -1116,7 +1124,7 @@ TEST_CASE("the Linux local file host rechecks authorization and the opened file 
         REQUIRE_FALSE(changed);
         CHECK(changed.error().code_ == domain::ErrorCode::IntegrityFailure);
         const auto next{operation()};
-        auto reissued{context};
+        auto       reissued{context};
         reissued.operationId_ = next.operationId_;
         REQUIRE_FALSE(host->reissue_asset_ref(grant->asset_, reissued));
     }
@@ -1177,7 +1185,10 @@ TEST_CASE("local provider logger accepts only the current allowlisted event", "[
         };
     )"};
     const fixture::FixtureKey key{1};
-    auto files{fixture::sign_files(key, {{"index.js", kProvider}})};
+    auto                      files{
+        fixture::sign_files(key, {{"index.js", kProvider}}
+         )
+    };
     const auto archive{fixture::archive_bytes(files)};
     const auto started{operation()};
     const auto stopped{operation()};
@@ -1238,7 +1249,10 @@ TEST_CASE("local provider logger drops events after the session quota", "[plugin
         };
     )"};
     const fixture::FixtureKey key{1};
-    auto files{fixture::sign_files(key, {{"index.js", kProvider}})};
+    auto                      files{
+        fixture::sign_files(key, {{"index.js", kProvider}}
+         )
+    };
     const auto archive{fixture::archive_bytes(files)};
     unsigned   count{};
     const auto session{

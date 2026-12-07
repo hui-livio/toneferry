@@ -17,9 +17,9 @@ using Status = domain::Result<void>;
  */
 class ICompositionServices {
 public:
-    virtual ~ICompositionServices()                    = default;
-    [[nodiscard]] virtual Status open_storage()        = 0;
-    virtual void notify_closing() noexcept             = 0;
+    virtual ~ICompositionServices()             = default;
+    [[nodiscard]] virtual Status open_storage() = 0;
+    virtual void notify_closing() noexcept      = 0;
     /** Runs on Plugin before ordinary work is admitted. */
     [[nodiscard]] virtual Status start_plugin_worker() = 0;
     /**
