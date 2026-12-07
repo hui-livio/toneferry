@@ -6,12 +6,19 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 
+#if defined(TONE_FERRY_TEST_QT_DEVICE)
+#include <QCoreApplication>
+#endif
+
 import std;
 import ToneFerry.Core.Application;
 import ToneFerry.Core.Audio;
 import ToneFerry.Core.Domain;
 import ToneFerry.Core.Plugin;
 import ToneFerry.Platform.Arch.LocalFileHost;
+#if defined(TONE_FERRY_TEST_QT_DEVICE)
+import ToneFerry.Platform.Arch.QtAudioOutput;
+#endif
 #if defined(TONE_FERRY_TEST_LOCAL_FLAC)
 import ToneFerry.Platform.FFmpeg.LocalFlacDecoder;
 import ToneFerry.Test.MockAudioOutput;
@@ -131,9 +138,9 @@ private:
     }
 };
 
-[[nodiscard]] domain::OperationContext operation() {
+[[nodiscard]] domain::OperationContext operation(std::chrono::seconds budget = 10s) {
     return {.operationId_ = domain::OperationId{domain::Uuid::random_v4()},
-            .deadline_    = std::chrono::steady_clock::now() + 10s,
+            .deadline_    = std::chrono::steady_clock::now() + budget,
             .cancellation_{},
             .retryBudget_{}};
 }
@@ -936,7 +943,10 @@ TEST_CASE("local provider receives the stable code for a file identity failure",
     REQUIRE((*session)->shutdown(operation()));
 }
 
-TEST_CASE("the composition root reads a signed provider's controlled file stream", "[plugin][quickjs]") {
+void check_controlled_file_stream(const std::filesystem::path& path, std::unique_ptr<audio::IAudioOutput> output,
+                                  const std::invocable<audio::IByteStream&, audio::IAudioOutput&, audio::PcmFormat,
+                                                       const domain::OperationContext&> auto& useStream,
+                                  std::chrono::seconds                                        budget = 10s) {
     std::ifstream source{TONE_FERRY_LOCAL_FILE_PROVIDER_SOURCE, std::ios::binary};
     REQUIRE(source.is_open());
     const std::string provider{std::istreambuf_iterator<char>{source}, std::istreambuf_iterator<char>{}};
@@ -964,28 +974,19 @@ TEST_CASE("the composition root reads a signed provider's controlled file stream
         fixture::archive_bytes(fixture::sign_files(key, {{"index.js", kEntry}, {"local_file.js", provider}}
          ))
     };
-    auto                     services{std::make_unique<ProviderServices>(std::move(archive), key.publicKey_)};
-    auto&                    owned{*services};
-    const TemporaryDirectory temp;
-    const auto               path{temp.path_ / "private.flac"};
-    REQUIRE(std::filesystem::copy_file(TONE_FERRY_LOCAL_MEDIA_SAMPLE, path));
-    auto                                                  host{arch::make_local_file_host()};
+    auto  services{std::make_unique<ProviderServices>(std::move(archive), key.publicKey_)};
+    auto& owned{*services};
+    auto  host{arch::make_local_file_host()};
     std::optional<fixture::plugin::LocalMediaDescription> imported{};
     std::optional<fixture::plugin::PlaybackRef>           playback{};
     std::optional<app::Status>                            completed{};
     std::thread::id                                       calledOn{};
     std::thread::id                                       openedOn{};
-#if defined(TONE_FERRY_TEST_LOCAL_FLAC)
-    constexpr std::size_t kExpectedFrames{86'400};
-    auto output{std::make_unique<audio::test::MockAudioOutput>(kExpectedFrames, std::vector<std::size_t>{2, 0, 7})};
-    const auto& captured{*output};
-#else
-    std::array<std::byte, 4> bytes{};
-    auto                     output{audio::make_null_audio_output()};
-#endif
-    app::CompositionRoot root{std::move(services), std::move(output)};
-    REQUIRE(root.start({.sampleRate_ = 48000}));
-    auto context{operation()};
+    app::CompositionRoot                                  root{std::move(services), std::move(output)};
+    const auto                                            started{root.start({.sampleRate_ = 48000})};
+    INFO((started ? "root started" : started.error().messageKey_));
+    REQUIRE(started);
+    auto context{operation(budget)};
     context.provider_           = domain::ProviderId{std::string{fixture::plugin::kOfficialLocalPluginId}};
     context.playbackSessionId_  = domain::PlaybackSessionId{domain::Uuid::random_v4()};
     context.playbackGeneration_ = 1;
@@ -1021,24 +1022,17 @@ TEST_CASE("the composition root reads a signed provider's controlled file stream
     CHECK(owned.startedOn_ == calledOn);
 
     completed.reset();
-    auto openAndRead{
-        [&, ref = *playback]([[maybe_unused]] audio::IAudioOutput& device, [[maybe_unused]] audio::PcmFormat format,
-                             const domain::OperationContext& current, std::stop_token stop) -> app::Status {
-            const std::stop_callback cancel{stop, [&current] { current.cancellation_.cancel(); }};
-            openedOn = std::this_thread::get_id();
-            auto stream{host->open_stream(ref, current)};
-            if (!stream) {
-                return std::unexpected(std::move(stream.error()));
-            }
-#if defined(TONE_FERRY_TEST_LOCAL_FLAC)
-            if (auto started{device.start()}; !started) {
-                return started;
-            }
-            return tone_ferry::platform::ffmpeg::submit_local_flac(**stream, device, format, current);
-#else
-            return (*stream)->read(bytes).transform([](audio::ReadResult) {});
-#endif
-        }};
+    auto openAndRead{[&, ref = *playback](audio::IAudioOutput& device, audio::PcmFormat format,
+                                          const domain::OperationContext& current,
+                                          std::stop_token                 stop) -> app::Status {
+        const std::stop_callback cancel{stop, [&current] { current.cancellation_.cancel(); }};
+        openedOn = std::this_thread::get_id();
+        auto stream{host->open_stream(ref, current)};
+        if (!stream) {
+            return std::unexpected(std::move(stream.error()));
+        }
+        return useStream(**stream, device, format, current);
+    }};
     REQUIRE(root.post_audio(context, std::move(openAndRead), [&](domain::OperationId, app::Status status) noexcept {
         completed.emplace(std::move(status));
     }));
@@ -1046,13 +1040,6 @@ TEST_CASE("the composition root reads a signed provider's controlled file stream
     REQUIRE(completed);
     INFO((*completed ? "Audio completed" : completed->error().messageKey_));
     REQUIRE(*completed);
-#if defined(TONE_FERRY_TEST_LOCAL_FLAC)
-    CHECK(captured.captured_bytes().size() == kExpectedFrames * 2 * sizeof(float));
-    CHECK(std::ranges::any_of(captured.captured_bytes(), [](std::byte value) { return value != std::byte{}; }));
-#else
-    constexpr std::array kFlacMagic{std::byte{0x66}, std::byte{0x4c}, std::byte{0x61}, std::byte{0x43}};
-    CHECK(bytes == kFlacMagic);
-#endif
     CHECK(openedOn != calledOn);
     CHECK(openedOn != std::this_thread::get_id());
 
@@ -1061,6 +1048,113 @@ TEST_CASE("the composition root reads a signed provider's controlled file stream
     CHECK(owned.stops_ == 1);
     CHECK(owned.stoppedOn_ == calledOn);
 }
+
+#if defined(TONE_FERRY_TEST_LOCAL_FLAC)
+app::Status start_and_submit(audio::IByteStream& stream, audio::IAudioOutput& device, audio::PcmFormat format,
+                             const domain::OperationContext& current) {
+    if (auto started{device.start()}; !started) {
+        return started;
+    }
+    return tone_ferry::platform::ffmpeg::submit_local_flac(stream, device, format, current);
+}
+#endif
+
+TEST_CASE("the composition root reads a signed provider's controlled file stream", "[plugin][quickjs]") {
+    const TemporaryDirectory temp;
+    const auto               path{temp.path_ / "private.flac"};
+    REQUIRE(std::filesystem::copy_file(TONE_FERRY_LOCAL_MEDIA_SAMPLE, path));
+#if defined(TONE_FERRY_TEST_LOCAL_FLAC)
+    constexpr std::size_t kExpectedFrames{86'400};
+    auto output{std::make_unique<audio::test::MockAudioOutput>(kExpectedFrames, std::vector<std::size_t>{2, 0, 7})};
+    const auto& captured{*output};
+    std::size_t bytes{};
+    bool        nonSilent{};
+    check_controlled_file_stream(
+        path, std::move(output), [&](auto& stream, auto& device, auto format, const auto& current) {
+            auto status{start_and_submit(stream, device, format, current)};
+            bytes = captured.captured_bytes().size();
+            nonSilent =
+                std::ranges::any_of(captured.captured_bytes(), [](std::byte value) { return value != std::byte{}; });
+            return status;
+        });
+    CHECK(bytes == kExpectedFrames * 2 * sizeof(float));
+    CHECK(nonSilent);
+#else
+    std::array<std::byte, 4> bytes{};
+    check_controlled_file_stream(path, audio::make_null_audio_output(), [&](auto& stream, auto&, auto, const auto&) {
+        return stream.read(bytes).transform([](audio::ReadResult) {});
+    });
+    constexpr std::array kFlacMagic{std::byte{0x66}, std::byte{0x4c}, std::byte{0x61}, std::byte{0x43}};
+    CHECK(bytes == kFlacMagic);
+#endif
+}
+
+#if defined(TONE_FERRY_TEST_QT_DEVICE)
+TEST_CASE("the Qt device consumes the signed provider's local FLAC", "[.][qt-device]") {
+    int                    argc{1};
+    char                   name[]{"qt-device"};
+    char*                  argv[]{name, nullptr};
+    const QCoreApplication app{argc, argv};
+    const auto*            selected{std::getenv("TONEFERRY_TEST_LOCAL_FLAC_PATH")};
+    std::uint64_t          frames{};
+    std::uint64_t          submitted{};
+    std::uint32_t          rate{};
+    check_controlled_file_stream(
+        selected ? selected : TONE_FERRY_LOCAL_MEDIA_SAMPLE, arch::make_qt_audio_output(),
+        [&](auto& stream, auto& device, auto format, const auto& current) -> app::Status {
+            rate = format.sampleRate_;
+            if (auto status{start_and_submit(stream, device, format, current)}; !status) {
+                return status;
+            }
+            auto timing{device.query_timing()};
+            if (!timing) {
+                return std::unexpected(std::move(timing.error()));
+            }
+            submitted = timing->renderedFrames_ + timing->queuedFrames_;
+
+            /* shortcut: a one-second silent tail protects the audible probe, not a hardware-drain acknowledgment. */
+            const auto                        stride{format.bytes_per_frame()};
+            const std::array<std::byte, 8192> silence{};
+            std::size_t                       guardFrames{rate};
+            for (;;) {
+                if (auto active{current.check_active(domain::SteadyTimePoint::clock::now())}; !active) {
+                    return active;
+                }
+                if (guardFrames) {
+                    const auto chunk{std::min(guardFrames, silence.size() / stride)};
+                    const auto written{device.submit_pcm({std::span{silence}.first(chunk * stride), chunk})};
+                    if (written.status_ != audio::WriteStatus::Ok &&
+                        written.status_ != audio::WriteStatus::WouldBlock) {
+                        return std::unexpected(
+                            domain::ServiceError{.code_       = written.status_ == audio::WriteStatus::DeviceUnavailable
+                                                                    ? domain::ErrorCode::AudioDeviceUnavailable
+                                                                    : domain::ErrorCode::Internal,
+                                                 .messageKey_ = "audio.test_tail_write_failed",
+                                                 .safeDetails_ = {}});
+                    }
+                    guardFrames -= written.acceptedFrames_;
+                }
+                timing = device.query_timing();
+                if (!timing) {
+                    return std::unexpected(std::move(timing.error()));
+                }
+                if (!guardFrames && !timing->queuedFrames_) {
+                    frames = timing->renderedFrames_;
+                    return {};
+                }
+                std::this_thread::sleep_for(5ms);
+            }
+        },
+        selected ? 5min : 10s);
+    REQUIRE(submitted > 0);
+    CHECK(frames == submitted + rate);
+    if (!selected) {
+        CHECK(submitted == audio::complete_pcm_frames(1800, rate));
+    }
+    std::cout << "Qt device consumed " << submitted << " media frames at " << rate
+              << " Hz plus one second of silence\n";
+}
+#endif
 
 TEST_CASE("the Linux local file host rechecks authorization and the opened file identity", "[plugin][quickjs]") {
     const TemporaryDirectory temp;
