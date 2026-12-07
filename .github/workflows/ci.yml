@@ -114,13 +114,37 @@ jobs:
           cmake --build "$RUNNER_TEMP/quickjs-ng-build" --parallel
           cmake --install "$RUNNER_TEMP/quickjs-ng-build"
 
-      - name: Test signed plugin startup and local FLAC decoding
+      - name: Test signed local FLAC playback and the Qt output boundary
         if: matrix.preset == 'debug'
         run: |
           mkdir -p build/quickjs
           cmake --preset quickjs -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/quickjs-ng" \
-            -DTONEFERRY_BUILD_FFMPEG_ADAPTER=ON -DTONEFERRY_EXPORT_DEPENDENCY_AUDIT=ON \
+            -DTONEFERRY_BUILD_FFMPEG_ADAPTER=ON -DTONEFERRY_BUILD_QT_AUDIO_OUTPUT=ON \
+            -DTONEFERRY_EXPORT_DEPENDENCY_AUDIT=ON \
             --trace-expand --trace-format=json-v1 --trace-redirect=build/quickjs/core-audit-trace.jsonl
           python3 tools/check_core_dependencies.py build/quickjs
-          cmake --build --preset quickjs --target toneferry_quickjs_tests toneferry_tests --parallel
-          ctest --preset quickjs -R '^toneferry\.(quickjs\.|local FLAC )' --no-tests=error
+          cmake --build --preset quickjs --target toneferry_quickjs_tests toneferry_tests toneferry_qt_audio_tests --parallel
+          ctest --preset quickjs -R '^toneferry\.(quickjs\.|qt_audio\.|local FLAC )' --no-tests=error
+
+      - name: Verify Qt refuses a live PulseAudio output
+        if: matrix.preset == 'debug'
+        timeout-minutes: 2
+        run: |
+          pacman -S --needed --noconfirm pulseaudio
+          runtime=$(mktemp -d /tmp/toneferry-pulse.XXXXXX)
+          export PULSE_SERVER="unix:$runtime/native" QT_AUDIO_BACKEND=pulseaudio
+          # Run a per-user server even in the root CI container; its socket stays in the private directory.
+          chown nobody:nobody "$runtime"
+          setpriv --reuid=nobody --regid=nobody --clear-groups \
+            env HOME="$runtime" PULSE_RUNTIME_PATH="$runtime" PULSE_STATE_PATH="$runtime" \
+            pulseaudio --daemonize=no -n --exit-idle-time=-1 --log-target=stderr \
+              -L "module-native-protocol-unix socket=$runtime/native auth-anonymous=1" \
+              -L "module-null-sink sink_name=toneferry_ci" &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || :; wait "$server" 2>/dev/null || :' EXIT
+          for attempt in {1..50}; do
+            if pactl info >/dev/null 2>&1; then break; fi
+            sleep 0.1
+          done
+          pactl set-default-sink toneferry_ci
+          timeout 15s build/quickjs/toneferry_qt_audio_tests '[qt-pulseaudio]'

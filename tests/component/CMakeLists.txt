@@ -23,6 +23,27 @@ if(TONEFERRY_BUILD_SAMPLE_PREVIEW)
     set_tests_properties(toneferry.sample.embedded_resource toneferry.sample.lifecycle PROPERTIES TIMEOUT 15)
 endif()
 
+if(TONEFERRY_BUILD_QT_AUDIO_OUTPUT)
+    add_executable(toneferry_qt_audio_tests qt_audio_output.cpp)
+    target_link_libraries(toneferry_qt_audio_tests PRIVATE toneferry_arch_qt_audio_output Qt6::Core Catch2::Catch2WithMain)
+    toneferry_enable_warnings(toneferry_qt_audio_tests)
+    add_test(NAME toneferry.qt_audio.buffer COMMAND toneferry_qt_audio_tests "[qt-buffer]")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_test(NAME toneferry.qt_audio.no_device COMMAND toneferry_qt_audio_tests "[qt-no-device]")
+        set_tests_properties(toneferry.qt_audio.no_device PROPERTIES
+            ENVIRONMENT "QT_AUDIO_BACKEND=pulseaudio;PULSE_SERVER=unix:/dev/null" TIMEOUT 10)
+        if(NOT TONEFERRY_ENABLE_SANITIZERS)
+            # Preloading pthread_create would conflict with sanitizer interceptors.
+            add_library(toneferry_qt_thread_start_failure SHARED ../support/qt_thread_start_failure.cpp)
+            toneferry_enable_warnings(toneferry_qt_thread_start_failure)
+            add_dependencies(toneferry_qt_audio_tests toneferry_qt_thread_start_failure)
+            add_test(NAME toneferry.qt_audio.thread_start_failure COMMAND toneferry_qt_audio_tests "[qt-thread-start-failure]")
+            set_tests_properties(toneferry.qt_audio.thread_start_failure PROPERTIES
+                ENVIRONMENT "LD_PRELOAD=$<TARGET_FILE:toneferry_qt_thread_start_failure>" TIMEOUT 5)
+        endif()
+    endif()
+endif()
+
 if(TONEFERRY_BUILD_FFMPEG_ADAPTER)
     target_sources(toneferry_tests PRIVATE local_flac_decoder.cpp)
     target_compile_definitions(toneferry_tests PRIVATE
@@ -38,6 +59,10 @@ if(TONEFERRY_BUILD_QUICKJS_ADAPTER)
     if(TONEFERRY_BUILD_FFMPEG_ADAPTER)
         target_compile_definitions(toneferry_quickjs_tests PRIVATE TONE_FERRY_TEST_LOCAL_FLAC)
         target_link_libraries(toneferry_quickjs_tests PRIVATE toneferry_platform_ffmpeg)
+        if(TONEFERRY_BUILD_QT_AUDIO_OUTPUT)
+            target_compile_definitions(toneferry_quickjs_tests PRIVATE TONE_FERRY_TEST_QT_DEVICE)
+            target_link_libraries(toneferry_quickjs_tests PRIVATE toneferry_arch_qt_audio_output Qt6::Core)
+        endif()
     endif()
     add_dependencies(toneferry_quickjs_tests toneferry_quickjs_startup_worker toneferry_quickjs_blocking_worker_fixture)
     target_link_options(toneferry_quickjs_tests PRIVATE "LINKER:--wrap=kill" "LINKER:--wrap=posix_spawn")
@@ -47,6 +72,6 @@ if(TONEFERRY_BUILD_QUICKJS_ADAPTER)
         "TONE_FERRY_QUICKJS_STARTUP_WORKER=\"$<TARGET_FILE:toneferry_quickjs_startup_worker>\""
         "TONE_FERRY_QUICKJS_BLOCKING_WORKER_FIXTURE=\"$<TARGET_FILE:toneferry_quickjs_blocking_worker_fixture>\"")
     toneferry_enable_warnings(toneferry_quickjs_tests)
-    catch_discover_tests(toneferry_quickjs_tests TEST_PREFIX "toneferry.quickjs." DISCOVERY_MODE PRE_TEST
+    catch_discover_tests(toneferry_quickjs_tests TEST_SPEC "~[qt-device]" TEST_PREFIX "toneferry.quickjs." DISCOVERY_MODE PRE_TEST
                         PROPERTIES TIMEOUT 15)
 endif()
