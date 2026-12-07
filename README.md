@@ -20,7 +20,7 @@ ctest --preset debug --output-on-failure
 
 日常开发默认使用 `clang++`。在 VS Code 选择 **Debug (Clang)**，完成上面的配置和构建后，clangd 使用 `build/debug` 中的编译数据库和模块文件。`--preset clangd` 也使用这个目录。已有 GCC 构建放在 `build/debug` 的工作区，先备份旧目录，再运行 Clang 预设。
 
-[CI](.github/workflows/ci.yml) 分别运行 Clang 的 `debug`、`release`、`asan` 和 GCC 的 `gcc-debug`、`gcc-rel`。每个配置独立构建并运行 CTest。需要在本地复现 GCC 检查时，可将上面三个命令中的预设改为 `gcc-debug` 或 `gcc-rel`。
+[CI](.github/workflows/ci.yml) 使用 GitHub 托管的 Ubuntu runner 启动 `archlinux:base-devel` Docker 容器，编译和测试均在容器内执行，不需要自托管 runner。构建矩阵包括 Clang 的 `debug`、`release`、`asan` 和 GCC 的 `gcc-debug`、`gcc-rel`。每个配置独立构建并运行 CTest。需要在本地复现 GCC 检查时，可将上面三个命令中的预设改为 `gcc-debug` 或 `gcc-rel`。
 
 ## 运行 Qt 桌面壳
 
