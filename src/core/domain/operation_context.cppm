@@ -5,7 +5,8 @@ import std;
 import :ServiceError;
 import :Identity;
 
-export namespace tone_ferry::core::domain {
+export namespace tone_ferry::core::domain
+{
 
 /**
  * @brief Defines clock types for operation timing.
@@ -21,7 +22,8 @@ class CancellationView;
  * @brief Token copies share state; a child also observes cancellation of any ancestor.
  * zh_CN: 取消令牌的副本共享状态，子令牌还会查询所有祖先的状态。
  */
-class CancellationToken {
+class CancellationToken
+{
 public:
     CancellationToken();
     CancellationToken(const CancellationToken&) noexcept            = default;
@@ -59,19 +61,28 @@ private:
  * @brief Owns a read-only view of shared cancellation state.
  * zh_CN: 可持有的只读取消视图；保留共享状态，不暴露父令牌控制权。
  */
-class CancellationView {
+class CancellationView
+{
 public:
     CancellationView() noexcept = default;
-    [[nodiscard]] bool is_cancelled() const noexcept { return token_.is_cancelled(); }
+    [[nodiscard]] bool is_cancelled() const noexcept
+    {
+        return token_.is_cancelled();
+    }
     /**
      * @brief Creates a cancellation token for a child task.
      * zh_CN: 子任务可单独取消；不会影响该视图或其他子任务。
      */
-    [[nodiscard]] CancellationToken child() const { return token_.child(); }
+    [[nodiscard]] CancellationToken child() const
+    {
+        return token_.child();
+    }
 
 private:
     friend class CancellationToken;
-    explicit CancellationView(const CancellationToken& token) noexcept : token_(token) {}
+    explicit CancellationView(const CancellationToken& token) noexcept : token_(token)
+    {
+    }
 
     CancellationToken token_;
 };
@@ -80,7 +91,8 @@ private:
  * @brief Value snapshot of the remaining attempts, redirects, and backoff duration.
  * zh_CN: 重试额度的值快照，分别记录尝试、重定向和退避时长。
  */
-struct RetryLimits {
+struct RetryLimits
+{
     std::uint32_t  attemptsRemaining_  = 0;
     std::uint32_t  redirectsRemaining_ = 0;
     SteadyDuration backoffRemaining_{};
@@ -90,7 +102,8 @@ struct RetryLimits {
  * @brief Copies of an operation share one synchronized retry budget, empty by default.
  * zh_CN: 同一个操作的所有副本共享并发安全的重试额度，默认额度为零。
  */
-class RetryBudget {
+class RetryBudget
+{
 public:
     RetryBudget();
     explicit RetryBudget(RetryLimits limits);
@@ -127,7 +140,8 @@ private:
  * @brief Carries operation identity, cancellation, deadline, and playback/account scope across domains.
  * zh_CN: 跨执行域携带操作身份、取消、截止时间和播放/账号作用域。
  */
-struct OperationContext {
+struct OperationContext
+{
     OperationId                       operationId_;
     std::optional<OperationId>        parentOperationId_  = std::nullopt;
     std::optional<PlaybackSessionId>  playbackSessionId_  = std::nullopt;

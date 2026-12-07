@@ -7,14 +7,16 @@ import ToneFerry.Platform.FFmpeg.LocalFlacDecoder;
 import ToneFerry.Test.MockAudioOutput;
 import ToneFerry.Test.MockByteStream;
 
-namespace {
+namespace
+{
 
 namespace audio  = tone_ferry::core::audio;
 namespace domain = tone_ferry::core::domain;
 using tone_ferry::platform::ffmpeg::decode_local_flac;
 using tone_ferry::platform::ffmpeg::submit_local_flac;
 
-TEST_CASE("local FLAC distinguishes short reads, EOF and stream errors", "[audio][ffmpeg]") {
+TEST_CASE("local FLAC distinguishes short reads, EOF and stream errors", "[audio][ffmpeg]")
+{
     std::ifstream file{TONE_FERRY_LOCAL_MEDIA_SAMPLE, std::ios::binary};
     REQUIRE(file.is_open());
     const std::vector<char> encoded{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
@@ -28,7 +30,8 @@ TEST_CASE("local FLAC distinguishes short reads, EOF and stream errors", "[audio
     }};
     const domain::CancellationToken cancellation;
 
-    SECTION("positive short reads decode the full file") {
+    SECTION("positive short reads decode the full file")
+    {
         audio::test::MockByteStream stream{
             {bytes.begin(), bytes.end()},
             {1, 2, 1, 32, 64}
@@ -38,7 +41,8 @@ TEST_CASE("local FLAC distinguishes short reads, EOF and stream errors", "[audio
         REQUIRE(result);
         CHECK(frames == 79'380);
     }
-    SECTION("would block is reported distinctly from end of stream") {
+    SECTION("would block is reported distinctly from end of stream")
+    {
         audio::test::MockByteStream stream{
             {bytes.begin(), bytes.end()},
             {0}
@@ -48,7 +52,8 @@ TEST_CASE("local FLAC distinguishes short reads, EOF and stream errors", "[audio
         CHECK(result.error().code_ == domain::ErrorCode::Busy);
         CHECK(frames == 0);
     }
-    SECTION("truncation cannot complete playback") {
+    SECTION("truncation cannot complete playback")
+    {
         const auto                  truncated{bytes.first(bytes.size() / 2)};
         audio::test::MockByteStream stream{
             {truncated.begin(), truncated.end()}
@@ -58,7 +63,8 @@ TEST_CASE("local FLAC distinguishes short reads, EOF and stream errors", "[audio
         CHECK(result.error().code_ == domain::ErrorCode::DecodeFailed);
         CHECK(frames < 79'380);
     }
-    SECTION("a cancelled stream preserves the adapter error") {
+    SECTION("a cancelled stream preserves the adapter error")
+    {
         audio::test::MockByteStream stream{
             std::vector<std::byte>{bytes.begin(), bytes.end()}
         };
@@ -71,7 +77,8 @@ TEST_CASE("local FLAC distinguishes short reads, EOF and stream errors", "[audio
     }
 }
 
-TEST_CASE("local FLAC stops delivering PCM at cancellation or a sink error", "[audio][ffmpeg]") {
+TEST_CASE("local FLAC stops delivering PCM at cancellation or a sink error", "[audio][ffmpeg]")
+{
     std::ifstream file{TONE_FERRY_LOCAL_MEDIA_SAMPLE, std::ios::binary};
     REQUIRE(file.is_open());
     const std::vector<char>     encoded{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
@@ -87,27 +94,37 @@ TEST_CASE("local FLAC stops delivering PCM at cancellation or a sink error", "[a
                              .safeDetails_ = {}}
     };
     bool reject{};
-    SECTION("cancellation ends the decode after the current block") {}
-    SECTION("the consumer error ends the decode and reaches the caller") { reject = true; }
+    SECTION("cancellation ends the decode after the current block")
+    {
+    }
+    SECTION("the consumer error ends the decode and reaches the caller")
+    {
+        reject = true;
+    }
     const auto result{decode_local_flac(stream, cancellation, [&](audio::PcmFormat, audio::PcmView) -> audio::Status {
         ++blocks;
-        if (reject) {
+        if (reject)
+        {
             return std::unexpected(sinkError);
         }
         cancellation.cancel();
         return {};
     })};
     REQUIRE_FALSE(result);
-    if (reject) {
+    if (reject)
+    {
         CHECK(result.error().code_ == sinkError.code_);
         CHECK(result.error().messageKey_ == sinkError.messageKey_);
-    } else {
+    }
+    else
+    {
         CHECK(result.error().code_ == domain::ErrorCode::Cancelled);
     }
     CHECK(blocks == 1);
 }
 
-TEST_CASE("local FLAC limits parser read-ahead on damaged input", "[audio][ffmpeg]") {
+TEST_CASE("local FLAC limits parser read-ahead on damaged input", "[audio][ffmpeg]")
+{
     std::ifstream file{TONE_FERRY_LOCAL_MEDIA_SAMPLE, std::ios::binary};
     REQUIRE(file.is_open());
     constexpr std::size_t  kStreamInfoEnd{42};
@@ -123,7 +140,8 @@ TEST_CASE("local FLAC limits parser read-ahead on damaged input", "[audio][ffmpe
     CHECK(result.error().messageKey_ == "audio.flac_read_budget_exceeded");
 }
 
-TEST_CASE("local FLAC submits the complete resampled PCM through short writes", "[audio][ffmpeg]") {
+TEST_CASE("local FLAC submits the complete resampled PCM through short writes", "[audio][ffmpeg]")
+{
     std::ifstream file{TONE_FERRY_LOCAL_MEDIA_SAMPLE, std::ios::binary};
     REQUIRE(file.is_open());
     const std::vector<char>    encoded{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
@@ -166,7 +184,8 @@ TEST_CASE("local FLAC submits the complete resampled PCM through short writes", 
     CHECK(std::ranges::equal(uninterrupted.captured_bytes(), shortWrites.captured_bytes()));
 }
 
-TEST_CASE("local FLAC rejects a stalled output or an extreme rate ratio", "[audio][ffmpeg]") {
+TEST_CASE("local FLAC rejects a stalled output or an extreme rate ratio", "[audio][ffmpeg]")
+{
     std::ifstream file{TONE_FERRY_LOCAL_MEDIA_SAMPLE, std::ios::binary};
     REQUIRE(file.is_open());
     const std::vector<char>     encoded{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
@@ -179,9 +198,15 @@ TEST_CASE("local FLAC rejects a stalled output or an extreme rate ratio", "[audi
     audio::test::MockAudioOutput output{kAcceptedFrames, {}};
     bool                         unsupportedRatio{};
     bool                         stalled{};
-    SECTION("a permanently full output reaches the operation deadline") {}
-    SECTION("a long playback operation exits when output stops accepting frames") { stalled = true; }
-    SECTION("an extreme negotiated rate is rejected before submitting frames") {
+    SECTION("a permanently full output reaches the operation deadline")
+    {
+    }
+    SECTION("a long playback operation exits when output stops accepting frames")
+    {
+        stalled = true;
+    }
+    SECTION("an extreme negotiated rate is rejected before submitting frames")
+    {
         format.sampleRate_ = 1;
         unsupportedRatio   = true;
     }
@@ -196,7 +221,8 @@ TEST_CASE("local FLAC rejects a stalled output or an extreme rate ratio", "[audi
     };
     const auto started{domain::SteadyTimePoint::clock::now()};
     const auto result{submit_local_flac(stream, output, format, context)};
-    if (stalled) {
+    if (stalled)
+    {
         CHECK(domain::SteadyTimePoint::clock::now() - started < std::chrono::seconds{10});
         REQUIRE_FALSE(result);
         CHECK(result.error().messageKey_ == "audio.local_output_stalled");

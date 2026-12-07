@@ -3,10 +3,13 @@ module ToneFerry.Core.Plugin;
 import std;
 import ToneFerry.Core.Domain;
 
-namespace tone_ferry::core::plugin {
-namespace {
+namespace tone_ferry::core::plugin
+{
+namespace
+{
 
-std::unexpected<domain::ServiceError> load_error(domain::ErrorCode code, std::string messageKey) {
+std::unexpected<domain::ServiceError> load_error(domain::ErrorCode code, std::string messageKey)
+{
     return std::unexpected(domain::ServiceError{
         .code_        = code,
         .messageKey_  = std::move(messageKey),
@@ -17,22 +20,28 @@ std::unexpected<domain::ServiceError> load_error(domain::ErrorCode code, std::st
 }  // namespace
 
 domain::Result<OfficialLocalPluginLoadPlan> prepare_official_local_plugin(VerifiedOfficialPlugin package,
-                                                                          std::string_view       linkedQuickJsVersion) {
+                                                                          std::string_view       linkedQuickJsVersion)
+{
     const auto manifest = package.manifest();
     auto       entry    = package.file(manifest.entry_);
-    if (!entry) {
+    if (!entry)
+    {
         return load_error(domain::ErrorCode::InvalidState, "plugin.load_verified_entry_unavailable");
     }
-    if (linkedQuickJsVersion != kOfficialLocalQuickJsVersion) {
+    if (linkedQuickJsVersion != kOfficialLocalQuickJsVersion)
+    {
         return load_error(domain::ErrorCode::Unsupported, "plugin.load_linked_runtime_unsupported");
     }
-    if (manifest.runtime_.version_ != linkedQuickJsVersion) {
+    if (manifest.runtime_.version_ != linkedQuickJsVersion)
+    {
         return load_error(domain::ErrorCode::Unsupported, "plugin.load_package_runtime_incompatible");
     }
-    if (manifest.api_.host_ != kOfficialLocalHostApiVersion) {
+    if (manifest.api_.host_ != kOfficialLocalHostApiVersion)
+    {
         return load_error(domain::ErrorCode::Unsupported, "plugin.load_host_api_incompatible");
     }
-    if (manifest.api_.provider_ != kOfficialLocalProviderApiVersion) {
+    if (manifest.api_.provider_ != kOfficialLocalProviderApiVersion)
+    {
         return load_error(domain::ErrorCode::Unsupported, "plugin.load_provider_api_incompatible");
     }
     return OfficialLocalPluginLoadPlan{

@@ -4,14 +4,16 @@ import std;
 import ToneFerry.Core.Application;
 import ToneFerry.Core.Audio;
 
-export namespace tone_ferry::ui::desktop {
+export namespace tone_ferry::ui::desktop
+{
 
 /**
  * @brief Qt Widgets 桌面壳，负责在主线程交付组合根的任务结果。
  * 组合根和播放命令端口由调用方持有，必须比桌面壳活得更久。
  * 所有调用和析构均在 Qt 主线程执行，析构须等正在执行的回调返回。
  */
-class DesktopShell {
+class DesktopShell
+{
 public:
     DesktopShell(core::application::CompositionRoot& root, core::application::PlaybackCommands& commands,
                  core::application::SelectLocalItem selection);

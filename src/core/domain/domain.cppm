@@ -7,7 +7,8 @@ export import :ServiceError;
 export import :MediaVariant;
 export import :OperationContext;
 
-export namespace tone_ferry::core::domain {
+export namespace tone_ferry::core::domain
+{
 
 /**
  * @brief Returns the configured project name.

@@ -9,31 +9,36 @@
 #include <cstdlib>
 #include <iostream>
 
-int main(int argc, char* argv[]) {
+int main(int argc, char* argv[])
+{
     using namespace std::chrono_literals;
     const QCoreApplication app(argc, argv);
     const auto             args = QCoreApplication::arguments();
-    if (args.size() > 2 || (args.size() == 2 && args[1] != "--play-silence")) {
+    if (args.size() > 2 || (args.size() == 2 && args[1] != "--play-silence"))
+    {
         std::cerr << "Usage: toneferry_qt_audio_spike [--play-silence]\n";
         return EXIT_FAILURE;
     }
 
     const auto device = QMediaDevices::defaultAudioOutput();
     const auto format = device.preferredFormat();
-    if (device.isNull() || !format.isValid() || !device.isFormatSupported(format)) {
+    if (device.isNull() || !format.isValid() || !device.isFormatSupported(format))
+    {
         std::cerr << "Qt Multimedia has no usable default audio output\n";
         return EXIT_FAILURE;
     }
     std::cout << "Default output: " << device.description().toStdString() << ", " << format.sampleRate() << " Hz, "
               << format.channelCount() << " channel(s)\n";
-    if (args.size() == 1) {
+    if (args.size() == 1)
+    {
         return EXIT_SUCCESS;
     }
 
     constexpr auto kProbeDuration = std::chrono::microseconds{200ms};
     const auto     pcmSize        = format.bytesForDuration(kProbeDuration.count());
     const auto     frameSize      = format.bytesPerFrame();
-    if (frameSize <= 0 || pcmSize / frameSize < 2) {
+    if (frameSize <= 0 || pcmSize / frameSize < 2)
+    {
         std::cerr << "Qt Multimedia could not build a valid PCM probe buffer\n";
         return EXIT_FAILURE;
     }
@@ -47,7 +52,8 @@ int main(int argc, char* argv[]) {
     const QByteArray silence(alignedSize, silenceValue);
     QAudioSink       sink(device, format);
     auto*            output = sink.start();
-    if (output == nullptr) {
+    if (output == nullptr)
+    {
         std::cerr << "Qt Multimedia could not open the default audio output\n";
         return EXIT_FAILURE;
     }
@@ -55,14 +61,17 @@ int main(int argc, char* argv[]) {
     qint64 accepted = 0;
     QTimer submit;
     QObject::connect(&submit, &QTimer::timeout, &app, [&] {
-        if (sink.state() == QAudio::StoppedState) {
+        if (sink.state() == QAudio::StoppedState)
+        {
             std::cerr << "QAudioSink stopped unexpectedly; error=" << sink.error() << '\n';
             QCoreApplication::exit(EXIT_FAILURE);
             return;
         }
-        if (accepted == silence.size()) {
+        if (accepted == silence.size())
+        {
             const auto processedUSecs = sink.processedUSecs();
-            if (sink.state() == QAudio::IdleState && processedUSecs >= minimumUSecs) {
+            if (sink.state() == QAudio::IdleState && processedUSecs >= minimumUSecs)
+            {
                 std::cout << "QAudioSink accepted " << accepted << " bytes and reported " << processedUSecs
                           << " us processed (expected " << expectedUSecs << " us)\n";
                 QCoreApplication::exit(EXIT_SUCCESS);
@@ -74,14 +83,18 @@ int main(int argc, char* argv[]) {
         // Submit only whole frames that fit and advance by the bytes actually accepted.
         const auto available = std::min<qint64>(sink.bytesFree(), silence.size() - accepted);
         const auto writable  = available - available % frameSize;
-        if (writable <= 0) {
+        if (writable <= 0)
+        {
             return;
         }
         const auto count = output->write(silence.constData() + accepted, writable);
-        if (count < 0 || count > writable || count % frameSize != 0) {
+        if (count < 0 || count > writable || count % frameSize != 0)
+        {
             std::cerr << "QAudioSink failed to accept frame-aligned PCM\n";
             QCoreApplication::exit(EXIT_FAILURE);
-        } else {
+        }
+        else
+        {
             accepted += count;
         }
     });

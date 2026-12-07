@@ -8,8 +8,10 @@ import std;
 import :BundlePath;
 import :ZipDirectory;
 
-namespace tone_ferry::core::plugin {
-namespace {
+namespace tone_ferry::core::plugin
+{
+namespace
+{
 
 constexpr std::string_view kEndSignature          = "PK\x05\x06";
 constexpr std::string_view kZip64EndSignature     = "PK\x06\x06";
@@ -35,39 +37,47 @@ constexpr const char* kMetadataLimit    = "plugin.package_zip_metadata_limit";
 constexpr const char* kInvalidPath      = "plugin.package_path_invalid";
 
 // Each caller checks that the fixed-width field fits in its record first.
-std::uint16_t read16(std::string_view record, std::size_t offset) {
+std::uint16_t read16(std::string_view record, std::size_t offset)
+{
     return static_cast<std::uint16_t>(
         static_cast<unsigned char>(record[offset]) |
         (static_cast<unsigned int>(static_cast<unsigned char>(record[offset + 1])) << 8U));
 }
 
-std::uint32_t read32(std::string_view record, std::size_t offset) {
+std::uint32_t read32(std::string_view record, std::size_t offset)
+{
     return read16(record, offset) | (static_cast<std::uint32_t>(read16(record, offset + 2)) << 16U);
 }
 
-std::uint64_t read64(std::string_view record, std::size_t offset) {
+std::uint64_t read64(std::string_view record, std::size_t offset)
+{
     return read32(record, offset) | (static_cast<std::uint64_t>(read32(record, offset + 4)) << 32U);
 }
 
 // A nested resource also has a locator, but its offsets are relative to the resource.
 // Do not require the ZIP64 record to be adjacent to the locator: libzip may inspect it anyway.
-bool points_to_zip64_end(std::string_view archive, std::size_t locatorOffset) {
+bool points_to_zip64_end(std::string_view archive, std::size_t locatorOffset)
+{
     const auto locator   = archive.substr(locatorOffset, kZip64LocatorSize);
     const auto endOffset = read64(locator, 8);
-    if (endOffset > locatorOffset || locatorOffset - endOffset < kZip64EndMinSize) {
+    if (endOffset > locatorOffset || locatorOffset - endOffset < kZip64EndMinSize)
+    {
         return false;
     }
     return archive.substr(static_cast<std::size_t>(endOffset)).starts_with(kZip64EndSignature);
 }
 
-struct Directory {
+struct Directory
+{
     std::size_t offset_;
     std::size_t size_;
     std::size_t count_;
 };
 
-std::expected<Directory, const char*> find_directory(std::string_view archive) {
-    if (archive.size() < kEndSize) {
+std::expected<Directory, const char*> find_directory(std::string_view archive)
+{
+    if (archive.size() < kEndSize)
+    {
         return std::unexpected(kInvalidDirectory);
     }
 
@@ -81,62 +91,78 @@ std::expected<Directory, const char*> find_directory(std::string_view archive) {
     std::optional<Directory> directory;
     for (auto position = archive.find(kEndSignature, start);
          position != std::string_view::npos && position <= archive.size() - kEndSize;
-         position = archive.find(kEndSignature, position + 1)) {
+         position = archive.find(kEndSignature, position + 1))
+    {
         const auto end             = archive.substr(position, kEndSize);
         const bool hasZip64Locator = position >= kZip64LocatorSize &&
                                      archive.substr(position - kZip64LocatorSize).starts_with(kZip64LocatorSignature);
-        if (hasZip64Locator && points_to_zip64_end(archive, position - kZip64LocatorSize)) {
+        if (hasZip64Locator && points_to_zip64_end(archive, position - kZip64LocatorSize))
+        {
             return std::unexpected(kInvalidDirectory);
         }
-        if (read32(end, 4) != 0) {
+        if (read32(end, 4) != 0)
+        {
             continue;  // Only single-disk ZIPs can describe this archive.
         }
         const auto offset = read32(end, 16);
         const auto size   = read32(end, 12);
-        if (offset > position || size > position - offset) {
+        if (offset > position || size > position - offset)
+        {
             continue;
         }
         const bool adjacent              = size == position - offset;
         const auto count                 = read16(end, 10);
         const bool endsAtArchiveBoundary = read16(end, 20) == archive.size() - position - kEndSize;
-        if (read16(end, 8) != count) {
-            if (adjacent && endsAtArchiveBoundary) {
+        if (read16(end, 8) != count)
+        {
+            if (adjacent && endsAtArchiveBoundary)
+            {
                 return std::unexpected(kInvalidCount);
             }
             continue;
         }
         // Older libzip releases may allocate an entry table for non-adjacent candidates,
         // before checking whether their comment reaches the end of the archive.
-        if (count > kMaxEntries) {
+        if (count > kMaxEntries)
+        {
             return std::unexpected(kInvalidCount);
         }
-        if (!adjacent && !endsAtArchiveBoundary) {
+        if (!adjacent && !endsAtArchiveBoundary)
+        {
             continue;
         }
         // Never let libzip parse a second directory whose record count we did not validate.
-        if (directory || !adjacent || !endsAtArchiveBoundary || hasZip64Locator) {
+        if (directory || !adjacent || !endsAtArchiveBoundary || hasZip64Locator)
+        {
             return std::unexpected(kInvalidDirectory);
         }
         directory = Directory{offset, size, count};
     }
-    if (!directory) {
+    if (!directory)
+    {
         return std::unexpected(kInvalidDirectory);
     }
-    if (directory->count_ == 0) {
+    if (directory->count_ == 0)
+    {
         return std::unexpected(kInvalidCount);
     }
     return *directory;
 }
 
-bool valid_utf8_path(std::string_view path, std::uint16_t flags) {
-    if (!is_safe_bundle_path(path)) {
+bool valid_utf8_path(std::string_view path, std::uint16_t flags)
+{
+    if (!is_safe_bundle_path(path))
+    {
         return false;
     }
     auto cursor = path.begin();
-    while (cursor != path.end()) {
+    while (cursor != path.end())
+    {
         const auto byte = static_cast<unsigned char>(*cursor);
-        if (byte < 0x80) {
-            if (byte < 0x20 || byte == 0x7f) {
+        if (byte < 0x80)
+        {
+            if (byte < 0x20 || byte == 0x7f)
+            {
                 return false;
             }
             ++cursor;
@@ -145,7 +171,8 @@ bool valid_utf8_path(std::string_view path, std::uint16_t flags) {
         const auto length = std::countl_one(byte);
         unsigned   codepoint{};
         if ((flags & kUtf8Flag) == 0 || length < 2 || length > 4 || path.end() - cursor < length ||
-            !iguana::decode_utf8(cursor, codepoint)) {
+            !iguana::decode_utf8(cursor, codepoint))
+        {
             return false;
         }
     }
@@ -153,23 +180,29 @@ bool valid_utf8_path(std::string_view path, std::uint16_t flags) {
 }
 
 // Paths have one spelling. In particular, an extra field cannot supply another name.
-std::expected<void, const char*> inspect_extra_fields(std::string_view fields, bool central) {
-    if (fields.size() > kMaxExtraFieldBytes) {
+std::expected<void, const char*> inspect_extra_fields(std::string_view fields, bool central)
+{
+    if (fields.size() > kMaxExtraFieldBytes)
+    {
         return std::unexpected(kMetadataLimit);
     }
     constexpr std::size_t kFieldHeaderSize = 4;
     std::size_t           fieldCount{};
-    while (!fields.empty()) {
-        if (++fieldCount > kMaxExtraFields) {
+    while (!fields.empty())
+    {
+        if (++fieldCount > kMaxExtraFields)
+        {
             return std::unexpected(kMetadataLimit);
         }
-        if (fields.size() < kFieldHeaderSize) {
+        if (fields.size() < kFieldHeaderSize)
+        {
             return std::unexpected(kInvalidPath);
         }
         const auto id   = read16(fields, 0);
         const auto size = read16(fields, 2);
         fields.remove_prefix(kFieldHeaderSize);
-        if (size > fields.size() || id == kUnicodePathField || (central && id == kZip64Field)) {
+        if (size > fields.size() || id == kUnicodePathField || (central && id == kZip64Field))
+        {
             return std::unexpected(kInvalidPath);
         }
         fields.remove_prefix(size);
@@ -178,24 +211,28 @@ std::expected<void, const char*> inspect_extra_fields(std::string_view fields, b
 }
 
 std::expected<void, const char*> check_local_header(std::string_view files, std::string_view central,
-                                                    std::string_view name) {
+                                                    std::string_view name)
+{
     const auto offset = read32(central, 42);  // Relative offset of local file header.
-    if (offset > files.size()) {
+    if (offset > files.size())
+    {
         return std::unexpected(kInvalidDirectory);
     }
     const auto local = files.substr(offset);
-    if (local.size() < kLocalHeaderSize || !local.starts_with(kLocalSignature)) {
+    if (local.size() < kLocalHeaderSize || !local.starts_with(kLocalSignature))
+    {
         return std::unexpected(kInvalidDirectory);
     }
     const auto nameSize       = read16(local, 26);
     const auto extraSize      = read16(local, 28);
     const auto headerSize     = kLocalHeaderSize + nameSize + extraSize;
     const auto compressedSize = read32(central, 20);
-    if (headerSize > local.size() || compressedSize > local.size() - headerSize) {
+    if (headerSize > local.size() || compressedSize > local.size() - headerSize)
+    {
         return std::unexpected(kInvalidDirectory);
     }
-    if (local.substr(kLocalHeaderSize, nameSize) != name ||
-        ((read16(local, 6) ^ read16(central, 8)) & kUtf8Flag) != 0) {
+    if (local.substr(kLocalHeaderSize, nameSize) != name || ((read16(local, 6) ^ read16(central, 8)) & kUtf8Flag) != 0)
+    {
         return std::unexpected(kInvalidPath);
     }
     return inspect_extra_fields(local.substr(kLocalHeaderSize + nameSize, extraSize), false);
@@ -203,10 +240,12 @@ std::expected<void, const char*> check_local_header(std::string_view files, std:
 
 }  // namespace
 
-std::expected<std::vector<std::string_view>, const char*> inspect_zip_directory(std::span<const std::byte> bytes) {
+std::expected<std::vector<std::string_view>, const char*> inspect_zip_directory(std::span<const std::byte> bytes)
+{
     const std::string_view archive{reinterpret_cast<const char*>(bytes.data()), bytes.size()};
     const auto             directory = find_directory(archive);
-    if (!directory) {
+    if (!directory)
+    {
         return std::unexpected(directory.error());
     }
 
@@ -215,43 +254,52 @@ std::expected<std::vector<std::string_view>, const char*> inspect_zip_directory(
     std::vector<std::string_view> names;
     names.reserve(directory->count_);
     std::map<std::string_view, bool> paths;
-    for (std::size_t index = 0; index < directory->count_; ++index) {
-        if (records.size() < kCentralHeaderSize || !records.starts_with(kCentralSignature) ||
-            read16(records, 34) != 0) {
+    for (std::size_t index = 0; index < directory->count_; ++index)
+    {
+        if (records.size() < kCentralHeaderSize || !records.starts_with(kCentralSignature) || read16(records, 34) != 0)
+        {
             return std::unexpected(kInvalidDirectory);
         }
         const auto nameSize   = read16(records, 28);
         const auto extraSize  = read16(records, 30);
         const auto recordSize = kCentralHeaderSize + nameSize + extraSize + read16(records, 32);
-        if (recordSize > records.size()) {
+        if (recordSize > records.size())
+        {
             return std::unexpected(kInvalidDirectory);
         }
         const auto name        = records.substr(kCentralHeaderSize, nameSize);
         const bool isDirectory = name.ends_with('/');
         const auto path        = isDirectory ? name.substr(0, name.size() - 1) : name;
-        if (!valid_utf8_path(path, read16(records, 8)) || !paths.try_emplace(path, isDirectory).second) {
+        if (!valid_utf8_path(path, read16(records, 8)) || !paths.try_emplace(path, isDirectory).second)
+        {
             return std::unexpected(kInvalidPath);
         }
         if (const auto extras = inspect_extra_fields(records.substr(kCentralHeaderSize + nameSize, extraSize), true);
-            !extras) {
+            !extras)
+        {
             return std::unexpected(extras.error());
         }
-        if (const auto local = check_local_header(files, records, name); !local) {
+        if (const auto local = check_local_header(files, records, name); !local)
+        {
             return std::unexpected(local.error());
         }
         names.push_back(name);
         records.remove_prefix(recordSize);
     }
-    if (!records.empty()) {
+    if (!records.empty())
+    {
         return std::unexpected(kInvalidCount);
     }
-    for (const auto& [path, isDirectory] : paths) {
-        if (isDirectory) {
+    for (const auto& [path, isDirectory] : paths)
+    {
+        if (isDirectory)
+        {
             continue;
         }
         const auto prefix = std::string{path} + '/';
         const auto child  = paths.lower_bound(prefix);
-        if (child != paths.end() && child->first.starts_with(prefix)) {
+        if (child != paths.end() && child->first.starts_with(prefix))
+        {
             return std::unexpected(kInvalidPath);
         }
     }

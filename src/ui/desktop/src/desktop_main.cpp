@@ -6,7 +6,8 @@ import ToneFerry.Core.Application;
 import ToneFerry.Tools.SmokeSession;
 import ToneFerry.UI.Desktop;
 
-int main(int argc, char* argv[]) {
+int main(int argc, char* argv[])
+{
     const QApplication app{argc, argv};
     QApplication::setApplicationName(QStringLiteral("ToneFerry"));
     using tone_ferry::core::application::HostOperation;
@@ -14,7 +15,8 @@ int main(int argc, char* argv[]) {
     tone_ferry::tools::SmokeSession       session;
     tone_ferry::ui::desktop::DesktopShell shell{session.root(), session.commands(), session.selection()};
     if (!run_logged_host_operation(std::clog, HostOperation::Start,
-                                   [&] { return shell.start(tone_ferry::tools::kProbeFormat); })) {
+                                   [&] { return shell.start(tone_ferry::tools::kProbeFormat); }))
+    {
         return EXIT_FAILURE;
     }
     const auto result{QApplication::exec()};

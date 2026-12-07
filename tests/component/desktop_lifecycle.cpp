@@ -10,7 +10,8 @@ import ToneFerry.Core.Domain;
 import ToneFerry.Tools.SmokeSession;
 import ToneFerry.UI.Desktop;
 
-int main(int argc, char* argv[]) {
+int main(int argc, char* argv[])
+{
     const QApplication app{argc, argv};
     namespace core        = tone_ferry::core;
     namespace application = core::application;
@@ -20,7 +21,8 @@ int main(int argc, char* argv[]) {
     using namespace std::chrono_literals;
 
     const auto arguments{QApplication::arguments()};
-    if (arguments.size() != 2) {
+    if (arguments.size() != 2)
+    {
         return EXIT_FAILURE;
     }
     const auto scenario{arguments.at(1)};
@@ -38,21 +40,25 @@ int main(int argc, char* argv[]) {
     std::optional<application::Status> afterBusy{};
     tools::SmokeSession                session;
     auto                               selection{session.selection()};
-    if (scenario == QStringLiteral("missing_track")) {
+    if (scenario == QStringLiteral("missing_track"))
+    {
         selection.asset_ = core::domain::LocalAssetId{core::domain::Uuid::random_v4()};
     }
 
     desktop::DesktopShell shell{session.root(), session.commands(), selection};
-    if (!shell.start(tools::kProbeFormat)) {
+    if (!shell.start(tools::kProbeFormat))
+    {
         return EXIT_FAILURE;
     }
     const auto windows{QApplication::topLevelWidgets()};
-    if (windows.size() != 1 || !windows.front()->isVisible()) {
+    if (windows.size() != 1 || !windows.front()->isVisible())
+    {
         return EXIT_FAILURE;
     }
     auto&       window{*windows.front()};
     const auto* status{window.findChild<QLabel*>(QStringLiteral("playbackStatus"))};
-    if (!status) {
+    if (!status)
+    {
         return EXIT_FAILURE;
     }
     const auto expected{closePending      ? QStringLiteral("Checking playback…")
@@ -68,21 +74,26 @@ int main(int argc, char* argv[]) {
     bool       followUpSubmitted{};
     bool       closed{};
     QTimer     probe;
-    if (closeFromCompletion) {
+    if (closeFromCompletion)
+    {
         /* 保持事件循环运行，验证桌面壳自行关停，而不是由退出流程补做关停。 */
         QApplication::setQuitOnLastWindowClosed(false);
     }
     QObject::connect(&probe, &QTimer::timeout, &window, [&] {
-        if (status->text() != expected) {
+        if (status->text() != expected)
+        {
             return;
         }
-        if (closePending) {
+        if (closePending)
+        {
             /* 状态文字先于提交更新。通过命令端口的在途拒绝确认选择已获准。 */
             const auto reply{
                 session.commands().submit(application::PlayerCommand{application::StopCommand{}}, makeContext())};
             acceptedSelection =
                 !reply.result_ && reply.result_.error().error_.messageKey_ == "player.selection_in_progress";
-        } else if (!followUpSubmitted) {
+        }
+        else if (!followUpSubmitted)
+        {
             const auto context{makeContext()};
             const auto work{[](const auto&, std::stop_token) -> application::Status { return {}; }};
             followUpSubmitted =
@@ -91,35 +102,47 @@ int main(int argc, char* argv[]) {
                           [&, work, expectedId = context.operationId_](auto id, application::Status result) noexcept {
                               ++followUpReplies;
                               followUpPassed = id == expectedId && result.has_value();
-                              if (closeFromCompletion) {
+                              if (closeFromCompletion)
+                              {
                                   reentrantRequestDeferred = !window.close() && window.isVisible();
-                              } else if (shutdownFromCompletion) {
+                              }
+                              else if (shutdownFromCompletion)
+                              {
                                   const auto busy{shell.shutdown()};
                                   reentrantRequestDeferred = !busy && busy.error().code_ == domain::ErrorCode::Busy;
-                                  try {
+                                  try
+                                  {
                                       auto admitted{session.root().post(application::WorkerDomain::Plugin,
                                                                         makeContext(), work,
                                                                         [&](auto, application::Status reply) noexcept {
                                                                             afterBusy = std::move(reply);
                                                                         })};
-                                      if (!admitted) {
+                                      if (!admitted)
+                                      {
                                           afterBusy = std::move(admitted);
                                       }
-                                  } catch (...) {
+                                  }
+                                  catch (...)
+                                  {
                                       QApplication::exit(EXIT_FAILURE);
                                   }
                               }
                           })
                     .has_value();
-            if (!followUpSubmitted) {
+            if (!followUpSubmitted)
+            {
                 QApplication::exit(EXIT_FAILURE);
             }
             return;
-        } else if (!followUpReplies) {
+        }
+        else if (!followUpReplies)
+        {
             return;
         }
-        if (closeFromCompletion) {
-            if (!reentrantRequestDeferred || !window.isVisible()) {
+        if (closeFromCompletion)
+        {
+            if (!reentrantRequestDeferred || !window.isVisible())
+            {
                 closed = !window.isVisible();
                 probe.stop();
                 QApplication::exit(reentrantRequestDeferred && !session.root().accepts_commands() ? EXIT_SUCCESS
@@ -127,35 +150,41 @@ int main(int argc, char* argv[]) {
             }
             return;
         }
-        if (shutdownFromCompletion && !afterBusy) {
+        if (shutdownFromCompletion && !afterBusy)
+        {
             return;
         }
         probe.stop();
         closed = window.close();
     });
-    if (closePending) {
+    if (closePending)
+    {
         if (!session.root().post(
                 application::WorkerDomain::Plugin, makeContext(),
                 [&](const auto&, std::stop_token stop) -> core::application::Status {
                     std::unique_lock lock{gate};
                     entered.release();
                     wake.wait_for(lock, stop, 4s, [] { return false; });
-                    if (!stop.stop_requested()) {
+                    if (!stop.stop_requested())
+                    {
                         return std::unexpected(core::domain::ServiceError{
                             .code_ = core::domain::ErrorCode::DeadlineExceeded, .messageKey_ = {}, .safeDetails_ = {}});
                     }
                     return {};
                 },
                 [&](auto, core::application::Status result) noexcept { stopped = result.has_value(); }) ||
-            !entered.try_acquire_for(2s)) {
+            !entered.try_acquire_for(2s))
+        {
             return EXIT_FAILURE;
         }
     }
     probe.start(1ms);
     QTimer::singleShot(5s, &app, [] { QApplication::exit(EXIT_FAILURE); });
     const auto exitCode{QApplication::exec()};
-    if (!closed || session.root().accepts_commands() || !shell.shutdown()) {
-        if (followUpSubmitted && !closed) {
+    if (!closed || session.root().accepts_commands() || !shell.shutdown())
+    {
+        if (followUpSubmitted && !closed)
+        {
             std::cerr << "Desktop did not deliver follow-up work before closing\n";
         }
         return EXIT_FAILURE;

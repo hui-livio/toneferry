@@ -4,13 +4,15 @@ import std;
 
 import :Identity;
 
-export namespace tone_ferry::core::domain {
+export namespace tone_ferry::core::domain
+{
 
 /**
  * @brief Stable error categories; external contracts use names, not numeric enum values.
  * zh_CN: 稳定的错误分类；对外使用名称，不依赖枚举整数。
  */
-enum class ErrorCode : std::uint8_t {
+enum class ErrorCode : std::uint8_t
+{
     InvalidArgument,
     InvalidState,
     NotFound,
@@ -54,7 +56,8 @@ enum class ErrorCode : std::uint8_t {
  * @brief Structured error for module boundaries; carries no raw exception or sensitive payload.
  * zh_CN: 可跨模块传递的结构化错误，不携带原始异常或敏感数据。
  */
-struct ServiceError {
+struct ServiceError
+{
     ErrorCode code_ = ErrorCode::Internal;
     /**
      * @brief Identifies the user-facing message to localize.

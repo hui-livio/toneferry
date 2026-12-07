@@ -3,11 +3,20 @@ export module ToneFerry.Core.Application:InitialSourceSelection;
 import std;
 import ToneFerry.Core.Domain;
 
-export namespace tone_ferry::core::application {
+export namespace tone_ferry::core::application
+{
 
 /** A confirmed grade or a conservative upper bound for an unresolved candidate. */
-enum class SourceGrade : std::uint8_t { Unplayable, Preview, Full, HighFull, LosslessFull };
-[[nodiscard]] constexpr SourceGrade confirmed_grade(domain::MediaExtent extent, domain::MediaQuality quality) noexcept {
+enum class SourceGrade : std::uint8_t
+{
+    Unplayable,
+    Preview,
+    Full,
+    HighFull,
+    LosslessFull
+};
+[[nodiscard]] constexpr SourceGrade confirmed_grade(domain::MediaExtent extent, domain::MediaQuality quality) noexcept
+{
     if (extent == domain::MediaExtent::Preview)
         return SourceGrade::Preview;
     if (extent != domain::MediaExtent::FullTrack)
@@ -21,14 +30,16 @@ enum class SourceGrade : std::uint8_t { Unplayable, Preview, Full, HighFull, Los
 
 /** Captured by the host at dispatch (never taken from a plugin reply). For a service-owned account,
  * account stays empty and authEpoch identifies the current local authorization session. */
-struct ProviderReplyScope {
+struct ProviderReplyScope
+{
     domain::OperationId              operation_;
     domain::ProviderId               provider_;
     std::optional<domain::AccountId> account_;
     std::uint64_t                    authEpoch_;
     bool operator==(const ProviderReplyScope&) const = default;
 };
-struct SourceProbe {
+struct SourceProbe
+{
     ProviderReplyScope scope_;
     SourceGrade        ceiling_ = SourceGrade::LosslessFull;
 };
@@ -37,9 +48,11 @@ struct SourceProbe {
  * Only supply authorized/playable confirmations. The cutoff is a probe sub-deadline, not an extension
  * to the parent operation. Caller polls on completion and on timer; drops the operation on cancellation.
  */
-class InitialSourceSelection {
+class InitialSourceSelection
+{
 public:
-    struct Decision {
+    struct Decision
+    {
         bool                       complete_ = false;
         std::optional<std::size_t> winner_   = std::nullopt;
     };
@@ -50,7 +63,8 @@ public:
     [[nodiscard]] Decision poll(domain::SteadyTimePoint now) noexcept;
 
 private:
-    struct Candidate {
+    struct Candidate
+    {
         SourceProbe                probe_;
         std::optional<SourceGrade> confirmed_ = std::nullopt;
     };

@@ -4,9 +4,11 @@ import std;
 import ToneFerry.Core.Audio;
 import ToneFerry.Core.Domain;
 
-export namespace tone_ferry::core::application {
+export namespace tone_ferry::core::application
+{
 
-enum class PlaybackState : std::uint8_t {
+enum class PlaybackState : std::uint8_t
+{
     Idle,
     Resolving,
     Buffering,
@@ -19,34 +21,45 @@ enum class PlaybackState : std::uint8_t {
     Stopped,
 };
 
-enum class PlaybackIntent : std::uint8_t { Play, Pause };
+enum class PlaybackIntent : std::uint8_t
+{
+    Play,
+    Pause
+};
 
 /**
  * @brief Host-resolved source binding; seek capability does not follow from knowing the duration.
  * zh_CN: 已解析的来源标识和定位能力，不携带 URL、凭证或文件句柄。
  */
-struct PlaybackSource {
+struct PlaybackSource
+{
     domain::SourceId id_;
     bool             seekable_ = false;
 
     domain::MediaEdition edition_{};
     domain::MediaQuality quality_ = domain::MediaQuality::Unknown;
 
-    [[nodiscard]] bool same_media(const PlaybackSource& other) const noexcept {
+    [[nodiscard]] bool same_media(const PlaybackSource& other) const noexcept
+    {
         return id_ == other.id_ && edition_ == other.edition_;
     }
 
     bool operator==(const PlaybackSource&) const = default;
 };
 
-enum class SwitchStartMode : std::uint8_t { FromStart, FromCurrentPosition };
+enum class SwitchStartMode : std::uint8_t
+{
+    FromStart,
+    FromCurrentPosition
+};
 
 using SourceSwitchPermit = domain::StrongId<struct SourceSwitchPermitTag, domain::Uuid>;
 using RestoreRequestId   = domain::StrongId<struct RestoreRequestTag, domain::Uuid>;
 using PauseRequestId     = domain::StrongId<struct PauseRequestIdTag, domain::AggregateRevision>;
 using ResumeEpoch        = domain::StrongId<struct ResumeEpochTag, domain::AggregateRevision>;
 
-struct VerifiedSourceSwitch {
+struct VerifiedSourceSwitch
+{
     PlaybackSource          source_;
     SourceSwitchPermit      permit_; /* Issued by PlayerService only after it accepts SourceSwitchPrepared. */
     domain::SteadyTimePoint issuedAt_;
@@ -56,7 +69,8 @@ struct VerifiedSourceSwitch {
  * @brief Only a pending candidate, never the committed source of the playback snapshot.
  * zh_CN: targetPositionMs 为命令处理时冻结的媒体目标；verified 仅由宿主的换源校验事件填入。
  */
-struct PendingSourceSwitch {
+struct PendingSourceSwitch
+{
     domain::SourceId                    target_;
     SwitchStartMode                     mode_;
     std::uint32_t                       targetPositionMs_;
@@ -68,7 +82,8 @@ struct PendingSourceSwitch {
  * @brief Minimal playback identity for a queue item; temporary URLs and platform handles stay out.
  * zh_CN: 当前队列项的最小播放身份；临时地址和平台句柄不进入该值对象。
  */
-struct PlaybackItem {
+struct PlaybackItem
+{
     domain::QueueItemId           queueItem_;
     domain::TrackId               track_;
     std::optional<std::uint32_t>  durationMs_;
@@ -78,7 +93,8 @@ struct PlaybackItem {
 };
 
 /** Only stable identity and a nonzero offset. No stored playback grant, seek capability or quality claim. */
-struct SavedPlaybackPosition {
+struct SavedPlaybackPosition
+{
     domain::QueueItemId  item_;
     domain::TrackId      track_;
     domain::SourceId     source_;
@@ -90,7 +106,8 @@ struct SavedPlaybackPosition {
  * @brief Immutable value snapshot consumed by UI, MPRIS, and diagnostics.
  * zh_CN: UI、MPRIS 和诊断读取的不可变值快照。
  */
-struct PlaybackSnapshot {
+struct PlaybackSnapshot
+{
     domain::AggregateRevision                revision_  = 0;
     std::optional<domain::OperationId>       operation_ = std::nullopt;
     std::optional<domain::PlaybackSessionId> session_;
@@ -120,25 +137,39 @@ struct PlaybackSnapshot {
     bool userInitiated_  = false;
     std::optional<domain::ServiceError> error_;
 
-    [[nodiscard]] static constexpr PlaybackSnapshot idle() noexcept { return {}; }
+    [[nodiscard]] static constexpr PlaybackSnapshot idle() noexcept
+    {
+        return {};
+    }
 };
 
-struct LoadCommand {
+struct LoadCommand
+{
     PlaybackItem                     item_;
     bool                             playImmediately_ = false;
     std::optional<domain::VariantId> exactVariant_ =
         std::nullopt; /* Requested full variant; the catalog hint may be incomplete. */
 };
 /** Startup only: restore the current queue item into released Paused, without opening or authorizing media. */
-struct RestoreItemCommand {
+struct RestoreItemCommand
+{
     PlaybackItem                         item_;
     std::optional<SavedPlaybackPosition> checkpoint_ = std::nullopt;
 };
-struct PlayCommand {};
-struct PauseCommand {};
-struct ResumeCommand {};
-struct StopCommand {};
-struct SeekCommand {
+struct PlayCommand
+{
+};
+struct PauseCommand
+{
+};
+struct ResumeCommand
+{
+};
+struct StopCommand
+{
+};
+struct SeekCommand
+{
     std::uint32_t positionMs_ = 0;
     /* A slider may be released after the user has moved to a different queue item. */
     std::optional<domain::QueueItemId> expectedItem_ = std::nullopt;
@@ -147,14 +178,16 @@ struct SeekCommand {
  * @brief Relative UI seek in signed milliseconds.
  * zh_CN: 按命令处理时的位置计算，不套用 MPRIS 的越界切歌规则。
  */
-struct SeekByCommand {
+struct SeekByCommand
+{
     std::int64_t offsetMs_;
 };
 /**
  * @brief Select a candidate for this queue item, explicitly choosing restart or verified continuation.
  * zh_CN: 不能省略起播模式；候选须经验证，并持凭据确认实际起点或续播目标的真实曲尾。
  */
-struct SwitchSourceCommand {
+struct SwitchSourceCommand
+{
     domain::QueueItemId expectedItem_;
     domain::SourceId    target_;
     SwitchStartMode     mode_;
@@ -163,32 +196,39 @@ struct SwitchSourceCommand {
 
     SwitchSourceCommand(domain::QueueItemId item, domain::SourceId source, SwitchStartMode startMode,
                         std::optional<domain::VariantId> exact = std::nullopt)
-        : expectedItem_(item), target_(source), mode_(startMode), exactVariant_(exact) {}
+        : expectedItem_(item), target_(source), mode_(startMode), exactVariant_(exact)
+    {
+    }
 };
 
 using PlayerCommand = std::variant<LoadCommand, PlayCommand, PauseCommand, ResumeCommand, StopCommand, SeekCommand,
                                    SeekByCommand, SwitchSourceCommand, RestoreItemCommand>;
 
-struct PlaybackEventContext {
+struct PlaybackEventContext
+{
     std::optional<domain::OperationId> operation_ = std::nullopt;
     domain::PlaybackSessionId          session_;
     domain::PlaybackGeneration         generation_ = 0;
     domain::CancellationView           cancellation_;
     domain::SteadyTimePoint            deadline_ = domain::SteadyTimePoint::max();
 };
-struct ResolutionStarted {
+struct ResolutionStarted
+{
     PlaybackEventContext context_;
 };
 /** Host verified this edition for this attempt; not yet the audible binding. */
-struct SourceResolved {
+struct SourceResolved
+{
     PlaybackEventContext context_;
     PlaybackSource       source_;
 };
-struct BufferingStarted {
+struct BufferingStarted
+{
     PlaybackEventContext context_;
 };
 /* The audio runtime can now execute output controls, even if the first frame/clock anchor is not ready yet. */
-struct OutputControlReady {
+struct OutputControlReady
+{
     PlaybackEventContext context_;
 };
 /**
@@ -196,7 +236,8 @@ struct OutputControlReady {
  * zh_CN: startPositionMs 在当前曲目的媒体时间轴上。timelineAligned 表示宿主已验证续播对齐，
  * 不能仅凭同名曲目、相同时间数字或插件自报结果设为 true。
  */
-struct SourceSwitchPrepared {
+struct SourceSwitchPrepared
+{
     PlaybackEventContext context_;
     domain::TrackId      track_;
     PlaybackSource       source_;
@@ -208,14 +249,16 @@ struct SourceSwitchPrepared {
 };
 
 /** Input to the audio owner after reauthorization. Copy the request ID at dispatch, never at receipt delivery. */
-struct RestoreSeekTarget {
+struct RestoreSeekTarget
+{
     PlaybackSource   source_;
     std::uint32_t    positionMs_;
     RestoreRequestId request_;
 };
 
 /* The decoder confirmed this target on the bound source, not just a successful reopen. */
-struct SeekLanding {
+struct SeekLanding
+{
     std::uint32_t                   targetPositionMs_;
     std::optional<RestoreRequestId> restoreRequest_ = std::nullopt;
     bool operator==(const SeekLanding&) const       = default;
@@ -223,7 +266,8 @@ struct SeekLanding {
 using PlaybackStartEvidence = std::variant<std::monostate, SeekLanding, SourceSwitchPermit>;
 
 /* Correlates a drain with an output start; never substitutes for validation of PlaybackStarted. */
-struct OutputStartRef {
+struct OutputStartRef
+{
     domain::SteadyTimePoint                  startedAt_;
     PlaybackStartEvidence                    evidence_;
     ResumeEpoch                              observedResume_{0};
@@ -235,7 +279,8 @@ struct OutputStartRef {
  * @brief Reports the output start time and the actual media position used to anchor this generation's AudioClock.
  * zh_CN: startedAt 和实际起点在音频端记录。显式 seek 回报定位结果；换源须持准许起播的凭据，不能在投递时补填。
  */
-struct PlaybackStarted {
+struct PlaybackStarted
+{
     PlaybackEventContext          context_;
     domain::SteadyTimePoint       startedAt_;
     std::uint32_t                 startPositionMs_;
@@ -249,22 +294,28 @@ struct PlaybackStarted {
                     std::uint32_t mediaStartMs, std::optional<PlaybackSource> outputSource = std::nullopt,
                     PlaybackStartEvidence startEvidence = {}, ResumeEpoch audioResume = ResumeEpoch{0})
         : context_(std::move(eventContext)), startedAt_(outputStartedAt), startPositionMs_(mediaStartMs),
-          source_(std::move(outputSource)), evidence_(std::move(startEvidence)), observedResume_(audioResume) {}
+          source_(std::move(outputSource)), evidence_(std::move(startEvidence)), observedResume_(audioResume)
+    {
+    }
 
-    [[nodiscard]] OutputStartRef reference() const noexcept {
+    [[nodiscard]] OutputStartRef reference() const noexcept
+    {
         return {startedAt_, evidence_, observedResume_, previewWindow_};
     }
 };
 
 /* Capture both fields when the device interrupts output; redelivery must not refresh either of them. */
-struct DeviceInterruption {
+struct DeviceInterruption
+{
     std::uint64_t sequence_;       /* Increasing within this generation. */
     ResumeEpoch   observedResume_; /* Last resume received by the audio owner when the interruption occurred. */
 };
-struct PlaybackStopped {
+struct PlaybackStopped
+{
     PlaybackEventContext context_;
 };
-struct SwitchDrainConfirmation {
+struct SwitchDrainConfirmation
+{
     SourceSwitchPermit      permit_;
     domain::SteadyTimePoint confirmedAt_; /* Captured by the host after authorization, not on delivery. */
 };
@@ -272,7 +323,8 @@ struct SwitchDrainConfirmation {
  * @brief The decoder verified the requested position is physical EOF and all delayed output is drained.
  * zh_CN: targetPositionMs 是原定位目标，endPositionMs 是实测曲尾，不得用标签时长或普通读流 EOF 代替实测。
  */
-struct DrainedSeekEnd {
+struct DrainedSeekEnd
+{
     domain::SourceId                       source_;
     std::uint32_t                          targetPositionMs_;
     std::uint32_t                          endPositionMs_;
@@ -280,7 +332,8 @@ struct DrainedSeekEnd {
     domain::MediaEdition            edition_{}; /* Actual drained media, including for a seek without a first frame. */
     std::optional<RestoreRequestId> restoreRequest_ = std::nullopt;
 };
-struct DrainedOutput {
+struct DrainedOutput
+{
     /* Freeze the audio owner's clock at drain, even if no periodic update has been delivered.
      * Its confirmedPositionMs is a lower bound, not a measured end or a display estimate. */
     audio::AudioClockSnapshot finalClock_;
@@ -291,54 +344,68 @@ struct DrainedOutput {
 
     explicit DrainedOutput(audio::AudioClockSnapshot clock, std::optional<std::uint32_t> measuredEnd = std::nullopt,
                            std::optional<OutputStartRef> outputStart = std::nullopt)
-        : finalClock_(std::move(clock)), endPositionMs_(measuredEnd), start_(std::move(outputStart)) {}
+        : finalClock_(std::move(clock)), endPositionMs_(measuredEnd), start_(std::move(outputStart))
+    {
+    }
 
     bool operator==(const DrainedOutput&) const = default;
 };
 using PlaybackDrain = std::variant<DrainedOutput, DrainedSeekEnd>;
-struct PlaybackEnded {
+struct PlaybackEnded
+{
     PlaybackEventContext context_;
     PlaybackDrain        drain_;
 };
 /** Physical start and clock copied by the audio owner before closing a started output. */
-struct OutputCheckpoint {
+struct OutputCheckpoint
+{
     PlaybackStarted           start_;
     audio::AudioClockSnapshot finalClock_;
 };
-struct PlaybackFailure {
+struct PlaybackFailure
+{
     domain::ServiceError error_;
     std::optional<bool>  sourceSeekable_ = std::nullopt; /* Current capability of error.source, if actually probed. */
     std::optional<OutputCheckpoint> checkpoint_ = std::nullopt; /* Absent only if preparation failed before start. */
 };
-struct PlaybackFailed {
+struct PlaybackFailed
+{
     PlaybackEventContext context_;
     PlaybackFailure      failure_;
 };
-struct RetainedOutput {};
-struct ReleasedOutput {
+struct RetainedOutput
+{
+};
+struct ReleasedOutput
+{
     std::optional<OutputCheckpoint> checkpoint_ = std::nullopt; /* Absent only if the output never started. */
 };
 /* The audio owner settles the output once. A receipt and an unsolicited notification of that same loss
  * carry the same result (including the device interruption), regardless of how they are delivered. */
-struct OutputPauseResult {
+struct OutputPauseResult
+{
     std::variant<RetainedOutput, ReleasedOutput, PlaybackDrain, PlaybackFailure> output_;
     std::optional<DeviceInterruption>                                            interruption_ = std::nullopt;
 };
-struct PlaybackPaused {
+struct PlaybackPaused
+{
     PlaybackEventContext          context_;
     std::optional<PauseRequestId> request_; /* Identifies a receipt, not the physical cause of a release. */
     OutputPauseResult             result_;
 
     PlaybackPaused(PlaybackEventContext eventContext, std::optional<PauseRequestId> pauseRequest,
                    OutputPauseResult facts)
-        : context_(std::move(eventContext)), request_(pauseRequest), result_(std::move(facts)) {}
+        : context_(std::move(eventContext)), request_(pauseRequest), result_(std::move(facts))
+    {
+    }
 };
 
 /**
  * @brief Carries a completed clock observation from the audio domain. No device access on the player thread.
  * zh_CN: 音频域交付带采样时刻的只读快照，播放服务只投影可听位置，不查询设备或重算帧数。
  */
-struct PlaybackClockUpdated {
+struct PlaybackClockUpdated
+{
     PlaybackEventContext      context_;
     audio::AudioClockSnapshot clock_;
 };
@@ -351,7 +418,8 @@ using PlayerEvent = std::variant<ResolutionStarted, SourceResolved, BufferingSta
  * @brief A player failure carries both the stable error and the snapshot observed before rejection.
  * zh_CN: 播放命令失败时同时返回稳定错误和失败前的当前快照。
  */
-struct PlayerError {
+struct PlayerError
+{
     domain::ServiceError error_;
     PlaybackSnapshot     snapshot_;
 };
@@ -362,7 +430,8 @@ using PlayerResult = std::expected<PlaybackSnapshot, PlayerError>;
  * @brief Minimal single-item playback state service; asynchronous audio results return as PlayerEvent values.
  * zh_CN: 单曲播放阶段的最小状态服务；异步音频结果通过 PlayerEvent 回送。
  */
-class PlayerService {
+class PlayerService
+{
 public:
     using Clock     = std::function<domain::SteadyTimePoint()>;
     PlayerService() = default;
@@ -372,7 +441,10 @@ public:
      */
     explicit PlayerService(Clock clock);
 
-    [[nodiscard]] PlaybackSnapshot snapshot() const noexcept { return snapshot_; }
+    [[nodiscard]] PlaybackSnapshot snapshot() const noexcept
+    {
+        return snapshot_;
+    }
     /** Export the recoverable position, never an outstanding seek target or an old UI binding. */
     [[nodiscard]] std::optional<SavedPlaybackPosition> saved_position() const noexcept;
     /** Query on the player owner before dispatching to audio. A displayed restore position is not a request. */
@@ -382,18 +454,21 @@ public:
     [[nodiscard]] PlayerResult handle(const PlayerEvent& event);
 
 private:
-    struct SeekTimeline {
+    struct SeekTimeline
+    {
         PlaybackSource source_;
         bool           legacyHint_ = false;
         [[nodiscard]] bool accepts(const PlaybackSource& actual) const noexcept;
     };
     /* The position is meaningful only on this timeline. Neither a checkpoint nor a seek is a playback grant. */
-    struct MediaPosition {
+    struct MediaPosition
+    {
         std::uint32_t               positionMs_ = 0;
         std::optional<SeekTimeline> timeline_;
     };
 
-    struct StagedStart {
+    struct StagedStart
+    {
         PlaybackStarted start_;
         bool            receivedInBudget_; /* Captured on first valid delivery; duplicates cannot grant or revoke it. */
     };
@@ -413,8 +488,10 @@ private:
     /* Start a new physical checkpoint; publishing it later must not reinitialize it. */
     void record_start(const PlaybackStarted& start, domain::SteadyTimePoint receivedAt) noexcept;
     void install_pending_start() noexcept;
-    [[nodiscard]] const PlaybackStarted* known_start() const noexcept {
-        if (outputAnchor_) {
+    [[nodiscard]] const PlaybackStarted* known_start() const noexcept
+    {
+        if (outputAnchor_)
+        {
             return &*outputAnchor_;
         }
         return pendingOutputStart_ ? &pendingOutputStart_->start_ : nullptr;
@@ -436,7 +513,8 @@ private:
     [[nodiscard]] PlayerResult accept_release(const ReleasedOutput& release, bool interrupted,
                                               domain::SteadyTimePoint now);
     void apply_play_intent() noexcept;
-    [[nodiscard]] const MediaPosition& navigation_position() const noexcept {
+    [[nodiscard]] const MediaPosition& navigation_position() const noexcept
+    {
         return pendingSeek_ ? *pendingSeek_ : recovery_;
     }
     [[nodiscard]] std::optional<PlaybackSource> expected_source() const noexcept;
@@ -455,7 +533,10 @@ private:
                                              std::optional<bool>  sourceSeekable = std::nullopt);
     [[nodiscard]] PlayerResult fail_source(domain::ErrorCode code, const char* messageKey,
                                            std::optional<domain::SourceId> source);
-    [[nodiscard]] bool has_clock_anchor() const noexcept { return outputAnchor_.has_value(); }
+    [[nodiscard]] bool has_clock_anchor() const noexcept
+    {
+        return outputAnchor_.has_value();
+    }
     void reset_attempt_observations() noexcept;
     [[nodiscard]] std::optional<SeekTimeline> seek_origin() const noexcept;
     [[nodiscard]] bool seek_available() const noexcept;

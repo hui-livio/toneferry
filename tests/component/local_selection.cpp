@@ -7,7 +7,8 @@ import ToneFerry.Core.Domain;
 import ToneFerry.Test.MockAudioOutput;
 import ToneFerry.Test.MockByteStream;
 
-namespace {
+namespace
+{
 namespace app    = tone_ferry::core::application;
 namespace audio  = tone_ferry::core::audio;
 namespace domain = tone_ferry::core::domain;
@@ -17,7 +18,8 @@ constexpr audio::PcmFormat kFormat{
     .sampleRate_ = 48000, .layout_ = audio::ChannelLayout::Mono, .sampleType_ = audio::SampleType::Signed16};
 constexpr std::array kFrame{std::byte{0x12}, std::byte{0x34}};
 
-struct MemorySource final : app::ILocalTrackSource {
+struct MemorySource final : app::ILocalTrackSource
+{
     domain::LocalAssetId               asset_{domain::Uuid::random_v4()};
     domain::TrackId                    track_{domain::Uuid::random_v4()};
     std::optional<domain::OperationId> operation_{};
@@ -25,14 +27,18 @@ struct MemorySource final : app::ILocalTrackSource {
     std::binary_semaphore*             lookupEntered_{};
 
     domain::Result<domain::TrackId> find_track(domain::LocalAssetId            requested,
-                                               const domain::OperationContext& context) override {
+                                               const domain::OperationContext& context) override
+    {
         thread_    = std::this_thread::get_id();
         operation_ = context.operationId_;
-        if (lookupEntered_) {
+        if (lookupEntered_)
+        {
             lookupEntered_->release();
             const auto limit{SteadyTimePoint::clock::now() + std::chrono::seconds{1}};
-            while (SteadyTimePoint::clock::now() < limit) {
-                if (auto active{context.check_active(SteadyTimePoint::clock::now())}; !active) {
+            while (SteadyTimePoint::clock::now() < limit)
+            {
+                if (auto active{context.check_active(SteadyTimePoint::clock::now())}; !active)
+                {
                     return std::unexpected(std::move(active.error()));
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds{1});
@@ -40,7 +46,8 @@ struct MemorySource final : app::ILocalTrackSource {
             return std::unexpected(domain::ServiceError{
                 .code_ = domain::ErrorCode::Internal, .messageKey_ = "test.lookup_not_cancelled", .safeDetails_ = {}});
         }
-        if (requested != asset_) {
+        if (requested != asset_)
+        {
             return std::unexpected(domain::ServiceError{
                 .code_ = domain::ErrorCode::NotFound, .messageKey_ = "test.asset", .safeDetails_ = {}});
         }
@@ -48,49 +55,83 @@ struct MemorySource final : app::ILocalTrackSource {
     }
 };
 
-struct Services final : app::ICompositionServices {
+struct Services final : app::ICompositionServices
+{
     app::PlayerService&                      player_;
     std::thread::id                          database_{};
     std::thread::id                          savedOn_{};
     std::optional<app::PlaybackCheckpoint>   saved_{};
     std::move_only_function<void() noexcept> closeNotice_{};
 
-    explicit Services(app::PlayerService& service) : player_{service} {}
+    explicit Services(app::PlayerService& service) : player_{service}
+    {
+    }
 
-    app::Status open_storage() override {
+    app::Status open_storage() override
+    {
         database_ = std::this_thread::get_id();
         return {};
     }
-    app::Status start_plugin_worker() override { return {}; }
-    void notify_closing() noexcept override {
-        if (closeNotice_) {
+    app::Status start_plugin_worker() override
+    {
+        return {};
+    }
+    void notify_closing() noexcept override
+    {
+        if (closeNotice_)
+        {
             closeNotice_();
         }
     }
-    app::Status quiesce_work(SteadyTimePoint) noexcept override { return {}; }
+    app::Status quiesce_work(SteadyTimePoint) noexcept override
+    {
+        return {};
+    }
     domain::Result<app::PlaybackCheckpoint> capture_playback_state(const domain::Result<audio::OutputTiming>&,
-                                                                   SteadyTimePoint) override {
+                                                                   SteadyTimePoint) override
+    {
         return app::PlaybackCheckpoint::capture(player_);
     }
-    app::Status save_playback_state(app::PlaybackCheckpoint value, SteadyTimePoint) override {
+    app::Status save_playback_state(app::PlaybackCheckpoint value, SteadyTimePoint) override
+    {
         savedOn_ = std::this_thread::get_id();
         saved_   = std::move(value);
         return {};
     }
-    app::Status checkpoint_storage(SteadyTimePoint) override { return {}; }
-    void close_storage() noexcept override {}
-    void release_platform() noexcept override {}
+    app::Status checkpoint_storage(SteadyTimePoint) override
+    {
+        return {};
+    }
+    void close_storage() noexcept override
+    {
+    }
+    void release_platform() noexcept override
+    {
+    }
 };
 
-TEST_CASE("queued local selection delivers one result across the headless playback domains", "[headless][selection]") {
+TEST_CASE("queued local selection delivers one result across the headless playback domains", "[headless][selection]")
+{
     std::optional<domain::ErrorCode> expectedError{};
     bool                             closeDuringProbe{};
     bool                             loseOutputBeforeShutdown{};
-    SECTION("successful audio probe") {}
-    SECTION("successful audio probe followed by device loss") { loseOutputBeforeShutdown = true; }
-    SECTION("unavailable audio adapter") { expectedError = domain::ErrorCode::AudioDeviceUnavailable; }
-    SECTION("cancellation after audio preparation") { expectedError = domain::ErrorCode::Cancelled; }
-    SECTION("shutdown during audio preparation") {
+    SECTION("successful audio probe")
+    {
+    }
+    SECTION("successful audio probe followed by device loss")
+    {
+        loseOutputBeforeShutdown = true;
+    }
+    SECTION("unavailable audio adapter")
+    {
+        expectedError = domain::ErrorCode::AudioDeviceUnavailable;
+    }
+    SECTION("cancellation after audio preparation")
+    {
+        expectedError = domain::ErrorCode::Cancelled;
+    }
+    SECTION("shutdown during audio preparation")
+    {
         closeDuringProbe = true;
         expectedError    = domain::ErrorCode::Cancelled;
     }
@@ -118,16 +159,19 @@ TEST_CASE("queued local selection delivers one result across the headless playba
             const domain::OperationContext& context, std::stop_token stop) -> app::Status {
             probedOn        = std::this_thread::get_id();
             probedOperation = context.operationId_;
-            if (expectedError == domain::ErrorCode::AudioDeviceUnavailable) {
+            if (expectedError == domain::ErrorCode::AudioDeviceUnavailable)
+            {
                 return std::unexpected(domain::ServiceError{.code_        = domain::ErrorCode::AudioDeviceUnavailable,
                                                             .messageKey_  = "test.device_lost",
                                                             .safeDetails_ = {}});
             }
-            if (closeDuringProbe) {
+            if (closeDuringProbe)
+            {
                 std::unique_lock lock{audioGate};
                 audioEntered.release();
                 audioWake.wait_for(lock, stop, std::chrono::seconds{3}, [] { return false; });
-                if (!stop.stop_requested()) {
+                if (!stop.stop_requested())
+                {
                     return std::unexpected(domain::ServiceError{.code_        = domain::ErrorCode::Internal,
                                                                 .messageKey_  = "test.audio_not_woken",
                                                                 .safeDetails_ = {}});
@@ -140,26 +184,31 @@ TEST_CASE("queued local selection delivers one result across the headless playba
             };
             std::array<std::byte, kFrame.size()> buffer{};
             auto                                 read{stream.read(buffer)};
-            if (!read || read->bytes_ != kFrame.size() || negotiated != kFormat || asset != source.asset_) {
+            if (!read || read->bytes_ != kFrame.size() || negotiated != kFormat || asset != source.asset_)
+            {
                 return std::unexpected(domain::ServiceError{
                     .code_ = domain::ErrorCode::InvalidState, .messageKey_ = "test.invalid_probe", .safeDetails_ = {}});
             }
-            if (auto started{output.start()}; !started) {
+            if (auto started{output.start()}; !started)
+            {
                 return started;
             }
             const auto written{output.submit_pcm({buffer, 1})};
             const auto bytes{static_cast<audio::test::MockAudioOutput&>(output).captured_bytes()};
             const bool wroteFrame{written.status_ == audio::WriteStatus::Ok && written.acceptedFrames_ == 1 &&
                                   bytes.size() == captured.size()};
-            if (wroteFrame) {
+            if (wroteFrame)
+            {
                 std::ranges::copy(bytes, captured.begin());
             }
             auto stopped{output.stop()};
-            if (!wroteFrame) {
+            if (!wroteFrame)
+            {
                 return std::unexpected(domain::ServiceError{
                     .code_ = domain::ErrorCode::InvalidState, .messageKey_ = "test.invalid_probe", .safeDetails_ = {}});
             }
-            if (stopped && expectedError == domain::ErrorCode::Cancelled) {
+            if (stopped && expectedError == domain::ErrorCode::Cancelled)
+            {
                 context.cancellation_.cancel();
             }
             return stopped;
@@ -192,7 +241,8 @@ TEST_CASE("queued local selection delivers one result across the headless playba
     CHECK(rejected.error().code_ == domain::ErrorCode::Busy);
 
     int delivered{};
-    if (closeDuringProbe) {
+    if (closeDuringProbe)
+    {
         REQUIRE(root.deliver_one(true));
         REQUIRE(audioEntered.try_acquire_for(std::chrono::seconds{2}));
         REQUIRE_FALSE(reply);
@@ -210,12 +260,16 @@ TEST_CASE("queued local selection delivers one result across the headless playba
         REQUIRE(stagedDuringClose);
         REQUIRE_FALSE(*stagedDuringClose);
         CHECK(stagedDuringClose->error().code_ == domain::ErrorCode::InvalidState);
-    } else {
-        for (; !reply && delivered < 4; ++delivered) {
+    }
+    else
+    {
+        for (; !reply && delivered < 4; ++delivered)
+        {
             REQUIRE(root.deliver_one(true));
         }
         CHECK_FALSE(root.deliver_one());
-        if (loseOutputBeforeShutdown) {
+        if (loseOutputBeforeShutdown)
+        {
             bool deviceRemoved{};
             REQUIRE(root.post_audio(
                 context,
@@ -230,7 +284,9 @@ TEST_CASE("queued local selection delivers one result across the headless playba
             const auto shutdown{root.shutdown()};
             REQUIRE_FALSE(shutdown);
             CHECK(shutdown.error().code_ == domain::ErrorCode::AudioDeviceUnavailable);
-        } else {
+        }
+        else
+        {
             REQUIRE(root.shutdown());
         }
     }
@@ -247,20 +303,25 @@ TEST_CASE("queued local selection delivers one result across the headless playba
     CHECK(storage.savedOn_ == storage.database_);
     CHECK(storage.savedOn_ != probedOn);
     REQUIRE(storage.saved_);
-    if (expectedError) {
+    if (expectedError)
+    {
         REQUIRE_FALSE(reply->result_);
-        if (!closeDuringProbe) {
+        if (!closeDuringProbe)
+        {
             CHECK(delivered == 2);
         }
         CHECK(reply->result_.error().error_.code_ == *expectedError);
-        if (*expectedError == domain::ErrorCode::AudioDeviceUnavailable) {
+        if (*expectedError == domain::ErrorCode::AudioDeviceUnavailable)
+        {
             CHECK(reply->result_.error().error_.messageKey_ == "test.device_lost");
         }
         CHECK(reply->result_.error().error_.operation_ == context.operationId_);
         CHECK(reply->result_.error().snapshot_.currentItem_ == before);
         CHECK(storage.saved_->item_ == before);
         CHECK(storage.saved_->track_ == previousTrack);
-    } else {
+    }
+    else
+    {
         REQUIRE(reply->result_);
         CHECK(delivered == 3);
         CHECK(captured == kFrame);
@@ -271,7 +332,8 @@ TEST_CASE("queued local selection delivers one result across the headless playba
     }
 }
 
-TEST_CASE("shutdown cancels an in-flight local lookup with an independent request token", "[headless][selection]") {
+TEST_CASE("shutdown cancels an in-flight local lookup with an independent request token", "[headless][selection]")
+{
     std::binary_semaphore                  lookupEntered{0};
     MemorySource                           source;
     app::PlayerService                     player;
@@ -308,7 +370,8 @@ TEST_CASE("shutdown cancels an in-flight local lookup with an independent reques
 }
 
 TEST_CASE("playback ports sharing a root serialize selections and check request activity first",
-          "[headless][selection]") {
+          "[headless][selection]")
+{
     MemorySource                           source;
     app::PlayerService                     player;
     std::optional<app::PlayerCommandReply> reply{};
@@ -337,7 +400,8 @@ TEST_CASE("playback ports sharing a root serialize selections and check request 
 
     auto inactive{makeContext()};
     inactive.deadline_ = SteadyTimePoint::min();
-    for (const auto code : {domain::ErrorCode::DeadlineExceeded, domain::ErrorCode::Cancelled}) {
+    for (const auto code : {domain::ErrorCode::DeadlineExceeded, domain::ErrorCode::Cancelled})
+    {
         const auto sync{first.submit(app::PlayCommand{}, inactive)};
         REQUIRE_FALSE(sync.result_);
         CHECK(sync.result_.error().error_.code_ == code);
@@ -350,7 +414,8 @@ TEST_CASE("playback ports sharing a root serialize selections and check request 
     }
     const auto sync{second.submit(original, secondContext)};
     CHECK_FALSE(sync.result_);
-    if (!sync.result_) {
+    if (!sync.result_)
+    {
         CHECK(sync.result_.error().error_.code_ == domain::ErrorCode::Busy);
         CHECK(sync.result_.error().error_.operation_ == secondContext.operationId_);
         CHECK(sync.result_.error().snapshot_.currentItem_ == original.item_);
@@ -372,7 +437,8 @@ TEST_CASE("playback ports sharing a root serialize selections and check request 
     REQUIRE(root.shutdown());
 }
 
-TEST_CASE("local selections scoped to stale playback cannot replace the current item", "[headless][selection]") {
+TEST_CASE("local selections scoped to stale playback cannot replace the current item", "[headless][selection]")
+{
     MemorySource          source;
     app::PlayerService    player;
     unsigned              prepares{};
@@ -403,23 +469,30 @@ TEST_CASE("local selections scoped to stale playback cannot replace the current 
 
     auto stale{context};
     stale.operationId_ = domain::OperationId{domain::Uuid::random_v4()};
-    SECTION("stale session with the current generation") {
+    SECTION("stale session with the current generation")
+    {
         stale.playbackSessionId_  = firstLoad.result_->session_;
         stale.playbackGeneration_ = currentLoad.result_->generation_;
     }
-    SECTION("stale generation with the current session") {
+    SECTION("stale generation with the current session")
+    {
         stale.playbackSessionId_  = currentLoad.result_->session_;
         stale.playbackGeneration_ = firstLoad.result_->generation_;
     }
-    SECTION("stale generation without a session") { stale.playbackGeneration_ = firstLoad.result_->generation_; }
+    SECTION("stale generation without a session")
+    {
+        stale.playbackGeneration_ = firstLoad.result_->generation_;
+    }
 
     const auto queued{commands.submit(selection, stale, [&](app::PlayerCommandReply) noexcept { ++replies; })};
     CHECK_FALSE(queued);
-    if (!queued) {
+    if (!queued)
+    {
         CHECK(queued.error().code_ == domain::ErrorCode::Conflict);
         CHECK(queued.error().operation_ == stale.operationId_);
     }
-    while (root.deliver_one(true)) {
+    while (root.deliver_one(true))
+    {
     }
     CHECK(replies == 0);
     CHECK(prepares == 0);
@@ -436,7 +509,8 @@ TEST_CASE("local selections scoped to stale playback cannot replace the current 
     REQUIRE(root.shutdown());
 }
 
-TEST_CASE("local selection cannot overwrite a newer revision from the Music lane", "[headless][selection]") {
+TEST_CASE("local selection cannot overwrite a newer revision from the Music lane", "[headless][selection]")
+{
     MemorySource                           source;
     app::PlayerService                     player;
     std::optional<app::PlayerCommandReply> reply{};
@@ -460,13 +534,15 @@ TEST_CASE("local selection cannot overwrite a newer revision from the Music lane
         app::WorkerDomain::Music, context,
         [&](const domain::OperationContext&, std::stop_token) -> app::Status {
             auto updated{player.handle(app::BufferingStarted{eventContext})};
-            if (!updated) {
+            if (!updated)
+            {
                 return std::unexpected(std::move(updated.error().error_));
             }
             return {};
         },
         [](domain::OperationId, app::Status) noexcept {}));
-    while (root.deliver_one(true)) {
+    while (root.deliver_one(true))
+    {
     }
     REQUIRE(reply);
     REQUIRE_FALSE(reply->result_);

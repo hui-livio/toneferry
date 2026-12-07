@@ -6,15 +6,18 @@ import ToneFerry.Core.Domain;
 import ToneFerry.Test.VirtualClock;
 import ToneFerry.UI.Presentation;
 
-namespace {
+namespace
+{
 using namespace std::chrono_literals;
 namespace app    = tone_ferry::core::application;
 namespace domain = tone_ferry::core::domain;
 using Grade      = app::SourceGrade;
-app::ProviderReplyScope test_scope() {
+app::ProviderReplyScope test_scope()
+{
     return {domain::OperationId{domain::Uuid::random_v4()}, domain::ProviderId{"test"}, std::nullopt, 0};
 }
-TEST_CASE("initial selection waits only for improvements and seals at the probe cutoff", "[application][selection]") {
+TEST_CASE("initial selection waits only for improvements and seals at the probe cutoff", "[application][selection]")
+{
     tone_ferry::test::VirtualClock        clock;
     const auto                            deadline = clock.now() + 100ms;
     const auto                            scope    = test_scope();
@@ -24,24 +27,28 @@ TEST_CASE("initial selection waits only for improvements and seals at the probe 
     app::InitialSourceSelection selector{probes, deadline, domain::CancellationToken{}.observe()};
     REQUIRE(selector.confirm(0, scope, Grade::HighFull, clock.now()));
     REQUIRE_FALSE(selector.poll(clock.now()).complete_);
-    SECTION("better full recording confirmed before cutoff wins") {
+    SECTION("better full recording confirmed before cutoff wins")
+    {
         clock.advance_by(99ms);
         REQUIRE(selector.confirm(1, scope, Grade::LosslessFull, clock.now()));
         CHECK(selector.poll(clock.now()).winner_ == 1);
     }
-    SECTION("confirmation at the cutoff cannot displace a playable result even before timer delivery") {
+    SECTION("confirmation at the cutoff cannot displace a playable result even before timer delivery")
+    {
         clock.advance_by(100ms);
         CHECK_FALSE(selector.confirm(1, scope, Grade::LosslessFull, clock.now()));
         CHECK(selector.poll(clock.now()).winner_ == 0);
     }
-    SECTION("confirmed preview never outranks a full track") {
+    SECTION("confirmed preview never outranks a full track")
+    {
         REQUIRE(selector.confirm(
             1, scope, app::confirmed_grade(domain::MediaExtent::Preview, domain::MediaQuality::Lossless), clock.now()));
         CHECK(selector.poll(clock.now()).winner_ == 0);
     }
 }
 TEST_CASE("initial selection respects same-grade preference without waiting on lower ceilings",
-          "[application][selection]") {
+          "[application][selection]")
+{
     tone_ferry::test::VirtualClock        clock;
     const auto                            scope = test_scope();
     const std::array<app::SourceProbe, 3> probes{
@@ -54,7 +61,8 @@ TEST_CASE("initial selection respects same-grade preference without waiting on l
     CHECK(selector.poll(clock.now()).winner_ == 0);
     CHECK_FALSE(selector.confirm(2, scope, Grade::Preview, clock.now()));
 }
-TEST_CASE("no confirmation is not a preview or a playable fallback", "[application][selection]") {
+TEST_CASE("no confirmation is not a preview or a playable fallback", "[application][selection]")
+{
     tone_ferry::test::VirtualClock        clock;
     const auto                            scope = test_scope();
     const std::array<app::SourceProbe, 1> probes{{{scope, Grade::LosslessFull}}};
@@ -65,8 +73,8 @@ TEST_CASE("no confirmation is not a preview or a playable fallback", "[applicati
     CHECK_FALSE(result.winner_);
 }
 
-TEST_CASE("a playable search badge never guesses completeness from quality or entitlement",
-          "[presentation][selection]") {
+TEST_CASE("a playable search badge never guesses completeness from quality or entitlement", "[presentation][selection]")
+{
     using Badge = tone_ferry::ui::presentation::SourceBadgeView;
     Badge badge{domain::ProviderId{"A"}, "provider", "lossless", domain::SourceAvailability::Available};
     CHECK(badge.extent_ == domain::MediaExtent::Unknown);
@@ -78,22 +86,34 @@ TEST_CASE("a playable search badge never guesses completeness from quality or en
 }
 
 TEST_CASE("ENTITLE-01 stale provider grants cannot enter the current selection or its projections",
-          "[application][selection]") {
+          "[application][selection]")
+{
     tone_ferry::test::VirtualClock clock;
     auto                           b = test_scope();
     b.account_                       = domain::AccountId{domain::Uuid::random_v4()};
     auto a                           = b;
-    SECTION("different account with the same VIP label and epoch") {
+    SECTION("different account with the same VIP label and epoch")
+    {
         a.account_ = domain::AccountId{domain::Uuid::random_v4()};
     }
-    SECTION("same account after reauthorization") { ++b.authEpoch_; }
-    SECTION("service-owned account switches without exposing account IDs") {
+    SECTION("same account after reauthorization")
+    {
+        ++b.authEpoch_;
+    }
+    SECTION("service-owned account switches without exposing account IDs")
+    {
         a.account_.reset();
         b.account_.reset();
         ++b.authEpoch_;
     }
-    SECTION("old operation for the same account") { a.operation_ = domain::OperationId{domain::Uuid::random_v4()}; }
-    SECTION("different provider") { a.provider_ = domain::ProviderId{"other"}; }
+    SECTION("old operation for the same account")
+    {
+        a.operation_ = domain::OperationId{domain::Uuid::random_v4()};
+    }
+    SECTION("different provider")
+    {
+        a.provider_ = domain::ProviderId{"other"};
+    }
     const std::array<app::SourceProbe, 2> probes{
         {{b, Grade::LosslessFull}, {b, Grade::Full}}
     };
@@ -122,7 +142,8 @@ TEST_CASE("ENTITLE-01 stale provider grants cannot enter the current selection o
 }
 
 TEST_CASE("revoking the old selection also rejects a matching in-flight grant before its cutoff",
-          "[application][selection]") {
+          "[application][selection]")
+{
     tone_ferry::test::VirtualClock        clock;
     domain::CancellationToken             lifetime;
     const auto                            scope = test_scope();

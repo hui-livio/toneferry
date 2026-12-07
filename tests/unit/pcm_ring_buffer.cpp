@@ -4,13 +4,16 @@ import std;
 import ToneFerry.Core.Audio;
 import ToneFerry.Test.MockAudioOutput;
 
-namespace {
+namespace
+{
 using namespace tone_ferry::core::audio;
 constexpr PcmFormat kFormat{
     .sampleRate_ = 48'000, .layout_ = ChannelLayout::Stereo, .sampleType_ = SampleType::Signed16};
 
-const char* status_name(WriteStatus status) noexcept {
-    switch (status) {
+const char* status_name(WriteStatus status) noexcept
+{
+    switch (status)
+    {
     case WriteStatus::Ok:
         return "Ok";
     case WriteStatus::WouldBlock:
@@ -27,10 +30,12 @@ const char* status_name(WriteStatus status) noexcept {
     return "Unknown";
 }
 
-TEST_CASE("PCM ring preserves short writes across wrap and output backpressure", "[audio][ring]") {
+TEST_CASE("PCM ring preserves short writes across wrap and output backpressure", "[audio][ring]")
+{
     constexpr std::size_t                                      kFrames = 5;
     std::array<std::byte, kFrames * kFormat.bytes_per_frame()> bytes{};
-    for (std::size_t i = 0; i < bytes.size(); ++i) {
+    for (std::size_t i = 0; i < bytes.size(); ++i)
+    {
         bytes[i] = static_cast<std::byte>(i + 1);
     }
     const auto            expected = bytes;
@@ -73,7 +78,8 @@ TEST_CASE("PCM ring preserves short writes across wrap and output backpressure",
     REQUIRE(std::ranges::equal(output.captured_bytes(), expected));
 }
 
-TEST_CASE("PCM ring rejects invalid frames and clears only queued data", "[audio][ring]") {
+TEST_CASE("PCM ring rejects invalid frames and clears only queued data", "[audio][ring]")
+{
     constexpr auto kMax = std::numeric_limits<std::size_t>::max();
     REQUIRE_THROWS_AS((PcmRingBuffer{kFormat, 0}), std::invalid_argument);
     REQUIRE_THROWS_AS((PcmRingBuffer{PcmFormat{}, 1}), std::invalid_argument);
@@ -98,7 +104,8 @@ TEST_CASE("PCM ring rejects invalid frames and clears only queued data", "[audio
     REQUIRE(ring.consume(1));
 }
 
-TEST_CASE("PCM ring resumes after underrun without exposing unaccepted frames", "[audio][ring]") {
+TEST_CASE("PCM ring resumes after underrun without exposing unaccepted frames", "[audio][ring]")
+{
     PcmRingBuffer                                    ring{kFormat, 2};
     std::array<std::byte, kFormat.bytes_per_frame()> frame{};
     REQUIRE(ring.write({frame, 1}).acceptedFrames_ == 1);
@@ -115,7 +122,8 @@ TEST_CASE("PCM ring resumes after underrun without exposing unaccepted frames", 
     REQUIRE(ring.consume(1));
 }
 
-TEST_CASE("PCM ring hands frames between one producer and one consumer", "[audio][ring]") {
+TEST_CASE("PCM ring hands frames between one producer and one consumer", "[audio][ring]")
+{
     constexpr std::size_t kRounds = 1024;
     const auto            frame   = [](std::size_t i) {
         return std::array{static_cast<std::byte>(i & 255), static_cast<std::byte>(i >> 8)};
@@ -127,18 +135,22 @@ TEST_CASE("PCM ring hands frames between one producer and one consumer", "[audio
     std::barrier boundary{2};
     bool         producerOk = true;
     std::jthread producer{[&] {
-        for (std::size_t i = 1; i <= kRounds; ++i) {
-            if (ring.write({frame(i), 1}).acceptedFrames_ != 1) {
+        for (std::size_t i = 1; i <= kRounds; ++i)
+        {
+            if (ring.write({frame(i), 1}).acceptedFrames_ != 1)
+            {
                 producerOk = false;
             }
             boundary.arrive_and_wait();
         }
     }};
     bool         consumerOk = true;
-    for (std::size_t i = 0; i < kRounds; ++i) {
+    for (std::size_t i = 0; i < kRounds; ++i)
+    {
         const auto view = ring.peek();
         if (view.frameCount_ == 0 || !std::ranges::equal(view.bytes_.first(kMono.bytes_per_frame()), frame(i)) ||
-            !ring.consume(1)) {
+            !ring.consume(1))
+        {
             consumerOk = false;
         }
         boundary.arrive_and_wait();
@@ -149,7 +161,8 @@ TEST_CASE("PCM ring hands frames between one producer and one consumer", "[audio
     REQUIRE(std::ranges::equal(ring.peek().bytes_, frame(kRounds)));
 }
 
-TEST_CASE("PCM ring publishes ordered frames without per-batch synchronization", "[audio][ring][spsc]") {
+TEST_CASE("PCM ring publishes ordered frames without per-batch synchronization", "[audio][ring][spsc]")
+{
     using Clock                     = std::chrono::steady_clock;
     constexpr std::size_t kCapacity = 13, kWriteBatch = 19, kReadBatch = 7;
     constexpr std::size_t kFrames = 65537;
@@ -165,27 +178,31 @@ TEST_CASE("PCM ring publishes ordered frames without per-batch synchronization",
     std::size_t      sent = 0;
     WriteResult      invalidResult{};  // Like sent, inspected only after join.
     std::jthread     producer{[&](std::stop_token stop) {
-        while (sent < kFrames && !stop.stop_requested() && Clock::now() < deadline) {
+        while (sent < kFrames && !stop.stop_requested() && Clock::now() < deadline)
+        {
             const auto batch  = source.subspan(sent, std::min(kWriteBatch, kFrames - sent));
             const auto result = ring.write({std::as_bytes(batch), batch.size()});
             if (result.acceptedFrames_ > batch.size() ||
-                result.status_ !=
-                    (result.acceptedFrames_ == batch.size() ? WriteStatus::Ok : WriteStatus::WouldBlock)) {
+                result.status_ != (result.acceptedFrames_ == batch.size() ? WriteStatus::Ok : WriteStatus::WouldBlock))
+            {
                 invalidResult = result;
                 writeFailed.store(true, std::memory_order_relaxed);
                 return;
             }
             sent += result.acceptedFrames_;
-            if (result.acceptedFrames_ == 0) {
+            if (result.acceptedFrames_ == 0)
+            {
                 std::this_thread::yield();
             }
         }
     }};
 
     std::size_t received = 0;
-    while (received < kFrames && !writeFailed.load(std::memory_order_relaxed) && Clock::now() < deadline) {
+    while (received < kFrames && !writeFailed.load(std::memory_order_relaxed) && Clock::now() < deadline)
+    {
         const auto view = ring.peek();
-        if (view.frameCount_ == 0) {
+        if (view.frameCount_ == 0)
+        {
             std::this_thread::yield();
             continue;
         }
@@ -199,14 +216,16 @@ TEST_CASE("PCM ring publishes ordered frames without per-batch synchronization",
         received += count;
     }
     producer.join();
-    if (writeFailed.load(std::memory_order_relaxed)) {
+    if (writeFailed.load(std::memory_order_relaxed))
+    {
         FAIL("Invalid ring.write result: frameOffset=" << sent
                                                        << ", requestedFrames=" << std::min(kWriteBatch, kFrames - sent)
                                                        << ", acceptedFrames=" << invalidResult.acceptedFrames_
                                                        << ", status=" << status_name(invalidResult.status_) << " ("
                                                        << static_cast<unsigned>(invalidResult.status_) << ")");
     }
-    if (sent != kFrames || received != kFrames) {
+    if (sent != kFrames || received != kFrames)
+    {
         FAIL("PCM transfer timed out: sent=" << sent << ", received=" << received << ", total=" << kFrames);
     }
     REQUIRE(ring.readable_frames() == 0);

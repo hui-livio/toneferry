@@ -6,69 +6,97 @@ import ToneFerry.Core.Application;
 import ToneFerry.Core.Audio;
 import ToneFerry.Core.Domain;
 
-namespace {
+namespace
+{
 namespace app    = tone_ferry::core::application;
 namespace audio  = tone_ferry::core::audio;
 namespace domain = tone_ferry::core::domain;
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 
-domain::OperationContext request() {
+domain::OperationContext request()
+{
     return {.operationId_  = domain::OperationId{domain::Uuid::random_v4()},
             .deadline_     = Clock::time_point::max(),
             .cancellation_ = {},
             .retryBudget_  = {}};
 }
 
-struct Services final : app::ICompositionServices {
+struct Services final : app::ICompositionServices
+{
     std::size_t     completions_{};
     std::size_t     atSave_{};
     std::thread::id openThread_{}, captureThread_{}, saveThread_{}, checkpointThread_{}, closeThread_{};
     bool            failOpen_{}, failCapture_{};
-    app::Status open_storage() override {
+    app::Status open_storage() override
+    {
         openThread_ = std::this_thread::get_id();
-        if (failOpen_) {
+        if (failOpen_)
+        {
             return std::unexpected(domain::ServiceError{
                 .code_ = domain::ErrorCode::StorageFailure, .messageKey_ = "test.open", .safeDetails_ = {}});
         }
         return {};
     }
-    app::Status start_plugin_worker() override { return {}; }
-    void notify_closing() noexcept override {}
-    app::Status quiesce_work(Clock::time_point) noexcept override { return {}; }
+    app::Status start_plugin_worker() override
+    {
+        return {};
+    }
+    void notify_closing() noexcept override
+    {
+    }
+    app::Status quiesce_work(Clock::time_point) noexcept override
+    {
+        return {};
+    }
     domain::Result<app::PlaybackCheckpoint> capture_playback_state(const domain::Result<audio::OutputTiming>&,
-                                                                   Clock::time_point) override {
+                                                                   Clock::time_point) override
+    {
         captureThread_ = std::this_thread::get_id();
-        if (failCapture_) {
+        if (failCapture_)
+        {
             return std::unexpected(domain::ServiceError{
                 .code_ = domain::ErrorCode::AudioDeviceUnavailable, .messageKey_ = "test.capture", .safeDetails_ = {}});
         }
         return app::PlaybackCheckpoint{};
     }
-    app::Status save_playback_state(app::PlaybackCheckpoint, Clock::time_point) override {
+    app::Status save_playback_state(app::PlaybackCheckpoint, Clock::time_point) override
+    {
         saveThread_ = std::this_thread::get_id();
         atSave_     = completions_;
         return {};
     }
-    app::Status checkpoint_storage(Clock::time_point) override {
+    app::Status checkpoint_storage(Clock::time_point) override
+    {
         checkpointThread_ = std::this_thread::get_id();
         return {};
     }
-    void close_storage() noexcept override { closeThread_ = std::this_thread::get_id(); }
-    void release_platform() noexcept override {}
+    void close_storage() noexcept override
+    {
+        closeThread_ = std::this_thread::get_id();
+    }
+    void release_platform() noexcept override
+    {
+    }
 };
 
-struct Fixture {
+struct Fixture
+{
     std::unique_ptr<Services> services_ = std::make_unique<Services>();
     Services&                 observed_ = *services_;
     app::CompositionRoot      root_{std::move(services_), audio::make_null_audio_output()};
 };
 
-TEST_CASE("work captures are destroyed on the worker before completion delivery", "[execution]") {
+TEST_CASE("work captures are destroyed on the worker before completion delivery", "[execution]")
+{
     std::thread::id worker{}, destroyed{};
-    struct Resource {
+    struct Resource
+    {
         std::thread::id& observed_;
-        ~Resource() { observed_ = std::this_thread::get_id(); }
+        ~Resource()
+        {
+            observed_ = std::this_thread::get_id();
+        }
     };
     const bool failWork{GENERATE(false, true)};
     bool       destroyedBeforeDelivery{};
@@ -79,7 +107,8 @@ TEST_CASE("work captures are destroyed on the worker before completion delivery"
         [&, resource = std::unique_ptr<Resource>{}](const auto&, std::stop_token) mutable -> app::Status {
             worker   = std::this_thread::get_id();
             resource = std::make_unique<Resource>(destroyed);
-            if (failWork) {
+            if (failWork)
+            {
                 throw std::runtime_error("test.work");
             }
             return {};
@@ -96,7 +125,8 @@ TEST_CASE("work captures are destroyed on the worker before completion delivery"
     REQUIRE(host.root_.shutdown());
 }
 
-TEST_CASE("storage lifecycle uses the same database thread as ordinary work", "[execution]") {
+TEST_CASE("storage lifecycle uses the same database thread as ordinary work", "[execution]")
+{
     std::thread::id database{};
     Fixture         host;
     REQUIRE(host.root_.start({.sampleRate_ = 48000}));
@@ -117,9 +147,11 @@ TEST_CASE("storage lifecycle uses the same database thread as ordinary work", "[
     CHECK(host.observed_.closeThread_ == database);
 }
 
-TEST_CASE("storage failures preserve database thread cleanup", "[execution]") {
+TEST_CASE("storage failures preserve database thread cleanup", "[execution]")
+{
     Fixture host;
-    SECTION("partially opened storage is closed on its opening thread") {
+    SECTION("partially opened storage is closed on its opening thread")
+    {
         host.observed_.failOpen_ = true;
         const auto result{host.root_.start({.sampleRate_ = 48000})};
         REQUIRE_FALSE(result);
@@ -127,7 +159,8 @@ TEST_CASE("storage failures preserve database thread cleanup", "[execution]") {
         CHECK(host.observed_.captureThread_ == std::thread::id{});
         CHECK(host.observed_.checkpointThread_ == std::thread::id{});
     }
-    SECTION("failed capture skips the write and still checkpoints") {
+    SECTION("failed capture skips the write and still checkpoints")
+    {
         host.observed_.failCapture_ = true;
         REQUIRE(host.root_.start({.sampleRate_ = 48000}));
         const auto result{host.root_.shutdown()};
@@ -140,7 +173,8 @@ TEST_CASE("storage failures preserve database thread cleanup", "[execution]") {
     CHECK(host.observed_.closeThread_ == host.observed_.openThread_);
 }
 
-TEST_CASE("all four domains execute FIFO on distinct workers and deliver on the owner", "[execution]") {
+TEST_CASE("all four domains execute FIFO on distinct workers and deliver on the owner", "[execution]")
+{
     constexpr std::array kTargets{app::WorkerDomain::Music, app::WorkerDomain::Audio, app::WorkerDomain::Database,
                                   app::WorkerDomain::Plugin};
     std::array<std::thread::id, 4> owners;
@@ -150,15 +184,18 @@ TEST_CASE("all four domains execute FIFO on distinct workers and deliver on the 
     bool                           consistent = true;
     Fixture                        host;
     REQUIRE(host.root_.start({.sampleRate_ = 48000}));
-    for (std::size_t i = 0; i < kTargets.size(); ++i) {
-        for (int seq = 0; seq < 2; ++seq) {
+    for (std::size_t i = 0; i < kTargets.size(); ++i)
+    {
+        for (int seq = 0; seq < 2; ++seq)
+        {
             auto ctx = request();
             REQUIRE(host.root_.post(
                 kTargets[i], ctx,
                 [&, i, seq](const auto&, std::stop_token) -> app::Status {
                     if (seq == 0)
                         owners[i] = std::this_thread::get_id();
-                    if (owners[i] != std::this_thread::get_id() || executed[i]++ != seq) {
+                    if (owners[i] != std::this_thread::get_id() || executed[i]++ != seq)
+                    {
                         throw std::logic_error("wrong worker or order");
                     }
                     return {};
@@ -170,7 +207,8 @@ TEST_CASE("all four domains execute FIFO on distinct workers and deliver on the 
                 }));
         }
     }
-    while (host.root_.deliver_one(true)) {
+    while (host.root_.deliver_one(true))
+    {
     }
     CHECK(consistent);
     CHECK(std::ranges::all_of(delivered, [](int count) { return count == 2; }));
@@ -179,7 +217,8 @@ TEST_CASE("all four domains execute FIFO on distinct workers and deliver on the 
     REQUIRE(host.root_.shutdown());
 }
 
-TEST_CASE("shutdown wakes running work and drains a full queue before final save", "[execution]") {
+TEST_CASE("shutdown wakes running work and drains a full queue before final save", "[execution]")
+{
     constexpr auto                      kCapacity = app::kPluginDomain.queueCapacity_;
     std::binary_semaphore               entered{0};
     std::mutex                          mutex;
@@ -192,9 +231,12 @@ TEST_CASE("shutdown wakes running work and drains a full queue before final save
     auto receive = [&](std::size_t index, domain::OperationId expected) {
         return [&, index, expected](domain::OperationId id, app::Status result) noexcept {
             facts &= id == expected;
-            if (index == 0) {
+            if (index == 0)
+            {
                 facts &= result.has_value();
-            } else {
+            }
+            else
+            {
                 facts &=
                     !result && result.error().code_ == domain::ErrorCode::Cancelled && result.error().operation_ == id;
             }
@@ -219,7 +261,8 @@ TEST_CASE("shutdown wakes running work and drains a full queue before final save
         ++queuedRuns;
         return {};
     };
-    for (std::size_t i = 1; i <= kCapacity; ++i) {
+    for (std::size_t i = 1; i <= kCapacity; ++i)
+    {
         auto ctx = request();
         REQUIRE(host.root_.post(app::WorkerDomain::Plugin, ctx, queued, receive(i, ctx.operationId_)));
     }
@@ -241,7 +284,8 @@ TEST_CASE("shutdown wakes running work and drains a full queue before final save
     CHECK(closed.error().code_ == domain::ErrorCode::InvalidState);
 }
 
-TEST_CASE("undelivered results bound admission even after the ordinary queue empties", "[execution]") {
+TEST_CASE("undelivered results bound admission even after the ordinary queue empties", "[execution]")
+{
     std::binary_semaphore ran{0};
     std::size_t           delivered{};
     Fixture               host;
@@ -255,7 +299,8 @@ TEST_CASE("undelivered results bound admission even after the ordinary queue emp
             },
             [&](auto, app::Status) noexcept { ++delivered; });
     };
-    for (std::size_t i = 0; i <= app::kPluginDomain.queueCapacity_; ++i) {
+    for (std::size_t i = 0; i <= app::kPluginDomain.queueCapacity_; ++i)
+    {
         REQUIRE(submit());
         REQUIRE(ran.try_acquire_for(3s));
     }
@@ -265,13 +310,15 @@ TEST_CASE("undelivered results bound admission even after the ordinary queue emp
     CHECK(saturated.error().safeDetails_.at("queueDepth") == "0");
     REQUIRE(host.root_.deliver_one(true));
     REQUIRE(submit());
-    while (host.root_.deliver_one(true)) {
+    while (host.root_.deliver_one(true))
+    {
     }
     CHECK(delivered == app::kPluginDomain.queueCapacity_ + 2);
     REQUIRE(host.root_.shutdown());
 }
 
-TEST_CASE("queued cancellation expiry and worker exceptions reach the owner once", "[execution]") {
+TEST_CASE("queued cancellation expiry and worker exceptions reach the owner once", "[execution]")
+{
     std::binary_semaphore                           entered{0}, release{0};
     std::array<std::optional<domain::ErrorCode>, 4> errors{};
     unsigned                                        invoked{};
@@ -309,7 +356,8 @@ TEST_CASE("queued cancellation expiry and worker exceptions reach the owner once
         [](const auto&, std::stop_token) -> app::Status { throw std::runtime_error("private data"); }, receive(3)));
     std::this_thread::sleep_until(expired.deadline_);
     release.release();
-    while (host.root_.deliver_one(true)) {
+    while (host.root_.deliver_one(true))
+    {
     }
     CHECK(invoked == 0);
     CHECK_FALSE(errors[0]);
@@ -319,7 +367,8 @@ TEST_CASE("queued cancellation expiry and worker exceptions reach the owner once
     CHECK(host.observed_.completions_ == 4);
     REQUIRE(host.root_.shutdown());
 }
-TEST_CASE("owner completion can dispatch and post without recursively closing or pumping", "[execution]") {
+TEST_CASE("owner completion can dispatch and post without recursively closing or pumping", "[execution]")
+{
     bool    dispatched{}, reentrantBusy{}, nestedPump{}, secondDelivered{};
     Fixture host;
     REQUIRE(host.root_.start({.sampleRate_ = 48000}));

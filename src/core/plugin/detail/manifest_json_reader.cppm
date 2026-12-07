@@ -6,7 +6,8 @@ export module ToneFerry.Core.Plugin.Detail.ManifestReader;
 
 import std;
 
-export namespace tone_ferry::core::plugin {
+export namespace tone_ferry::core::plugin
+{
 
 /**
  * @brief Stores JSON object members in key order.

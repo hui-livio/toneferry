@@ -3,13 +3,19 @@ export module ToneFerry.Core.Application:HostOperationLog;
 import std;
 import ToneFerry.Core.Domain;
 
-export namespace tone_ferry::core::application {
+export namespace tone_ferry::core::application
+{
 
 /**
  * @brief Allowlisted operations at the host lifecycle boundary.
  * zh_CN: 宿主生命周期日志只接受预定义操作，不接受自由文本。
  */
-enum class HostOperation : std::uint8_t { Start, Dispatch, Shutdown };
+enum class HostOperation : std::uint8_t
+{
+    Start,
+    Dispatch,
+    Shutdown
+};
 
 /**
  * @brief Formats one JSON object without a line terminator, for the caller's diagnostic sink.

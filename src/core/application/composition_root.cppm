@@ -7,7 +7,8 @@ import :PlayerContract;
 import ToneFerry.Core.Audio;
 import ToneFerry.Core.Domain;
 
-export namespace tone_ferry::core::application {
+export namespace tone_ferry::core::application
+{
 
 using Status = domain::Result<void>;
 
@@ -15,7 +16,8 @@ using Status = domain::Result<void>;
  * @brief Defines platform-neutral lifecycle ports.
  * zh_CN: 不依赖平台类型的生命周期端口；实现者在各服务自己的执行域完成操作。
  */
-class ICompositionServices {
+class ICompositionServices
+{
 public:
     virtual ~ICompositionServices()             = default;
     [[nodiscard]] virtual Status open_storage() = 0;
@@ -26,7 +28,10 @@ public:
      * @brief Releases the Provider on Plugin after accepted work drains.
      * zh_CN: 部分启动失败、到期或 dispose 失败时同样释放会话。
      */
-    [[nodiscard]] virtual Status stop_plugin_worker(domain::SteadyTimePoint) { return {}; }
+    [[nodiscard]] virtual Status stop_plugin_worker(domain::SteadyTimePoint)
+    {
+        return {};
+    }
     /**
      * @brief Drains accepted work before shutdown.
      * zh_CN: 等待插件后台任务及所有 PCM 生产者、在途写入退出，不关闭音频设备和数据库。
@@ -65,7 +70,8 @@ class PlaybackCommands;
  * zh_CN: 无 UI 的一次性生命周期组合根，拥有注入的后端；不会自动播放。
  * zh_CN: 生命周期与命令均在同一拥有者线程串行调用；后台任务只查询取消令牌。
  */
-class CompositionRoot {
+class CompositionRoot
+{
 public:
     CompositionRoot(std::unique_ptr<ICompositionServices> services, std::unique_ptr<audio::IAudioOutput> output);
     CompositionRoot(const CompositionRoot&)            = delete;
@@ -112,9 +118,17 @@ public:
 private:
     friend class PlaybackCommands;
 
-    enum class State : std::uint8_t { Created, Starting, Running, Closing, Closed };
+    enum class State : std::uint8_t
+    {
+        Created,
+        Starting,
+        Running,
+        Closing,
+        Closed
+    };
 
-    struct PendingSelection {
+    struct PendingSelection
+    {
         const PlayerService& player_;
         PlaybackSnapshot     before_;
     };

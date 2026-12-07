@@ -6,30 +6,64 @@ import ToneFerry.Core.Audio;
 import ToneFerry.Core.Domain;
 import ToneFerry.Core.Plugin;
 
-export namespace tone_ferry::platform::arch {
+export namespace tone_ferry::platform::arch
+{
 
-enum class LocalPlaybackState { Idle, Opening, Playing, Finished, Failed };
+/** en: Owner-thread states of a single local playback operation.
+ * zh_CN: 单次本地播放操作在拥有者线程上呈现的状态。
+ */
+enum class LocalPlaybackState
+{
+    Idle,
+    Opening,
+    Playing,
+    Finished,
+    Failed
+};
 
-struct LocalPlaybackSnapshot {
+/** en: Read-only playback state with an error code on failure.
+ * zh_CN: 只读播放状态；失败时附带错误码。
+ */
+struct LocalPlaybackSnapshot
+{
     LocalPlaybackState                     state_{LocalPlaybackState::Idle};
     std::optional<core::domain::ErrorCode> error_{};
 };
 
-/** Arch 单文件 Alpha 装配。拥有组合根与 Provider；所有公开调用在组合根拥有者线程。 */
-class LocalPlaybackSession {
+/** en: Owns the composition root and provider. Call all methods on the root owner thread.
+ * zh_CN: 拥有组合根和音源会话；所有公开方法均在组合根拥有者线程调用。
+ */
+class LocalPlaybackSession
+{
 public:
+    /** en: Takes a trusted worker path, signed archive, pinned public key, and owned output.
+ * zh_CN: 接收可信 Worker 路径、签名包和固定公钥，并接管音频输出。
+ */
     LocalPlaybackSession(std::filesystem::path worker, std::vector<std::byte> archive,
                          std::optional<core::plugin::Ed25519PublicKey> key,
                          std::unique_ptr<core::audio::IAudioOutput>    output);
+    /** en: Releases the session if explicit shutdown was omitted.
+ * zh_CN: 未显式关停时兜底释放会话。
+ */
     ~LocalPlaybackSession();
     LocalPlaybackSession(const LocalPlaybackSession&)            = delete;
     LocalPlaybackSession& operator=(const LocalPlaybackSession&) = delete;
 
+    /** en: Starts the verified provider and opens the default output before accepting work.
+ * zh_CN: 启动已验签的音源并打开默认输出，然后才接受工作。
+ */
     [[nodiscard]] core::application::Status start();
-    /** 仅接受用户明确选择的绝对路径或可信随包样例；在途期间拒绝新选择。 */
+    /** en: Accepts only an explicitly selected absolute path or trusted bundled sample; rejects overlap.
+ * zh_CN: 只接受用户明确选择的绝对路径或可信随包样例；播放任务在途时拒绝新请求。
+ */
     [[nodiscard]] core::application::Status open_file(std::filesystem::path path, std::string displayName);
-    /** 交付就绪操作，并返回只读状态；Playing 表示已提交首帧，而非硬件听感确认。 */
+    /** en: Delivers ready results. Playing means the output accepted PCM, not that it was audible.
+ * zh_CN: 交付就绪结果。Playing 表示输出已接收 PCM，不代表已确认设备出声。
+ */
     [[nodiscard]] LocalPlaybackSnapshot poll();
+    /** en: Stops admission, cancels and drains work, then releases the provider and output.
+ * zh_CN: 停止接收新工作，取消并收回在途任务，再释放音源和输出。
+ */
     [[nodiscard]] core::application::Status shutdown();
 
 private:

@@ -5,14 +5,16 @@ import ToneFerry.Core.Application;
 import ToneFerry.Core.Domain;
 import ToneFerry.Test.PlayerClockSample;
 
-namespace {
+namespace
+{
 
 namespace app    = tone_ferry::core::application;
 namespace domain = tone_ferry::core::domain;
 using tone_ferry::test::checkpoint_at;
 using tone_ferry::test::clock_at;
 
-TEST_CASE("player contract starts idle with a stable empty snapshot", "[application][playback]") {
+TEST_CASE("player contract starts idle with a stable empty snapshot", "[application][playback]")
+{
     const auto snapshot = app::PlaybackSnapshot::idle();
 
     REQUIRE(snapshot.revision_ == 0);
@@ -36,7 +38,8 @@ TEST_CASE("player contract starts idle with a stable empty snapshot", "[applicat
     REQUIRE_FALSE(snapshot.error_.has_value());
 }
 
-TEST_CASE("player commands carry only stable value types", "[application][playback]") {
+TEST_CASE("player commands carry only stable value types", "[application][playback]")
+{
     const auto item = app::PlaybackItem{
         .queueItem_  = domain::QueueItemId{domain::Uuid::random_v4()},
         .track_      = domain::TrackId{domain::Uuid::random_v4()},
@@ -52,7 +55,8 @@ TEST_CASE("player commands carry only stable value types", "[application][playba
     REQUIRE(std::get<app::SeekCommand>(seek).positionMs_ == 1200);
 }
 
-TEST_CASE("player service loads one item without starting playback", "[application][playback]") {
+TEST_CASE("player service loads one item without starting playback", "[application][playback]")
+{
     app::PlayerService      service;
     const app::PlaybackItem item{
         .queueItem_  = domain::QueueItemId{domain::Uuid::random_v4()},
@@ -73,7 +77,8 @@ TEST_CASE("player service loads one item without starting playback", "[applicati
     REQUIRE_FALSE(result->session_.has_value());
 }
 
-TEST_CASE("player service starts resolving when an item is loaded for immediate playback", "[application][playback]") {
+TEST_CASE("player service starts resolving when an item is loaded for immediate playback", "[application][playback]")
+{
     app::PlayerService      service;
     const app::PlaybackItem item{
         .queueItem_  = domain::QueueItemId{domain::Uuid::random_v4()},
@@ -92,7 +97,8 @@ TEST_CASE("player service starts resolving when an item is loaded for immediate 
     REQUIRE_FALSE(result->canSeek_);
 }
 
-TEST_CASE("player service rejects play without a loaded item", "[application][playback]") {
+TEST_CASE("player service rejects play without a loaded item", "[application][playback]")
+{
     app::PlayerService service;
 
     const auto result = service.handle(app::PlayCommand{});
@@ -104,7 +110,8 @@ TEST_CASE("player service rejects play without a loaded item", "[application][pl
     REQUIRE(service.snapshot().state_ == app::PlaybackState::Idle);
 }
 
-TEST_CASE("player service follows resolution and output events", "[application][playback]") {
+TEST_CASE("player service follows resolution and output events", "[application][playback]")
+{
     app::PlayerService      service;
     const app::PlaybackItem item{
         .queueItem_  = domain::QueueItemId{domain::Uuid::random_v4()},
@@ -131,7 +138,8 @@ TEST_CASE("player service follows resolution and output events", "[application][
     REQUIRE(service.handle(app::PlaybackStopped{.context_ = context})->state_ == app::PlaybackState::Stopped);
 }
 
-TEST_CASE("player service drops events from an older playback generation", "[application][playback]") {
+TEST_CASE("player service drops events from an older playback generation", "[application][playback]")
+{
     app::PlayerService      service;
     const app::PlaybackItem item{
         .queueItem_  = domain::QueueItemId{domain::Uuid::random_v4()},
@@ -150,7 +158,8 @@ TEST_CASE("player service drops events from an older playback generation", "[app
     REQUIRE(service.snapshot().state_ == app::PlaybackState::Resolving);
 }
 
-TEST_CASE("player service drops events from a cancelled operation", "[application][playback]") {
+TEST_CASE("player service drops events from a cancelled operation", "[application][playback]")
+{
     app::PlayerService      service;
     const app::PlaybackItem item{
         .queueItem_  = domain::QueueItemId{domain::Uuid::random_v4()},
@@ -171,7 +180,8 @@ TEST_CASE("player service drops events from a cancelled operation", "[applicatio
     REQUIRE(result->state_ == app::PlaybackState::Resolving);
 }
 
-TEST_CASE("player service drops events after their deadline", "[application][playback]") {
+TEST_CASE("player service drops events after their deadline", "[application][playback]")
+{
     app::PlayerService      service;
     const app::PlaybackItem item{
         .queueItem_  = domain::QueueItemId{domain::Uuid::random_v4()},
@@ -190,7 +200,8 @@ TEST_CASE("player service drops events after their deadline", "[application][pla
     REQUIRE(result->state_ == app::PlaybackState::Resolving);
 }
 
-TEST_CASE("player service keeps a paused pipeline on play and makes pause idempotent", "[application][playback]") {
+TEST_CASE("player service keeps a paused pipeline on play and makes pause idempotent", "[application][playback]")
+{
     app::PlayerService      service;
     const app::PlaybackItem item{
         .queueItem_  = domain::QueueItemId{domain::Uuid::random_v4()},
@@ -216,7 +227,8 @@ TEST_CASE("player service keeps a paused pipeline on play and makes pause idempo
     REQUIRE(service.handle(app::StopCommand{})->generation_ == context.generation_ + 1);
 }
 
-TEST_CASE("player service creates a fresh cancellation scope when restarting", "[application][playback]") {
+TEST_CASE("player service creates a fresh cancellation scope when restarting", "[application][playback]")
+{
     app::PlayerService      service;
     const app::PlaybackItem item{
         .queueItem_  = domain::QueueItemId{domain::Uuid::random_v4()},
@@ -248,7 +260,8 @@ TEST_CASE("player service creates a fresh cancellation scope when restarting", "
     REQUIRE(service.handle(app::BufferingStarted{.context_ = second})->state_ == app::PlaybackState::Buffering);
 }
 
-TEST_CASE("player service can play again after stop with a new cancellation scope", "[application][playback]") {
+TEST_CASE("player service can play again after stop with a new cancellation scope", "[application][playback]")
+{
     app::PlayerService      service;
     const app::PlaybackItem item{
         .queueItem_  = domain::QueueItemId{domain::Uuid::random_v4()},
@@ -270,7 +283,8 @@ TEST_CASE("player service can play again after stop with a new cancellation scop
     REQUIRE(service.handle(app::BufferingStarted{.context_ = second})->state_ == app::PlaybackState::Buffering);
 }
 
-TEST_CASE("player service resumes a released paused pipeline by resolving a new session", "[application][playback]") {
+TEST_CASE("player service resumes a released paused pipeline by resolving a new session", "[application][playback]")
+{
     app::PlayerService      service;
     const app::PlaybackItem item{
         .queueItem_  = domain::QueueItemId{domain::Uuid::random_v4()},
@@ -303,7 +317,8 @@ TEST_CASE("player service resumes a released paused pipeline by resolving a new 
     REQUIRE(resumed->generation_ > context.generation_);
 }
 
-TEST_CASE("an early ordinary output start waits for buffering without a redelivery", "[application][playback]") {
+TEST_CASE("an early ordinary output start waits for buffering without a redelivery", "[application][playback]")
+{
     app::PlayerService      service;
     const app::PlaybackItem item{
         .queueItem_  = domain::QueueItemId{domain::Uuid::random_v4()},
@@ -324,7 +339,8 @@ TEST_CASE("an early ordinary output start waits for buffering without a redelive
     CHECK(service.handle(started)->revision_ == before.revision_ + 1);
 }
 
-TEST_CASE("player service does not reset generation when loading a replacement item", "[application][playback]") {
+TEST_CASE("player service does not reset generation when loading a replacement item", "[application][playback]")
+{
     app::PlayerService      service;
     const app::PlaybackItem first{
         .queueItem_  = domain::QueueItemId{domain::Uuid::random_v4()},
@@ -347,8 +363,8 @@ TEST_CASE("player service does not reset generation when loading a replacement i
     REQUIRE_FALSE(result->session_.has_value());
 }
 
-TEST_CASE("player service changes intent during preparation without restarting the session",
-          "[application][playback]") {
+TEST_CASE("player service changes intent during preparation without restarting the session", "[application][playback]")
+{
     app::PlayerService      service;
     const app::PlaybackItem item{
         .queueItem_  = domain::QueueItemId{domain::Uuid::random_v4()},
@@ -369,7 +385,8 @@ TEST_CASE("player service changes intent during preparation without restarting t
     REQUIRE(resumed->revision_ > revision);
 }
 
-TEST_CASE("player service reports play capability for active states", "[application][playback]") {
+TEST_CASE("player service reports play capability for active states", "[application][playback]")
+{
     app::PlayerService      service;
     const app::PlaybackItem item{
         .queueItem_  = domain::QueueItemId{domain::Uuid::random_v4()},
@@ -395,7 +412,8 @@ TEST_CASE("player service reports play capability for active states", "[applicat
     REQUIRE(stale->generation_ == context.generation_ + 1);
 }
 
-TEST_CASE("player service retries a failed session with a new generation", "[application][playback]") {
+TEST_CASE("player service retries a failed session with a new generation", "[application][playback]")
+{
     app::PlayerService      service;
     const app::PlaybackItem item{
         .queueItem_  = domain::QueueItemId{domain::Uuid::random_v4()},
@@ -421,7 +439,8 @@ TEST_CASE("player service retries a failed session with a new generation", "[app
     REQUIRE_FALSE(retry->error_.has_value());
 }
 
-TEST_CASE("player service rejects seek while stopped", "[application][playback]") {
+TEST_CASE("player service rejects seek while stopped", "[application][playback]")
+{
     app::PlayerService      service;
     const app::PlaybackItem item{
         .queueItem_  = domain::QueueItemId{domain::Uuid::random_v4()},
@@ -438,7 +457,8 @@ TEST_CASE("player service rejects seek while stopped", "[application][playback]"
     REQUIRE(service.snapshot().state_ == app::PlaybackState::Stopped);
 }
 
-TEST_CASE("player service clamps seek beyond a known duration to the track end", "[application][playback]") {
+TEST_CASE("player service clamps seek beyond a known duration to the track end", "[application][playback]")
+{
     app::PlayerService      service;
     const app::PlaybackItem item{
         .queueItem_  = domain::QueueItemId{domain::Uuid::random_v4()},
@@ -458,7 +478,8 @@ TEST_CASE("player service clamps seek beyond a known duration to the track end",
     REQUIRE(result->state_ == app::PlaybackState::Seeking);
 }
 
-TEST_CASE("player service advances generation when seek invalidates a retained pipeline", "[application][playback]") {
+TEST_CASE("player service advances generation when seek invalidates a retained pipeline", "[application][playback]")
+{
     app::PlayerService      service;
     const app::PlaybackItem item{
         .queueItem_  = domain::QueueItemId{domain::Uuid::random_v4()},
@@ -485,7 +506,8 @@ TEST_CASE("player service advances generation when seek invalidates a retained p
     REQUIRE(stale->revision_ == result->revision_);
 }
 
-TEST_CASE("player service seeks a retained paused pipeline with a new generation", "[application][playback]") {
+TEST_CASE("player service seeks a retained paused pipeline with a new generation", "[application][playback]")
+{
     app::PlayerService      service;
     const app::PlaybackItem item{
         .queueItem_  = domain::QueueItemId{domain::Uuid::random_v4()},
@@ -506,7 +528,8 @@ TEST_CASE("player service seeks a retained paused pipeline with a new generation
     REQUIRE(result->generation_ == context.generation_ + 1);
 }
 
-TEST_CASE("player service returns the current snapshot for invalid duration input", "[application][playback]") {
+TEST_CASE("player service returns the current snapshot for invalid duration input", "[application][playback]")
+{
     app::PlayerService      service;
     const app::PlaybackItem item{
         .queueItem_  = domain::QueueItemId{domain::Uuid::random_v4()},

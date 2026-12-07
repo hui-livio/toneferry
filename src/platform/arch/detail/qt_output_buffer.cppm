@@ -3,25 +3,33 @@ export module ToneFerry.Platform.Arch.Detail.QtOutputBuffer;
 import std;
 import ToneFerry.Core.Audio;
 
-export namespace tone_ferry::platform::arch::detail {
+export namespace tone_ferry::platform::arch::detail
+{
 
 /** One playback run: Audio submits whole frames; only the Qt device callback consumes them. */
-class QtOutputBuffer {
+class QtOutputBuffer
+{
 public:
-    QtOutputBuffer(core::audio::PcmFormat format, std::size_t frames) : ring_{format, frames} {}
+    QtOutputBuffer(core::audio::PcmFormat format, std::size_t frames) : ring_{format, frames}
+    {
+    }
 
-    [[nodiscard]] core::audio::WriteResult write(core::audio::PcmView pcm) noexcept {
+    [[nodiscard]] core::audio::WriteResult write(core::audio::PcmView pcm) noexcept
+    {
         const auto result{ring_.write(pcm)};
         accepted_ += result.acceptedFrames_;
         return result;
     }
 
-    void fill(std::span<std::byte> destination) noexcept {
+    void fill(std::span<std::byte> destination) noexcept
+    {
         const auto stride{ring_.format().bytes_per_frame()};
-        while (destination.size() >= stride) {
+        while (destination.size() >= stride)
+        {
             const auto pcm{ring_.peek()};
             const auto count{std::min(pcm.frameCount_, destination.size() / stride)};
-            if (!count) {
+            if (!count)
+            {
                 break;
             }
             const auto bytes{count * stride};
@@ -35,7 +43,8 @@ public:
     }
 
     /** Counts only media taken by Qt, not a precise hardware playhead. Audio domain only. */
-    [[nodiscard]] core::audio::OutputTiming timing() const noexcept {
+    [[nodiscard]] core::audio::OutputTiming timing() const noexcept
+    {
         const auto rendered{rendered_.load(std::memory_order_relaxed)};
         const auto queued{accepted_ - rendered};
         const auto rate{ring_.format().sampleRate_};

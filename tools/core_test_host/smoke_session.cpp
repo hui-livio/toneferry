@@ -3,9 +3,11 @@ module ToneFerry.Tools.SmokeSession;
 import ToneFerry.Core.Domain;
 import ToneFerry.Test.MockByteStream;
 
-namespace tone_ferry::tools {
+namespace tone_ferry::tools
+{
 
-namespace {
+namespace
+{
 
 namespace app    = tone_ferry::core::application;
 namespace audio  = tone_ferry::core::audio;
@@ -13,27 +15,33 @@ namespace domain = tone_ferry::core::domain;
 using domain::SteadyTimePoint;
 
 app::Status prepare_selection(audio::IAudioOutput& output, audio::PcmFormat format, domain::LocalAssetId,
-                              const domain::OperationContext&, std::stop_token) {
+                              const domain::OperationContext&, std::stop_token)
+{
     std::array<std::byte, kProbeFormat.bytes_per_frame()> frame{};
     audio::test::MockByteStream                           stream{std::vector<std::byte>(frame.size())};
     auto                                                  read{stream.read(frame)};
-    if (!read) {
+    if (!read)
+    {
         return std::unexpected(std::move(read.error()));
     }
-    if (read->bytes_ != frame.size() || format != kProbeFormat) {
+    if (read->bytes_ != frame.size() || format != kProbeFormat)
+    {
         return std::unexpected(domain::ServiceError{
             .code_ = domain::ErrorCode::InvalidState, .messageKey_ = "host.invalid_probe_frame", .safeDetails_ = {}});
     }
-    if (auto started{output.start()}; !started) {
+    if (auto started{output.start()}; !started)
+    {
         return started;
     }
     const auto written{output.submit_pcm({frame, 1})};
     auto       timing{output.query_timing()};
     auto       stopped{output.stop()};
-    if (!timing) {
+    if (!timing)
+    {
         return std::unexpected(std::move(timing.error()));
     }
-    if (written.status_ != audio::WriteStatus::Ok || written.acceptedFrames_ != 1 || timing->renderedFrames_ != 1) {
+    if (written.status_ != audio::WriteStatus::Ok || written.acceptedFrames_ != 1 || timing->renderedFrames_ != 1)
+    {
         return std::unexpected(domain::ServiceError{.code_        = domain::ErrorCode::InvalidState,
                                                     .messageKey_  = "host.probe_frame_not_rendered",
                                                     .safeDetails_ = {}});
@@ -41,14 +49,17 @@ app::Status prepare_selection(audio::IAudioOutput& output, audio::PcmFormat form
     return stopped;
 }
 
-class MemorySource final : public app::ILocalTrackSource {
+class MemorySource final : public app::ILocalTrackSource
+{
 public:
     const domain::LocalAssetId asset_{domain::Uuid::random_v4()};
     const domain::TrackId      track_{domain::Uuid::random_v4()};
 
     [[nodiscard]] domain::Result<domain::TrackId> find_track(domain::LocalAssetId requested,
-                                                             const domain::OperationContext&) override {
-        if (requested == asset_) {
+                                                             const domain::OperationContext&) override
+    {
+        if (requested == asset_)
+        {
             return track_;
         }
         return std::unexpected(domain::ServiceError{
@@ -56,35 +67,59 @@ public:
     }
 };
 
-class MemoryCheckpointStore final : public app::IPlaybackCheckpointStore {
+class MemoryCheckpointStore final : public app::IPlaybackCheckpointStore
+{
 public:
     std::optional<app::PlaybackCheckpoint> saved_;
 
-    [[nodiscard]] app::Status save(app::PlaybackCheckpoint checkpoint, SteadyTimePoint) override {
+    [[nodiscard]] app::Status save(app::PlaybackCheckpoint checkpoint, SteadyTimePoint) override
+    {
         saved_ = std::move(checkpoint);
         return {};
     }
 };
 
-class SmokeServices final : public app::ICompositionServices {
+class SmokeServices final : public app::ICompositionServices
+{
 public:
     SmokeServices(const app::PlayerService& player, app::IPlaybackCheckpointStore& storage)
-        : player_{player}, storage_{storage} {}
-    [[nodiscard]] app::Status open_storage() override { return {}; }
-    [[nodiscard]] app::Status start_plugin_worker() override { return {}; }
-    void notify_closing() noexcept override {}
-    [[nodiscard]] app::Status quiesce_work(SteadyTimePoint) noexcept override { return {}; }
+        : player_{player}, storage_{storage}
+    {
+    }
+    [[nodiscard]] app::Status open_storage() override
+    {
+        return {};
+    }
+    [[nodiscard]] app::Status start_plugin_worker() override
+    {
+        return {};
+    }
+    void notify_closing() noexcept override
+    {
+    }
+    [[nodiscard]] app::Status quiesce_work(SteadyTimePoint) noexcept override
+    {
+        return {};
+    }
     [[nodiscard]] domain::Result<app::PlaybackCheckpoint>
-    capture_playback_state(const domain::Result<audio::OutputTiming>&, SteadyTimePoint) override {
+    capture_playback_state(const domain::Result<audio::OutputTiming>&, SteadyTimePoint) override
+    {
         return app::PlaybackCheckpoint::capture(player_);
     }
-    [[nodiscard]] app::Status save_playback_state(app::PlaybackCheckpoint checkpoint,
-                                                  SteadyTimePoint         deadline) override {
+    [[nodiscard]] app::Status save_playback_state(app::PlaybackCheckpoint checkpoint, SteadyTimePoint deadline) override
+    {
         return storage_.save(std::move(checkpoint), deadline);
     }
-    [[nodiscard]] app::Status checkpoint_storage(SteadyTimePoint) override { return {}; }
-    void close_storage() noexcept override {}
-    void release_platform() noexcept override {}
+    [[nodiscard]] app::Status checkpoint_storage(SteadyTimePoint) override
+    {
+        return {};
+    }
+    void close_storage() noexcept override
+    {
+    }
+    void release_platform() noexcept override
+    {
+    }
 
 private:
     const app::PlayerService&      player_;
@@ -93,7 +128,8 @@ private:
 
 } /* namespace */
 
-struct SmokeSession::State {
+struct SmokeSession::State
+{
     MemorySource          source_;
     MemoryCheckpointStore storage_;
     app::PlayerService    player_;
@@ -102,14 +138,26 @@ struct SmokeSession::State {
     app::SelectLocalItem  selection_{source_.asset_, domain::QueueItemId{domain::Uuid::random_v4()}};
 };
 
-SmokeSession::SmokeSession() : state_{std::make_unique<State>()} {}
+SmokeSession::SmokeSession() : state_{std::make_unique<State>()}
+{
+}
 SmokeSession::~SmokeSession() = default;
 
-app::CompositionRoot& SmokeSession::root() noexcept { return state_->root_; }
-app::PlaybackCommands& SmokeSession::commands() noexcept { return state_->commands_; }
-app::SelectLocalItem SmokeSession::selection() const noexcept { return state_->selection_; }
+app::CompositionRoot& SmokeSession::root() noexcept
+{
+    return state_->root_;
+}
+app::PlaybackCommands& SmokeSession::commands() noexcept
+{
+    return state_->commands_;
+}
+app::SelectLocalItem SmokeSession::selection() const noexcept
+{
+    return state_->selection_;
+}
 
-bool SmokeSession::has_saved_selection() const noexcept {
+bool SmokeSession::has_saved_selection() const noexcept
+{
     const auto& saved{state_->storage_.saved_};
     return saved && saved->item_ == state_->selection_.item_ && saved->track_ == state_->source_.track_;
 }

@@ -4,10 +4,13 @@ import std;
 import ToneFerry.Core.Audio;
 import ToneFerry.Core.Domain;
 
-namespace tone_ferry::core::application {
-namespace {
+namespace tone_ferry::core::application
+{
+namespace
+{
 
-PlayerResult invalid_state(const PlaybackSnapshot& snapshot, const char* messageKey) {
+PlayerResult invalid_state(const PlaybackSnapshot& snapshot, const char* messageKey)
+{
     return std::unexpected(PlayerError{
         .error_    = domain::ServiceError{.code_        = domain::ErrorCode::InvalidState,
                                           .messageKey_  = messageKey,
@@ -16,7 +19,8 @@ PlayerResult invalid_state(const PlaybackSnapshot& snapshot, const char* message
     });
 }
 
-PlayerResult invalid_argument(const PlaybackSnapshot& snapshot, const char* messageKey) {
+PlayerResult invalid_argument(const PlaybackSnapshot& snapshot, const char* messageKey)
+{
     return std::unexpected(PlayerError{
         .error_    = domain::ServiceError{.code_        = domain::ErrorCode::InvalidArgument,
                                           .messageKey_  = messageKey,
@@ -25,51 +29,60 @@ PlayerResult invalid_argument(const PlaybackSnapshot& snapshot, const char* mess
     });
 }
 
-bool matches_attempt(const PlaybackSnapshot& snapshot, const PlaybackEventContext& context) noexcept {
+bool matches_attempt(const PlaybackSnapshot& snapshot, const PlaybackEventContext& context) noexcept
+{
     return snapshot.state_ != PlaybackState::Ended && snapshot.state_ != PlaybackState::Failed && snapshot.operation_ &&
            context.operation_ && *snapshot.operation_ == *context.operation_ && snapshot.session_ &&
            *snapshot.session_ == context.session_ && snapshot.generation_ == context.generation_;
 }
 
-bool active_context(const PlaybackEventContext& context, domain::SteadyTimePoint now) noexcept {
+bool active_context(const PlaybackEventContext& context, domain::SteadyTimePoint now) noexcept
+{
     return !context.cancellation_.is_cancelled() && now < context.deadline_;
 }
 
-bool same_start(const PlaybackStarted& a, const PlaybackStarted& b) noexcept {
+bool same_start(const PlaybackStarted& a, const PlaybackStarted& b) noexcept
+{
     return a.reference() == b.reference() && a.startPositionMs_ == b.startPositionMs_ && a.source_ == b.source_;
 }
 
-std::uint32_t clamp_to_duration(std::uint32_t positionMs, std::optional<std::uint32_t> durationMs) noexcept {
+std::uint32_t clamp_to_duration(std::uint32_t positionMs, std::optional<std::uint32_t> durationMs) noexcept
+{
     return durationMs ? std::min(positionMs, *durationMs) : positionMs;
 }
 
-bool valid_edition(const PlaybackSource& source) noexcept {
+bool valid_edition(const PlaybackSource& source) noexcept
+{
     return !source.edition_.previewEndMs_ ||
            (source.edition_.extent_ == domain::MediaExtent::Preview && *source.edition_.previewEndMs_ != 0);
 }
 
-bool playable_edition(const PlaybackSource& source) noexcept {
+bool playable_edition(const PlaybackSource& source) noexcept
+{
     /* ID-only legacy receipts may lack coverage metadata. A structured choice is not a legacy asset. */
     return valid_edition(source) &&
            (source.edition_.extent_ == domain::MediaExtent::FullTrack ||
             source.edition_.extent_ == domain::MediaExtent::Preview || source.edition_ == domain::MediaEdition{});
 }
 
-std::optional<PlaybackSource> legacy_identity(const std::optional<PlaybackSource>& hint) noexcept {
+std::optional<PlaybackSource> legacy_identity(const std::optional<PlaybackSource>& hint) noexcept
+{
     if (!hint || hint->edition_ != domain::MediaEdition{})
         return std::nullopt;
     /* No binding on the event: preserve routing/capability only, never a catalogue quality claim. */
     return PlaybackSource{hint->id_, hint->seekable_};
 }
 
-bool whole_timeline(const PlaybackSource& source, bool legacyWholeAssetsVerified) noexcept {
+bool whole_timeline(const PlaybackSource& source, bool legacyWholeAssetsVerified) noexcept
+{
     return source.edition_.extent_ == domain::MediaExtent::FullTrack ||
            (legacyWholeAssetsVerified && source.edition_ == domain::MediaEdition{} &&
             source.quality_ == domain::MediaQuality::Unknown);
 }
 
 /* Across process boundaries require a reproducible content/clip version, not just a source or quality tier. */
-bool persistable_position(const domain::MediaEdition& edition, std::uint32_t ms) noexcept {
+bool persistable_position(const domain::MediaEdition& edition, std::uint32_t ms) noexcept
+{
     if (!ms || !edition.version_)
         return false;
     if (edition.extent_ == domain::MediaExtent::FullTrack)
@@ -77,33 +90,39 @@ bool persistable_position(const domain::MediaEdition& edition, std::uint32_t ms)
     return edition.extent_ == domain::MediaExtent::Preview && edition.previewEndMs_ && ms <= *edition.previewEndMs_;
 }
 
-bool valid_checkpoint_for(const SavedPlaybackPosition& saved, const PlaybackItem& item) noexcept {
+bool valid_checkpoint_for(const SavedPlaybackPosition& saved, const PlaybackItem& item) noexcept
+{
     return saved.item_ == item.queueItem_ && saved.track_ == item.track_ &&
            persistable_position(saved.edition_, saved.positionMs_);
 }
 
 std::optional<std::uint32_t> duration_hint(const PlaybackItem&                  item,
-                                           const std::optional<PlaybackSource>& source) noexcept {
+                                           const std::optional<PlaybackSource>& source) noexcept
+{
     return source && source->edition_.extent_ == domain::MediaExtent::Preview ? source->edition_.previewEndMs_
                                                                               : item.durationMs_;
 }
 
-bool is_preparing(PlaybackState state) noexcept {
+bool is_preparing(PlaybackState state) noexcept
+{
     return state == PlaybackState::Resolving || state == PlaybackState::Buffering || state == PlaybackState::Seeking ||
            state == PlaybackState::Switching;
 }
 
-bool is_active_state(PlaybackState state) noexcept {
+bool is_active_state(PlaybackState state) noexcept
+{
     return is_preparing(state) || state == PlaybackState::Playing || state == PlaybackState::Paused;
 }
 
 bool authorized(const PendingSourceSwitch& pending, const SourceSwitchPermit& permit,
-                domain::SteadyTimePoint at) noexcept {
+                domain::SteadyTimePoint at) noexcept
+{
     return pending.verified_ && pending.verified_->permit_ == permit && at >= pending.verified_->issuedAt_;
 }
 
 bool valid_output_clock(const audio::AudioClockSnapshot& clock, const PlaybackSnapshot& snapshot,
-                        domain::SteadyTimePoint now) noexcept {
+                        domain::SteadyTimePoint now) noexcept
+{
     return clock.session_ == snapshot.session_ && clock.generation_ == snapshot.generation_ && clock.sampleRate_ != 0 &&
            clock.sampledAt_ <= now && clock.confirmedPositionMs_ <= clock.sampledPositionMs_ &&
            clock.sampledPositionMs_ <= clock.positionMs_ && clock.lastExactFrames_ <= clock.renderedFrames_ &&
@@ -112,18 +131,21 @@ bool valid_output_clock(const audio::AudioClockSnapshot& clock, const PlaybackSn
 }
 
 bool covers_checkpoint(const audio::AudioClockSnapshot& clock, domain::SteadyTimePoint sampledAt,
-                       std::uint32_t confirmedMs) noexcept {
+                       std::uint32_t confirmedMs) noexcept
+{
     return clock.sampledAt_ >= sampledAt && clock.confirmedPositionMs_ >= confirmedMs;
 }
 
 bool matches_window_rate(const audio::AudioClockSnapshot&                clock,
-                         const std::optional<audio::PreviewFrameWindow>& window) noexcept {
+                         const std::optional<audio::PreviewFrameWindow>& window) noexcept
+{
     return !window || clock.sampleRate_ == window->sample_rate();
 }
 
 } /* namespace */
 
-std::optional<SavedPlaybackPosition> PlayerService::saved_position() const noexcept {
+std::optional<SavedPlaybackPosition> PlayerService::saved_position() const noexcept
+{
     if (restoreCheckpoint_ && !known_start())
         return restoreCheckpoint_;
     if (!item_ || !recovery_.timeline_ || recovery_.timeline_->legacyHint_)
@@ -134,50 +156,63 @@ std::optional<SavedPlaybackPosition> PlayerService::saved_position() const noexc
     return SavedPlaybackPosition{item_->queueItem_, item_->track_, media.id_, media.edition_, recovery_.positionMs_};
 }
 
-std::optional<RestoreSeekTarget> PlayerService::restore_seek_target(const PlaybackEventContext& context) const {
+std::optional<RestoreSeekTarget> PlayerService::restore_seek_target(const PlaybackEventContext& context) const
+{
     if (!restoreRequest_ || !pendingSeek_ || !matches_attempt(snapshot_, context) || !active_context(context, clock_()))
         return std::nullopt;
     return RestoreSeekTarget{*resolvedThisAttempt_, pendingSeek_->positionMs_, *restoreRequest_};
 }
 
-PlayerService::PlayerService(Clock clock) : clock_(std::move(clock)) {
-    if (!clock_) {
+PlayerService::PlayerService(Clock clock) : clock_(std::move(clock))
+{
+    if (!clock_)
+    {
         throw std::invalid_argument("PlayerService requires a monotonic clock");
     }
 }
 
-PlayerResult PlayerService::handle(const PlayerCommand& command) {
+PlayerResult PlayerService::handle(const PlayerCommand& command)
+{
     return std::visit(
         [this]<typename Command>(const Command& value) -> PlayerResult {
-            if constexpr (std::same_as<Command, PlayCommand> || std::same_as<Command, ResumeCommand>) {
-                if (!item_) {
+            if constexpr (std::same_as<Command, PlayCommand> || std::same_as<Command, ResumeCommand>)
+            {
+                if (!item_)
+                {
                     return invalid_state(snapshot_, "player.no_current_item");
                 }
-                if (is_preparing(snapshot_.state_) ||
-                    (snapshot_.state_ == PlaybackState::Paused && snapshot_.session_)) {
-                    if (snapshot_.intent_ == PlaybackIntent::Play) {
+                if (is_preparing(snapshot_.state_) || (snapshot_.state_ == PlaybackState::Paused && snapshot_.session_))
+                {
+                    if (snapshot_.intent_ == PlaybackIntent::Play)
+                    {
                         return snapshot_;
                     }
                     return resume_current_attempt();
                 }
-                if (snapshot_.state_ == PlaybackState::Playing) {
+                if (snapshot_.state_ == PlaybackState::Playing)
+                {
                     return snapshot_;
                 }
                 if (snapshot_.state_ != PlaybackState::Paused &&
                     !(std::same_as<Command, PlayCommand> &&
-                      (snapshot_.state_ == PlaybackState::Failed || snapshot_.state_ == PlaybackState::Stopped))) {
+                      (snapshot_.state_ == PlaybackState::Failed || snapshot_.state_ == PlaybackState::Stopped)))
+                {
                     return invalid_state(snapshot_, std::same_as<Command, PlayCommand> ? "player.play_invalid_state"
                                                                                        : "player.resume_invalid_state");
                 }
                 if (snapshot_.state_ == PlaybackState::Paused && snapshot_.atConfirmedEnd_ &&
-                    !snapshot_.pendingSourceSwitch_) {
+                    !snapshot_.pendingSourceSwitch_)
+                {
                     /* Single-item natural completion was deferred by Pause; resume is not a replay. */
                     stop_playback();
-                } else {
+                }
+                else
+                {
                     const bool freshSelection =
                         (snapshot_.state_ == PlaybackState::Stopped || snapshot_.state_ == PlaybackState::Failed) &&
                         recovery_.positionMs_ == 0;
-                    if (freshSelection && recovery_.timeline_) {
+                    if (freshSelection && recovery_.timeline_)
+                    {
                         recovery_ = {};
                         restore_uncommitted_duration();
                     }
@@ -187,25 +222,35 @@ PlayerResult PlayerService::handle(const PlayerCommand& command) {
                 snapshot_.userInitiated_ = true;
                 commit_change();
                 return snapshot_;
-            } else if constexpr (std::same_as<Command, LoadCommand>) {
+            }
+            else if constexpr (std::same_as<Command, LoadCommand>)
+            {
                 return load_item(value.item_,
                                  value.playImmediately_ ? PlaybackState::Resolving : PlaybackState::Stopped,
                                  value.exactVariant_);
-            } else if constexpr (std::same_as<Command, RestoreItemCommand>) {
+            }
+            else if constexpr (std::same_as<Command, RestoreItemCommand>)
+            {
                 if (snapshot_.state_ != PlaybackState::Idle)
                     return invalid_state(snapshot_, "player.restore_requires_idle");
                 return load_item(value.item_, PlaybackState::Paused, std::nullopt, value.checkpoint_);
-            } else if constexpr (std::same_as<Command, PauseCommand>) {
-                if (!item_) {
+            }
+            else if constexpr (std::same_as<Command, PauseCommand>)
+            {
+                if (!item_)
+                {
                     return invalid_state(snapshot_, "player.no_current_item");
                 }
-                if (!is_active_state(snapshot_.state_)) {
+                if (!is_active_state(snapshot_.state_))
+                {
                     return invalid_state(snapshot_, "player.pause_invalid_state");
                 }
-                if (snapshot_.intent_ == PlaybackIntent::Pause) {
+                if (snapshot_.intent_ == PlaybackIntent::Pause)
+                {
                     return snapshot_;
                 }
-                if (has_clock_anchor()) {
+                if (has_clock_anchor())
+                {
                     snapshot_.state_ = PlaybackState::Paused;
                 }
                 snapshot_.intent_ = PlaybackIntent::Pause;
@@ -213,25 +258,35 @@ PlayerResult PlayerService::handle(const PlayerCommand& command) {
                 snapshot_.userInitiated_ = true;
                 commit_change();
                 return snapshot_;
-            } else if constexpr (std::same_as<Command, StopCommand>) {
-                if (!item_) {
+            }
+            else if constexpr (std::same_as<Command, StopCommand>)
+            {
+                if (!item_)
+                {
                     return invalid_state(snapshot_, "player.no_current_item");
                 }
                 stop_playback();
                 snapshot_.userInitiated_ = true;
                 commit_change();
                 return snapshot_;
-            } else if constexpr (std::same_as<Command, SeekCommand>) {
-                if (value.expectedItem_ && value.expectedItem_ != snapshot_.currentItem_) {
+            }
+            else if constexpr (std::same_as<Command, SeekCommand>)
+            {
+                if (value.expectedItem_ && value.expectedItem_ != snapshot_.currentItem_)
+                {
                     return snapshot_;
                 }
                 return seek_to(value.positionMs_);
-            } else if constexpr (std::same_as<Command, SeekByCommand>) {
-                if (!snapshot_.canSeek_) {
+            }
+            else if constexpr (std::same_as<Command, SeekByCommand>)
+            {
+                if (!snapshot_.canSeek_)
+                {
                     return invalid_state(snapshot_, "player.seek_unavailable");
                 }
                 const bool atEnd = snapshot_.atConfirmedEnd_ && !pendingOutputStart_;
-                if (value.offsetMs_ > 0 && atEnd) {
+                if (value.offsetMs_ > 0 && atEnd)
+                {
                     return snapshot_; /* EOF has no successor even when the terminal position was not measured. */
                 }
                 /* Bound the delta before adding, including INT64_MIN and INT64_MAX. */
@@ -239,11 +294,14 @@ PlayerResult PlayerService::handle(const PlayerCommand& command) {
                 const std::int64_t end   = seek_duration().value_or(std::numeric_limits<std::uint32_t>::max());
                 const auto         delta = std::clamp(value.offsetMs_, -base, end - base);
                 /* At unmeasured EOF the last display may still be zero. Back means seek to the beginning. */
-                if (delta == 0 && !(value.offsetMs_ < 0 && atEnd)) {
+                if (delta == 0 && !(value.offsetMs_ < 0 && atEnd))
+                {
                     return snapshot_;
                 }
                 return seek_to(static_cast<std::uint32_t>(base + delta));
-            } else if constexpr (std::same_as<Command, SwitchSourceCommand>) {
+            }
+            else if constexpr (std::same_as<Command, SwitchSourceCommand>)
+            {
                 return switch_source(value);
             }
         },
@@ -252,7 +310,8 @@ PlayerResult PlayerService::handle(const PlayerCommand& command) {
 
 PlayerResult PlayerService::load_item(const PlaybackItem& item, PlaybackState initialState,
                                       std::optional<domain::VariantId>     exactVariant,
-                                      std::optional<SavedPlaybackPosition> checkpoint) {
+                                      std::optional<SavedPlaybackPosition> checkpoint)
+{
     if (item.source_ && !valid_edition(*item.source_))
         return invalid_argument(snapshot_, "player.invalid_preview_range");
     if (exactVariant &&
@@ -292,7 +351,8 @@ PlayerResult PlayerService::load_item(const PlaybackItem& item, PlaybackState in
     snapshot_.intent_        = playImmediately ? PlaybackIntent::Play : PlaybackIntent::Pause;
     snapshot_.state_         = initialState;
     snapshot_.userInitiated_ = playImmediately;
-    if (playImmediately) {
+    if (playImmediately)
+    {
         snapshot_.operation_ = domain::OperationId{domain::Uuid::random_v4()};
         snapshot_.session_   = domain::PlaybackSessionId{domain::Uuid::random_v4()};
         if (snapshot_.generation_ == 0)
@@ -305,12 +365,14 @@ PlayerResult PlayerService::load_item(const PlaybackItem& item, PlaybackState in
     return snapshot_;
 }
 
-bool PlayerService::awaiting_restore_resolution() const noexcept {
+bool PlayerService::awaiting_restore_resolution() const noexcept
+{
     return restoreCheckpoint_ && !snapshot_.pendingSourceSwitch_ && !restoreRequest_;
 }
 
 /* A release discards the physical attempt, not the user's uncompleted navigation. */
-void PlayerService::begin_attempt() {
+void PlayerService::begin_attempt()
+{
     domain::CancellationToken nextCancellation;
     operationCancellation_.cancel();
     snapshot_.pendingPauseRequest_.reset();
@@ -318,13 +380,15 @@ void PlayerService::begin_attempt() {
     /* Unattributed legacy output may report progress, but another input cannot inherit it. */
     if (!recovery_.timeline_ && !restoreCheckpoint_)
         recovery_.positionMs_ = 0;
-    if (snapshot_.pendingSourceSwitch_) {
+    if (snapshot_.pendingSourceSwitch_)
+    {
         snapshot_.pendingSourceSwitch_->verified_.reset();
     }
     operationCancellation_ = std::move(nextCancellation);
     operationDeadline_     = domain::SteadyTimePoint::max();
     snapshot_.operation_   = domain::OperationId{domain::Uuid::random_v4()};
-    if (!snapshot_.session_) {
+    if (!snapshot_.session_)
+    {
         snapshot_.session_ = domain::PlaybackSessionId{domain::Uuid::random_v4()};
     }
     ++snapshot_.generation_;
@@ -337,21 +401,27 @@ void PlayerService::begin_attempt() {
     snapshot_.error_.reset();
 }
 
-void PlayerService::request_output_pause() noexcept {
+void PlayerService::request_output_pause() noexcept
+{
     /* The output can accept a pause even if its buffering notification is still queued. */
-    if (pendingOutputStart_) {
+    if (pendingOutputStart_)
+    {
         snapshot_.pipelineRetained_ = true;
     }
-    if (snapshot_.pipelineRetained_ && !snapshot_.pendingPauseRequest_) {
+    if (snapshot_.pipelineRetained_ && !snapshot_.pendingPauseRequest_)
+    {
         snapshot_.pendingPauseRequest_ = PauseRequestId{snapshot_.revision_ + 1};
     }
 }
 
-std::optional<std::uint32_t> PlayerService::seek_duration() const noexcept {
+std::optional<std::uint32_t> PlayerService::seek_duration() const noexcept
+{
     /* A physical start can precede its buffering notification. Do not publish it just to bound a step. */
-    if (pendingOutputStart_ && pendingOutputStart_->start_.source_) {
+    if (pendingOutputStart_ && pendingOutputStart_->start_.source_)
+    {
         const auto& source = *pendingOutputStart_->start_.source_;
-        if (!item_->source_ || !source.same_media(*item_->source_)) {
+        if (!item_->source_ || !source.same_media(*item_->source_))
+        {
             const auto hint = duration_hint(*item_, source);
             if (source.edition_.extent_ != domain::MediaExtent::Preview && hint && recovery_.positionMs_ > *hint)
                 return std::nullopt; /* Output on this edition already disproved its catalogue duration. */
@@ -361,28 +431,37 @@ std::optional<std::uint32_t> PlayerService::seek_duration() const noexcept {
     return snapshot_.durationMs_;
 }
 
-PlayerResult PlayerService::seek_to(std::uint32_t targetMs) {
-    if (!snapshot_.canSeek_) {
+PlayerResult PlayerService::seek_to(std::uint32_t targetMs)
+{
+    if (!snapshot_.canSeek_)
+    {
         return invalid_state(snapshot_, "player.seek_unavailable");
     }
     targetMs            = clamp_to_duration(targetMs, seek_duration());
     const bool released = snapshot_.state_ == PlaybackState::Paused && !snapshot_.session_;
-    if (released) {
+    if (released)
+    {
         const bool sameEnd = snapshot_.durationMeasured_ && snapshot_.durationMs_ == targetMs;
-        if (!pendingSeek_ && targetMs == recovery_.positionMs_ && (!snapshot_.atConfirmedEnd_ || sameEnd)) {
+        if (!pendingSeek_ && targetMs == recovery_.positionMs_ && (!snapshot_.atConfirmedEnd_ || sameEnd))
+        {
             return snapshot_;
         }
-    } else {
+    }
+    else
+    {
         install_pending_start(); /* A superseding seek keeps the already landed binding and recovery position. */
     }
     const auto origin = seek_origin(); /* Freeze the meaning of targetMs before invalidating the attempt. */
     discard_pending_navigation();
     if (origin)
         targetMs = clamp_to_duration(targetMs, origin->source_.edition_.previewEndMs_);
-    if (released) {
+    if (released)
+    {
         recovery_ = {targetMs, origin};
         restore_uncommitted_duration();
-    } else {
+    }
+    else
+    {
         pendingSeek_ = MediaPosition{targetMs, origin};
         begin_attempt();
     }
@@ -393,23 +472,29 @@ PlayerResult PlayerService::seek_to(std::uint32_t targetMs) {
     return snapshot_;
 }
 
-PlayerResult PlayerService::switch_source(const SwitchSourceCommand& command) {
-    if (!item_) {
+PlayerResult PlayerService::switch_source(const SwitchSourceCommand& command)
+{
+    if (!item_)
+    {
         return invalid_state(snapshot_, "player.source_switch_unavailable");
     }
-    if (command.expectedItem_ != snapshot_.currentItem_) {
+    if (command.expectedItem_ != snapshot_.currentItem_)
+    {
         return snapshot_; /* Selection dialog belonged to another item. */
     }
-    if (command.mode_ != SwitchStartMode::FromStart && command.mode_ != SwitchStartMode::FromCurrentPosition) {
+    if (command.mode_ != SwitchStartMode::FromStart && command.mode_ != SwitchStartMode::FromCurrentPosition)
+    {
         return invalid_argument(snapshot_, "player.invalid_switch_start_mode");
     }
     const auto& pending = snapshot_.pendingSourceSwitch_;
     if (!pending && snapshot_.state_ != PlaybackState::Playing && snapshot_.state_ != PlaybackState::Paused &&
-        snapshot_.state_ != PlaybackState::Failed) {
+        snapshot_.state_ != PlaybackState::Failed)
+    {
         return invalid_state(snapshot_, "player.source_switch_unavailable");
     }
     if (pending && pending->target_ == command.target_ && pending->mode_ == command.mode_ &&
-        pending->exactVariant_ == command.exactVariant_) {
+        pending->exactVariant_ == command.exactVariant_)
+    {
         return snapshot_;
     }
     const bool retry = snapshot_.state_ == PlaybackState::Failed;
@@ -419,7 +504,8 @@ PlayerResult PlayerService::switch_source(const SwitchSourceCommand& command) {
         command.target_, command.mode_, command.mode_ == SwitchStartMode::FromStart ? 0U : recovery_.positionMs_,
         std::nullopt, command.exactVariant_};
     begin_attempt();
-    if (retry) {
+    if (retry)
+    {
         snapshot_.intent_ = PlaybackIntent::Play;
     }
     snapshot_.userInitiated_ = true;
@@ -427,35 +513,46 @@ PlayerResult PlayerService::switch_source(const SwitchSourceCommand& command) {
     return snapshot_;
 }
 
-PlayerResult PlayerService::handle(const PlayerEvent& event) {
+PlayerResult PlayerService::handle(const PlayerEvent& event)
+{
     return std::visit(
         [this]<typename Event>(const Event& value) -> PlayerResult {
             const auto now = clock_();
-            if (!matches_attempt(snapshot_, value.context_)) {
+            if (!matches_attempt(snapshot_, value.context_))
+            {
                 return snapshot_;
             }
             /* Reject expired work, not the result of a physical operation that already happened. A start
              * is also evidence for teardown; acceptStart gates its publication separately. */
             if constexpr (!(std::same_as<Event, PlaybackPaused> || std::same_as<Event, PlaybackStopped> ||
                             std::same_as<Event, PlaybackEnded> || std::same_as<Event, PlaybackFailed> ||
-                            std::same_as<Event, PlaybackStarted>)) {
-                if (!active_context(value.context_, now)) {
+                            std::same_as<Event, PlaybackStarted>))
+            {
+                if (!active_context(value.context_, now))
+                {
                     return snapshot_;
                 }
             }
 
             const bool pausedBeforeAnchor =
                 snapshot_.state_ == PlaybackState::Paused && snapshot_.pipelineRetained_ && !has_clock_anchor();
-            if constexpr (std::same_as<Event, ResolutionStarted>) {
-                if (snapshot_.state_ == PlaybackState::Resolving) {
+            if constexpr (std::same_as<Event, ResolutionStarted>)
+            {
+                if (snapshot_.state_ == PlaybackState::Resolving)
+                {
                     return snapshot_;
                 }
                 return invalid_state(snapshot_, "player.resolution_started_invalid_state");
-            } else if constexpr (std::same_as<Event, SourceResolved>) {
+            }
+            else if constexpr (std::same_as<Event, SourceResolved>)
+            {
                 return accept_resolution(value.source_);
-            } else if constexpr (std::same_as<Event, SourceSwitchPrepared>) {
+            }
+            else if constexpr (std::same_as<Event, SourceSwitchPrepared>)
+            {
                 auto& pending = snapshot_.pendingSourceSwitch_;
-                if (!pending) {
+                if (!pending)
+                {
                     return snapshot_;
                 }
                 if (!playable_edition(value.source_) || value.track_ != snapshot_.track_ ||
@@ -467,52 +564,71 @@ PlayerResult PlayerService::handle(const PlayerEvent& event) {
                      (!value.source_.seekable_ || !value.timelineAligned_ ||
                       !whole_timeline(value.source_, value.legacyWholeAssetsVerified_) || !recovery_.timeline_ ||
                       recovery_.timeline_->legacyHint_ ||
-                      !whole_timeline(recovery_.timeline_->source_, value.legacyWholeAssetsVerified_)))) {
+                      !whole_timeline(recovery_.timeline_->source_, value.legacyWholeAssetsVerified_))))
+                {
                     return fail_source(domain::ErrorCode::ResolveFailed, "player.source_switch_unverified",
                                        pending->target_);
                 }
-                if (pending->verified_) {
+                if (pending->verified_)
+                {
                     return snapshot_; /* Do not overwrite accepted evidence on redelivery. */
                 }
                 pending->verified_ =
                     VerifiedSourceSwitch{value.source_, SourceSwitchPermit{domain::Uuid::random_v4()}, now};
                 bufferingObserved_ = true; /* Preparation authorizes this candidate's buffering phase. */
-                if (snapshot_.state_ == PlaybackState::Switching) {
+                if (snapshot_.state_ == PlaybackState::Switching)
+                {
                     snapshot_.state_ = PlaybackState::Buffering;
                 }
-            } else if constexpr (std::same_as<Event, BufferingStarted>) {
-                if (snapshot_.pendingSourceSwitch_ && !snapshot_.pendingSourceSwitch_->verified_) {
+            }
+            else if constexpr (std::same_as<Event, BufferingStarted>)
+            {
+                if (snapshot_.pendingSourceSwitch_ && !snapshot_.pendingSourceSwitch_->verified_)
+                {
                     return snapshot_; /* Buffer availability alone does not verify a candidate. */
                 }
-                if (bufferingObserved_) {
+                if (bufferingObserved_)
+                {
                     return snapshot_;
                 }
-                if (!is_preparing(snapshot_.state_) && !pausedBeforeAnchor) {
+                if (!is_preparing(snapshot_.state_) && !pausedBeforeAnchor)
+                {
                     return invalid_state(snapshot_, "player.buffering_started_invalid_state");
                 }
                 bufferingObserved_ = true;
-                if (can_publish_pending_start()) {
+                if (can_publish_pending_start())
+                {
                     return publish_start();
                 }
-                if (snapshot_.state_ == PlaybackState::Buffering || pausedBeforeAnchor) {
+                if (snapshot_.state_ == PlaybackState::Buffering || pausedBeforeAnchor)
+                {
                     return snapshot_;
                 }
                 snapshot_.state_ = PlaybackState::Buffering;
-            } else if constexpr (std::same_as<Event, OutputControlReady>) {
-                if (snapshot_.pipelineRetained_) {
+            }
+            else if constexpr (std::same_as<Event, OutputControlReady>)
+            {
+                if (snapshot_.pipelineRetained_)
+                {
                     return snapshot_;
                 }
                 snapshot_.pipelineRetained_ = true;
-                if (snapshot_.intent_ == PlaybackIntent::Pause) {
+                if (snapshot_.intent_ == PlaybackIntent::Pause)
+                {
                     request_output_pause(); /* Readiness, not a phase name, makes a physical ACK possible. */
                 }
-            } else if constexpr (std::same_as<Event, PlaybackStarted>) {
+            }
+            else if constexpr (std::same_as<Event, PlaybackStarted>)
+            {
                 return accept_start(value, now);
-            } else if constexpr (std::same_as<Event, PlaybackClockUpdated>) {
+            }
+            else if constexpr (std::same_as<Event, PlaybackClockUpdated>)
+            {
                 const auto& sample = value.clock_;
                 const auto* start  = known_start();
                 if (!start || !valid_output_clock(sample, snapshot_, now) ||
-                    !matches_window_rate(sample, start->previewWindow_) || sample.sampledAt_ <= lastClockSampleAt_) {
+                    !matches_window_rate(sample, start->previewWindow_) || sample.sampledAt_ <= lastClockSampleAt_)
+                {
                     return snapshot_;
                 }
                 if (auto failed = reject_preview_overrun(sample))
@@ -527,22 +643,35 @@ PlayerResult PlayerService::handle(const PlayerEvent& event) {
                 const auto position   = observed_position(audible ? sample.positionMs_ : confirmedPositionFloorMs_);
                 recovery_.positionMs_ = std::max(recovery_.positionMs_, position);
                 if (audible && snapshot_.state_ == PlaybackState::Playing &&
-                    recovery_.positionMs_ > snapshot_.positionMs_) {
+                    recovery_.positionMs_ > snapshot_.positionMs_)
+                {
                     snapshot_.positionMs_ = recovery_.positionMs_;
-                } else if (oldDuration == snapshot_.durationMs_) {
+                }
+                else if (oldDuration == snapshot_.durationMs_)
+                {
                     return snapshot_;
                 }
-            } else if constexpr (std::same_as<Event, PlaybackPaused>) {
+            }
+            else if constexpr (std::same_as<Event, PlaybackPaused>)
+            {
                 return accept_pause(value, now);
-            } else if constexpr (std::same_as<Event, PlaybackStopped>) {
-                if (!is_active_state(snapshot_.state_)) {
+            }
+            else if constexpr (std::same_as<Event, PlaybackStopped>)
+            {
+                if (!is_active_state(snapshot_.state_))
+                {
                     return invalid_state(snapshot_, "player.playback_stopped_invalid_state");
                 }
                 stop_playback();
-            } else if constexpr (std::same_as<Event, PlaybackEnded>) {
+            }
+            else if constexpr (std::same_as<Event, PlaybackEnded>)
+            {
                 return accept_end(value.drain_, now);
-            } else if constexpr (std::same_as<Event, PlaybackFailed>) {
-                if (!is_active_state(snapshot_.state_)) {
+            }
+            else if constexpr (std::same_as<Event, PlaybackFailed>)
+            {
+                if (!is_active_state(snapshot_.state_))
+                {
                     return invalid_state(snapshot_, "player.playback_failed_invalid_state");
                 }
                 return accept_failure(value.failure_, now);
@@ -553,12 +682,14 @@ PlayerResult PlayerService::handle(const PlayerEvent& event) {
         event);
 }
 
-PlayerResult PlayerService::accept_resolution(const PlaybackSource& source) {
+PlayerResult PlayerService::accept_resolution(const PlaybackSource& source)
+{
     if (snapshot_.pendingSourceSwitch_ || known_start())
         return invalid_argument(snapshot_, "player.unexpected_resolved_source");
     const bool restoring = awaiting_restore_resolution();
     if (!accepts_resolution(source) ||
-        (restoring && (source.id_ != restoreCheckpoint_->source_ || source.edition_ != restoreCheckpoint_->edition_))) {
+        (restoring && (source.id_ != restoreCheckpoint_->source_ || source.edition_ != restoreCheckpoint_->edition_)))
+    {
         if (restoring)
             return fail_source(domain::ErrorCode::ResolveFailed, "player.restore_media_mismatch", source.id_);
         return invalid_argument(snapshot_, "player.unexpected_resolved_source");
@@ -568,7 +699,8 @@ PlayerResult PlayerService::accept_resolution(const PlaybackSource& source) {
 
     const auto previousDuration = snapshot_.durationMs_;
     resolvedThisAttempt_        = source;
-    if (restoring) {
+    if (restoring)
+    {
         /* This is a saved offset on the verified timeline, not a slider request bounded by catalog duration. */
         restoreRequest_ = RestoreRequestId{domain::Uuid::random_v4()};
         recovery_       = {restoreCheckpoint_->positionMs_, SeekTimeline{source}};
@@ -587,8 +719,10 @@ PlayerResult PlayerService::accept_resolution(const PlaybackSource& source) {
     return snapshot_;
 }
 
-bool PlayerService::can_publish_pending_start() const noexcept {
-    if (!pendingOutputStart_) {
+bool PlayerService::can_publish_pending_start() const noexcept
+{
+    if (!pendingOutputStart_)
+    {
         return false;
     }
     const auto& [start, receivedInBudget] = *pendingOutputStart_;
@@ -598,35 +732,45 @@ bool PlayerService::can_publish_pending_start() const noexcept {
             start.observedResume_.value() < snapshot_.resumeEpoch_.value());
 }
 
-PlayerResult PlayerService::accept_start(const PlaybackStarted& start, domain::SteadyTimePoint now) {
-    if (const auto* known = known_start()) {
-        if (!same_start(start, *known)) {
+PlayerResult PlayerService::accept_start(const PlaybackStarted& start, domain::SteadyTimePoint now)
+{
+    if (const auto* known = known_start())
+    {
+        if (!same_start(start, *known))
+        {
             return invalid_argument(snapshot_, "player.conflicting_output_start");
         }
         return snapshot_; /* Same physical start, not a second control or publication. */
     }
-    if (auto rejected = validate_start(start, now)) {
+    if (auto rejected = validate_start(start, now))
+    {
         return std::move(*rejected);
     }
     const auto oldDuration = snapshot_.durationMs_;
     record_start(start, now);
-    if (bufferingObserved_ && can_publish_pending_start()) {
+    if (bufferingObserved_ && can_publish_pending_start())
+    {
         return publish_start();
     }
-    if (auto ended = settle_pending_drain()) {
+    if (auto ended = settle_pending_drain())
+    {
         return std::move(*ended); /* Start and EOF suffice for terminal settlement, not for entering Playing. */
     }
-    if (snapshot_.intent_ == PlaybackIntent::Pause && !snapshot_.pipelineRetained_) {
+    if (snapshot_.intent_ == PlaybackIntent::Pause && !snapshot_.pipelineRetained_)
+    {
         /* The producer's expired budget cannot suppress a new pause against physically running output. */
         request_output_pause();
         commit_change();
-    } else if (snapshot_.durationMs_ != oldDuration || snapshot_.canSeek_ != seek_available()) {
+    }
+    else if (snapshot_.durationMs_ != oldDuration || snapshot_.canSeek_ != seek_available())
+    {
         commit_change();
     }
     return snapshot_;
 }
 
-std::optional<PlayerResult> PlayerService::validate_start(const PlaybackStarted& start, domain::SteadyTimePoint now) {
+std::optional<PlayerResult> PlayerService::validate_start(const PlaybackStarted& start, domain::SteadyTimePoint now)
+{
     if (awaiting_restore_resolution())
         return invalid_state(snapshot_, "player.restore_not_resolved");
     if (start.source_ &&
@@ -639,45 +783,59 @@ std::optional<PlayerResult> PlayerService::validate_start(const PlaybackStarted&
         (window &&
          (window->end_ms() != *end || window->start_position_ms() != start.startPositionMs_ || !window->frame_count())))
         return invalid_argument(snapshot_, "player.invalid_preview_window");
-    if (start.startedAt_ > now) {
+    if (start.startedAt_ > now)
+    {
         return invalid_argument(snapshot_, "player.playback_started_in_future");
     }
-    if (start.observedResume_.value() > snapshot_.resumeEpoch_.value()) {
+    if (start.observedResume_.value() > snapshot_.resumeEpoch_.value())
+    {
         return invalid_argument(snapshot_, "player.unissued_resume_epoch");
     }
-    if (const auto& pending = snapshot_.pendingSourceSwitch_) {
-        if (!pending->verified_) {
+    if (const auto& pending = snapshot_.pendingSourceSwitch_)
+    {
+        if (!pending->verified_)
+        {
             return invalid_state(snapshot_, "player.source_switch_not_prepared");
         }
         const auto* permit = std::get_if<SourceSwitchPermit>(&start.evidence_);
-        if (!permit || !authorized(*pending, *permit, start.startedAt_)) {
+        if (!permit || !authorized(*pending, *permit, start.startedAt_))
+        {
             return invalid_state(snapshot_, "player.source_switch_not_authorized");
         }
-        if (start.source_ != pending->verified_->source_ || start.startPositionMs_ != pending->targetPositionMs_) {
+        if (start.source_ != pending->verified_->source_ || start.startPositionMs_ != pending->targetPositionMs_)
+        {
             return fail_source(domain::ErrorCode::ResolveFailed, "player.source_switch_start_mismatch",
                                pending->target_);
         }
-    } else if (pendingSeek_) {
+    }
+    else if (pendingSeek_)
+    {
         const bool matches = start.source_ && accepts_resolution(*start.source_);
-        if (matches && !start.source_->seekable_) {
+        if (matches && !start.source_->seekable_)
+        {
             return fail_source(domain::ErrorCode::Unsupported, "player.seek_unsupported", start.source_->id_);
         }
         const auto* landing = std::get_if<SeekLanding>(&start.evidence_);
         if (landing && landing->restoreRequest_ != restoreRequest_)
             return invalid_state(snapshot_, "player.restore_request_mismatch");
         if (!landing || !matches || landing->targetPositionMs_ != pendingSeek_->positionMs_ ||
-            start.startPositionMs_ < pendingSeek_->positionMs_) {
+            start.startPositionMs_ < pendingSeek_->positionMs_)
+        {
             return fail_source(domain::ErrorCode::DecodeFailed, "player.seek_unconfirmed", snapshot_.source_);
         }
-    } else {
-        if (!std::holds_alternative<std::monostate>(start.evidence_)) {
+    }
+    else
+    {
+        if (!std::holds_alternative<std::monostate>(start.evidence_))
+        {
             return invalid_state(snapshot_, "player.unexpected_start_evidence");
         }
         const auto& timeline = navigation_position().timeline_;
         const auto  legacy   = legacy_identity(item_->source_);
         if ((start.source_ && !accepts_resolution(*start.source_)) ||
             (!start.source_ && (resolvedThisAttempt_ || exactVariant_ || (item_->source_ && !legacy) ||
-                                (timeline && (!legacy || !timeline->source_.same_media(*legacy)))))) {
+                                (timeline && (!legacy || !timeline->source_.same_media(*legacy))))))
+        {
             return invalid_argument(snapshot_, "player.unexpected_start_source");
         }
     }
@@ -685,7 +843,8 @@ std::optional<PlayerResult> PlayerService::validate_start(const PlaybackStarted&
     return std::nullopt;
 }
 
-void PlayerService::record_start(const PlaybackStarted& start, domain::SteadyTimePoint receivedAt) noexcept {
+void PlayerService::record_start(const PlaybackStarted& start, domain::SteadyTimePoint receivedAt) noexcept
+{
     pendingOutputStart_ = StagedStart{start, active_context(start.context_, receivedAt)};
     pendingSeek_.reset(); /* This seek landed; later steps are relative to the actual output. */
     lastClockSampleAt_        = start.startedAt_;
@@ -694,15 +853,20 @@ void PlayerService::record_start(const PlaybackStarted& start, domain::SteadyTim
     recovery_ = {observed_position(start.startPositionMs_), source.transform([](auto s) { return SeekTimeline{s}; })};
 }
 
-void PlayerService::install_pending_start() noexcept {
-    if (!pendingOutputStart_) {
+void PlayerService::install_pending_start() noexcept
+{
+    if (!pendingOutputStart_)
+    {
         return;
     }
     outputAnchor_ = std::move(pendingOutputStart_->start_);
     pendingOutputStart_.reset();
-    if (outputAnchor_->source_) {
+    if (outputAnchor_->source_)
+    {
         bind_source(*outputAnchor_->source_);
-    } else if (const auto legacy = legacy_identity(item_->source_)) {
+    }
+    else if (const auto legacy = legacy_identity(item_->source_))
+    {
         bind_source(*legacy);
     }
     discard_pending_navigation();
@@ -711,31 +875,40 @@ void PlayerService::install_pending_start() noexcept {
     snapshot_.positionMs_     = recovery_.positionMs_;
 }
 
-std::optional<PlayerResult> PlayerService::settle_pending_drain() {
+std::optional<PlayerResult> PlayerService::settle_pending_drain()
+{
     const auto* start = known_start();
-    if (!start || !pendingOutputDrain_) {
+    if (!start || !pendingOutputDrain_)
+    {
         return std::nullopt;
     }
     const auto drain = std::exchange(pendingOutputDrain_, std::nullopt);
-    if ((drain->start_ && *drain->start_ != start->reference()) || !covers_current_output(drain->finalClock_)) {
+    if ((drain->start_ && *drain->start_ != start->reference()) || !covers_current_output(drain->finalClock_))
+    {
         return std::nullopt; /* An early drain cannot invalidate the real start. */
     }
     install_pending_start();
     return finish_output_drain(*drain);
 }
 
-PlayerResult PlayerService::publish_start() {
+PlayerResult PlayerService::publish_start()
+{
     install_pending_start();
-    if (auto settled = settle_pending_drain()) {
+    if (auto settled = settle_pending_drain())
+    {
         return std::move(*settled);
     }
     const bool firstOutput      = !snapshot_.pipelineRetained_;
     snapshot_.pipelineRetained_ = true;
-    if (snapshot_.intent_ == PlaybackIntent::Play) {
+    if (snapshot_.intent_ == PlaybackIntent::Play)
+    {
         apply_play_intent();
-    } else {
+    }
+    else
+    {
         snapshot_.state_ = PlaybackState::Paused;
-        if (firstOutput) {
+        if (firstOutput)
+        {
             request_output_pause();
         }
     }
@@ -743,19 +916,22 @@ PlayerResult PlayerService::publish_start() {
     return snapshot_;
 }
 
-std::optional<PlaybackSource> PlayerService::expected_source() const noexcept {
+std::optional<PlaybackSource> PlayerService::expected_source() const noexcept
+{
     if (resolvedThisAttempt_)
         return resolvedThisAttempt_;
     return navigation_position().timeline_.transform([](const SeekTimeline& timeline) { return timeline.source_; });
 }
 
-bool PlayerService::SeekTimeline::accepts(const PlaybackSource& actual) const noexcept {
+bool PlayerService::SeekTimeline::accepts(const PlaybackSource& actual) const noexcept
+{
     /* Only an ID-only single-asset seek may be enriched on reopen, and only to the same source's whole recording. */
     return source_.same_media(actual) ||
            (legacyHint_ && actual.id_ == source_.id_ && actual.edition_.extent_ == domain::MediaExtent::FullTrack);
 }
 
-bool PlayerService::accepts_resolution(const PlaybackSource& source) const noexcept {
+bool PlayerService::accepts_resolution(const PlaybackSource& source) const noexcept
+{
     const auto& timeline = navigation_position().timeline_;
     return playable_edition(source) && (!timeline || timeline->accepts(source)) &&
            (!requestedSource_ || source.id_ == *requestedSource_) &&
@@ -764,12 +940,15 @@ bool PlayerService::accepts_resolution(const PlaybackSource& source) const noexc
            (!resolvedThisAttempt_ || source == *resolvedThisAttempt_);
 }
 
-void PlayerService::bind_source(PlaybackSource source) noexcept {
-    if (restoreCheckpoint_ || !item_->source_ || !item_->source_->same_media(source)) {
+void PlayerService::bind_source(PlaybackSource source) noexcept
+{
+    if (restoreCheckpoint_ || !item_->source_ || !item_->source_->same_media(source))
+    {
         snapshot_.durationMs_       = duration_hint(*item_, source);
         snapshot_.durationMeasured_ = false;
     }
-    if (const auto& switched = snapshot_.pendingSourceSwitch_) {
+    if (const auto& switched = snapshot_.pendingSourceSwitch_)
+    {
         requestedSource_ = switched->target_;
         exactVariant_    = switched->exactVariant_;
     }
@@ -781,46 +960,59 @@ void PlayerService::bind_source(PlaybackSource source) noexcept {
     snapshot_.source_        = source.id_;
 }
 
-void PlayerService::discard_short_duration_hint(std::uint32_t positionMs) noexcept {
+void PlayerService::discard_short_duration_hint(std::uint32_t positionMs) noexcept
+{
     if (!(item_->source_ && item_->source_->edition_.extent_ == domain::MediaExtent::Preview) &&
-        !snapshot_.durationMeasured_ && snapshot_.durationMs_ && positionMs > *snapshot_.durationMs_) {
+        !snapshot_.durationMeasured_ && snapshot_.durationMs_ && positionMs > *snapshot_.durationMs_)
+    {
         snapshot_.durationMs_.reset();
     }
 }
 
-std::uint32_t PlayerService::observed_position(std::uint32_t positionMs) noexcept {
-    if (const auto* start = known_start(); start && start->source_) {
+std::uint32_t PlayerService::observed_position(std::uint32_t positionMs) noexcept
+{
+    if (const auto* start = known_start(); start && start->source_)
+    {
         positionMs = clamp_to_duration(positionMs, start->source_->edition_.previewEndMs_);
     }
     if (pendingOutputStart_ && pendingOutputStart_->start_.source_ &&
-        (!item_->source_ || !pendingOutputStart_->start_.source_->same_media(*item_->source_))) {
+        (!item_->source_ || !pendingOutputStart_->start_.source_->same_media(*item_->source_)))
+    {
         return positionMs; /* Do not apply a staged source's evidence to the previous binding's duration. */
     }
     discard_short_duration_hint(positionMs);
     return clamp_to_duration(positionMs, snapshot_.durationMs_);
 }
 
-PlayerResult PlayerService::accept_end(const PlaybackDrain& drain, domain::SteadyTimePoint now) {
+PlayerResult PlayerService::accept_end(const PlaybackDrain& drain, domain::SteadyTimePoint now)
+{
     if (awaiting_restore_resolution())
         return invalid_state(snapshot_, "player.restore_not_resolved");
-    if (const auto* output = std::get_if<DrainedOutput>(&drain)) {
+    if (const auto* output = std::get_if<DrainedOutput>(&drain))
+    {
         return accept_output_drain(*output, now);
     }
     const auto& landing = std::get<DrainedSeekEnd>(drain);
     if (landing.restoreRequest_ != restoreRequest_)
         return invalid_state(snapshot_, "player.restore_request_mismatch");
-    if (known_start()) {
+    if (known_start())
+    {
         return invalid_state(snapshot_, "player.unexpected_seek_end");
     }
     const auto& pending = snapshot_.pendingSourceSwitch_;
-    if (const auto& confirmation = landing.switchConfirmation_) {
-        if (confirmation->confirmedAt_ > now) {
+    if (const auto& confirmation = landing.switchConfirmation_)
+    {
+        if (confirmation->confirmedAt_ > now)
+        {
             return invalid_argument(snapshot_, "player.switch_end_in_future");
         }
-        if (!pending || !authorized(*pending, confirmation->permit_, confirmation->confirmedAt_)) {
+        if (!pending || !authorized(*pending, confirmation->permit_, confirmation->confirmedAt_))
+        {
             return invalid_state(snapshot_, "player.source_switch_not_authorized");
         }
-    } else if (pending) {
+    }
+    else if (pending)
+    {
         return invalid_state(snapshot_, "player.source_switch_not_authorized");
     }
     const auto target   = pending ? pending->targetPositionMs_ : navigation_position().positionMs_;
@@ -831,33 +1023,42 @@ PlayerResult PlayerService::accept_end(const PlaybackDrain& drain, domain::Stead
     const auto source = expected ? std::optional{expected->id_} : requestedSource_;
     if (!expected || landing.edition_ != expected->edition_ || landing.source_ != expected->id_ ||
         landing.targetPositionMs_ != target || landing.endPositionMs_ != target ||
-        (pending && pending->mode_ != SwitchStartMode::FromCurrentPosition)) {
+        (pending && pending->mode_ != SwitchStartMode::FromCurrentPosition))
+    {
         return pending ? fail_source(domain::ErrorCode::ResolveFailed, "player.source_switch_end_mismatch", source)
                        : fail_source(domain::ErrorCode::DecodeFailed, "player.seek_end_unconfirmed", source);
     }
     return finish_drain(landing.endPositionMs_, expected);
 }
 
-PlayerResult PlayerService::accept_output_drain(const DrainedOutput& output, domain::SteadyTimePoint now) {
+PlayerResult PlayerService::accept_output_drain(const DrainedOutput& output, domain::SteadyTimePoint now)
+{
     const auto& ref   = output.start_;
     const auto& clock = output.finalClock_;
-    if (!valid_output_clock(clock, snapshot_, now) || (ref && !matches_window_rate(clock, ref->previewWindow_))) {
+    if (!valid_output_clock(clock, snapshot_, now) || (ref && !matches_window_rate(clock, ref->previewWindow_)))
+    {
         return invalid_argument(snapshot_, "player.invalid_drain_clock");
     }
-    if (ref && ref->startedAt_ > now) {
+    if (ref && ref->startedAt_ > now)
+    {
         return invalid_argument(snapshot_, "player.drain_start_in_future");
     }
-    if (ref && ref->observedResume_.value() > snapshot_.resumeEpoch_.value()) {
+    if (ref && ref->observedResume_.value() > snapshot_.resumeEpoch_.value())
+    {
         return invalid_argument(snapshot_, "player.unissued_resume_epoch");
     }
-    if (ref && clock.sampledAt_ < ref->startedAt_) {
+    if (ref && clock.sampledAt_ < ref->startedAt_)
+    {
         return invalid_argument(snapshot_, "player.drain_clock_before_start");
     }
-    if (const auto* start = known_start()) {
-        if (ref && *ref != start->reference()) {
+    if (const auto* start = known_start())
+    {
+        if (ref && *ref != start->reference())
+        {
             return invalid_argument(snapshot_, "player.drain_start_mismatch");
         }
-        if (!covers_current_output(clock)) {
+        if (!covers_current_output(clock))
+        {
             return invalid_argument(snapshot_, "player.stale_drain_clock");
         }
         install_pending_start();
@@ -865,41 +1066,53 @@ PlayerResult PlayerService::accept_output_drain(const DrainedOutput& output, dom
     }
 
     /* Only one start can anchor a generation. Navigation additionally requires evidence captured at that output. */
-    if (const auto& pending = snapshot_.pendingSourceSwitch_) {
+    if (const auto& pending = snapshot_.pendingSourceSwitch_)
+    {
         const auto* permit = ref ? std::get_if<SourceSwitchPermit>(&ref->evidence_) : nullptr;
-        if (!permit || !authorized(*pending, *permit, ref->startedAt_)) {
+        if (!permit || !authorized(*pending, *permit, ref->startedAt_))
+        {
             return invalid_state(snapshot_, "player.source_switch_not_authorized");
         }
-    } else if (pendingSeek_) {
+    }
+    else if (pendingSeek_)
+    {
         const auto* seek = ref ? std::get_if<SeekLanding>(&ref->evidence_) : nullptr;
-        if (!seek || seek->restoreRequest_ != restoreRequest_ || seek->targetPositionMs_ != pendingSeek_->positionMs_) {
+        if (!seek || seek->restoreRequest_ != restoreRequest_ || seek->targetPositionMs_ != pendingSeek_->positionMs_)
+        {
             return invalid_state(snapshot_, "player.unconfirmed_seek_drain");
         }
-    } else if (ref && !std::holds_alternative<std::monostate>(ref->evidence_)) {
+    }
+    else if (ref && !std::holds_alternative<std::monostate>(ref->evidence_))
+    {
         return invalid_state(snapshot_, "player.unexpected_start_evidence");
     }
-    if (pendingOutputDrain_ && *pendingOutputDrain_ != output) {
+    if (pendingOutputDrain_ && *pendingOutputDrain_ != output)
+    {
         return invalid_argument(snapshot_, "player.conflicting_output_drain");
     }
     pendingOutputDrain_ = output;
     return snapshot_; /* No public change or consumed ACK until PlaybackStarted itself validates. */
 }
 
-PlayerResult PlayerService::finish_output_drain(const DrainedOutput& output) {
-    if (auto rejected = apply_final_clock(output.finalClock_, output.finalClock_.positionMs_)) {
+PlayerResult PlayerService::finish_output_drain(const DrainedOutput& output)
+{
+    if (auto rejected = apply_final_clock(output.finalClock_, output.finalClock_.positionMs_))
+    {
         return std::move(*rejected);
     }
     return finish_drain(output.endPositionMs_);
 }
 
-bool PlayerService::covers_current_output(const audio::AudioClockSnapshot& clock) const noexcept {
+bool PlayerService::covers_current_output(const audio::AudioClockSnapshot& clock) const noexcept
+{
     const auto* start = known_start();
     return start && matches_window_rate(clock, start->previewWindow_) &&
            covers_checkpoint(clock, lastClockSampleAt_, confirmedPositionFloorMs_) &&
            clock.positionMs_ >= recovery_.positionMs_;
 }
 
-std::optional<PlayerResult> PlayerService::reject_preview_overrun(const audio::AudioClockSnapshot& clock) {
+std::optional<PlayerResult> PlayerService::reject_preview_overrun(const audio::AudioClockSnapshot& clock)
+{
     const auto* start = known_start();
     if (!start || !start->previewWindow_)
         return std::nullopt;
@@ -912,10 +1125,12 @@ std::optional<PlayerResult> PlayerService::reject_preview_overrun(const audio::A
 }
 
 std::optional<PlayerResult> PlayerService::apply_final_clock(const audio::AudioClockSnapshot& clock,
-                                                             std::uint32_t                    navigationMs) {
+                                                             std::uint32_t                    navigationMs)
+{
     if (auto failed = reject_preview_overrun(clock))
         return failed;
-    if (snapshot_.durationMeasured_ && clock.confirmedPositionMs_ > *snapshot_.durationMs_) {
+    if (snapshot_.durationMeasured_ && clock.confirmedPositionMs_ > *snapshot_.durationMs_)
+    {
         /* Use the same measured bound as a periodic sample, even if the terminal event arrived first. Not EOF. */
         recovery_.positionMs_ = *snapshot_.durationMs_;
         return fail_source(domain::ErrorCode::DecodeFailed, "player.conflicting_source_end", snapshot_.source_);
@@ -929,29 +1144,37 @@ std::optional<PlayerResult> PlayerService::apply_final_clock(const audio::AudioC
 }
 
 PlayerResult PlayerService::finish_drain(std::optional<std::uint32_t>  measuredEnd,
-                                         std::optional<PlaybackSource> candidate) {
+                                         std::optional<PlaybackSource> candidate)
+{
     const auto  source = candidate ? std::optional{candidate->id_} : snapshot_.source_;
     const auto& actual = candidate ? candidate : item_->source_;
     if (measuredEnd && actual && actual->edition_.previewEndMs_ && *measuredEnd > *actual->edition_.previewEndMs_)
         return fail_source(domain::ErrorCode::DecodeFailed, "player.invalid_preview_range", source);
     if (snapshot_.durationMeasured_ && (!candidate || (item_->source_ && candidate->same_media(*item_->source_))) &&
-        measuredEnd && measuredEnd != snapshot_.durationMs_) {
+        measuredEnd && measuredEnd != snapshot_.durationMs_)
+    {
         return fail_source(candidate ? domain::ErrorCode::ResolveFailed : domain::ErrorCode::DecodeFailed,
                            "player.conflicting_source_end", source);
     }
-    if (candidate) {
+    if (candidate)
+    {
         bind_source(*candidate); /* A different candidate is not subject to the previous source's measured end. */
         snapshot_.pendingSourceSwitch_.reset();
     }
     /* A measured drain can correct latency-based projections, but not contradict a confirmed frame. */
-    if (has_clock_anchor() && measuredEnd && *measuredEnd < confirmedPositionFloorMs_) {
+    if (has_clock_anchor() && measuredEnd && *measuredEnd < confirmedPositionFloorMs_)
+    {
         measuredEnd.reset();
     }
-    if (measuredEnd) {
-        if (snapshot_.source_) {
+    if (measuredEnd)
+    {
+        if (snapshot_.source_)
+        {
             snapshot_.durationMs_       = measuredEnd;
             snapshot_.durationMeasured_ = true;
-        } else if (snapshot_.durationMs_ != measuredEnd) {
+        }
+        else if (snapshot_.durationMs_ != measuredEnd)
+        {
             /* Use this output's final position, but do not cache a source duration without a source ID. */
             snapshot_.durationMs_.reset();
         }
@@ -959,7 +1182,8 @@ PlayerResult PlayerService::finish_drain(std::optional<std::uint32_t>  measuredE
     /* Compute before freeing the clock. A frozen display can lag real frames; neither is a duration measurement. */
     const auto savedEnd =
         measuredEnd.value_or(snapshot_.durationMeasured_ ? *snapshot_.durationMs_ : recovery_.positionMs_);
-    if (snapshot_.intent_ == PlaybackIntent::Pause) {
+    if (snapshot_.intent_ == PlaybackIntent::Pause)
+    {
         release_pipeline();
         discard_pending_navigation();
         snapshot_.state_ = PlaybackState::Paused;
@@ -967,26 +1191,34 @@ PlayerResult PlayerService::finish_drain(std::optional<std::uint32_t>  measuredE
         snapshot_.positionMs_     = savedEnd;
         recovery_.positionMs_     = savedEnd;
         snapshot_.atConfirmedEnd_ = true;
-    } else {
+    }
+    else
+    {
         stop_playback(); /* Single-item natural end, whether or not a first frame existed. */
     }
     commit_change();
     return snapshot_;
 }
 
-void PlayerService::apply_play_intent() noexcept {
+void PlayerService::apply_play_intent() noexcept
+{
     /* An anchor and a reusable output are independent prerequisites. Keep other preparation phases intact. */
-    if (has_clock_anchor()) {
+    if (has_clock_anchor())
+    {
         snapshot_.state_ = snapshot_.pendingPauseRequest_ ? PlaybackState::Buffering : PlaybackState::Playing;
-        if (snapshot_.state_ == PlaybackState::Playing) {
+        if (snapshot_.state_ == PlaybackState::Playing)
+        {
             snapshot_.positionMs_ = recovery_.positionMs_;
         }
-    } else if (snapshot_.state_ == PlaybackState::Paused) {
+    }
+    else if (snapshot_.state_ == PlaybackState::Paused)
+    {
         snapshot_.state_ = PlaybackState::Buffering;
     }
 }
 
-PlayerResult PlayerService::resume_current_attempt() {
+PlayerResult PlayerService::resume_current_attempt()
+{
     /* Read before mutation; a queued pre-resume estimate must not move the display after resume. */
     const auto resumedAt     = clock_();
     lastResumeAt_            = resumedAt;
@@ -994,7 +1226,8 @@ PlayerResult PlayerService::resume_current_attempt() {
     displayAfter_            = std::max(displayAfter_, resumedAt);
     snapshot_.intent_        = PlaybackIntent::Play;
     snapshot_.userInitiated_ = true;
-    if (bufferingObserved_ && pendingOutputStart_) {
+    if (bufferingObserved_ && pendingOutputStart_)
+    {
         return publish_start(); /* The validated physical start already predates this new command. */
     }
     apply_play_intent();
@@ -1002,59 +1235,75 @@ PlayerResult PlayerService::resume_current_attempt() {
     return snapshot_;
 }
 
-PlayerResult PlayerService::accept_pause(const PlaybackPaused& pause, domain::SteadyTimePoint now) {
-    if (!is_active_state(snapshot_.state_)) {
+PlayerResult PlayerService::accept_pause(const PlaybackPaused& pause, domain::SteadyTimePoint now)
+{
+    if (!is_active_state(snapshot_.state_))
+    {
         return invalid_state(snapshot_, "player.playback_paused_invalid_state");
     }
-    if (pause.request_ && pause.request_ != snapshot_.pendingPauseRequest_) {
+    if (pause.request_ && pause.request_ != snapshot_.pendingPauseRequest_)
+    {
         return snapshot_; /* A receipt cannot act on behalf of another request. */
     }
     const auto& [output, interruption] = pause.result_;
-    if (!pause.request_ && !interruption) {
+    if (!pause.request_ && !interruption)
+    {
         return invalid_argument(snapshot_, "player.pause_result_without_cause");
     }
-    if (interruption && interruption->observedResume_.value() > snapshot_.resumeEpoch_.value()) {
+    if (interruption && interruption->observedResume_.value() > snapshot_.resumeEpoch_.value())
+    {
         return invalid_argument(snapshot_, "player.unissued_resume_epoch");
     }
     const bool fresh = interruption && (!lastDeviceInterruption_ || interruption->sequence_ > *lastDeviceInterruption_);
-    if (!pause.request_ && !fresh) {
+    if (!pause.request_ && !fresh)
+    {
         return snapshot_;
     }
     /* A previously observed device notification cannot change intent again. A matching receipt must
      * still complete its own control, even when it carries that same observation. */
     const bool interrupted = fresh && interruption->observedResume_ == snapshot_.resumeEpoch_;
-    if (const auto* drain = std::get_if<PlaybackDrain>(&output)) {
+    if (const auto* drain = std::get_if<PlaybackDrain>(&output))
+    {
         return accept_end(*drain, now); /* Terminal facts take precedence over either pause cause. */
     }
-    if (const auto* failure = std::get_if<PlaybackFailure>(&output)) {
+    if (const auto* failure = std::get_if<PlaybackFailure>(&output))
+    {
         return accept_failure(*failure, now);
     }
-    if (const auto* release = std::get_if<ReleasedOutput>(&output)) {
+    if (const auto* release = std::get_if<ReleasedOutput>(&output))
+    {
         return accept_release(*release, interrupted, now);
     }
 
     /* Retained output. Record even an old-epoch interruption for deduplication, not for changing intent. */
-    if (fresh) {
+    if (fresh)
+    {
         lastDeviceInterruption_ = interruption->sequence_;
     }
-    if (!pause.request_ &&
-        (!interrupted || (snapshot_.state_ == PlaybackState::Paused && snapshot_.pipelineRetained_))) {
+    if (!pause.request_ && (!interrupted || (snapshot_.state_ == PlaybackState::Paused && snapshot_.pipelineRetained_)))
+    {
         return snapshot_;
     }
-    if (pause.request_) {
+    if (pause.request_)
+    {
         snapshot_.pendingPauseRequest_.reset();
     }
-    if (interrupted) {
+    if (interrupted)
+    {
         snapshot_.intent_ = PlaybackIntent::Pause;
     }
     snapshot_.pipelineRetained_ = true;
-    if (bufferingObserved_ && !snapshot_.pendingPauseRequest_ && can_publish_pending_start()) {
+    if (bufferingObserved_ && !snapshot_.pendingPauseRequest_ && can_publish_pending_start())
+    {
         install_pending_start(); /* Retention alone does not grant Play to expired work. */
     }
-    if (snapshot_.intent_ == PlaybackIntent::Play) {
+    if (snapshot_.intent_ == PlaybackIntent::Play)
+    {
         displayAfter_ = std::max(displayAfter_, now);
         apply_play_intent();
-    } else {
+    }
+    else
+    {
         snapshot_.state_ = PlaybackState::Paused;
     }
     commit_change();
@@ -1062,52 +1311,65 @@ PlayerResult PlayerService::accept_pause(const PlaybackPaused& pause, domain::St
 }
 
 std::optional<PlayerResult> PlayerService::reconcile_teardown(const std::optional<OutputCheckpoint>& checkpoint,
-                                                              domain::SteadyTimePoint                now) {
+                                                              domain::SteadyTimePoint                now)
+{
     const auto* known = known_start();
-    if (!checkpoint) {
-        if (known) {
+    if (!checkpoint)
+    {
+        if (known)
+        {
             return invalid_argument(snapshot_, "player.missing_teardown_checkpoint");
         }
         return std::nullopt; /* The output was released or failed before it started. */
     }
     const auto& [start, clock] = *checkpoint;
-    if (!matches_attempt(snapshot_, start.context_)) {
+    if (!matches_attempt(snapshot_, start.context_))
+    {
         return invalid_argument(snapshot_, "player.teardown_start_context_mismatch");
     }
-    if (known && !same_start(start, *known)) {
+    if (known && !same_start(start, *known))
+    {
         return invalid_argument(snapshot_, "player.teardown_start_mismatch");
     }
     if (!valid_output_clock(clock, snapshot_, now) || !matches_window_rate(clock, start.previewWindow_) ||
-        !covers_checkpoint(clock, start.startedAt_, start.startPositionMs_) ||
-        (known && !covers_current_output(clock))) {
+        !covers_checkpoint(clock, start.startedAt_, start.startPositionMs_) || (known && !covers_current_output(clock)))
+    {
         return invalid_argument(snapshot_, "player.invalid_teardown_clock");
     }
-    if (!known) {
-        if (auto rejected = validate_start(start, now)) {
+    if (!known)
+    {
+        if (auto rejected = validate_start(start, now))
+        {
             return rejected;
         }
         record_start(start, now);
     }
     install_pending_start();
-    if (auto rejected = apply_final_clock(clock, clock.restart_position_ms())) {
+    if (auto rejected = apply_final_clock(clock, clock.restart_position_ms()))
+    {
         return rejected;
     }
     return settle_pending_drain();
 }
 
-PlayerResult PlayerService::accept_release(const ReleasedOutput& release, bool interrupted,
-                                           domain::SteadyTimePoint now) {
-    if (auto settled = reconcile_teardown(release.checkpoint_, now)) {
+PlayerResult PlayerService::accept_release(const ReleasedOutput& release, bool interrupted, domain::SteadyTimePoint now)
+{
+    if (auto settled = reconcile_teardown(release.checkpoint_, now))
+    {
         return std::move(*settled);
     }
-    if (interrupted) {
+    if (interrupted)
+    {
         snapshot_.intent_ = PlaybackIntent::Pause;
         discard_pending_navigation(); /* Cancel only what had not actually started before the device was lost. */
     }
     release_pipeline();
-    if (snapshot_.intent_ == PlaybackIntent::Play) {
+    if (snapshot_.intent_ == PlaybackIntent::Play)
+    {
         begin_attempt();
-    } else {
+    }
+    else
+    {
         snapshot_.state_      = PlaybackState::Paused;
         snapshot_.positionMs_ = navigation_position().positionMs_;
     }
@@ -1115,18 +1377,23 @@ PlayerResult PlayerService::accept_release(const ReleasedOutput& release, bool i
     return snapshot_;
 }
 
-PlayerResult PlayerService::accept_failure(const PlaybackFailure& failure, domain::SteadyTimePoint now) {
-    if (auto settled = reconcile_teardown(failure.checkpoint_, now)) {
+PlayerResult PlayerService::accept_failure(const PlaybackFailure& failure, domain::SteadyTimePoint now)
+{
+    if (auto settled = reconcile_teardown(failure.checkpoint_, now))
+    {
         return std::move(*settled);
     }
     return fail_playback(failure.error_, failure.sourceSeekable_);
 }
 
-PlayerResult PlayerService::fail_playback(domain::ServiceError error, std::optional<bool> sourceSeekable) {
-    if (error.source_ && !snapshot_.pendingSourceSwitch_) {
+PlayerResult PlayerService::fail_playback(domain::ServiceError error, std::optional<bool> sourceSeekable)
+{
+    if (error.source_ && !snapshot_.pendingSourceSwitch_)
+    {
         if (!sourceSeekable && pendingSeek_ && error.code_ == domain::ErrorCode::Unsupported)
             sourceSeekable = false;
-        if (sourceSeekable) {
+        if (sourceSeekable)
+        {
             if (item_->source_ && item_->source_->id_ == error.source_)
                 item_->source_->seekable_ = *sourceSeekable;
             if (recovery_.timeline_ && recovery_.timeline_->source_.id_ == error.source_)
@@ -1147,7 +1414,8 @@ PlayerResult PlayerService::fail_playback(domain::ServiceError error, std::optio
 }
 
 PlayerResult PlayerService::fail_source(domain::ErrorCode code, const char* messageKey,
-                                        std::optional<domain::SourceId> source) {
+                                        std::optional<domain::SourceId> source)
+{
     return fail_playback({.code_        = code,
                           .messageKey_  = messageKey,
                           .source_      = source,
@@ -1155,21 +1423,24 @@ PlayerResult PlayerService::fail_source(domain::ErrorCode code, const char* mess
                           .safeDetails_ = {}});
 }
 
-std::optional<PlayerService::SeekTimeline> PlayerService::seek_origin() const noexcept {
+std::optional<PlayerService::SeekTimeline> PlayerService::seek_origin() const noexcept
+{
     if (pendingOutputStart_ && pendingOutputStart_->start_.source_)
         return SeekTimeline{*pendingOutputStart_->start_.source_};
     if (resolvedThisAttempt_)
         return SeekTimeline{*resolvedThisAttempt_};
     if (navigation_position().timeline_)
         return navigation_position().timeline_;
-    if (!exactVariant_ && item_) {
+    if (!exactVariant_ && item_)
+    {
         if (auto identity = legacy_identity(item_->source_))
             return SeekTimeline{*identity, true};
     }
     return std::nullopt;
 }
 
-bool PlayerService::seek_available() const noexcept {
+bool PlayerService::seek_available() const noexcept
+{
     const bool seekAllowed = snapshot_.state_ == PlaybackState::Buffering ||
                              snapshot_.state_ == PlaybackState::Playing || snapshot_.state_ == PlaybackState::Paused ||
                              snapshot_.state_ == PlaybackState::Seeking;
@@ -1185,14 +1456,16 @@ bool PlayerService::seek_available() const noexcept {
            snapshot_.durationMeasured_;
 }
 
-void PlayerService::refresh_capabilities() noexcept {
+void PlayerService::refresh_capabilities() noexcept
+{
     snapshot_.canPlay_       = item_.has_value() && snapshot_.state_ != PlaybackState::Ended;
     snapshot_.canSeek_       = seek_available();
     snapshot_.canGoNext_     = false;
     snapshot_.canGoPrevious_ = false;
 }
 
-PlaybackEventContext PlayerService::event_context() const noexcept {
+PlaybackEventContext PlayerService::event_context() const noexcept
+{
     return PlaybackEventContext{
         .operation_    = snapshot_.operation_,
         .session_      = snapshot_.session_.value_or(domain::PlaybackSessionId{domain::Uuid::random_v4()}),
@@ -1202,21 +1475,24 @@ PlaybackEventContext PlayerService::event_context() const noexcept {
     };
 }
 
-void PlayerService::release_pipeline() noexcept {
+void PlayerService::release_pipeline() noexcept
+{
     operationCancellation_.cancel();
     operationDeadline_ = domain::SteadyTimePoint::max();
     snapshot_.operation_.reset();
     snapshot_.session_.reset();
     snapshot_.pendingPauseRequest_.reset();
     reset_attempt_observations();
-    if (snapshot_.pendingSourceSwitch_) {
+    if (snapshot_.pendingSourceSwitch_)
+    {
         snapshot_.pendingSourceSwitch_->verified_.reset(); /* Never reuse a permit for a released pipeline. */
     }
     snapshot_.pipelineRetained_ = false;
     snapshot_.bufferedMs_       = 0;
 }
 
-void PlayerService::stop_playback() noexcept {
+void PlayerService::stop_playback() noexcept
+{
     release_pipeline();
     const bool hadTimeline = recovery_.timeline_.has_value() || restoreCheckpoint_.has_value();
     restoreCheckpoint_.reset();
@@ -1231,18 +1507,22 @@ void PlayerService::stop_playback() noexcept {
     snapshot_.positionMs_ = 0;
 }
 
-void PlayerService::discard_pending_navigation() noexcept {
+void PlayerService::discard_pending_navigation() noexcept
+{
     snapshot_.pendingSourceSwitch_.reset();
-    if (pendingSeek_) {
+    if (pendingSeek_)
+    {
         pendingSeek_.reset();
         restore_uncommitted_duration();
     }
 }
 
-void PlayerService::restore_uncommitted_duration() noexcept {
+void PlayerService::restore_uncommitted_duration() noexcept
+{
     if (snapshot_.activeBinding_)
         return;
-    if (restoreCheckpoint_) {
+    if (restoreCheckpoint_)
+    {
         const auto& saved = *restoreCheckpoint_;
         snapshot_.durationMs_ =
             saved.edition_.extent_ == domain::MediaExtent::Preview ? saved.edition_.previewEndMs_ : item_->durationMs_;
@@ -1254,9 +1534,11 @@ void PlayerService::restore_uncommitted_duration() noexcept {
     snapshot_.durationMs_ = duration_hint(*item_, expected ? expected : item_->source_);
 }
 
-void PlayerService::reset_attempt_observations() noexcept {
+void PlayerService::reset_attempt_observations() noexcept
+{
     restoreRequest_.reset();
-    if (resolvedThisAttempt_ || navigation_position().timeline_) {
+    if (resolvedThisAttempt_ || navigation_position().timeline_)
+    {
         resolvedThisAttempt_.reset();
         restore_uncommitted_duration();
     }
@@ -1272,7 +1554,8 @@ void PlayerService::reset_attempt_observations() noexcept {
     displayAfter_             = domain::SteadyTimePoint::min();
 }
 
-void PlayerService::commit_change() noexcept {
+void PlayerService::commit_change() noexcept
+{
     refresh_capabilities();
     ++snapshot_.revision_;
 }

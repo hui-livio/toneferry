@@ -8,14 +8,17 @@ import std;
 import ToneFerry.Core.Domain;
 import ToneFerry.Core.Plugin.Detail.ManifestReader;
 
-namespace tone_ferry::core::plugin {
-namespace {
+namespace tone_ferry::core::plugin
+{
+namespace
+{
 
 using iguana::jarray;
 using iguana::jobject;
 using iguana::jvalue;
 
-template <typename T> domain::Result<T> json_value_invalid(std::string detail) {
+template <typename T> domain::Result<T> json_value_invalid(std::string detail)
+{
     domain::ServiceError error{
         .code_        = domain::ErrorCode::InvalidArgument,
         .messageKey_  = "plugin.manifest_json_invalid",
@@ -24,24 +27,28 @@ template <typename T> domain::Result<T> json_value_invalid(std::string detail) {
     return std::unexpected(std::move(error));
 }
 
-bool valid_object_keys(const jobject& value, std::initializer_list<std::string_view> allowed) {
+bool valid_object_keys(const jobject& value, std::initializer_list<std::string_view> allowed)
+{
     return std::ranges::all_of(value, [&](const auto& field) {
         return !field.second.is_undefined() && std::ranges::contains(allowed, field.first);
     });
 }
 
-template <typename T> const T* field(const jobject& value, const char* key) {
+template <typename T> const T* field(const jobject& value, const char* key)
+{
     const auto member = value.find(key);
     return member == value.end() ? nullptr : std::get_if<T>(&member->second);
 }
 
-domain::Result<std::string> required_string(const jobject& value, const char* key) {
+domain::Result<std::string> required_string(const jobject& value, const char* key)
+{
     if (const auto* text = field<std::string>(value, key))
         return *text;
     return json_value_invalid<std::string>("missing_or_invalid_string_field");
 }
 
-domain::Result<std::optional<std::string>> optional_string(const jobject& value, const char* key) {
+domain::Result<std::optional<std::string>> optional_string(const jobject& value, const char* key)
+{
     if (!value.contains(key))
         return std::nullopt;
     if (const auto* text = field<std::string>(value, key))
@@ -49,7 +56,8 @@ domain::Result<std::optional<std::string>> optional_string(const jobject& value,
     return json_value_invalid<std::optional<std::string>>("optional_string_field");
 }
 
-domain::Result<const jobject*> optional_object(const jobject& value, const char* key) {
+domain::Result<const jobject*> optional_object(const jobject& value, const char* key)
+{
     if (const auto* result = field<jobject>(value, key))
         return result;
     if (!value.contains(key))
@@ -57,8 +65,10 @@ domain::Result<const jobject*> optional_object(const jobject& value, const char*
     return json_value_invalid<const jobject*>("optional_object_field");
 }
 
-domain::Result<std::uint64_t> required_u_int(const jobject& value, const char* key) {
-    if (const auto* number = field<double>(value, key)) {
+domain::Result<std::uint64_t> required_u_int(const jobject& value, const char* key)
+{
+    if (const auto* number = field<double>(value, key))
+    {
         // The lexer already checked uint64 range. Values near UINT64_MAX can
         // round up to 2^64 in the DOM; all are outside the v1 field limits.
         constexpr auto kMaximum = std::numeric_limits<std::uint64_t>::max();
@@ -69,20 +79,23 @@ domain::Result<std::uint64_t> required_u_int(const jobject& value, const char* k
     return json_value_invalid<std::uint64_t>("unsigned_integer_field");
 }
 
-domain::Result<bool> required_bool(const jobject& value, const char* key) {
+domain::Result<bool> required_bool(const jobject& value, const char* key)
+{
     if (const auto* flag = field<bool>(value, key))
         return *flag;
     return json_value_invalid<bool>("boolean_field");
 }
 
 template <typename T, typename Converter>
-domain::Result<std::vector<T>> string_array(const jobject& value, const char* key, Converter converter) {
+domain::Result<std::vector<T>> string_array(const jobject& value, const char* key, Converter converter)
+{
     const auto* array = field<jarray>(value, key);
     if (!array)
         return json_value_invalid<std::vector<T>>("array_field_type");
     std::vector<T> result;
     result.reserve(array->size());
-    for (const auto& item : *array) {
+    for (const auto& item : *array)
+    {
         const auto* text = std::get_if<std::string>(&item);
         if (!text)
             return json_value_invalid<std::vector<T>>("array_item_type");
@@ -94,20 +107,25 @@ domain::Result<std::vector<T>> string_array(const jobject& value, const char* ke
     return result;
 }
 
-std::optional<ProviderMode> parse_mode(std::string_view value) {
-    if (value == "local_only") {
+std::optional<ProviderMode> parse_mode(std::string_view value)
+{
+    if (value == "local_only")
+    {
         return ProviderMode::LocalOnly;
     }
-    if (value == "remote") {
+    if (value == "remote")
+    {
         return ProviderMode::Remote;
     }
-    if (value == "hybrid") {
+    if (value == "hybrid")
+    {
         return ProviderMode::Hybrid;
     }
     return std::nullopt;
 }
 
-std::optional<ProviderCapability> parse_capability(std::string_view value) {
+std::optional<ProviderCapability> parse_capability(std::string_view value)
+{
     if (value == "importLocal")
         return ProviderCapability::ImportLocal;
     if (value == "search")
@@ -123,12 +141,15 @@ std::optional<ProviderCapability> parse_capability(std::string_view value) {
     return std::nullopt;
 }
 
-std::string escape_json(std::string_view value) {
+std::string escape_json(std::string_view value)
+{
     std::string result;
     result.reserve(value.size() + 2);
     result.push_back('"');
-    for (const unsigned char character : value) {
-        switch (character) {
+    for (const unsigned char character : value)
+    {
+        switch (character)
+        {
         case '"':
             result += "\\\"";
             break;
@@ -151,12 +172,15 @@ std::string escape_json(std::string_view value) {
             result += "\\t";
             break;
         default:
-            if (character < 0x20) {
+            if (character < 0x20)
+            {
                 constexpr std::string_view kHex  = "0123456789abcdef";
                 result                          += "\\u00";
                 result.push_back(kHex[character >> 4U]);
                 result.push_back(kHex[character & 0x0fU]);
-            } else {
+            }
+            else
+            {
                 result.push_back(static_cast<char>(character));
             }
         }
@@ -167,11 +191,14 @@ std::string escape_json(std::string_view value) {
 
 // All admitted object keys are ASCII, so byte order is also JCS UTF-16 order.
 // The v1 schema admits only small unsigned integers, not floating-point numbers.
-void append_canonical_json(const jvalue& value, std::string& output) {
-    if (const auto* fields = std::get_if<jobject>(&value)) {
+void append_canonical_json(const jvalue& value, std::string& output)
+{
+    if (const auto* fields = std::get_if<jobject>(&value))
+    {
         output.push_back('{');
         bool first = true;
-        for (const auto& [key, child] : *fields) {
+        for (const auto& [key, child] : *fields)
+        {
             if (!first)
                 output.push_back(',');
             first   = false;
@@ -180,31 +207,42 @@ void append_canonical_json(const jvalue& value, std::string& output) {
             append_canonical_json(child, output);
         }
         output.push_back('}');
-    } else if (const auto* items = std::get_if<jarray>(&value)) {
+    }
+    else if (const auto* items = std::get_if<jarray>(&value))
+    {
         output.push_back('[');
-        for (std::size_t index = 0; index < items->size(); ++index) {
+        for (std::size_t index = 0; index < items->size(); ++index)
+        {
             if (index != 0)
                 output.push_back(',');
             append_canonical_json((*items)[index], output);
         }
         output.push_back(']');
-    } else if (const auto* text = std::get_if<std::string>(&value)) {
+    }
+    else if (const auto* text = std::get_if<std::string>(&value))
+    {
         output += escape_json(*text);
-    } else if (const auto* number = std::get_if<double>(&value)) {
+    }
+    else if (const auto* number = std::get_if<double>(&value))
+    {
         output += std::to_string(static_cast<std::uint64_t>(*number));
-    } else {
+    }
+    else
+    {
         output += std::get<bool>(value) ? "true" : "false";
     }
 }
 
-domain::Result<ProviderManifest> parse_manifest_element(const jvalue& root) {
+domain::Result<ProviderManifest> parse_manifest_element(const jvalue& root)
+{
     const auto* object = std::get_if<jobject>(&root);
     if (!object)
         return json_value_invalid<ProviderManifest>("manifest_object");
     const auto& value = *object;
     if (!valid_object_keys(value, {"manifestVersion", "id", "version", "displayName", "mode", "license", "runtime",
                                    "api", "entry", "authEntry", "capabilities", "permissions", "auth", "signer",
-                                   "language", "typeDefinitions"})) {
+                                   "language", "typeDefinitions"}))
+    {
         return json_value_invalid<ProviderManifest>("manifest_object");
     }
 
@@ -220,14 +258,17 @@ domain::Result<ProviderManifest> parse_manifest_element(const jvalue& root) {
     const auto       authEntry      = optional_string(value, "authEntry");
     const auto       signer         = field<jobject>(value, "signer");
     if (!version || !id || !packageVersion || !displayName || !modeText || !runtime || !api || !entry || !authEntry ||
-        !signer) {
+        !signer)
+    {
         return json_value_invalid<ProviderManifest>("required_field");
     }
-    if (*version > std::numeric_limits<std::uint32_t>::max()) {
+    if (*version > std::numeric_limits<std::uint32_t>::max())
+    {
         return json_value_invalid<ProviderManifest>("manifest_version_range");
     }
     const auto mode = parse_mode(*modeText);
-    if (!mode.has_value()) {
+    if (!mode.has_value())
+    {
         return json_value_invalid<ProviderManifest>("mode_value");
     }
     manifest.manifestVersion = static_cast<std::uint32_t>(*version);
@@ -248,7 +289,8 @@ domain::Result<ProviderManifest> parse_manifest_element(const jvalue& root) {
     const auto signerKeys     = valid_object_keys(*signer, {"keyId"});
     const auto signerKeyId    = required_string(*signer, "keyId");
     if (!runtimeKeys || !runtimeName || !runtimeVersion || !apiKeys || !hostApi || !providerApi || !authApi ||
-        !signerKeys || !signerKeyId) {
+        !signerKeys || !signerKeyId)
+    {
         return json_value_invalid<ProviderManifest>("nested_field");
     }
     manifest.runtime_     = {.name_ = *runtimeName, .version_ = *runtimeVersion};
@@ -257,32 +299,38 @@ domain::Result<ProviderManifest> parse_manifest_element(const jvalue& root) {
 
     const auto capabilities = string_array<ProviderCapability>(value, "capabilities", [](std::string_view text) {
         const auto capability = parse_capability(text);
-        if (!capability.has_value()) {
+        if (!capability.has_value())
+        {
             return json_value_invalid<ProviderCapability>("capability_value");
         }
         return domain::Result<ProviderCapability>{*capability};
     });
-    if (!capabilities) {
+    if (!capabilities)
+    {
         return std::unexpected(capabilities.error());
     }
     manifest.capabilities_ = *capabilities;
 
     const auto permissions = field<jobject>(value, "permissions");
-    if (!permissions || !valid_object_keys(*permissions, {"network", "storage", "account", "localMedia"})) {
+    if (!permissions || !valid_object_keys(*permissions, {"network", "storage", "account", "localMedia"}))
+    {
         return json_value_invalid<ProviderManifest>("permissions_object");
     }
     const auto localMedia = required_bool(*permissions, "localMedia");
-    if (!localMedia) {
+    if (!localMedia)
+    {
         return json_value_invalid<ProviderManifest>("local_media_permission");
     }
     manifest.permissions_.localMedia_ = *localMedia;
     const auto network                = optional_object(*permissions, "network");
     const auto storage                = optional_object(*permissions, "storage");
     const auto account                = optional_object(*permissions, "account");
-    if (!network || !storage || !account) {
+    if (!network || !storage || !account)
+    {
         return json_value_invalid<ProviderManifest>("permission_object");
     }
-    if (*network) {
+    if (*network)
+    {
         const auto networkKeys = valid_object_keys(**network, {"hosts", "methods", "maxResponseBytes"});
         if (!networkKeys)
             return json_value_invalid<ProviderManifest>("network_permission_keys");
@@ -296,7 +344,8 @@ domain::Result<ProviderManifest> parse_manifest_element(const jvalue& root) {
         manifest.permissions_.network_ =
             NetworkPermission{.hosts_ = *hosts, .methods_ = *methods, .maxResponseBytes_ = *maxBytes};
     }
-    if (*storage) {
+    if (*storage)
+    {
         const auto storageKeys = valid_object_keys(**storage, {"quotaBytes", "maxKeys"});
         if (!storageKeys)
             return json_value_invalid<ProviderManifest>("storage_permission_keys");
@@ -307,7 +356,8 @@ domain::Result<ProviderManifest> parse_manifest_element(const jvalue& root) {
         manifest.permissions_.storage_ =
             StoragePermission{.quotaBytes_ = *quota, .maxKeys_ = static_cast<std::uint32_t>(*keys)};
     }
-    if (*account) {
+    if (*account)
+    {
         const auto accountKeys = valid_object_keys(**account, {"profile", "refresh", "signing"});
         if (!accountKeys)
             return json_value_invalid<ProviderManifest>("account_permission_keys");
@@ -323,7 +373,8 @@ domain::Result<ProviderManifest> parse_manifest_element(const jvalue& root) {
     const auto license         = optional_string(value, "license");
     const auto language        = optional_string(value, "language");
     const auto typeDefinitions = optional_string(value, "typeDefinitions");
-    if (!license || !language || !typeDefinitions) {
+    if (!license || !language || !typeDefinitions)
+    {
         return json_value_invalid<ProviderManifest>("optional_metadata");
     }
     manifest.license_         = *license;
@@ -332,7 +383,8 @@ domain::Result<ProviderManifest> parse_manifest_element(const jvalue& root) {
     const auto auth           = optional_object(value, "auth");
     if (!auth)
         return json_value_invalid<ProviderManifest>("auth_object");
-    if (*auth) {
+    if (*auth)
+    {
         const auto authKeys = valid_object_keys(**auth, {"methods"});
         if (!authKeys)
             return json_value_invalid<ProviderManifest>("auth_keys");
@@ -344,7 +396,8 @@ domain::Result<ProviderManifest> parse_manifest_element(const jvalue& root) {
     }
 
     const auto valid = validate_manifest(manifest);
-    if (!valid.has_value()) {
+    if (!valid.has_value())
+    {
         return std::unexpected(valid.error());
     }
     return manifest;
@@ -352,14 +405,16 @@ domain::Result<ProviderManifest> parse_manifest_element(const jvalue& root) {
 
 }  // namespace
 
-domain::Result<ProviderManifest> parse_manifest_json(std::string_view json) {
+domain::Result<ProviderManifest> parse_manifest_json(std::string_view json)
+{
     const auto root = read_manifest_document(json);
     if (!root)
         return json_value_invalid<ProviderManifest>("json_parse");
     return parse_manifest_element(*root);
 }
 
-domain::Result<std::string> canonical_manifest_json(std::string_view json) {
+domain::Result<std::string> canonical_manifest_json(std::string_view json)
+{
     const auto root = read_manifest_document(json);
     if (!root)
         return json_value_invalid<std::string>("json_parse");

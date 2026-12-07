@@ -3,7 +3,8 @@ export module ToneFerry.Core.Audio:AudioOutput;
 import std;
 import ToneFerry.Core.Domain;
 
-export namespace tone_ferry::core::audio {
+export namespace tone_ferry::core::audio
+{
 
 /**
  * @brief Result of a control operation without a payload.
@@ -15,18 +16,27 @@ using Status = domain::Result<void>;
  * @brief Currently supported channel layouts.
  * zh_CN: 当前支持的声道布局。
  */
-enum class ChannelLayout : std::uint8_t { Mono, Stereo };
+enum class ChannelLayout : std::uint8_t
+{
+    Mono,
+    Stereo
+};
 /**
  * @brief Native-endian S16 or F32 samples.
  * zh_CN: 原生字节序的 S16 或 F32 样本。
  */
-enum class SampleType : std::uint8_t { Signed16, Float32 };
+enum class SampleType : std::uint8_t
+{
+    Signed16,
+    Float32
+};
 
 /**
  * @brief Negotiated interleaved PCM format, with sample rate in Hz.
  * zh_CN: 交错 PCM 的协商格式，采样率单位为 Hz。
  */
-struct PcmFormat {
+struct PcmFormat
+{
     std::uint32_t sampleRate_ = 0;
     ChannelLayout layout_     = ChannelLayout::Stereo;
     SampleType    sampleType_ = SampleType::Float32;
@@ -35,9 +45,11 @@ struct PcmFormat {
      * @brief Returns the bytes per complete PCM frame.
      * zh_CN: 一帧包含所有声道各一个样本；未知布局或样本类型返回 0。
      */
-    [[nodiscard]] constexpr std::size_t bytes_per_frame() const noexcept {
+    [[nodiscard]] constexpr std::size_t bytes_per_frame() const noexcept
+    {
         std::size_t channels = 0;
-        switch (layout_) {
+        switch (layout_)
+        {
         case ChannelLayout::Mono:
             channels = 1;
             break;
@@ -45,7 +57,8 @@ struct PcmFormat {
             channels = 2;
             break;
         }
-        switch (sampleType_) {
+        switch (sampleType_)
+        {
         case SampleType::Signed16:
             return channels * 2;
         case SampleType::Float32:
@@ -58,34 +71,47 @@ struct PcmFormat {
 };
 
 /** Number of complete output frames contained in the interval, rounding toward the safe prefix. */
-[[nodiscard]] constexpr std::uint64_t complete_pcm_frames(std::uint32_t durationMs, std::uint32_t sampleRate) noexcept {
+[[nodiscard]] constexpr std::uint64_t complete_pcm_frames(std::uint32_t durationMs, std::uint32_t sampleRate) noexcept
+{
     return static_cast<std::uint64_t>(durationMs) * sampleRate / 1000;
 }
 
 /** Immutable allowance for one bounded preview output, captured after resampling. */
-class PreviewFrameWindow {
+class PreviewFrameWindow
+{
 public:
     [[nodiscard]] static constexpr std::optional<PreviewFrameWindow>
-    from_output(std::uint32_t endMs, std::uint32_t sampleRate, std::uint64_t firstFrame) noexcept {
+    from_output(std::uint32_t endMs, std::uint32_t sampleRate, std::uint64_t firstFrame) noexcept
+    {
         const auto endFrame = complete_pcm_frames(endMs, sampleRate);
         if (!endMs || !sampleRate || firstFrame > endFrame)
             return std::nullopt;
         return PreviewFrameWindow{endMs, sampleRate, firstFrame};
     }
-    [[nodiscard]] constexpr std::uint32_t end_ms() const noexcept { return endMs_; }
-    [[nodiscard]] constexpr std::uint32_t sample_rate() const noexcept { return sampleRate_; }
-    [[nodiscard]] constexpr std::uint32_t start_position_ms() const noexcept {
+    [[nodiscard]] constexpr std::uint32_t end_ms() const noexcept
+    {
+        return endMs_;
+    }
+    [[nodiscard]] constexpr std::uint32_t sample_rate() const noexcept
+    {
+        return sampleRate_;
+    }
+    [[nodiscard]] constexpr std::uint32_t start_position_ms() const noexcept
+    {
         /* firstFrame_ * 1000 is bounded by endMs_ * sampleRate_. */
         return static_cast<std::uint32_t>(firstFrame_ * 1000 / sampleRate_);
     }
-    [[nodiscard]] constexpr std::uint64_t frame_count() const noexcept {
+    [[nodiscard]] constexpr std::uint64_t frame_count() const noexcept
+    {
         return complete_pcm_frames(endMs_, sampleRate_) - firstFrame_;
     }
     bool operator==(const PreviewFrameWindow&) const = default;
 
 private:
     constexpr PreviewFrameWindow(std::uint32_t endMs, std::uint32_t rate, std::uint64_t firstFrame) noexcept
-        : endMs_(endMs), sampleRate_(rate), firstFrame_(firstFrame) {}
+        : endMs_(endMs), sampleRate_(rate), firstFrame_(firstFrame)
+    {
+    }
     std::uint32_t endMs_;
     std::uint32_t sampleRate_;
     std::uint64_t firstFrame_;
@@ -95,7 +121,8 @@ private:
  * @brief Borrowed read-only view valid only during submission; byte length must match whole frames.
  * zh_CN: 仅在提交调用期间有效的只读借用视图，长度必须与完整帧数匹配。
  */
-struct PcmView {
+struct PcmView
+{
     std::span<const std::byte> bytes_;
     std::size_t                frameCount_ = 0;
 };
@@ -104,13 +131,18 @@ struct PcmView {
  * @brief Open the system default or a fixed device.
  * zh_CN: 打开默认设备，或指定固定设备。
  */
-enum class DeviceRouteMode : std::uint8_t { FollowSystemDefault, Fixed };
+enum class DeviceRouteMode : std::uint8_t
+{
+    FollowSystemDefault,
+    Fixed
+};
 
 /**
  * @brief Selects a device route when opening audio output.
  * zh_CN: 打开输出时的选路请求；仅 Fixed 模式使用 deviceId。
  */
-struct DeviceSelection {
+struct DeviceSelection
+{
     DeviceRouteMode mode_ = DeviceRouteMode::FollowSystemDefault;
     std::string     deviceId_;
 };
@@ -119,7 +151,8 @@ struct DeviceSelection {
  * @brief Describes an output device.
  * zh_CN: 适配器返回的设备快照，ID 用于选路，名称用于显示。
  */
-struct OutputDeviceView {
+struct OutputDeviceView
+{
     std::string deviceId_;
     std::string displayName_;
     bool        isSystemDefault_ = false;
@@ -132,7 +165,8 @@ using OptionalDevice = std::optional<OutputDeviceView>;
  * @brief Snapshot of backend consumption and queue latency.
  * zh_CN: 后端的消费位置与排队延迟快照。
  */
-struct OutputTiming {
+struct OutputTiming
+{
     /**
      * @brief Frames already consumed by the backend.
      * zh_CN: 后端已消费的帧数。
@@ -159,7 +193,8 @@ struct OutputTiming {
  * @brief Reports the outcome of an audio write.
  * zh_CN: 写入结果；WouldBlock 可伴随部分或零帧接收。
  */
-enum class WriteStatus : std::uint8_t {
+enum class WriteStatus : std::uint8_t
+{
     Ok,
     WouldBlock,
     InvalidState,
@@ -172,7 +207,8 @@ enum class WriteStatus : std::uint8_t {
  * @brief Records the accepted prefix of an audio write.
  * zh_CN: 已接收帧数表示输入的前缀；调用方只在可重试时重送剩余尾部。
  */
-struct WriteResult {
+struct WriteResult
+{
     std::size_t acceptedFrames_ = 0;
     WriteStatus status_         = WriteStatus::Ok;
 };
@@ -181,7 +217,8 @@ struct WriteResult {
  * @brief Defines the audio output boundary.
  * zh_CN: 音频输出边界；控制和写入均由所属音频执行域串行调用。
  */
-class IAudioOutput {
+class IAudioOutput
+{
 public:
     virtual ~IAudioOutput() = default;
     /**

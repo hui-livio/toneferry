@@ -4,7 +4,8 @@ import std;
 import ToneFerry.Core.Audio.SampleDecoder;
 import ToneFerry.Core.Domain;
 
-export namespace tone_ferry::platform::arch {
+export namespace tone_ferry::platform::arch
+{
 
 /**
  * @brief Decodes the embedded audio sample without opening a device.
@@ -16,14 +17,21 @@ export namespace tone_ferry::platform::arch {
  * @brief Volatile state of the sample preview.
  * zh_CN: 首播预览状态（不持久化）。
  */
-enum class SamplePlaybackState : std::uint8_t { Decoding, Playing, Finished, Failed };
+enum class SamplePlaybackState : std::uint8_t
+{
+    Decoding,
+    Playing,
+    Finished,
+    Failed
+};
 
 /**
  * @brief Controls Qt playback for the bundled sample.
  * zh_CN: 内嵌样例专用的 Qt 输出控制器；不是生产 IAudioOutput。
  * zh_CN: 控制及状态回调在 Qt 所属线程运行，解码在后台运行。
  */
-class SamplePlayback final {
+class SamplePlayback final
+{
 public:
     /**
      * @brief Deliver an owned UTF-8 status message on the Qt owner thread.

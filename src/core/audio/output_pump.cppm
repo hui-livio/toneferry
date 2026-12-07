@@ -5,11 +5,17 @@ import :AudioOutput;
 import :PcmRingBuffer;
 import ToneFerry.Core.Domain;
 
-export namespace tone_ferry::core::audio {
+export namespace tone_ferry::core::audio
+{
 
-enum class PreviewInput : std::uint8_t { RequireFrameLimit, AlreadyClipped };
+enum class PreviewInput : std::uint8_t
+{
+    RequireFrameLimit,
+    AlreadyClipped
+};
 
-struct PumpResult {
+struct PumpResult
+{
     WriteResult write_;
     bool        previewLimitReached_; /* Stop feeding; the device may still have an authorized tail to drain. */
 };
@@ -19,14 +25,18 @@ struct PumpResult {
  * Keep this object across pause, WouldBlock and short writes. Both borrowed objects must outlive it.
  * Require classified media. For a preview of unknown length require independently verified clip-only input.
  */
-class OutputPump final {
+class OutputPump final
+{
 public:
     OutputPump(PcmRingBuffer& ring, IAudioOutput& output, const domain::MediaEdition& media,
                std::uint64_t firstOutputFrame, PreviewInput previewInput = PreviewInput::RequireFrameLimit);
     OutputPump(const OutputPump&)            = delete;
     OutputPump& operator=(const OutputPump&) = delete;
     /** Copy into PlaybackStarted at physical start. Short writes never change this original window. */
-    [[nodiscard]] std::optional<PreviewFrameWindow> preview_window() const noexcept { return previewWindow_; }
+    [[nodiscard]] std::optional<PreviewFrameWindow> preview_window() const noexcept
+    {
+        return previewWindow_;
+    }
     /** Offer at most one contiguous, authorized prefix. Never pop frames that the device did not accept. */
     [[nodiscard]] PumpResult pump_once() noexcept;
 
