@@ -4,13 +4,15 @@ import std;
 import ToneFerry.Core.Audio;
 import ToneFerry.Core.Domain;
 
-export namespace tone_ferry::core::audio::test {
+export namespace tone_ferry::core::audio::test
+{
 
 /**
  * @brief Finite in-memory stream with one serialized reader and cross-thread cancellation.
  * zh_CN: 单个消费者串行读取和定位；可从其他线程取消，已开始的读取可能完成。
  */
-class MockByteStream : public IByteStream {
+class MockByteStream : public IByteStream
+{
 public:
     /**
      * @brief Script per-read byte limits. Zero returns WouldBlock; exhaustion removes the limit.

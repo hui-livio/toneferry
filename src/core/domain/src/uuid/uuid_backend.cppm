@@ -7,7 +7,8 @@ import :Identity;
  * @brief Defines the contract for the selected UUID backend.
  * zh_CN: 构建时只选择一个后端，返回标准 UUID 字节序而非平台结构体布局。
  */
-namespace tone_ferry::core::domain::detail::uuid_backend {
+namespace tone_ferry::core::domain::detail::uuid_backend
+{
 
 /**
  * @brief Defines the canonical UUID text length.

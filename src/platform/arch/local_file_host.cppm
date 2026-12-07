@@ -3,7 +3,8 @@ export module ToneFerry.Platform.Arch.LocalFileHost;
 import std;
 import ToneFerry.Core.Plugin;
 
-export namespace tone_ferry::platform::arch {
+export namespace tone_ferry::platform::arch
+{
 
 /**
  * @brief Opens authorized regular files as owned byte streams.

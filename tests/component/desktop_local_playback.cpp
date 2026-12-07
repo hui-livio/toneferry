@@ -20,7 +20,8 @@ import ToneFerry.Test.MockAudioOutput;
 import ToneFerry.Test.OfficialPluginFixture;
 import ToneFerry.UI.Desktop.LocalPlayback;
 
-namespace {
+namespace
+{
 namespace audio   = tone_ferry::core::audio;
 namespace domain  = tone_ferry::core::domain;
 namespace fixture = tone_ferry::test::official_plugin;
@@ -28,21 +29,49 @@ namespace arch    = tone_ferry::platform::arch;
 namespace desktop = tone_ferry::ui::desktop;
 using namespace std::chrono_literals;
 
-class RecordingOutput final : public audio::IAudioOutput {
+class RecordingOutput final : public audio::IAudioOutput
+{
 public:
-    audio::DeviceList enumerate_devices() const override { return mock_.enumerate_devices(); }
-    audio::OptionalDevice default_device() const override { return mock_.default_device(); }
-    domain::Result<audio::PcmFormat> open(audio::DeviceSelection route, audio::PcmFormat format) override {
+    audio::DeviceList enumerate_devices() const override
+    {
+        return mock_.enumerate_devices();
+    }
+    audio::OptionalDevice default_device() const override
+    {
+        return mock_.default_device();
+    }
+    domain::Result<audio::PcmFormat> open(audio::DeviceSelection route, audio::PcmFormat format) override
+    {
         return mock_.open(std::move(route), format);
     }
-    domain::Result<audio::OutputTiming> query_timing() const override { return mock_.query_timing(); }
-    audio::Status start() override { return mock_.start(); }
-    audio::Status pause() override { return mock_.pause(); }
-    audio::Status stop() override { return mock_.stop(); }
-    void close() noexcept override { mock_.close(); }
-    audio::Status set_volume(float volume) override { return mock_.set_volume(volume); }
-    audio::WriteResult submit_pcm(audio::PcmView pcm) noexcept override {
-        if (block_ && frames_ != 0) {
+    domain::Result<audio::OutputTiming> query_timing() const override
+    {
+        return mock_.query_timing();
+    }
+    audio::Status start() override
+    {
+        return mock_.start();
+    }
+    audio::Status pause() override
+    {
+        return mock_.pause();
+    }
+    audio::Status stop() override
+    {
+        return mock_.stop();
+    }
+    void close() noexcept override
+    {
+        mock_.close();
+    }
+    audio::Status set_volume(float volume) override
+    {
+        return mock_.set_volume(volume);
+    }
+    audio::WriteResult submit_pcm(audio::PcmView pcm) noexcept override
+    {
+        if (block_ && frames_ != 0)
+        {
             return {0, audio::WriteStatus::WouldBlock};
         }
         const auto write{mock_.submit_pcm(pcm)};
@@ -59,36 +88,44 @@ private:
     };
 };
 
-bool wait_for(const auto& predicate) {
+bool wait_for(const auto& predicate)
+{
     QElapsedTimer deadline;
     deadline.start();
-    while (!predicate() && deadline.elapsed() < 7000) {
+    while (!predicate() && deadline.elapsed() < 7000)
+    {
         QApplication::processEvents();
         std::this_thread::sleep_for(2ms);
     }
     return predicate();
 }
 
-bool check(bool condition, const char* description) {
-    if (!condition) {
+bool check(bool condition, const char* description)
+{
+    if (!condition)
+    {
         std::cerr << description << '\n';
     }
     return condition;
 }
 
-bool run(bool realDevice) {
+bool run(bool realDevice)
+{
     const QTemporaryDir tracks;
-    if (!tracks.isValid()) {
+    if (!tracks.isValid())
+    {
         return false;
     }
     const auto selected{tracks.filePath(QStringLiteral("Selected.flac"))};
     const auto invalid{tracks.filePath(QStringLiteral("Invalid.flac"))};
-    if (!QFile::copy(QString::fromUtf8(TONE_FERRY_SAMPLE), selected)) {
+    if (!QFile::copy(QString::fromUtf8(TONE_FERRY_SAMPLE), selected))
+    {
         return false;
     }
     {
         QFile file{invalid};
-        if (!file.open(QIODevice::WriteOnly) || file.write("bad FLAC") != 8) {
+        if (!file.open(QIODevice::WriteOnly) || file.write("bad FLAC") != 8)
+        {
             return false;
         }
     }
@@ -100,15 +137,19 @@ bool run(bool realDevice) {
          ))
     };
     const fixture::FixtureKey otherKey{2};
-    if (!realDevice) {
+    if (!realDevice)
+    {
         arch::LocalPlaybackSession untrustedSession{TONE_FERRY_WORKER, archive, otherKey.publicKey_,
                                                     std::make_unique<RecordingOutput>()};
         desktop::LocalPlayback     untrusted{untrustedSession, TONE_FERRY_SAMPLE};
-        if (!check(!untrusted.start(), "wrong pinned key was accepted")) {
+        if (!check(!untrusted.start(), "wrong pinned key was accepted"))
+        {
             return false;
         }
-        for (auto* window : QApplication::topLevelWidgets()) {
-            if (window->objectName() == QStringLiteral("localPlaybackWindow")) {
+        for (auto* window : QApplication::topLevelWidgets())
+        {
+            if (window->objectName() == QStringLiteral("localPlaybackWindow"))
+            {
                 REQUIRE(window->isVisible());
                 const auto* disabled{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
                 REQUIRE(disabled);
@@ -126,37 +167,47 @@ bool run(bool realDevice) {
                                                            : std::unique_ptr<audio::IAudioOutput>{std::move(output)}};
     arch::LocalPlaybackSession           session{TONE_FERRY_WORKER, archive, key.publicKey_, std::move(device)};
     desktop::LocalPlayback               shell{session, TONE_FERRY_SAMPLE};
-    if (!check(shell.start().has_value(), "desktop couldn't start verified provider and output")) {
+    if (!check(shell.start().has_value(), "desktop couldn't start verified provider and output"))
+    {
         return false;
     }
     QWidget* window{};
-    for (auto* widget : QApplication::topLevelWidgets()) {
-        if (widget->objectName() == QStringLiteral("localPlaybackWindow")) {
+    for (auto* widget : QApplication::topLevelWidgets())
+    {
+        if (widget->objectName() == QStringLiteral("localPlaybackWindow"))
+        {
             window = widget;
         }
     }
-    if (!window) {
+    if (!window)
+    {
         return false;
     }
     auto*       open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
     auto*       sample{window->findChild<QPushButton*>(QStringLiteral("playSample"))};
     const auto* status{window->findChild<QLabel*>(QStringLiteral("playbackStatus"))};
     const auto* title{window->findChild<QLabel*>(QStringLiteral("playbackTitle"))};
-    if (!open || !sample || !status || !title) {
+    if (!open || !sample || !status || !title)
+    {
         return false;
     }
     auto select = [&](const QString& path) {
         open->click();
         auto* picker{window->findChild<QFileDialog*>()};
-        if (!picker || !picker->isVisible()) {
+        if (!picker || !picker->isVisible())
+        {
             return false;
         }
-        if (path.isEmpty()) {
+        if (path.isEmpty())
+        {
             picker->reject();
-        } else {
+        }
+        else
+        {
             picker->setDirectory(QFileInfo{path}.absolutePath());
             auto* filename{picker->findChild<QLineEdit*>(QStringLiteral("fileNameEdit"))};
-            if (!filename) {
+            if (!filename)
+            {
                 return false;
             }
             filename->setText(path);
@@ -165,33 +216,40 @@ bool run(bool realDevice) {
         return !picker->isVisible();
     };
     const auto before{status->text()};
-    if (!check(select({}) && status->text() == before && open->isEnabled(), "cancel changed playback state")) {
+    if (!check(select({}) && status->text() == before && open->isEnabled(), "cancel changed playback state"))
+    {
         return false;
     }
     if (!check(select(invalid) && wait_for([&] { return open->isEnabled(); }) &&
                    status->text().contains(QStringLiteral("could not")),
-               "invalid FLAC did not report a readable error")) {
+               "invalid FLAC did not report a readable error"))
+    {
         return false;
     }
-    if (!realDevice) {
+    if (!realDevice)
+    {
         CHECK(recording->frames_ == 0);
     }
     if (!check(select(selected) && !open->isEnabled() && wait_for([&] { return open->isEnabled(); }) &&
                    status->text() == QStringLiteral("Playback finished.") &&
                    title->text() == QStringLiteral("Selected.flac"),
-               "selected file did not finish playback")) {
+               "selected file did not finish playback"))
+    {
         std::cerr << "status=" << status->text().toStdString() << " title=" << title->text().toStdString() << "\n";
         return false;
     }
     sample->click();
     if (!check(!sample->isEnabled() && wait_for([&] { return sample->isEnabled(); }) &&
                    status->text() == QStringLiteral("Playback finished."),
-               "bundled sample did not finish playback")) {
+               "bundled sample did not finish playback"))
+    {
         return false;
     }
-    if (!realDevice) {
+    if (!realDevice)
+    {
         if (!check(recording->frames_ == 2 * (86'400 + 48'000),
-                   "the output did not receive the expected media and tail frames")) {
+                   "the output did not receive the expected media and tail frames"))
+        {
             return false;
         }
         recording->frames_ = 0;
@@ -201,7 +259,8 @@ bool run(bool realDevice) {
         REQUIRE_FALSE(busy);
         CHECK(busy.error().code_ == domain::ErrorCode::Busy);
         if (!check(wait_for([&] { return status->text() == QStringLiteral("Playing"); }),
-                   "Playing was not delivered after the output accepted PCM")) {
+                   "Playing was not delivered after the output accepted PCM"))
+        {
             return false;
         }
     }
@@ -209,11 +268,13 @@ bool run(bool realDevice) {
 }
 } /* namespace */
 
-TEST_CASE("desktop opens a selected FLAC and the bundled sample through the signed provider") {
+TEST_CASE("desktop opens a selected FLAC and the bundled sample through the signed provider")
+{
     REQUIRE(run(qEnvironmentVariableIsSet("TONEFERRY_TEST_DESKTOP_DEVICE")));
 }
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv)
+{
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     const QApplication app{argc, argv};
     return Catch::Session{}.run(argc, argv);

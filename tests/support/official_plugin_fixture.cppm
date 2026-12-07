@@ -8,7 +8,8 @@ export module ToneFerry.Test.OfficialPluginFixture;
 import std;
 import ToneFerry.Core.Plugin;
 
-export namespace tone_ferry::test::official_plugin {
+export namespace tone_ferry::test::official_plugin
+{
 
 namespace plugin = core::plugin;
 using File       = std::pair<std::string, std::string>;
@@ -39,7 +40,8 @@ inline constexpr std::string_view kCanonicalManifest =
  * @brief Creates a deterministic signing key for tests.
  * zh_CN: 用重复的种子字节派生测试密钥；不得作为生产签名密钥使用。
  */
-struct FixtureKey {
+struct FixtureKey
+{
     explicit FixtureKey(unsigned char seedByte);
     ~FixtureKey();
 
@@ -47,7 +49,8 @@ struct FixtureKey {
     std::array<unsigned char, crypto_sign_SECRETKEYBYTES> secretKey_{};
 };
 
-struct FixtureManifest {
+struct FixtureManifest
+{
     std::string_view raw_       = kManifest;
     std::string_view canonical_ = kCanonicalManifest;
 };

@@ -9,7 +9,8 @@ import ToneFerry.Test.MockAudioOutput;
 import ToneFerry.Test.PlayerClockSample;
 import ToneFerry.Test.VirtualClock;
 
-namespace {
+namespace
+{
 namespace app    = tone_ferry::core::application;
 namespace audio  = tone_ferry::core::audio;
 namespace domain = tone_ferry::core::domain;
@@ -17,21 +18,24 @@ using tone_ferry::test::checkpoint_at;
 using tone_ferry::test::clock_at;
 using namespace std::chrono_literals;
 
-struct NavigationFixture {
+struct NavigationFixture
+{
     tone_ferry::test::VirtualClock time_;
     app::PlayerService             player_{[this] { return time_.now(); }};
     const domain::QueueItemId      item_{domain::Uuid::random_v4()};
     const domain::TrackId          track_{domain::Uuid::random_v4()};
     const domain::SourceId a_{domain::Uuid::random_v4()}, b_{domain::Uuid::random_v4()}, c_{domain::Uuid::random_v4()};
 
-    app::PlaybackSnapshot apply(const auto& input) {
+    app::PlaybackSnapshot apply(const auto& input)
+    {
         const auto result = player_.handle(input);
         REQUIRE(result);
         return *result;
     }
     app::PlaybackStarted at_preview_frame(const app::PlaybackEventContext& ctx, const app::PlaybackSource& source,
                                           std::uint64_t firstFrame = 0, std::uint32_t rate = 1000,
-                                          app::PlaybackStartEvidence evidence = {}) {
+                                          app::PlaybackStartEvidence evidence = {})
+    {
         REQUIRE(source.edition_.previewEndMs_);
         const auto window = audio::PreviewFrameWindow::from_output(*source.edition_.previewEndMs_, rate, firstFrame);
         REQUIRE(window);
@@ -39,7 +43,8 @@ struct NavigationFixture {
         start.previewWindow_ = window;
         return start;
     }
-    app::PlaybackEventContext open(std::optional<std::uint32_t> duration = 90000, bool seekable = true) {
+    app::PlaybackEventContext open(std::optional<std::uint32_t> duration = 90000, bool seekable = true)
+    {
         apply(app::LoadCommand{
             {item_, track_, duration, app::PlaybackSource{a_, seekable}},
             true
@@ -49,7 +54,8 @@ struct NavigationFixture {
         REQUIRE(apply(app::PlaybackStarted{context, time_.now(), 0}).state_ == app::PlaybackState::Playing);
         return context;
     }
-    app::PlaybackSnapshot progress(const app::PlaybackEventContext& context, std::uint32_t ms) {
+    app::PlaybackSnapshot progress(const app::PlaybackEventContext& context, std::uint32_t ms)
+    {
         time_.advance_by(50ms);
         return apply(app::PlaybackClockUpdated{
             context,
@@ -60,8 +66,8 @@ struct NavigationFixture {
               .sampledAt_  = time_.now()}
         });
     }
-    app::SourceSwitchPrepared prepared(const app::PlaybackEventContext& context, domain::SourceId id,
-                                       std::uint32_t ms) {
+    app::SourceSwitchPrepared prepared(const app::PlaybackEventContext& context, domain::SourceId id, std::uint32_t ms)
+    {
         /* This fixture supplies verified full single assets unless the test specifies a structured edition. */
         return {
             .context_                   = context,
@@ -72,12 +78,14 @@ struct NavigationFixture {
             .legacyWholeAssetsVerified_ = true
         };
     }
-    static app::SourceSwitchPermit permit(const app::PlaybackSnapshot& snapshot) {
+    static app::SourceSwitchPermit permit(const app::PlaybackSnapshot& snapshot)
+    {
         REQUIRE(snapshot.pendingSourceSwitch_);
         REQUIRE(snapshot.pendingSourceSwitch_->verified_);
         return snapshot.pendingSourceSwitch_->verified_->permit_;
     }
-    void release_before_start(const app::PlaybackEventContext& ctx) {
+    void release_before_start(const app::PlaybackEventContext& ctx)
+    {
         apply(app::OutputControlReady{ctx});
         const auto pause = apply(app::PauseCommand{});
         REQUIRE(pause.pendingPauseRequest_);
@@ -86,7 +94,8 @@ struct NavigationFixture {
         REQUIRE_FALSE(released.session_);
     }
     app::PlaybackEventContext save_before_first_frame(std::optional<app::PlaybackSource> hint,
-                                                      std::optional<app::PlaybackSource> resolved) {
+                                                      std::optional<app::PlaybackSource> resolved)
+    {
         apply(app::LoadCommand{
             {item_, track_, 180000, hint},
             true
@@ -101,7 +110,8 @@ struct NavigationFixture {
         apply(app::ResumeCommand{});
         return player_.event_context();
     }
-    app::PlaybackSnapshot pause_at_end(std::uint32_t endMs) {
+    app::PlaybackSnapshot pause_at_end(std::uint32_t endMs)
+    {
         apply(app::PauseCommand{});
         apply(app::SeekCommand{endMs, item_});
         return apply(app::PlaybackEnded{
@@ -111,7 +121,8 @@ struct NavigationFixture {
 };
 
 TEST_CASE_METHOD(NavigationFixture, "slider and signed steps supersede seeks in player order",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     const auto initial = open();
     REQUIRE(progress(initial, 8000).positionMs_ == 8000);
     const auto staleDrag = apply(app::SeekCommand{20000, domain::QueueItemId{domain::Uuid::random_v4()}});
@@ -138,8 +149,10 @@ TEST_CASE_METHOD(NavigationFixture, "slider and signed steps supersede seeks in 
 }
 
 TEST_CASE_METHOD(NavigationFixture, "seek permission comes from the source, not track duration",
-                 "[application][navigation]") {
-    SECTION("known duration but non-seekable") {
+                 "[application][navigation]")
+{
+    SECTION("known duration but non-seekable")
+    {
         open(90000, false);
         const auto before = player_.snapshot();
         REQUIRE_FALSE(before.canSeek_);
@@ -147,7 +160,8 @@ TEST_CASE_METHOD(NavigationFixture, "seek permission comes from the source, not 
         REQUIRE_FALSE(player_.handle(app::SeekByCommand{10000}));
         CHECK(player_.snapshot().revision_ == before.revision_);
     }
-    SECTION("unknown duration and seekable, including a released pipeline") {
+    SECTION("unknown duration and seekable, including a released pipeline")
+    {
         const auto                 old = open(std::nullopt, true);
         const app::PlaybackStarted started{old, time_.now(), 0};
         REQUIRE(player_.snapshot().canSeek_);
@@ -168,7 +182,8 @@ TEST_CASE_METHOD(NavigationFixture, "seek permission comes from the source, not 
 }
 
 TEST_CASE_METHOD(NavigationFixture, "output binding can grant seek only after the source is known",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     apply(app::LoadCommand{
         {item_, track_, 90000},
         true
@@ -186,13 +201,17 @@ TEST_CASE_METHOD(NavigationFixture, "output binding can grant seek only after th
 }
 
 TEST_CASE_METHOD(NavigationFixture, "manual source switch commits only the verified source and anchor",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     const auto old = open();
     progress(old, 30000);
     app::SwitchStartMode mode   = app::SwitchStartMode::FromCurrentPosition;
     std::uint32_t        target = 30000;
-    SECTION("continue at the audible position") {}
-    SECTION("explicitly restart from zero while paused") {
+    SECTION("continue at the audible position")
+    {
+    }
+    SECTION("explicitly restart from zero while paused")
+    {
         apply(app::PauseCommand{});
         mode   = app::SwitchStartMode::FromStart;
         target = 0;
@@ -213,7 +232,8 @@ TEST_CASE_METHOD(NavigationFixture, "manual source switch commits only the verif
     CHECK(apply(app::BufferingStarted{next}).revision_ == switching.revision_);
     REQUIRE_FALSE(player_.handle(app::SeekByCommand{1000}));
     auto proof = prepared(next, b_, target);
-    if (mode == app::SwitchStartMode::FromStart) {
+    if (mode == app::SwitchStartMode::FromStart)
+    {
         proof.source_.seekable_ = false;
         proof.timelineAligned_  = false;
     }
@@ -243,7 +263,8 @@ TEST_CASE_METHOD(NavigationFixture, "manual source switch commits only the verif
 }
 
 TEST_CASE_METHOD(NavigationFixture, "resume cannot skip a pending source validation or its media anchor",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     const auto old = open();
     progress(old, 30000);
     apply(app::SwitchSourceCommand{item_, b_, app::SwitchStartMode::FromStart});
@@ -291,7 +312,8 @@ TEST_CASE_METHOD(NavigationFixture, "resume cannot skip a pending source validat
 }
 
 TEST_CASE_METHOD(NavigationFixture, "a late pause acknowledgement cannot undo resume during a switch",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     open();
     apply(app::SwitchSourceCommand{item_, b_, app::SwitchStartMode::FromStart});
     const auto                 candidate = player_.event_context();
@@ -327,12 +349,18 @@ TEST_CASE_METHOD(NavigationFixture, "a late pause acknowledgement cannot undo re
 }
 
 TEST_CASE_METHOD(NavigationFixture, "an explicit seek cannot succeed by reopening a sequential stream at zero",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     const auto old = open();
     progress(old, 30000);
     app::PlayerCommand command = app::SeekCommand{60000, item_};
-    SECTION("absolute slider release") {}
-    SECTION("relative step") { command = app::SeekByCommand{30000}; }
+    SECTION("absolute slider release")
+    {
+    }
+    SECTION("relative step")
+    {
+        command = app::SeekByCommand{30000};
+    }
     REQUIRE(apply(command).positionMs_ == 60000);
     const auto seek = player_.event_context();
     apply(app::BufferingStarted{seek});
@@ -357,11 +385,15 @@ TEST_CASE_METHOD(NavigationFixture, "an explicit seek cannot succeed by reopenin
 }
 
 TEST_CASE_METHOD(NavigationFixture, "a seek to the drained end completes without a playable frame",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     std::optional<std::uint32_t> duration = 90000;
     app::PlayerCommand           command  = app::SeekByCommand{80000};
-    SECTION("relative step clamped to the known end") {}
-    SECTION("decoder confirms the absolute target on a track of unknown length") {
+    SECTION("relative step clamped to the known end")
+    {
+    }
+    SECTION("decoder confirms the absolute target on a track of unknown length")
+    {
         duration.reset();
         command = app::SeekCommand{90000, item_};
     }
@@ -388,7 +420,8 @@ TEST_CASE_METHOD(NavigationFixture, "a seek to the drained end completes without
 }
 
 TEST_CASE_METHOD(NavigationFixture, "an actual start and EOF survive reordering with the buffering phase",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     open(std::nullopt);
     const auto                 seeking = apply(app::SeekCommand{5000, item_});
     const auto                 ctx     = player_.event_context();
@@ -407,7 +440,8 @@ TEST_CASE_METHOD(NavigationFixture, "an actual start and EOF survive reordering 
     const app::PlaybackEnded eof{
         ctx, app::DrainedOutput{clock.snapshot(), 5050, started.reference()}
     };
-    SECTION("start before phase, drain after phase") {
+    SECTION("start before phase, drain after phase")
+    {
         const auto early = apply(started);
         CHECK(early.state_ == app::PlaybackState::Seeking);
         CHECK(early.revision_ == seeking.revision_);
@@ -422,27 +456,35 @@ TEST_CASE_METHOD(NavigationFixture, "an actual start and EOF survive reordering 
         CHECK(apply(phase).revision_ == ready.revision_);
         apply(eof);
     }
-    SECTION("both output facts arrive before the phase") {
-        if (GENERATE(false, true)) {
+    SECTION("both output facts arrive before the phase")
+    {
+        if (GENERATE(false, true))
+        {
             CHECK(apply(eof).revision_ == seeking.revision_);
             apply(started);
-        } else {
+        }
+        else
+        {
             CHECK(apply(started).revision_ == seeking.revision_);
             apply(eof);
         }
         CHECK(player_.snapshot().revision_ == seeking.revision_ + 1);
         CHECK(apply(phase).revision_ == seeking.revision_ + 1); /* No intermediate Playing or need for a late phase. */
     }
-    SECTION("terminal evidence survives the originating deadline without admitting stale phase work") {
+    SECTION("terminal evidence survives the originating deadline without admitting stale phase work")
+    {
         auto lateStart               = started;
         lateStart.context_.deadline_ = started.startedAt_ + 1ms; /* The start was recorded on time. */
         auto lateEnd                 = eof;
         lateEnd.context_             = lateStart.context_;
         CHECK(apply(app::BufferingStarted{lateStart.context_}).revision_ == seeking.revision_);
-        if (GENERATE(false, true)) {
+        if (GENERATE(false, true))
+        {
             CHECK(apply(lateStart).revision_ == seeking.revision_);
             apply(lateEnd);
-        } else {
+        }
+        else
+        {
             CHECK(apply(lateEnd).revision_ == seeking.revision_);
             apply(lateStart);
         }
@@ -456,7 +498,8 @@ TEST_CASE_METHOD(NavigationFixture, "an actual start and EOF survive reordering 
 }
 
 TEST_CASE_METHOD(NavigationFixture, "a staged start is local to its attempt and respects a subsequent pause",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     open(std::nullopt);
     const auto                 seek = apply(app::SeekCommand{5000, item_});
     const auto                 ctx  = player_.event_context();
@@ -467,10 +510,12 @@ TEST_CASE_METHOD(NavigationFixture, "a staged start is local to its attempt and 
     CHECK(apply(start).revision_ == seek.revision_);
     time_.advance_by(40ms);
     CHECK(apply(app::PlaybackClockUpdated{ctx, clock_at(ctx, time_.now(), 5005, 40)}).revision_ == seek.revision_);
-    SECTION("pause while waiting for buffering") {
+    SECTION("pause while waiting for buffering")
+    {
         const auto pause = apply(app::PauseCommand{});
         REQUIRE(pause.pendingPauseRequest_);
-        if (GENERATE(false, true)) {
+        if (GENERATE(false, true))
+        {
             const auto ready = apply(app::BufferingStarted{ctx});
             CHECK(ready.state_ == app::PlaybackState::Paused);
             CHECK(ready.pendingPauseRequest_ == pause.pendingPauseRequest_);
@@ -481,7 +526,8 @@ TEST_CASE_METHOD(NavigationFixture, "a staged start is local to its attempt and 
         CHECK(saved.positionMs_ == 5045);
         CHECK(apply(app::ResumeCommand{}).positionMs_ == 5045);
     }
-    SECTION("a newer seek invalidates the staged start and checkpoint") {
+    SECTION("a newer seek invalidates the staged start and checkpoint")
+    {
         const auto replacement = apply(app::SeekCommand{6000, item_});
         const auto next        = player_.event_context();
         REQUIRE(next.generation_ != ctx.generation_);
@@ -497,14 +543,16 @@ TEST_CASE_METHOD(NavigationFixture, "a staged start is local to its attempt and 
 }
 
 TEST_CASE_METHOD(NavigationFixture, "a verified landing drives navigation and the first playing snapshot",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     const auto hint = GENERATE(5500U, 90000U);
     progress(open(hint), hint == 5500 ? 500U : 30000U);
     apply(app::SeekCommand{5000, item_});
     const auto                  ctx = player_.event_context();
     const app::BufferingStarted phase{ctx};
     const bool                  phaseFirst = GENERATE(false, true);
-    if (phaseFirst) {
+    if (phaseFirst)
+    {
         apply(phase);
     }
     apply(app::PlaybackStarted{
@@ -514,21 +562,28 @@ TEST_CASE_METHOD(NavigationFixture, "a verified landing drives navigation and th
     time_.advance_by(1s);
     apply(app::PlaybackClockUpdated{ctx, clock_at(ctx, time_.now(), 5005, 1000)});
     CHECK(player_.snapshot().durationMs_ == (hint == 5500 ? std::nullopt : std::optional{hint}));
-    if (!phaseFirst) {
+    if (!phaseFirst)
+    {
         REQUIRE(player_.snapshot().state_ == app::PlaybackState::Seeking);
         CHECK(player_.snapshot().positionMs_ == 5000);
     }
-    SECTION("publish and then step") {
+    SECTION("publish and then step")
+    {
         const auto ready = apply(phase);
         CHECK(ready.state_ == app::PlaybackState::Playing);
         CHECK(ready.positionMs_ == 6005);
         CHECK(apply(app::SeekByCommand{100}).positionMs_ == 6105);
     }
-    SECTION("step before phase delivery") { CHECK(apply(app::SeekByCommand{100}).positionMs_ == 6105); }
-    SECTION("a disproven catalog hint cannot clip the next drag") {
+    SECTION("step before phase delivery")
+    {
+        CHECK(apply(app::SeekByCommand{100}).positionMs_ == 6105);
+    }
+    SECTION("a disproven catalog hint cannot clip the next drag")
+    {
         CHECK(apply(app::SeekCommand{6500, item_}).positionMs_ == 6500);
     }
-    SECTION("switch from the audible position after a retained pause") {
+    SECTION("switch from the audible position after a retained pause")
+    {
         const auto pause = apply(app::PauseCommand{});
         REQUIRE(pause.pendingPauseRequest_);
         apply(app::PlaybackPaused{ctx, pause.pendingPauseRequest_, {app::RetainedOutput{}}});
@@ -540,7 +595,8 @@ TEST_CASE_METHOD(NavigationFixture, "a verified landing drives navigation and th
 }
 
 TEST_CASE_METHOD(NavigationFixture, "navigation uses the physical seek capability of a staged same-source reopen",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     const auto                 old = open();
     const app::PlaybackStarted original{old, time_.now(), 0};
     apply(app::PlaybackPaused{
@@ -565,13 +621,17 @@ TEST_CASE_METHOD(NavigationFixture, "navigation uses the physical seek capabilit
 }
 
 TEST_CASE_METHOD(NavigationFixture, "a navigation drain arriving before the start cannot validate its own binding",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     constexpr std::uint32_t kTarget = 30000, kEnd = 30100;
     progress(open(std::nullopt), kTarget);
     const bool switching = GENERATE(false, true);
-    if (switching) {
+    if (switching)
+    {
         apply(app::SwitchSourceCommand{item_, b_, app::SwitchStartMode::FromCurrentPosition});
-    } else {
+    }
+    else
+    {
         apply(app::SeekCommand{kTarget, item_});
     }
     const auto ctx         = player_.event_context();
@@ -579,9 +639,12 @@ TEST_CASE_METHOD(NavigationFixture, "a navigation drain arriving before the star
     time_.advance_by(1ms);
     const app::PlaybackSource  binding{switching ? b_ : a_, true};
     app::PlaybackStartEvidence evidence = app::SeekLanding{kTarget};
-    if (switching) {
+    if (switching)
+    {
         evidence = permit(apply(prepared(ctx, b_, kTarget)));
-    } else {
+    }
+    else
+    {
         apply(app::BufferingStarted{ctx});
     }
     const app::PlaybackStarted started{ctx, time_.now(), kTarget, binding, evidence};
@@ -595,10 +658,13 @@ TEST_CASE_METHOD(NavigationFixture, "a navigation drain arriving before the star
     };
     REQUIRE_FALSE(report(std::nullopt));
     REQUIRE_FALSE(report(app::OutputStartRef{time_.now() + 1ms, evidence}));
-    if (switching) {
+    if (switching)
+    {
         REQUIRE_FALSE(report(app::OutputStartRef{beforeGrant, evidence}));
         REQUIRE_FALSE(report(app::OutputStartRef{time_.now(), app::SourceSwitchPermit{domain::Uuid::random_v4()}}));
-    } else {
+    }
+    else
+    {
         REQUIRE_FALSE(report(app::OutputStartRef{time_.now(), app::SeekLanding{kTarget - 1}}));
     }
     const app::PlaybackDrain drain =
@@ -611,7 +677,8 @@ TEST_CASE_METHOD(NavigationFixture, "a navigation drain arriving before the star
     CHECK(player_.snapshot().revision_ == pause.revision_);
     CHECK(player_.snapshot().pendingPauseRequest_ == pause.pendingPauseRequest_);
     CHECK(player_.snapshot().source_ == a_);
-    SECTION("the validated start settles the deferred result once") {
+    SECTION("the validated start settles the deferred result once")
+    {
         const auto settled = apply(started);
         CHECK(settled.revision_ == pause.revision_ + 1);
         CHECK(settled.source_ == binding.id_);
@@ -622,7 +689,8 @@ TEST_CASE_METHOD(NavigationFixture, "a navigation drain arriving before the star
         CHECK_FALSE(settled.session_);
         CHECK(apply(app::PlaybackEnded{ctx, drain}).revision_ == settled.revision_);
     }
-    SECTION("a matching reference does not excuse the wrong actual source") {
+    SECTION("a matching reference does not excuse the wrong actual source")
+    {
         auto wrong        = started;
         wrong.source_     = app::PlaybackSource{c_, true};
         const auto failed = apply(wrong);
@@ -632,7 +700,8 @@ TEST_CASE_METHOD(NavigationFixture, "a navigation drain arriving before the star
         CHECK_FALSE(failed.durationMeasured_);
         CHECK(apply(started).revision_ == failed.revision_);
     }
-    SECTION("a reference for another start cannot end the actual output") {
+    SECTION("a reference for another start cannot end the actual output")
+    {
         time_.advance_by(1ms);
         auto actual       = started;
         actual.startedAt_ = time_.now();
@@ -647,7 +716,8 @@ TEST_CASE_METHOD(NavigationFixture, "a navigation drain arriving before the star
 }
 
 TEST_CASE_METHOD(NavigationFixture, "a paused seek can save drained EOF without starting the clock",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     const auto old = open();
     progress(old, 30000);
     apply(app::SeekCommand{90000, item_});
@@ -656,7 +726,8 @@ TEST_CASE_METHOD(NavigationFixture, "a paused seek can save drained EOF without 
     const auto pause = apply(app::PauseCommand{});
     REQUIRE(pause.pendingPauseRequest_);
     const bool acknowledgeBeforeEOF = GENERATE(false, true);
-    if (acknowledgeBeforeEOF) {
+    if (acknowledgeBeforeEOF)
+    {
         apply(app::PlaybackPaused{seek, *pause.pendingPauseRequest_, {app::RetainedOutput{}}});
     }
     const app::DrainedSeekEnd evidence{a_, 90000, 90000};
@@ -670,13 +741,15 @@ TEST_CASE_METHOD(NavigationFixture, "a paused seek can save drained EOF without 
     CHECK(paused.atConfirmedEnd_);
     CHECK(seek.cancellation_.is_cancelled());
     CHECK(apply(app::PlaybackStarted{seek, time_.now(), 90000}).revision_ == paused.revision_);
-    SECTION("resume at the saved end") {
+    SECTION("resume at the saved end")
+    {
         const auto completed = apply(app::ResumeCommand{});
         CHECK(completed.state_ == app::PlaybackState::Stopped);
         CHECK_FALSE(completed.session_);
         CHECK_FALSE(completed.atConfirmedEnd_);
     }
-    SECTION("step back from the end before resuming") {
+    SECTION("step back from the end before resuming")
+    {
         const auto back = apply(app::SeekByCommand{-10000});
         CHECK(back.positionMs_ == 80000);
         CHECK_FALSE(back.atConfirmedEnd_);
@@ -689,7 +762,8 @@ TEST_CASE_METHOD(NavigationFixture, "a paused seek can save drained EOF without 
 }
 
 TEST_CASE_METHOD(NavigationFixture, "a verified candidate can complete a switch at drained EOF",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     open(std::nullopt);
     REQUIRE(pause_at_end(90000).durationMs_ == 90000);
     apply(app::SwitchSourceCommand{item_, b_, app::SwitchStartMode::FromCurrentPosition});
@@ -721,12 +795,16 @@ TEST_CASE_METHOD(NavigationFixture, "a verified candidate can complete a switch 
 
     landing.switchConfirmation_->confirmedAt_ = time_.now();
     const bool resume                         = GENERATE(false, true);
-    if (resume) {
+    if (resume)
+    {
         apply(app::ResumeCommand{});
     }
     time_.advance_by(5ms); /* Valid evidence may be delayed in the queue. */
-    SECTION("matching candidate, target and measured end") {}
-    SECTION("authorized but the decoder reports a different bound source") {
+    SECTION("matching candidate, target and measured end")
+    {
+    }
+    SECTION("authorized but the decoder reports a different bound source")
+    {
         landing.source_   = c_;
         const auto result = deliver(landing);
         REQUIRE(result);
@@ -753,7 +831,8 @@ TEST_CASE_METHOD(NavigationFixture, "a verified candidate can complete a switch 
 }
 
 TEST_CASE_METHOD(NavigationFixture, "a staged switch cannot overwrite the committed source's EOF",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     const auto original = open(90000, false);
     progress(original, 89995);
     apply(app::PauseCommand{});
@@ -767,7 +846,8 @@ TEST_CASE_METHOD(NavigationFixture, "a staged switch cannot overwrite the commit
     const auto output    = apply(app::OutputControlReady{candidate});
     REQUIRE(output.pendingPauseRequest_);
     CHECK(output.atConfirmedEnd_);
-    SECTION("a device release discards the candidate, not A's EOF") {
+    SECTION("a device release discards the candidate, not A's EOF")
+    {
         const auto held = apply(app::PlaybackPaused{
             candidate,
             std::nullopt,
@@ -789,7 +869,8 @@ TEST_CASE_METHOD(NavigationFixture, "a staged switch cannot overwrite the commit
         })
                   .revision_ == resume.revision_);
     }
-    SECTION("a user release suspends B; resume must not consume A's EOF") {
+    SECTION("a user release suspends B; resume must not consume A's EOF")
+    {
         const auto suspended =
             apply(app::PlaybackPaused{candidate, *output.pendingPauseRequest_, {app::ReleasedOutput{}}});
         REQUIRE(suspended.pendingSourceSwitch_);
@@ -805,7 +886,8 @@ TEST_CASE_METHOD(NavigationFixture, "a staged switch cannot overwrite the commit
         CHECK_FALSE(started.atConfirmedEnd_);
         CHECK(started.state_ == app::PlaybackState::Playing);
     }
-    SECTION("a candidate's terminal failure does not change the binding or its capability") {
+    SECTION("a candidate's terminal failure does not change the binding or its capability")
+    {
         const app::PlaybackFailure failure{
             .error_          = {.code_        = domain::ErrorCode::ResolveFailed,
                                 .messageKey_  = "test.candidate_failed",
@@ -825,7 +907,8 @@ TEST_CASE_METHOD(NavigationFixture, "a staged switch cannot overwrite the commit
     }
 }
 
-TEST_CASE_METHOD(NavigationFixture, "a measured source end bounds subsequent navigation", "[application][navigation]") {
+TEST_CASE_METHOD(NavigationFixture, "a measured source end bounds subsequent navigation", "[application][navigation]")
+{
     open(std::nullopt);
     const auto end = pause_at_end(90000);
     REQUIRE(end.positionMs_ == 90000);
@@ -833,10 +916,12 @@ TEST_CASE_METHOD(NavigationFixture, "a measured source end bounds subsequent nav
     REQUIRE(end.durationMeasured_);
     CHECK(apply(app::SeekByCommand{10000}).revision_ == end.revision_);
     CHECK(apply(app::SeekCommand{150000, item_}).revision_ == end.revision_);
-    SECTION("clamping a seek to the same saved end does not discard confirmed EOF") {
+    SECTION("clamping a seek to the same saved end does not discard confirmed EOF")
+    {
         CHECK(apply(app::ResumeCommand{}).state_ == app::PlaybackState::Stopped);
     }
-    SECTION("reopening the same source preserves its measured bound for late clock samples") {
+    SECTION("reopening the same source preserves its measured bound for late clock samples")
+    {
         apply(app::SeekByCommand{-5});
         apply(app::ResumeCommand{});
         const auto reopened = player_.event_context();
@@ -851,7 +936,8 @@ TEST_CASE_METHOD(NavigationFixture, "a measured source end bounds subsequent nav
         CHECK(capped.durationMeasured_);
         CHECK_FALSE(capped.atConfirmedEnd_); /* Reaching the bound is not a drain notification. */
     }
-    SECTION("a shorter seek landing cannot override an already measured end") {
+    SECTION("a shorter seek landing cannot override an already measured end")
+    {
         apply(app::SeekCommand{80000, item_});
         apply(app::ResumeCommand{});
         const auto failed = apply(app::PlaybackEnded{
@@ -861,7 +947,8 @@ TEST_CASE_METHOD(NavigationFixture, "a measured source end bounds subsequent nav
         CHECK(failed.durationMeasured_);
         CHECK(failed.durationMs_ == 90000);
     }
-    SECTION("confirmed frames past the measured end fail and retry at that bound in either delivery order") {
+    SECTION("confirmed frames past the measured end fail and retry at that bound in either delivery order")
+    {
         apply(app::SeekCommand{80000, item_});
         apply(app::ResumeCommand{});
         const auto reopen = player_.event_context();
@@ -872,15 +959,21 @@ TEST_CASE_METHOD(NavigationFixture, "a measured source end bounds subsequent nav
         const app::PlaybackClockUpdated tick{reopen, clock_at(reopen, time_.now(), 80000, 10001)};
         const auto                      pause = apply(app::PauseCommand{});
         REQUIRE(pause.pendingPauseRequest_);
-        if (GENERATE(false, true)) {
+        if (GENERATE(false, true))
+        {
             CHECK(apply(tick).positionMs_ == pause.positionMs_);
         }
         const app::OutputCheckpoint checkpoint{started, tick.clock_};
-        SECTION("drained") { apply(app::PlaybackEnded{reopen, app::DrainedOutput{tick.clock_}}); }
-        SECTION("released") {
+        SECTION("drained")
+        {
+            apply(app::PlaybackEnded{reopen, app::DrainedOutput{tick.clock_}});
+        }
+        SECTION("released")
+        {
             apply(app::PlaybackPaused{reopen, pause.pendingPauseRequest_, {app::ReleasedOutput{checkpoint}}});
         }
-        SECTION("failed") {
+        SECTION("failed")
+        {
             apply(app::PlaybackFailed{
                 reopen,
                 {.error_      = {.code_        = domain::ErrorCode::AudioDeviceUnavailable,
@@ -904,7 +997,8 @@ TEST_CASE_METHOD(NavigationFixture, "a measured source end bounds subsequent nav
         CHECK(retry.positionMs_ == 90000);
         CHECK(retry.generation_ != reopen.generation_);
     }
-    SECTION("a drain after actual start cannot replace the same measured end either") {
+    SECTION("a drain after actual start cannot replace the same measured end either")
+    {
         apply(app::SeekCommand{80000, item_});
         apply(app::ResumeCommand{});
         const auto reopen = player_.event_context();
@@ -925,7 +1019,8 @@ TEST_CASE_METHOD(NavigationFixture, "a measured source end bounds subsequent nav
         CHECK(failed.source_ == a_);
         CHECK_FALSE(failed.atConfirmedEnd_);
     }
-    SECTION("source A's observed end is not source B's duration") {
+    SECTION("source A's observed end is not source B's duration")
+    {
         apply(app::SwitchSourceCommand{item_, b_, app::SwitchStartMode::FromStart});
         const auto context = player_.event_context();
         const auto proof   = prepared(context, b_, 0);
@@ -944,17 +1039,22 @@ TEST_CASE_METHOD(NavigationFixture, "a measured source end bounds subsequent nav
 }
 
 TEST_CASE_METHOD(NavigationFixture, "a release after actual start preserves the new binding in either delivery order",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     progress(open(), 30000);
     const bool switching = GENERATE(false, true);
-    if (switching) {
+    if (switching)
+    {
         apply(app::SwitchSourceCommand{item_, b_, app::SwitchStartMode::FromStart});
-    } else {
+    }
+    else
+    {
         apply(app::SeekCommand{5000, item_});
     }
     const auto                 ctx   = player_.event_context();
     app::PlaybackStartEvidence proof = app::SeekLanding{5000};
-    if (switching) {
+    if (switching)
+    {
         proof = permit(apply(prepared(ctx, b_, 0)));
     }
     apply(app::OutputControlReady{ctx});
@@ -963,15 +1063,19 @@ TEST_CASE_METHOD(NavigationFixture, "a release after actual start preserves the 
     const auto                 pause = apply(app::PauseCommand{});
     REQUIRE(pause.pendingPauseRequest_);
     const bool resume = GENERATE(false, true);
-    if (resume) {
+    if (resume)
+    {
         apply(app::ResumeCommand{});
     }
     const app::PlaybackPaused release{
         ctx, *pause.pendingPauseRequest_, {app::ReleasedOutput{checkpoint_at(started, time_.now(), 0)}}};
-    if (GENERATE(false, true)) {
+    if (GENERATE(false, true))
+    {
         apply(app::BufferingStarted{ctx});
         apply(started);
-    } else if (!switching) {
+    }
+    else if (!switching)
+    {
         /* Remember the physical start, but do not announce playback before buffering is ready. */
         const auto before = player_.snapshot();
         CHECK(apply(started).revision_ == before.revision_);
@@ -991,13 +1095,15 @@ TEST_CASE_METHOD(NavigationFixture, "a release after actual start preserves the 
     CHECK(apply(app::BufferingStarted{ctx}).revision_ == settled.revision_);
     CHECK(apply(started).revision_ == settled.revision_);
     CHECK(apply(release).revision_ == settled.revision_);
-    if (!resume) {
+    if (!resume)
+    {
         CHECK(apply(app::ResumeCommand{}).state_ == app::PlaybackState::Resolving);
     }
 }
 
 TEST_CASE_METHOD(NavigationFixture, "failure after a switched output starts retries the source that actually played",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     progress(open(), 30000);
     apply(app::SwitchSourceCommand{item_, b_, app::SwitchStartMode::FromStart});
     const auto                 ctx   = player_.event_context();
@@ -1009,7 +1115,8 @@ TEST_CASE_METHOD(NavigationFixture, "failure after a switched output starts retr
     apply(app::OutputControlReady{ctx});
     const auto pause = apply(app::PauseCommand{});
     REQUIRE(pause.pendingPauseRequest_);
-    if (GENERATE(false, true)) {
+    if (GENERATE(false, true))
+    {
         apply(started);
     }
     const app::PlaybackFailure failure{
@@ -1048,7 +1155,8 @@ TEST_CASE_METHOD(NavigationFixture, "failure after a switched output starts retr
 }
 
 TEST_CASE_METHOD(NavigationFixture, "teardown cannot substitute an unverified start or rewind an installed anchor",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     const auto old = open();
     apply(app::SwitchSourceCommand{item_, b_, app::SwitchStartMode::FromStart});
     const auto                 ctx   = player_.event_context();
@@ -1061,12 +1169,20 @@ TEST_CASE_METHOD(NavigationFixture, "teardown cannot substitute an unverified st
     REQUIRE(clock.set_running(true, time_.now()));
     apply(app::OutputControlReady{ctx});
     auto invalid = started;
-    SECTION("a start from another operation cannot complete the receipt") { invalid.context_ = old; }
-    SECTION("a start was stamped in the future") { invalid.startedAt_ += 1ms; }
-    SECTION("the permit was not issued for this candidate") {
+    SECTION("a start from another operation cannot complete the receipt")
+    {
+        invalid.context_ = old;
+    }
+    SECTION("a start was stamped in the future")
+    {
+        invalid.startedAt_ += 1ms;
+    }
+    SECTION("the permit was not issued for this candidate")
+    {
         invalid.evidence_ = app::SourceSwitchPermit{domain::Uuid::random_v4()};
     }
-    SECTION("even an already installed anchor must match all copied fields") {
+    SECTION("even an already installed anchor must match all copied fields")
+    {
         apply(started);
         time_.advance_by(500ms);
         REQUIRE(clock.observe({ctx.session_, ctx.generation_, 500, {}, time_.now()}));
@@ -1088,43 +1204,55 @@ TEST_CASE_METHOD(NavigationFixture, "teardown cannot substitute an unverified st
 }
 
 TEST_CASE_METHOD(NavigationFixture, "release while resuming rebuilds the requested navigation, not the old pipeline",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     progress(open(), 30000);
     const bool switching = GENERATE(false, true);
-    if (switching) {
+    if (switching)
+    {
         apply(app::SwitchSourceCommand{item_, b_, app::SwitchStartMode::FromCurrentPosition});
-    } else {
+    }
+    else
+    {
         apply(app::SeekCommand{60000, item_});
     }
     const auto                             old = player_.event_context();
     std::optional<app::SourceSwitchPermit> oldPermit;
-    if (switching) {
+    if (switching)
+    {
         oldPermit = permit(apply(prepared(old, b_, 30000)));
     }
     apply(app::OutputControlReady{old});
     const auto pause = apply(app::PauseCommand{});
     REQUIRE(pause.pendingPauseRequest_);
     const app::PlaybackPaused release{old, *pause.pendingPauseRequest_, {app::ReleasedOutput{}}};
-    if (GENERATE(false, true)) {
+    if (GENERATE(false, true))
+    {
         const auto held = apply(release);
         REQUIRE_FALSE(held.session_);
         REQUIRE(held.state_ == app::PlaybackState::Paused);
         CHECK(held.positionMs_ == (switching ? 30000 : 60000));
-        if (switching) {
+        if (switching)
+        {
             REQUIRE(held.pendingSourceSwitch_);
             CHECK_FALSE(held.pendingSourceSwitch_->verified_);
         }
         CHECK(apply(app::OutputControlReady{old}).revision_ == held.revision_);
         apply(app::ResumeCommand{});
-    } else {
+    }
+    else
+    {
         apply(app::ResumeCommand{});
-        if (GENERATE(false, true)) {
+        if (GENERATE(false, true))
+        {
             /* The device was lost before this resume reached the audio owner. */
             const app::DeviceInterruption interrupted{1, pause.resumeEpoch_};
             apply(app::PlaybackPaused{
                 old, std::nullopt, {app::ReleasedOutput{}, interrupted}
             });
-        } else {
+        }
+        else
+        {
             apply(release);
         }
     }
@@ -1133,7 +1261,8 @@ TEST_CASE_METHOD(NavigationFixture, "release while resuming rebuilds the request
     CHECK(old.cancellation_.is_cancelled());
     CHECK(restarting.intent_ == app::PlaybackIntent::Play);
     const auto next = player_.event_context();
-    if (switching) {
+    if (switching)
+    {
         REQUIRE(restarting.state_ == app::PlaybackState::Switching);
         REQUIRE(restarting.pendingSourceSwitch_);
         CHECK_FALSE(restarting.pendingSourceSwitch_->verified_);
@@ -1142,7 +1271,9 @@ TEST_CASE_METHOD(NavigationFixture, "release while resuming rebuilds the request
         const auto staged = apply(proof);
         REQUIRE_FALSE(player_.handle(app::PlaybackStarted{next, time_.now(), 30000, proof.source_, *oldPermit}));
         CHECK(apply(app::PlaybackStarted{next, time_.now(), 30000, proof.source_, permit(staged)}).source_ == b_);
-    } else {
+    }
+    else
+    {
         CHECK(restarting.state_ == app::PlaybackState::Seeking);
         CHECK(restarting.positionMs_ == 60000);
         apply(app::BufferingStarted{next});
@@ -1156,7 +1287,8 @@ TEST_CASE_METHOD(NavigationFixture, "release while resuming rebuilds the request
 }
 
 TEST_CASE_METHOD(NavigationFixture, "a suspended switch retains no authority over a subsequent command",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     progress(open(), 30000);
     apply(app::SwitchSourceCommand{item_, b_, app::SwitchStartMode::FromCurrentPosition});
     const auto                 old   = player_.event_context();
@@ -1167,12 +1299,14 @@ TEST_CASE_METHOD(NavigationFixture, "a suspended switch retains no authority ove
     REQUIRE(pause.pendingPauseRequest_);
     const auto suspended = apply(app::PlaybackPaused{old, *pause.pendingPauseRequest_, {app::ReleasedOutput{}}});
     REQUIRE(suspended.pendingSourceSwitch_);
-    SECTION("stop cancels the selection") {
+    SECTION("stop cancels the selection")
+    {
         REQUIRE_FALSE(apply(app::StopCommand{}).pendingSourceSwitch_);
         CHECK(apply(app::PlayCommand{}).state_ == app::PlaybackState::Resolving);
         CHECK(player_.snapshot().positionMs_ == 0);
     }
-    SECTION("loading another item clears the old target") {
+    SECTION("loading another item clears the old target")
+    {
         const auto replacement = domain::QueueItemId{domain::Uuid::random_v4()};
         const auto loaded      = apply(app::LoadCommand{
             {replacement, track_, 50000, app::PlaybackSource{c_, true}},
@@ -1182,7 +1316,8 @@ TEST_CASE_METHOD(NavigationFixture, "a suspended switch retains no authority ove
         CHECK_FALSE(loaded.pendingSourceSwitch_);
         CHECK(loaded.source_ == c_);
     }
-    SECTION("selecting C requires C's own preparation") {
+    SECTION("selecting C requires C's own preparation")
+    {
         const auto retry = apply(app::SwitchSourceCommand{item_, c_, app::SwitchStartMode::FromCurrentPosition});
         REQUIRE(retry.pendingSourceSwitch_);
         CHECK(retry.pendingSourceSwitch_->target_ == c_);
@@ -1194,7 +1329,8 @@ TEST_CASE_METHOD(NavigationFixture, "a suspended switch retains no authority ove
 }
 
 TEST_CASE_METHOD(NavigationFixture, "a switched anchor beyond catalog metadata is never moved backwards",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     const auto original = open(90000);
     apply(app::PauseCommand{});
     REQUIRE(apply(app::PlaybackEnded{
@@ -1222,7 +1358,8 @@ TEST_CASE_METHOD(NavigationFixture, "a switched anchor beyond catalog metadata i
 }
 
 TEST_CASE_METHOD(NavigationFixture, "a clock passing the catalog hint carries its real position to the next source",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     const auto old = open(90000);
     progress(old, 89995);
     apply(app::SwitchSourceCommand{item_, b_, app::SwitchStartMode::FromCurrentPosition});
@@ -1241,7 +1378,8 @@ TEST_CASE_METHOD(NavigationFixture, "a clock passing the catalog hint carries it
 }
 
 TEST_CASE_METHOD(NavigationFixture, "a candidate's confirmed end is independent of the committed source's end",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     open(std::nullopt);
     REQUIRE(pause_at_end(90000).durationMs_ == 90000);
     apply(app::SeekByCommand{-10});
@@ -1259,21 +1397,32 @@ TEST_CASE_METHOD(NavigationFixture, "a candidate's confirmed end is independent 
 }
 
 TEST_CASE_METHOD(NavigationFixture, "only a current source-bound seek to the actual end can complete without a frame",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     const auto old = open();
     progress(old, 30000);
     apply(app::SeekCommand{90000, item_});
     const auto          seek = player_.event_context();
     app::DrainedSeekEnd report{a_, 90000, 90000};
-    SECTION("stale report after retargeting the seek") {
+    SECTION("stale report after retargeting the seek")
+    {
         const auto next = apply(app::SeekCommand{60000, item_});
         CHECK(apply(app::PlaybackEnded{seek, report}).revision_ == next.revision_);
         CHECK(player_.snapshot().state_ == app::PlaybackState::Seeking);
         return;
     }
-    SECTION("different source") { report.source_ = b_; }
-    SECTION("different target") { report.targetPositionMs_ = 60000; }
-    SECTION("stream ended before the requested position") { report.endPositionMs_ = 60000; }
+    SECTION("different source")
+    {
+        report.source_ = b_;
+    }
+    SECTION("different target")
+    {
+        report.targetPositionMs_ = 60000;
+    }
+    SECTION("stream ended before the requested position")
+    {
+        report.endPositionMs_ = 60000;
+    }
     const auto failed = apply(app::PlaybackEnded{player_.event_context(), report});
     REQUIRE(failed.state_ == app::PlaybackState::Failed);
     REQUIRE(failed.error_);
@@ -1283,7 +1432,8 @@ TEST_CASE_METHOD(NavigationFixture, "only a current source-bound seek to the act
 }
 
 TEST_CASE_METHOD(NavigationFixture, "a reported nonseekable source stays nonseekable on retry",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     const auto original = open();
     progress(original, 30000);
     apply(app::SeekCommand{60000, item_});
@@ -1303,11 +1453,13 @@ TEST_CASE_METHOD(NavigationFixture, "a reported nonseekable source stays nonseek
     const auto retry = player_.event_context();
     CHECK_FALSE(apply(app::BufferingStarted{retry}).canSeek_);
     REQUIRE_FALSE(player_.handle(app::SeekCommand{60000, item_}));
-    SECTION("no new capability in the output binding") {
+    SECTION("no new capability in the output binding")
+    {
         CHECK_FALSE(apply(app::PlaybackStarted{retry, time_.now(), 0}).canSeek_);
         CHECK_FALSE(player_.handle(app::SeekByCommand{10000}));
     }
-    SECTION("only a fresh binding can re-enable seeking") {
+    SECTION("only a fresh binding can re-enable seeking")
+    {
         const auto playing = apply(app::PlaybackStarted{
             retry, time_.now(), 0, app::PlaybackSource{a_, true}
         });
@@ -1318,7 +1470,8 @@ TEST_CASE_METHOD(NavigationFixture, "a reported nonseekable source stays nonseek
 }
 
 TEST_CASE_METHOD(NavigationFixture, "unrelated failures do not revoke the committed source's seek capability",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     open();
     apply(app::SeekCommand{60000, item_});
     const auto          seek = player_.event_context();
@@ -1327,16 +1480,25 @@ TEST_CASE_METHOD(NavigationFixture, "unrelated failures do not revoke the commit
                                           .messageKey_  = "test.unsupported",
                                           .source_      = a_,
                                           .safeDetails_ = {}}}};
-    SECTION("the decoder explicitly confirms the source is still seekable") { event.failure_.sourceSeekable_ = true; }
-    SECTION("non-capability error on the same source") {
+    SECTION("the decoder explicitly confirms the source is still seekable")
+    {
+        event.failure_.sourceSeekable_ = true;
+    }
+    SECTION("non-capability error on the same source")
+    {
         event.failure_.error_.code_ = domain::ErrorCode::DecodeFailed;
     }
-    SECTION("capability loss is not for this source") {
+    SECTION("capability loss is not for this source")
+    {
         event.failure_.error_.source_  = b_;
         event.failure_.sourceSeekable_ = false;
     }
-    SECTION("unsupported but no source is identified") { event.failure_.error_.source_.reset(); }
-    SECTION("even a same-ID switch candidate is not the committed binding") {
+    SECTION("unsupported but no source is identified")
+    {
+        event.failure_.error_.source_.reset();
+    }
+    SECTION("even a same-ID switch candidate is not the committed binding")
+    {
         apply(app::PlaybackPaused{
             seek, std::nullopt, {app::RetainedOutput{}, app::DeviceInterruption{1, player_.snapshot().resumeEpoch_}}
         });
@@ -1350,7 +1512,8 @@ TEST_CASE_METHOD(NavigationFixture, "unrelated failures do not revoke the commit
 }
 
 TEST_CASE_METHOD(NavigationFixture, "a seek landing must confirm the bounded target on the actual source",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     const auto old = open();
     progress(old, 30000);
     REQUIRE(apply(app::SeekByCommand{80000}).positionMs_ == 90000);
@@ -1360,21 +1523,35 @@ TEST_CASE_METHOD(NavigationFixture, "a seek landing must confirm the bounded tar
         current, time_.now(), 90005, app::PlaybackSource{a_, true},
            app::SeekLanding{90000}
     };
-    SECTION("the first playable frame can disprove an unmeasured catalog end") {
+    SECTION("the first playable frame can disprove an unmeasured catalog end")
+    {
         const auto accepted = apply(landing);
         CHECK(accepted.state_ == app::PlaybackState::Playing);
         CHECK(accepted.positionMs_ == 90005);
         CHECK_FALSE(accepted.durationMs_);
         return;
     }
-    SECTION("a matching number alone is not a decoder seek result") {
+    SECTION("a matching number alone is not a decoder seek result")
+    {
         landing.startPositionMs_ = 90000;
         landing.evidence_        = std::monostate{};
     }
-    SECTION("the decoder landed a different request") { landing.evidence_ = app::SeekLanding{80000}; }
-    SECTION("the output is not source-bound") { landing.source_.reset(); }
-    SECTION("the output is bound to a different source") { landing.source_->id_ = b_; }
-    SECTION("the decoder did not discard pre-target frames") { landing.startPositionMs_ = 0; }
+    SECTION("the decoder landed a different request")
+    {
+        landing.evidence_ = app::SeekLanding{80000};
+    }
+    SECTION("the output is not source-bound")
+    {
+        landing.source_.reset();
+    }
+    SECTION("the output is bound to a different source")
+    {
+        landing.source_->id_ = b_;
+    }
+    SECTION("the decoder did not discard pre-target frames")
+    {
+        landing.startPositionMs_ = 0;
+    }
     const auto failed = apply(landing);
     REQUIRE(failed.state_ == app::PlaybackState::Failed);
     REQUIRE(failed.error_);
@@ -1384,7 +1561,8 @@ TEST_CASE_METHOD(NavigationFixture, "a seek landing must confirm the bounded tar
 }
 
 TEST_CASE_METHOD(NavigationFixture, "a released pause saves a position without demanding a live seek on resume",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     const auto old = open();
     progress(old, 30000);
     apply(app::SeekCommand{60000, item_});
@@ -1415,7 +1593,8 @@ TEST_CASE_METHOD(NavigationFixture, "a released pause saves a position without d
 }
 
 TEST_CASE_METHOD(NavigationFixture, "failed or superseded candidates never replace the committed source",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     const auto old = open();
     progress(old, 30000);
     apply(app::SwitchSourceCommand{item_, b_, app::SwitchStartMode::FromCurrentPosition});
@@ -1431,20 +1610,38 @@ TEST_CASE_METHOD(NavigationFixture, "failed or superseded candidates never repla
     })
               .revision_ == before.revision_);
     auto proof = prepared(current, c_, 30000);
-    SECTION("different source") { proof.source_.id_ = b_; }
-    SECTION("different track") { proof.track_ = domain::TrackId{domain::Uuid::random_v4()}; }
-    SECTION("cannot seek") { proof.source_.seekable_ = false; }
-    SECTION("no timeline verification") { proof.timelineAligned_ = false; }
-    SECTION("would silently start from zero") { proof.startPositionMs_ = 0; }
-    SECTION("actual start differs after validation") {
+    SECTION("different source")
+    {
+        proof.source_.id_ = b_;
+    }
+    SECTION("different track")
+    {
+        proof.track_ = domain::TrackId{domain::Uuid::random_v4()};
+    }
+    SECTION("cannot seek")
+    {
+        proof.source_.seekable_ = false;
+    }
+    SECTION("no timeline verification")
+    {
+        proof.timelineAligned_ = false;
+    }
+    SECTION("would silently start from zero")
+    {
+        proof.startPositionMs_ = 0;
+    }
+    SECTION("actual start differs after validation")
+    {
         const auto grant = permit(apply(proof));
         apply(app::PlaybackStarted{current, time_.now(), 0, proof.source_, grant});
     }
-    SECTION("actual start has no source binding") {
+    SECTION("actual start has no source binding")
+    {
         const auto grant = permit(apply(proof));
         apply(app::PlaybackStarted{current, time_.now(), 30000, std::nullopt, grant});
     }
-    SECTION("actual output source differs from the validated source") {
+    SECTION("actual output source differs from the validated source")
+    {
         const auto verified = apply(proof);
         REQUIRE_FALSE(player_.handle(app::PlaybackStarted{current, time_.now(), 30000, proof.source_, oldPermit}));
         REQUIRE(player_.snapshot().revision_ == verified.revision_);
@@ -1453,7 +1650,8 @@ TEST_CASE_METHOD(NavigationFixture, "failed or superseded candidates never repla
                permit(verified)
         });
     }
-    if (player_.snapshot().state_ != app::PlaybackState::Failed) {
+    if (player_.snapshot().state_ != app::PlaybackState::Failed)
+    {
         apply(proof);
     }
     const auto failed = player_.snapshot();
@@ -1468,7 +1666,8 @@ TEST_CASE_METHOD(NavigationFixture, "failed or superseded candidates never repla
 }
 
 TEST_CASE_METHOD(NavigationFixture, "rapid slider releases retain only the final generation",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     open();
     apply(app::PauseCommand{});
     apply(app::SeekCommand{20000, item_});
@@ -1489,7 +1688,8 @@ TEST_CASE_METHOD(NavigationFixture, "rapid slider releases retain only the final
 }
 
 TEST_CASE_METHOD(NavigationFixture, "switch retry uses confirmed position rather than an unsuccessful seek",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     const auto old = open();
     progress(old, 8000);
     REQUIRE(apply(app::SeekCommand{30000, item_}).positionMs_ == 30000);
@@ -1505,8 +1705,12 @@ TEST_CASE_METHOD(NavigationFixture, "switch retry uses confirmed position rather
     const auto current  = player_.event_context();
     const auto verified = apply(prepared(current, b_, 8000));
     CHECK(verified.source_ == a_);
-    SECTION("stop invalidates the staged candidate") { apply(app::StopCommand{}); }
-    SECTION("releasing an unconfirmed pipeline keeps the original source") {
+    SECTION("stop invalidates the staged candidate")
+    {
+        apply(app::StopCommand{});
+    }
+    SECTION("releasing an unconfirmed pipeline keeps the original source")
+    {
         apply(app::PlaybackPaused{
             current,
             std::nullopt,
@@ -1523,7 +1727,8 @@ TEST_CASE_METHOD(NavigationFixture, "switch retry uses confirmed position rather
               .revision_ == discarded.revision_);
 }
 TEST_CASE_METHOD(NavigationFixture, "SELECT-03 exact variant participates in navigation identity and output proof",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     open();
     const domain::VariantId        x{domain::Uuid::random_v4()}, y{domain::Uuid::random_v4()};
     const app::SwitchSourceCommand first{item_, a_, app::SwitchStartMode::FromStart, x};
@@ -1540,22 +1745,26 @@ TEST_CASE_METHOD(NavigationFixture, "SELECT-03 exact variant participates in nav
     CHECK(apply(app::PlaybackStarted{stale, time_.now(), 0, old.source_, oldPermit}).revision_ == next.revision_);
     auto proof             = prepared(player_.event_context(), a_, 0);
     proof.source_.edition_ = {.variant_ = y, .extent_ = domain::MediaExtent::FullTrack};
-    SECTION("supplied preview cannot satisfy the locked full variant") {
+    SECTION("supplied preview cannot satisfy the locked full variant")
+    {
         proof.source_.edition_.extent_ = domain::MediaExtent::Preview;
         CHECK(apply(proof).state_ == app::PlaybackState::Failed);
     }
-    SECTION("prepare cannot authorize the other variant") {
+    SECTION("prepare cannot authorize the other variant")
+    {
         proof.source_.edition_.variant_ = x;
         CHECK(apply(proof).state_ == app::PlaybackState::Failed);
     }
-    SECTION("actual binding is published only after matching start") {
+    SECTION("actual binding is published only after matching start")
+    {
         const auto ready = apply(proof);
         REQUIRE(ready.activeBinding_);
         CHECK_FALSE(ready.activeBinding_->edition_.variant_);
         const auto binding = apply(app::PlaybackStarted{proof.context_, time_.now(), 0, proof.source_, permit(ready)});
         CHECK(binding.activeBinding_ == proof.source_);
     }
-    SECTION("matching permit cannot substitute other media") {
+    SECTION("matching permit cannot substitute other media")
+    {
         const auto grant = permit(apply(proof));
         CHECK(apply(app::PlaybackStarted{proof.context_, time_.now(), 0, old.source_, grant}).state_ ==
               app::PlaybackState::Failed);
@@ -1563,7 +1772,8 @@ TEST_CASE_METHOD(NavigationFixture, "SELECT-03 exact variant participates in nav
 }
 
 TEST_CASE_METHOD(NavigationFixture, "SELECT-04 full recording does not inherit same-source preview end",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     const domain::VariantId id{domain::Uuid::random_v4()};
     app::PlaybackSource     preview{
         a_, true, {id, domain::MediaExtent::Preview}
@@ -1602,7 +1812,8 @@ TEST_CASE_METHOD(NavigationFixture, "SELECT-04 full recording does not inherit s
 }
 
 TEST_CASE_METHOD(NavigationFixture, "only the verified media revision keeps its measured EOF",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     const domain::VariantId      variant{domain::Uuid::random_v4()};
     const domain::MediaVersionId version{domain::Uuid::random_v4()};
     app::PlaybackSource          binding{
@@ -1636,7 +1847,8 @@ TEST_CASE_METHOD(NavigationFixture, "only the verified media revision keeps its 
 }
 
 TEST_CASE_METHOD(NavigationFixture, "exact initial load rejects substitution without replacing the playing item",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     open();
     const auto              initial = player_.snapshot();
     const domain::VariantId id{domain::Uuid::random_v4()};
@@ -1661,7 +1873,8 @@ TEST_CASE_METHOD(NavigationFixture, "exact initial load rejects substitution wit
 }
 
 TEST_CASE_METHOD(NavigationFixture, "source-only resolution enriches metadata but confirmed output cannot substitute",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     const domain::VariantId x{domain::Uuid::random_v4()};
     app::PlaybackSource     full{
         a_, true, {x, domain::MediaExtent::FullTrack},
@@ -1673,10 +1886,12 @@ TEST_CASE_METHOD(NavigationFixture, "source-only resolution enriches metadata bu
     });
     const auto ctx = player_.event_context();
     apply(app::BufferingStarted{ctx});
-    SECTION("direct confirmed start") {
+    SECTION("direct confirmed start")
+    {
         CHECK(apply(app::PlaybackStarted{ctx, time_.now(), 0, full}).activeBinding_ == full);
     }
-    SECTION("resolution is not a committed start") {
+    SECTION("resolution is not a committed start")
+    {
         auto other = full;
         other.id_  = b_;
         REQUIRE_FALSE(player_.handle(app::SourceResolved{ctx, other}));
@@ -1686,7 +1901,8 @@ TEST_CASE_METHOD(NavigationFixture, "source-only resolution enriches metadata bu
         REQUIRE_FALSE(player_.handle(app::PlaybackStarted{ctx, time_.now(), 0, wrong}));
         CHECK(apply(app::PlaybackStarted{ctx, time_.now(), 0, full}).activeBinding_ == full);
     }
-    SECTION("stop and play rechecks the selected source not its old preview edition") {
+    SECTION("stop and play rechecks the selected source not its old preview edition")
+    {
         auto preview             = full;
         preview.edition_.extent_ = domain::MediaExtent::Preview;
         CHECK(apply(app::PlaybackStarted{ctx, time_.now(), 0, preview}).activeBinding_ == preview);
@@ -1700,7 +1916,8 @@ TEST_CASE_METHOD(NavigationFixture, "source-only resolution enriches metadata bu
 }
 
 TEST_CASE_METHOD(NavigationFixture, "a preview never borrows the catalog duration for seek",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     app::PlaybackSource clip{
         a_, true, {std::nullopt, domain::MediaExtent::Preview}
     };
@@ -1716,15 +1933,19 @@ TEST_CASE_METHOD(NavigationFixture, "a preview never borrows the catalog duratio
     apply(app::BufferingStarted{ctx});
     auto playing = apply(known ? at_preview_frame(ctx, clip) : app::PlaybackStarted{ctx, time_.now(), 0, clip});
     CHECK(playing.canSeek_ == known);
-    if (known) {
+    if (known)
+    {
         CHECK(apply(app::SeekCommand{120000, item_}).positionMs_ == 30000);
-    } else {
+    }
+    else
+    {
         CHECK_FALSE(player_.handle(app::SeekCommand{120000, item_}));
     }
 }
 
 TEST_CASE_METHOD(NavigationFixture, "locked variant stays locked when replay rechecks entitlements",
-                 "[application][navigation]") {
+                 "[application][navigation]")
+{
     const domain::VariantId x{domain::Uuid::random_v4()};
     app::PlaybackSource     full{
         a_, true, {x, domain::MediaExtent::FullTrack}
@@ -1750,7 +1971,8 @@ TEST_CASE_METHOD(NavigationFixture, "locked variant stays locked when replay rec
 }
 
 TEST_CASE_METHOD(NavigationFixture, "an exact load rejects known conflicts but resolves incomplete catalog hints",
-                 "[application][navigation][binding]") {
+                 "[application][navigation][binding]")
+{
     const domain::VariantId x{domain::Uuid::random_v4()}, y{domain::Uuid::random_v4()};
     app::PlaybackSource     hint{
         a_, true, {x, domain::MediaExtent::Unknown}
@@ -1758,9 +1980,15 @@ TEST_CASE_METHOD(NavigationFixture, "an exact load rejects known conflicts but r
     const app::PlaybackSource full{
         a_, true, {x, domain::MediaExtent::FullTrack, domain::MediaVersionId{domain::Uuid::random_v4()}}
     };
-    SECTION("known variant, unknown extent") {}
-    SECTION("known extent, no variant key yet") { hint.edition_ = {.extent_ = domain::MediaExtent::FullTrack}; }
-    SECTION("different known variant, unknown extent") {
+    SECTION("known variant, unknown extent")
+    {
+    }
+    SECTION("known extent, no variant key yet")
+    {
+        hint.edition_ = {.extent_ = domain::MediaExtent::FullTrack};
+    }
+    SECTION("different known variant, unknown extent")
+    {
         hint.edition_.variant_ = y;
         REQUIRE_FALSE(player_.handle(app::LoadCommand{
             {item_, track_, 180000, hint},
@@ -1792,7 +2020,8 @@ TEST_CASE_METHOD(NavigationFixture, "an exact load rejects known conflicts but r
 }
 
 TEST_CASE_METHOD(NavigationFixture, "a frameless restored end commits only the resolution for this attempt",
-                 "[application][navigation][binding]") {
+                 "[application][navigation][binding]")
+{
     const app::PlaybackSource hint{a_, true};
     const app::PlaybackSource verified{
         a_,
@@ -1822,13 +2051,16 @@ TEST_CASE_METHOD(NavigationFixture, "a frameless restored end commits only the r
         reopened,
         app::DrainedSeekEnd{a_, 30000, 30000, std::nullopt, matchesResolution ? verified.edition_ : hint.edition_}
     });
-    if (matchesResolution) {
+    if (matchesResolution)
+    {
         CHECK(ended.state_ == app::PlaybackState::Paused);
         CHECK(ended.activeBinding_ == verified);
         CHECK(ended.durationMeasured_);
         CHECK(ended.durationMs_ == 30000);
         CHECK(ended.atConfirmedEnd_);
-    } else {
+    }
+    else
+    {
         CHECK(ended.state_ == app::PlaybackState::Failed);
         REQUIRE(ended.error_);
         CHECK(ended.error_->code_ == domain::ErrorCode::DecodeFailed);
@@ -1839,7 +2071,8 @@ TEST_CASE_METHOD(NavigationFixture, "a frameless restored end commits only the r
 }
 
 TEST_CASE_METHOD(NavigationFixture, "resolution refusing an explicit seek cannot subsequently confirm a frameless end",
-                 "[application][navigation][binding]") {
+                 "[application][navigation][binding]")
+{
     open();
     apply(app::SeekCommand{30000, item_});
     const auto seek   = player_.event_context();
@@ -1857,7 +2090,8 @@ TEST_CASE_METHOD(NavigationFixture, "resolution refusing an explicit seek cannot
 }
 
 TEST_CASE_METHOD(NavigationFixture, "a pre-start release drops the unpublished resolution across generations",
-                 "[application][navigation][binding]") {
+                 "[application][navigation][binding]")
+{
     const app::PlaybackSource preview{
         a_, true, {domain::VariantId{domain::Uuid::random_v4()}, domain::MediaExtent::Preview, std::nullopt, 30000}
     };
@@ -1868,8 +2102,11 @@ TEST_CASE_METHOD(NavigationFixture, "a pre-start release drops the unpublished r
         {item_, track_, 180000, app::PlaybackSource{a_, true}},
         true
     });
-    SECTION("no committed media") {}
-    SECTION("a fresh replay must not inherit an even older committed edition") {
+    SECTION("no committed media")
+    {
+    }
+    SECTION("a fresh replay must not inherit an even older committed edition")
+    {
         const auto first = player_.event_context();
         apply(app::BufferingStarted{first});
         apply(at_preview_frame(first, preview));
@@ -1879,7 +2116,8 @@ TEST_CASE_METHOD(NavigationFixture, "a pre-start release drops the unpublished r
     const auto old       = player_.event_context();
     const auto resolving = apply(app::SourceResolved{old, preview});
     release_before_start(old);
-    if (!resolving.activeBinding_) {
+    if (!resolving.activeBinding_)
+    {
         CHECK(resolving.durationMs_ == 30000);
         CHECK(player_.snapshot().durationMs_ == 180000); /* The uncommitted preview limit died with its input. */
     }
@@ -1899,7 +2137,8 @@ TEST_CASE_METHOD(NavigationFixture, "a pre-start release drops the unpublished r
 }
 
 TEST_CASE_METHOD(NavigationFixture, "a pre-start release retains the exact choice but not the old version",
-                 "[application][navigation][binding]") {
+                 "[application][navigation][binding]")
+{
     const domain::VariantId   x{domain::Uuid::random_v4()};
     const app::PlaybackSource oldMedia{
         a_, true, {x, domain::MediaExtent::FullTrack, domain::MediaVersionId{domain::Uuid::random_v4()}}
@@ -1926,7 +2165,8 @@ TEST_CASE_METHOD(NavigationFixture, "a pre-start release retains the exact choic
 }
 
 TEST_CASE_METHOD(NavigationFixture, "a seek before first output pins the timeline being displayed",
-                 "[application][navigation][boundary]") {
+                 "[application][navigation][boundary]")
+{
     const app::PlaybackSource full{
         a_,
         true,
@@ -1948,26 +2188,30 @@ TEST_CASE_METHOD(NavigationFixture, "a seek before first output pins the timelin
     apply(app::SourceResolved{first, full});
     REQUIRE(apply(app::BufferingStarted{first}).canSeek_);
     REQUIRE(apply(app::SeekCommand{5000, item_}).state_ == app::PlaybackState::Seeking);
-    if (GENERATE(false, true)) {
+    if (GENERATE(false, true))
+    {
         /* Releasing before the landing must keep the outstanding user seek, not just its number. */
         release_before_start(player_.event_context());
         apply(app::ResumeCommand{});
     }
-    if (GENERATE(false, true)) {
+    if (GENERATE(false, true))
+    {
         apply(app::BufferingStarted{player_.event_context()});
         REQUIRE(apply(app::SeekByCommand{1000}).positionMs_ == 6000);
     }
     const auto target = player_.snapshot().positionMs_;
     const auto seek   = player_.event_context();
     REQUIRE_FALSE(player_.handle(app::SourceResolved{seek, preview}));
-    SECTION("valid full-track landing") {
+    SECTION("valid full-track landing")
+    {
         apply(app::SourceResolved{seek, full});
         apply(app::BufferingStarted{seek});
         const auto active = apply(app::PlaybackStarted{seek, time_.now(), target, full, app::SeekLanding{target}});
         CHECK(active.activeBinding_ == full);
         CHECK(active.positionMs_ == target);
     }
-    SECTION("wrong frameless EOF does not bind or publish a duration") {
+    SECTION("wrong frameless EOF does not bind or publish a duration")
+    {
         const auto failed = apply(app::PlaybackEnded{
             seek, app::DrainedSeekEnd{a_, target, target, std::nullopt, preview.edition_}
         });
@@ -1975,7 +2219,8 @@ TEST_CASE_METHOD(NavigationFixture, "a seek before first output pins the timelin
         CHECK_FALSE(failed.activeBinding_);
         CHECK_FALSE(failed.durationMeasured_);
     }
-    SECTION("combined start and landing cannot select another edition either") {
+    SECTION("combined start and landing cannot select another edition either")
+    {
         const auto failed = apply(at_preview_frame(seek, preview, target, 1000, app::SeekLanding{target}));
         CHECK(failed.state_ == app::PlaybackState::Failed);
         CHECK_FALSE(failed.activeBinding_);
@@ -1983,7 +2228,8 @@ TEST_CASE_METHOD(NavigationFixture, "a seek before first output pins the timelin
 }
 
 TEST_CASE_METHOD(NavigationFixture, "a saved pre-start position retains its edition across a failed recovery",
-                 "[application][navigation][boundary]") {
+                 "[application][navigation][boundary]")
+{
     const app::PlaybackSource full{
         a_, true, {domain::VariantId{domain::Uuid::random_v4()}, domain::MediaExtent::FullTrack}
     };
@@ -1992,16 +2238,20 @@ TEST_CASE_METHOD(NavigationFixture, "a saved pre-start position retains its edit
     };
     auto ctx = save_before_first_frame(app::PlaybackSource{a_, true}, full);
     apply(app::SourceResolved{ctx, full});
-    if (GENERATE(false, true)) {
+    if (GENERATE(false, true))
+    {
         apply(app::BufferingStarted{ctx});
         apply(app::SeekCommand{9000, item_}); /* Abandon this target, not the saved 8 s position. */
         ctx = player_.event_context();
     }
-    if (GENERATE(false, true)) {
+    if (GENERATE(false, true))
+    {
         apply(app::PlaybackPaused{
             ctx, std::nullopt, {app::ReleasedOutput{}, app::DeviceInterruption{1, app::ResumeEpoch{0}}}
         });
-    } else {
+    }
+    else
+    {
         apply(app::PlaybackFailed{ctx,
                                   {.error_ = {.code_        = domain::ErrorCode::StreamOpenFailed,
                                               .messageKey_  = "test.open_failed",
@@ -2011,7 +2261,8 @@ TEST_CASE_METHOD(NavigationFixture, "a saved pre-start position retains its edit
     REQUIRE_FALSE(player_.snapshot().activeBinding_);
     REQUIRE(apply(app::PlayCommand{}).positionMs_ == 8000);
     ctx = player_.event_context();
-    SECTION("neither a resolution nor a combined start may substitute another edition") {
+    SECTION("neither a resolution nor a combined start may substitute another edition")
+    {
         REQUIRE_FALSE(player_.handle(app::SourceResolved{ctx, preview}));
         apply(app::BufferingStarted{ctx});
         REQUIRE_FALSE(player_.handle(app::PlaybackStarted{ctx, time_.now(), 8000, preview}));
@@ -2019,7 +2270,8 @@ TEST_CASE_METHOD(NavigationFixture, "a saved pre-start position retains its edit
         apply(app::SourceResolved{ctx, full});
         CHECK(apply(app::PlaybackStarted{ctx, time_.now(), 8000, full}).activeBinding_ == full);
     }
-    SECTION("a frameless end must prove the saved edition too") {
+    SECTION("a frameless end must prove the saved edition too")
+    {
         apply(app::PauseCommand{});
         const bool matches = GENERATE(false, true);
         const auto end     = apply(app::PlaybackEnded{
@@ -2029,7 +2281,8 @@ TEST_CASE_METHOD(NavigationFixture, "a saved pre-start position retains its edit
         CHECK(end.durationMeasured_ == matches);
         CHECK(end.activeBinding_.has_value() == matches);
     }
-    SECTION("stop discards both position and edition") {
+    SECTION("stop discards both position and edition")
+    {
         apply(app::StopCommand{});
         REQUIRE(apply(app::PlayCommand{}).positionMs_ == 0);
         ctx = player_.event_context();
@@ -2039,21 +2292,26 @@ TEST_CASE_METHOD(NavigationFixture, "a saved pre-start position retains its edit
 }
 
 TEST_CASE_METHOD(NavigationFixture, "a durable position belongs to the same freshly authorized timeline after restart",
-                 "[application][navigation][checkpoint]") {
+                 "[application][navigation][checkpoint]")
+{
     const domain::VariantId      variant{domain::Uuid::random_v4()};
     const domain::MediaVersionId version{domain::Uuid::random_v4()};
     app::PlaybackSource          media{
         a_, true, {variant, domain::MediaExtent::FullTrack, version}
     };
     const app::PlaybackItem current{item_, track_, 180000};
-    SECTION("no stable version cannot export a nonzero position") {
+    SECTION("no stable version cannot export a nonzero position")
+    {
         media.edition_.version_.reset();
         save_before_first_frame(std::nullopt, media);
         CHECK_FALSE(player_.saved_position());
         return;
     }
-    SECTION("a whole recording") {}
-    SECTION("a versioned clip") {
+    SECTION("a whole recording")
+    {
+    }
+    SECTION("a versioned clip")
+    {
         media.edition_.extent_       = domain::MediaExtent::Preview;
         media.edition_.previewEndMs_ = 30000;
     }
@@ -2065,7 +2323,8 @@ TEST_CASE_METHOD(NavigationFixture, "a durable position belongs to the same fres
     REQUIRE(saved);
     const auto restore = [&](const app::PlaybackItem& itemToRestore, const app::PlaybackSource& authorized) {
         app::PlayerService fresh{[this] { return time_.now(); }};
-        if (fresh.handle(app::RestoreItemCommand{itemToRestore, saved})) {
+        if (fresh.handle(app::RestoreItemCommand{itemToRestore, saved}))
+        {
             REQUIRE(fresh.handle(app::PlayCommand{}));
             const auto ctx = fresh.event_context();
             REQUIRE(fresh.handle(app::SourceResolved{ctx, authorized}));
@@ -2103,7 +2362,8 @@ TEST_CASE_METHOD(NavigationFixture, "a durable position belongs to the same fres
 }
 
 TEST_CASE_METHOD(NavigationFixture, "an automatic seek refusal revokes the actual saved source before first output",
-                 "[application][navigation][checkpoint]") {
+                 "[application][navigation][checkpoint]")
+{
     app::PlaybackSource full{
         a_, true, {domain::VariantId{domain::Uuid::random_v4()}, domain::MediaExtent::FullTrack}
     };
@@ -2128,7 +2388,8 @@ TEST_CASE_METHOD(NavigationFixture, "an automatic seek refusal revokes the actua
 }
 
 TEST_CASE_METHOD(NavigationFixture, "drag and step are bounded by the physical first frame's edition",
-                 "[application][navigation][checkpoint]") {
+                 "[application][navigation][checkpoint]")
+{
     const app::PlaybackSource full{
         a_, true, {domain::VariantId{domain::Uuid::random_v4()}, domain::MediaExtent::FullTrack}
     };
@@ -2153,7 +2414,8 @@ TEST_CASE_METHOD(NavigationFixture, "drag and step are bounded by the physical f
 }
 
 TEST_CASE_METHOD(NavigationFixture, "cross-source continuation can use a verified pre-start checkpoint but not a hint",
-                 "[application][navigation][checkpoint]") {
+                 "[application][navigation][checkpoint]")
+{
     const app::PlaybackSource full{
         a_, true, {domain::VariantId{domain::Uuid::random_v4()}, domain::MediaExtent::FullTrack}
     };
@@ -2164,12 +2426,30 @@ TEST_CASE_METHOD(NavigationFixture, "cross-source continuation can use a verifie
     auto                               target = full;
     target.id_                                = b_;
     bool aligned = true, allowed = false;
-    SECTION("confirmed whole recording and freshly verified aligned candidate") { allowed = true; }
-    SECTION("the saved position belongs to a preview") { origin = clip; }
-    SECTION("the saved position came only from a catalogue hint") { origin.reset(); }
-    SECTION("the candidate is only a preview") { target.edition_ = clip.edition_; }
-    SECTION("the candidate did not verify alignment") { aligned = false; }
-    SECTION("the candidate cannot seek") { target.seekable_ = false; }
+    SECTION("confirmed whole recording and freshly verified aligned candidate")
+    {
+        allowed = true;
+    }
+    SECTION("the saved position belongs to a preview")
+    {
+        origin = clip;
+    }
+    SECTION("the saved position came only from a catalogue hint")
+    {
+        origin.reset();
+    }
+    SECTION("the candidate is only a preview")
+    {
+        target.edition_ = clip.edition_;
+    }
+    SECTION("the candidate did not verify alignment")
+    {
+        aligned = false;
+    }
+    SECTION("the candidate cannot seek")
+    {
+        target.seekable_ = false;
+    }
     const auto ctx    = save_before_first_frame(app::PlaybackSource{a_, true}, origin);
     const auto failed = apply(app::PlaybackFailed{ctx,
                                                   {.error_ = {.code_        = domain::ErrorCode::StreamOpenFailed,
@@ -2186,11 +2466,14 @@ TEST_CASE_METHOD(NavigationFixture, "cross-source continuation can use a verifie
     proof.timelineAligned_ = aligned;
     const auto ready       = apply(proof);
     REQUIRE_FALSE(ready.activeBinding_);
-    if (allowed) {
+    if (allowed)
+    {
         const auto playing = apply(app::PlaybackStarted{next, time_.now(), 8000, target, permit(ready)});
         CHECK(playing.activeBinding_ == target);
         CHECK(playing.positionMs_ == 8000);
-    } else {
+    }
+    else
+    {
         CHECK(ready.state_ == app::PlaybackState::Failed);
         CHECK_FALSE(ready.pendingSourceSwitch_);
         CHECK(ready.positionMs_ == 8000);
@@ -2198,7 +2481,8 @@ TEST_CASE_METHOD(NavigationFixture, "cross-source continuation can use a verifie
 }
 
 TEST_CASE_METHOD(NavigationFixture, "a preview overrun is terminal only when consumption is confirmed",
-                 "[application][navigation][boundary]") {
+                 "[application][navigation][boundary]")
+{
     const app::PlaybackSource clip{
         a_, true, {domain::VariantId{domain::Uuid::random_v4()}, domain::MediaExtent::Preview, std::nullopt, 30000}
     };
@@ -2235,8 +2519,11 @@ TEST_CASE_METHOD(NavigationFixture, "a preview overrun is terminal only when con
     CHECK_FALSE(atEnd.atConfirmedEnd_);
     time_.advance_by(1ms);
     auto over = exactClock(45000);
-    SECTION("confirmed milliseconds") {}
-    SECTION("one exact frame past the end even though milliseconds round down") {
+    SECTION("confirmed milliseconds")
+    {
+    }
+    SECTION("one exact frame past the end even though milliseconds round down")
+    {
         over = exactClock(30000);
         ++over.renderedFrames_;
     }
@@ -2259,7 +2546,8 @@ TEST_CASE_METHOD(NavigationFixture, "a preview overrun is terminal only when con
 }
 
 TEST_CASE_METHOD(NavigationFixture, "preview clock uses the pump's exact submillisecond frame window",
-                 "[application][audio][boundary]") {
+                 "[application][audio][boundary]")
+{
     const app::PlaybackSource clip{
         a_, true, {.extent_ = domain::MediaExtent::Preview, .previewEndMs_ = 1}
     };
@@ -2301,7 +2589,8 @@ TEST_CASE_METHOD(NavigationFixture, "preview clock uses the pump's exact submill
     CHECK(apply(app::PlaybackClockUpdated{ctx, sample(5, false)}).state_ == app::PlaybackState::Playing);
     CHECK(apply(app::PlaybackClockUpdated{ctx, sample(3, true)}).state_ == app::PlaybackState::Playing);
     auto over = sample(4, true);
-    if (GENERATE(false, true)) {
+    if (GENERATE(false, true))
+    {
         over = sample(5, false); /* Only this later estimate reaches PlayerService; do not lose the exact 4. */
         REQUIRE_FALSE(over.exactFrameCount_);
     }
@@ -2310,13 +2599,18 @@ TEST_CASE_METHOD(NavigationFixture, "preview clock uses the pump's exact submill
     wrongRate.sampleRate_ = 48000;
     CHECK(apply(app::PlaybackClockUpdated{ctx, wrongRate}).state_ == app::PlaybackState::Playing);
     REQUIRE_FALSE(player_.handle(app::PlaybackEnded{ctx, app::DrainedOutput{wrongRate}}));
-    SECTION("periodic device observation") { apply(app::PlaybackClockUpdated{ctx, over}); }
-    SECTION("final drain") {
+    SECTION("periodic device observation")
+    {
+        apply(app::PlaybackClockUpdated{ctx, over});
+    }
+    SECTION("final drain")
+    {
         apply(app::PlaybackEnded{
             ctx, app::DrainedOutput{over, std::nullopt, start.reference()}
         });
     }
-    SECTION("release checkpoint") {
+    SECTION("release checkpoint")
+    {
         apply(app::PlaybackPaused{
             ctx,
             std::nullopt,
@@ -2331,7 +2625,8 @@ TEST_CASE_METHOD(NavigationFixture, "preview clock uses the pump's exact submill
 }
 
 TEST_CASE_METHOD(NavigationFixture, "unclassified variant hints load but cannot resolve or start output",
-                 "[application][navigation][boundary]") {
+                 "[application][navigation][boundary]")
+{
     const app::PlaybackSource hint{
         a_, true, {domain::VariantId{domain::Uuid::random_v4()}, domain::MediaExtent::Unknown}
     };
@@ -2352,7 +2647,8 @@ TEST_CASE_METHOD(NavigationFixture, "unclassified variant hints load but cannot 
 }
 
 TEST_CASE_METHOD(NavigationFixture, "switch permits require a classified variant even from the beginning",
-                 "[application][navigation][boundary]") {
+                 "[application][navigation][boundary]")
+{
     const app::PlaybackSource origin{
         a_, true, {domain::VariantId{domain::Uuid::random_v4()}, domain::MediaExtent::FullTrack}
     };
@@ -2373,28 +2669,35 @@ TEST_CASE_METHOD(NavigationFixture, "switch permits require a classified variant
     const auto result = apply(proof);
     if (proof.source_.edition_.extent_ == domain::MediaExtent::Unknown ||
         (mode == app::SwitchStartMode::FromCurrentPosition &&
-         proof.source_.edition_.extent_ == domain::MediaExtent::Preview)) {
+         proof.source_.edition_.extent_ == domain::MediaExtent::Preview))
+    {
         CHECK(result.state_ == app::PlaybackState::Failed);
         CHECK_FALSE(result.pendingSourceSwitch_);
         CHECK(result.activeBinding_ == origin);
-    } else {
+    }
+    else
+    {
         REQUIRE(result.pendingSourceSwitch_);
         CHECK(result.pendingSourceSwitch_->verified_.has_value());
     }
 }
 
 TEST_CASE_METHOD(NavigationFixture, "legacy continuation needs explicit full-asset evidence",
-                 "[application][navigation][boundary]") {
+                 "[application][navigation][boundary]")
+{
     progress(open(), 5000);
     const auto request  = apply(app::SwitchSourceCommand{item_, b_, app::SwitchStartMode::FromCurrentPosition});
     auto       proof    = prepared(player_.event_context(), b_, request.pendingSourceSwitch_->targetPositionMs_);
     const bool verified = GENERATE(false, true);
     proof.legacyWholeAssetsVerified_ = verified;
     const auto ready                 = apply(proof);
-    if (verified) {
+    if (verified)
+    {
         REQUIRE(ready.pendingSourceSwitch_);
         CHECK(ready.pendingSourceSwitch_->verified_);
-    } else {
+    }
+    else
+    {
         CHECK(ready.state_ == app::PlaybackState::Failed);
         CHECK_FALSE(ready.pendingSourceSwitch_);
         CHECK(ready.source_ == a_);
@@ -2402,7 +2705,8 @@ TEST_CASE_METHOD(NavigationFixture, "legacy continuation needs explicit full-ass
 }
 
 TEST_CASE_METHOD(NavigationFixture, "legacy start and frameless EOF do not promote catalogue quality",
-                 "[application][navigation][boundary]") {
+                 "[application][navigation][boundary]")
+{
     const app::PlaybackSource hint{a_, true, {}, domain::MediaQuality::Lossless};
     apply(app::LoadCommand{
         {item_, track_, 180000, hint},
@@ -2410,8 +2714,12 @@ TEST_CASE_METHOD(NavigationFixture, "legacy start and frameless EOF do not promo
     });
     const auto ctx = player_.event_context();
     apply(app::BufferingStarted{ctx});
-    SECTION("start without media metadata") { apply(app::PlaybackStarted{ctx, time_.now(), 0}); }
-    SECTION("EOF without media metadata") {
+    SECTION("start without media metadata")
+    {
+        apply(app::PlaybackStarted{ctx, time_.now(), 0});
+    }
+    SECTION("EOF without media metadata")
+    {
         release_before_start(ctx);
         apply(app::SeekCommand{30000, item_});
         apply(app::ResumeCommand{});
@@ -2421,7 +2729,8 @@ TEST_CASE_METHOD(NavigationFixture, "legacy start and frameless EOF do not promo
             reopen, app::DrainedSeekEnd{a_, 30000, 30000}
         });
     }
-    SECTION("trusted resolution and matching start still report the actual quality") {
+    SECTION("trusted resolution and matching start still report the actual quality")
+    {
         apply(app::SourceResolved{ctx, hint});
         const auto started = apply(app::PlaybackStarted{ctx, time_.now(), 0, hint});
         CHECK(started.activeBinding_ == hint);

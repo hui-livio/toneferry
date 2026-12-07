@@ -5,13 +5,15 @@ import ToneFerry.Core.Audio;
 import ToneFerry.Core.Audio.Detail.OutputState;
 import ToneFerry.Core.Domain;
 
-export namespace tone_ferry::core::audio::test {
+export namespace tone_ferry::core::audio::test
+{
 
 /**
  * @brief Deterministic fake with bounded capture, scripted write limits, and an explicit clock.
  * zh_CN: 确定性测试替身，支持有界捕获、脚本化写入限制和手动推进时钟。
  */
-class MockAudioOutput final : public IAudioOutput {
+class MockAudioOutput final : public IAudioOutput
+{
 public:
     /**
      * @brief Creates a deterministic mock audio output.
@@ -52,7 +54,10 @@ public:
      * @brief Borrows the ID of the opened mock device.
      * zh_CN: 借用本次打开的设备 ID，即使设备断开也保留到 close。
      */
-    [[nodiscard]] std::string_view active_device_id() const noexcept { return activeDeviceId_; }
+    [[nodiscard]] std::string_view active_device_id() const noexcept
+    {
+        return activeDeviceId_;
+    }
 
 private:
     void reset_capture() noexcept;

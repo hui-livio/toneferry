@@ -29,6 +29,8 @@ find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     add_test(NAME toneferry.architecture.module_layout COMMAND "${Python3_EXECUTABLE}"
              "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_module_layout.py")
+    add_test(NAME toneferry.architecture.playback_comments COMMAND "${Python3_EXECUTABLE}"
+             "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_playback_comments.py")
     add_test(NAME toneferry.DB-15.schema COMMAND "${Python3_EXECUTABLE}"
              "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_queue_resume_schema.py")
 endif()

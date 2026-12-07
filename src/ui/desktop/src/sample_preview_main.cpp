@@ -12,14 +12,17 @@
 import std;
 import ToneFerry.Platform.Arch.SamplePlayback;
 
-namespace {
+namespace
+{
 
-int check_sample_resource(int& argc, char* argv[]) {
+int check_sample_resource(int& argc, char* argv[])
+{
     // 资源冒烟测试不加载图形或音频后端，并复用播放的资源解码入口。
     // The smoke test loads no GUI or audio backend and shares the playback resource decoder.
     const QCoreApplication app(argc, argv);
     const auto             sample = tone_ferry::platform::arch::decode_sample_resource();
-    if (!sample) {
+    if (!sample)
+    {
         QTextStream(stderr) << "Could not decode the bundled sample ("
                             << QString::fromStdString(sample.error().messageKey_) << ").\n";
         return EXIT_FAILURE;
@@ -30,8 +33,10 @@ int check_sample_resource(int& argc, char* argv[]) {
 
 }  // namespace
 
-int main(int argc, char* argv[]) {
-    if (argc == 2 && std::string_view(argv[1]) == "--check-sample") {
+int main(int argc, char* argv[])
+{
+    if (argc == 2 && std::string_view(argv[1]) == "--check-sample")
+    {
         return check_sample_resource(argc, argv);
     }
 
@@ -43,11 +48,13 @@ int main(int argc, char* argv[]) {
     QApplication::setApplicationName(QStringLiteral("ToneFerry Sample Preview"));
     const auto args     = QApplication::arguments();
     const bool playOnce = args.size() == 2 && args[1] == QStringLiteral("--play-once");
-    if (args.size() != 1 && !playOnce) {
+    if (args.size() != 1 && !playOnce)
+    {
         QTextStream(stderr) << "Usage: toneferry_sample_preview [--play-once | --check-sample]\n";
         return EXIT_FAILURE;
     }
-    if (playOnce) {
+    if (playOnce)
+    {
         QApplication::setQuitOnLastWindowClosed(false);
     }
 
@@ -67,16 +74,19 @@ int main(int argc, char* argv[]) {
         status->setText(text);
         const bool terminal = state == SamplePlaybackState::Finished || state == SamplePlaybackState::Failed;
         play->setEnabled(terminal);
-        if (playOnce) {
+        if (playOnce)
+        {
             QTextStream(state == SamplePlaybackState::Failed ? stderr : stdout) << text << Qt::endl;
-            if (terminal) {
+            if (terminal)
+            {
                 QApplication::exit(state == SamplePlaybackState::Finished ? EXIT_SUCCESS : EXIT_FAILURE);
             }
         }
     });
     QObject::connect(play, &QPushButton::clicked, &window, [&] { playback.play(); });
     window.show();
-    if (playOnce) {
+    if (playOnce)
+    {
         // 诊断模式走与用户点击相同的按钮路径。
         // Diagnostic mode follows the same button path as a user click.
         QTimer::singleShot(0ms, play, &QPushButton::click);

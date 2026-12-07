@@ -3,20 +3,25 @@ export module ToneFerry.Core.Audio:PcmRingBuffer;
 import std;
 import :AudioOutput;
 
-export namespace tone_ferry::core::audio {
+export namespace tone_ferry::core::audio
+{
 
 /**
  * @brief Preallocated whole-frame FIFO for one decoder and one output consumer.
  * zh_CN: 单生产者、单消费者可并发；读写路径不分配内存、不等待数据或空间。
  */
-class PcmRingBuffer final {
+class PcmRingBuffer final
+{
 public:
     /**
      * @brief Allocate before starting the pipeline. Invalid format or zero capacity throws invalid_argument.
      * zh_CN: 容量单位为帧，不要求为二的幂；无法表示的容量抛出 length_error。
      */
     PcmRingBuffer(PcmFormat format, std::size_t capacityFrames);
-    [[nodiscard]] PcmFormat format() const noexcept { return format_; }
+    [[nodiscard]] PcmFormat format() const noexcept
+    {
+        return format_;
+    }
 
     /**
      * @brief Producer only: copy the prefix that fits, reporting WouldBlock for an unaccepted tail.

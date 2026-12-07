@@ -3,15 +3,18 @@ export module ToneFerry.Core.Plugin:ProviderManifest;
 import std;
 import ToneFerry.Core.Domain;
 
-export namespace tone_ferry::core::plugin {
+export namespace tone_ferry::core::plugin
+{
 
-enum class ProviderMode : std::uint8_t {
+enum class ProviderMode : std::uint8_t
+{
     LocalOnly,
     Remote,
     Hybrid,
 };
 
-enum class ProviderCapability : std::uint8_t {
+enum class ProviderCapability : std::uint8_t
+{
     ImportLocal,
     Search,
     TrackDetail,
@@ -20,35 +23,41 @@ enum class ProviderCapability : std::uint8_t {
     Auth,
 };
 
-struct ProviderRuntime {
+struct ProviderRuntime
+{
     std::string name_;
     std::string version_;
 };
 
-struct ProviderApiVersions {
+struct ProviderApiVersions
+{
     std::string                host_;
     std::string                provider_;
     std::optional<std::string> auth_;
 };
 
-struct NetworkPermission {
+struct NetworkPermission
+{
     std::vector<std::string> hosts_;
     std::vector<std::string> methods_;
     std::uint64_t            maxResponseBytes_ = 0;
 };
 
-struct StoragePermission {
+struct StoragePermission
+{
     std::uint64_t quotaBytes_ = 0;
     std::uint32_t maxKeys_    = 0;
 };
 
-struct AccountPermission {
+struct AccountPermission
+{
     bool profile_ = false;
     bool refresh_ = false;
     bool signing_ = false;
 };
 
-struct ProviderPermissions {
+struct ProviderPermissions
+{
     std::optional<NetworkPermission> network_    = std::nullopt;
     std::optional<StoragePermission> storage_    = std::nullopt;
     std::optional<AccountPermission> account_    = std::nullopt;
@@ -59,7 +68,8 @@ struct ProviderPermissions {
  * @brief Represents the signed Manifest fields required for loading.
  * zh_CN: 保存运行时加载前所需的已签名 Manifest 字段；JSON 解析和验签由 PluginManager 负责。
  */
-struct ProviderManifest {
+struct ProviderManifest
+{
     std::uint32_t                   manifestVersion = 1;
     std::string                     id_;
     std::string                     version_;

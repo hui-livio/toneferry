@@ -20,8 +20,10 @@ import std;
 import ToneFerry.Core.Audio.SampleDecoder;
 import ToneFerry.Core.Domain;
 
-namespace tone_ferry::platform::arch {
-namespace {
+namespace tone_ferry::platform::arch
+{
+namespace
+{
 
 using core::audio::DecodedSample;
 using namespace std::chrono_literals;
@@ -33,11 +35,13 @@ constexpr auto kStallTimeout  = 2s;
 
 } /* namespace */
 
-core::domain::Result<DecodedSample> decode_sample_resource() {
+core::domain::Result<DecodedSample> decode_sample_resource()
+{
     /* 仅可读取编译进程序的资源，不接受外部路径。
      * Read only the resource built into the application, never a caller-supplied path. */
     QFile sample(QStringLiteral(":/toneferry/sample.flac"));
-    if (!sample.open(QIODevice::ReadOnly)) {
+    if (!sample.open(QIODevice::ReadOnly))
+    {
         return std::unexpected(core::domain::ServiceError{
             .code_        = core::domain::ErrorCode::StreamOpenFailed,
             .messageKey_  = "sample.resource_unavailable",
@@ -49,14 +53,19 @@ core::domain::Result<DecodedSample> decode_sample_resource() {
         std::as_bytes(std::span(bytes.constData(), static_cast<std::size_t>(bytes.size()))));
 }
 
-class SamplePlayback::Impl final : public QObject {
+class SamplePlayback::Impl final : public QObject
+{
 public:
     explicit Impl(Update update);
     ~Impl() override;
     void play();
 
 private:
-    enum class OutputStop : std::uint8_t { Drain, Discard };
+    enum class OutputStop : std::uint8_t
+    {
+        Drain,
+        Discard
+    };
 
     void on_decoded();
     void poll_output();
@@ -77,22 +86,31 @@ private:
     bool                                                             busy_                  = false;
 };
 
-SamplePlayback::SamplePlayback(Update update) : impl_(std::make_unique<Impl>(std::move(update))) {}
+SamplePlayback::SamplePlayback(Update update) : impl_(std::make_unique<Impl>(std::move(update)))
+{
+}
 SamplePlayback::~SamplePlayback() = default;
-void SamplePlayback::play() { impl_->play(); }
+void SamplePlayback::play()
+{
+    impl_->play();
+}
 
-SamplePlayback::Impl::Impl(Update update) : update_(std::move(update)) {
+SamplePlayback::Impl::Impl(Update update) : update_(std::move(update))
+{
     connect(&decode_, &QFutureWatcherBase::finished, this, [this] { on_decoded(); });
     connect(&timer_, &QTimer::timeout, this, [this] { poll_output(); });
 }
 
-SamplePlayback::Impl::~Impl() {
+SamplePlayback::Impl::~Impl()
+{
     stop_output(OutputStop::Discard);
     worker_.waitForDone();
 }
 
-void SamplePlayback::Impl::play() {
-    if (busy_) {
+void SamplePlayback::Impl::play()
+{
+    if (busy_)
+    {
         return;
     }
     busy_ = true;
@@ -102,10 +120,13 @@ void SamplePlayback::Impl::play() {
     decode_.setFuture(QtConcurrent::run(&worker_, decode_sample_resource));
 }
 
-void SamplePlayback::Impl::on_decoded() {
-    try {
+void SamplePlayback::Impl::on_decoded()
+{
+    try
+    {
         const auto sample = decode_.result();
-        if (!sample) {
+        if (!sample)
+        {
             finish(SamplePlaybackState::Failed, tr("Could not decode the bundled sample (%1).")
                                                     .arg(QString::fromStdString(sample.error().messageKey_)));
             return;
@@ -116,11 +137,13 @@ void SamplePlayback::Impl::on_decoded() {
         format.setChannelConfig(QAudioFormat::ChannelConfigStereo);
         format.setSampleFormat(QAudioFormat::Int16);
         const auto device = QMediaDevices::defaultAudioOutput();
-        if (device.isNull()) {
+        if (device.isNull())
+        {
             finish(SamplePlaybackState::Failed, tr("No default audio output device is available."));
             return;
         }
-        if (!device.isFormatSupported(format)) {
+        if (!device.isFormatSupported(format))
+        {
             finish(SamplePlaybackState::Failed, tr("The default audio device does not support the sample PCM format."));
             return;
         }
@@ -134,7 +157,8 @@ void SamplePlayback::Impl::on_decoded() {
          * Pad the output with silence without changing the decoded sample or bundled asset. */
         playbackData.append(format.bytesForDuration(guardUSecs), '\0');
         pcm_.setData(playbackData);
-        if (!pcm_.open(QIODevice::ReadOnly)) {
+        if (!pcm_.open(QIODevice::ReadOnly))
+        {
             finish(SamplePlaybackState::Failed, tr("Could not open the PCM buffer."));
             return;
         }
@@ -146,59 +170,75 @@ void SamplePlayback::Impl::on_decoded() {
         lastProgressAtUSecs_   = 0;
         elapsed_.start();
         sink_->start(&pcm_);
-        if (sink_->state() == QAudio::StoppedState) {
+        if (sink_->state() == QAudio::StoppedState)
+        {
             finish(SamplePlaybackState::Failed, tr("Could not start the default audio device."));
             return;
         }
         timer_.start(20ms);
         update_(SamplePlaybackState::Playing, tr("Playing on %1…").arg(device.description()).toStdString());
-    } catch (const std::exception&) {
+    }
+    catch (const std::exception&)
+    {
         finish(SamplePlaybackState::Failed, tr("Could not prepare the bundled sample."));
     }
 }
 
-void SamplePlayback::Impl::poll_output() {
-    if (sink_->state() == QAudio::StoppedState) {
+void SamplePlayback::Impl::poll_output()
+{
+    if (sink_->state() == QAudio::StoppedState)
+    {
         finish(SamplePlaybackState::Failed, tr("The audio device stopped before playback finished."));
         return;
     }
     const auto elapsed =
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::nanoseconds(elapsed_.nsecsElapsed()));
     const auto processed = sink_->processedUSecs();
-    if (processed >= minimumProcessedUSecs_ && elapsed.count() >= playbackUSecs_) {
+    if (processed >= minimumProcessedUSecs_ && elapsed.count() >= playbackUSecs_)
+    {
         /* 等到尾部静音也被处理，且实际经过了完整播放时长；不要把 Idle 当作排空信号。
          * Check both the processed guard and elapsed playback time; Idle is not a hardware drain signal. */
         finish(SamplePlaybackState::Finished, tr("Bundled sample playback finished."));
         return;
     }
-    if (processed > lastProcessedUSecs_) {
+    if (processed > lastProcessedUSecs_)
+    {
         lastProcessedUSecs_  = processed;
         lastProgressAtUSecs_ = elapsed.count();
     }
     /* 后端卡在预缓冲时尽早报错；已提交完成后，继续等待尾部保护时长。
      * Fail early on a stalled backend, but keep the guard time once all PCM has been processed. */
     const auto withoutProgress = elapsed - std::chrono::microseconds(lastProgressAtUSecs_);
-    if (processed < minimumProcessedUSecs_ && withoutProgress >= kStallTimeout) {
+    if (processed < minimumProcessedUSecs_ && withoutProgress >= kStallTimeout)
+    {
         finish(SamplePlaybackState::Failed, tr("The audio device stopped making playback progress."));
-    } else if (elapsed >= kOutputTimeout) {
+    }
+    else if (elapsed >= kOutputTimeout)
+    {
         finish(SamplePlaybackState::Failed, tr("Timed out waiting for the audio device."));
     }
 }
 
-void SamplePlayback::Impl::finish(SamplePlaybackState state, const QString& message) {
+void SamplePlayback::Impl::finish(SamplePlaybackState state, const QString& message)
+{
     stop_output(state == SamplePlaybackState::Finished ? OutputStop::Drain : OutputStop::Discard);
     busy_ = false;
     update_(state, message.toStdString());
 }
 
-void SamplePlayback::Impl::stop_output(OutputStop mode) {
+void SamplePlayback::Impl::stop_output(OutputStop mode)
+{
     /* 正常结束使用后端的停止/排空路径；仅中断和失败才丢弃。先停设备，再释放其数据源。
      * Use normal stop/drain at EOF; only aborts discard data. Stop the sink before releasing its source. */
     timer_.stop();
-    if (sink_) {
-        if (mode == OutputStop::Drain) {
+    if (sink_)
+    {
+        if (mode == OutputStop::Drain)
+        {
             sink_->stop();
-        } else {
+        }
+        else
+        {
             (*sink_).reset();
         }
         sink_ = nullptr;

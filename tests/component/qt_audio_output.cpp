@@ -7,14 +7,19 @@ import ToneFerry.Core.Domain;
 import ToneFerry.Platform.Arch.Detail.QtOutputBuffer;
 import ToneFerry.Platform.Arch.QtAudioOutput;
 
-namespace {
+namespace
+{
 namespace audio = tone_ferry::core::audio;
 namespace arch  = tone_ferry::platform::arch;
 using tone_ferry::core::domain::ErrorCode;
 
-bool has_error(const auto& result, ErrorCode code) { return !result && result.error().code_ == code; }
+bool has_error(const auto& result, ErrorCode code)
+{
+    return !result && result.error().code_ == code;
+}
 
-TEST_CASE("Qt device callback copies whole frames across wrap and excludes underrun silence", "[qt-buffer]") {
+TEST_CASE("Qt device callback copies whole frames across wrap and excludes underrun silence", "[qt-buffer]")
+{
     const audio::PcmFormat format{
         .sampleRate_ = 1000, .layout_ = audio::ChannelLayout::Mono, .sampleType_ = audio::SampleType::Signed16};
     arch::detail::QtOutputBuffer buffer{format, 2};
@@ -50,7 +55,8 @@ TEST_CASE("Qt device callback copies whole frames across wrap and excludes under
     CHECK(buffer.timing().queuedFrames_ == 0);
 }
 
-TEST_CASE("Qt output without an audio server fails closed", "[qt-no-device]") {
+TEST_CASE("Qt output without an audio server fails closed", "[qt-no-device]")
+{
     int                    argc{1};
     char                   name[]{"qt-output"};
     char*                  argv[]{name, nullptr};
@@ -76,7 +82,8 @@ TEST_CASE("Qt output without an audio server fails closed", "[qt-no-device]") {
     output->close();
 }
 
-TEST_CASE("Qt output rejects PulseAudio even with a usable default device", "[.][qt-pulseaudio]") {
+TEST_CASE("Qt output rejects PulseAudio even with a usable default device", "[.][qt-pulseaudio]")
+{
     int                    argc{1};
     char                   name[]{"qt-pulseaudio"};
     char*                  argv[]{name, nullptr};
@@ -91,7 +98,8 @@ TEST_CASE("Qt output rejects PulseAudio even with a usable default device", "[.]
     output->close();
 }
 
-TEST_CASE("Qt output reports a device thread startup failure", "[.][qt-thread-start-failure]") {
+TEST_CASE("Qt output reports a device thread startup failure", "[.][qt-thread-start-failure]")
+{
     int                    argc{1};
     char                   name[]{"qt-thread-start-failure"};
     char*                  argv[]{name, nullptr};
@@ -105,7 +113,8 @@ TEST_CASE("Qt output reports a device thread startup failure", "[.][qt-thread-st
     output->close();
 }
 
-TEST_CASE("Qt device pauses, discards and restarts without replaying old PCM", "[.][qt-device]") {
+TEST_CASE("Qt device pauses, discards and restarts without replaying old PCM", "[.][qt-device]")
+{
     int                    argc{1};
     char                   name[]{"qt-device"};
     char*                  argv[]{name, nullptr};
@@ -121,7 +130,8 @@ TEST_CASE("Qt device pauses, discards and restarts without replaying old PCM", "
                               .layout_     = audio::ChannelLayout::Mono,
                               .sampleType_ = audio::SampleType::Signed16},
              audio::PcmFormat{.sampleRate_ = std::numeric_limits<int>::max()}
-    }) {
+    })
+    {
         const auto format{output->open({}, request)};
         REQUIRE(format);
         REQUIRE(format->sampleRate_ < std::numeric_limits<int>::max());
@@ -149,7 +159,8 @@ TEST_CASE("Qt device pauses, discards and restarts without replaying old PCM", "
         CHECK(has_error(output->query_timing(), ErrorCode::InvalidState));
     }
 }
-TEST_CASE("Qt reports loss of the opened default route while submitting PCM", "[.][qt-device-removal]") {
+TEST_CASE("Qt reports loss of the opened default route while submitting PCM", "[.][qt-device-removal]")
+{
     using namespace std::chrono_literals;
     int                    argc{1};
     char                   name[]{"qt-device-removal"};
@@ -165,14 +176,17 @@ TEST_CASE("Qt reports loss of the opened default route while submitting PCM", "[
     std::cout << "Change the default test sink or remove the active sink now" << std::endl;
     const auto deadline{std::chrono::steady_clock::now() + 10s};
     auto       status{audio::WriteStatus::Ok};
-    do {
+    do
+    {
         QCoreApplication::processEvents();
         status = output->submit_pcm(pcm).status_;
-        if (status == audio::WriteStatus::DeviceUnavailable) {
+        if (status == audio::WriteStatus::DeviceUnavailable)
+        {
             break;
         }
         std::this_thread::sleep_for(5ms);
-    } while (std::chrono::steady_clock::now() < deadline);
+    }
+    while (std::chrono::steady_clock::now() < deadline);
     CHECK(status == audio::WriteStatus::DeviceUnavailable);
     CHECK(has_error(output->query_timing(), ErrorCode::AudioDeviceUnavailable));
     REQUIRE(output->stop());

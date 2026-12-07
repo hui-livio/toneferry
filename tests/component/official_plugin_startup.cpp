@@ -26,10 +26,12 @@ import ToneFerry.Test.MockAudioOutput;
 import ToneFerry.Platform.QuickJS;
 import ToneFerry.Test.OfficialPluginFixture;
 
-namespace {
+namespace
+{
 std::atomic<pid_t> rejectSignalFor{0};
 
-struct SpawnGate {
+struct SpawnGate
+{
     std::promise<bool>  enteredWithEmptyEnvironment_;
     std::promise<void>  release_;
     std::promise<pid_t> spawned_;
@@ -41,12 +43,15 @@ std::atomic<std::shared_ptr<std::string>> blockingWorkerEnvironmentEntry;
 extern "C" int __real_posix_spawn(pid_t* pid, const char* path, const posix_spawn_file_actions_t* actions,
                                   const posix_spawnattr_t* attributes, char* const* argv, char* const* envp);
 extern "C" int __wrap_posix_spawn(pid_t* pid, const char* path, const posix_spawn_file_actions_t* actions,
-                                  const posix_spawnattr_t* attributes, char* const* argv, char* const* envp) {
+                                  const posix_spawnattr_t* attributes, char* const* argv, char* const* envp)
+{
     const auto gate = nextSpawnGate.exchange({});
-    if (gate) {
+    if (gate)
+    {
         gate->enteredWithEmptyEnvironment_.set_value(envp != nullptr && envp[0] == nullptr);
         /* 模拟执行前动作阻塞 posix_spawn()，使其暂时无法返回 PID。 */
-        if (gate->release_.get_future().wait_for(std::chrono::seconds{3}) != std::future_status::ready) {
+        if (gate->release_.get_future().wait_for(std::chrono::seconds{3}) != std::future_status::ready)
+        {
             gate->spawned_.set_value(-1);
             return ETIMEDOUT;
         }
@@ -58,22 +63,26 @@ extern "C" int __wrap_posix_spawn(pid_t* pid, const char* path, const posix_spaw
     const std::array<char*, 2> fixtureEnvironment{entry ? entry->data() : nullptr, nullptr};
     const int                  result =
         __real_posix_spawn(pid, path, actions, attributes, argv, entry ? fixtureEnvironment.data() : envp);
-    if (gate) {
+    if (gate)
+    {
         gate->spawned_.set_value(result == 0 ? *pid : -1);
     }
     return result;
 }
 
 extern "C" int __real_kill(pid_t pid, int signal);
-extern "C" int __wrap_kill(pid_t pid, int signal) {
-    if (signal == SIGKILL && pid > 0 && pid == rejectSignalFor.load()) {
+extern "C" int __wrap_kill(pid_t pid, int signal)
+{
+    if (signal == SIGKILL && pid > 0 && pid == rejectSignalFor.load())
+    {
         errno = EPERM;
         return -1;
     }
     return __real_kill(pid, signal);
 }
 
-namespace {
+namespace
+{
 
 namespace app     = tone_ferry::core::application;
 namespace audio   = tone_ferry::core::audio;
@@ -83,10 +92,13 @@ namespace runtime = tone_ferry::platform::quickjs;
 namespace fixture = tone_ferry::test::official_plugin;
 using namespace std::chrono_literals;
 
-class SessionMediaHost final : public fixture::plugin::LocalMediaHost {
+class SessionMediaHost final : public fixture::plugin::LocalMediaHost
+{
 public:
     explicit SessionMediaHost(Clock clock = domain::SteadyTimePoint::clock::now)
-        : LocalMediaHost(std::move(clock), fixture::plugin::LocalMediaCapabilityStore{5min, 5min, 64, 1}) {}
+        : LocalMediaHost(std::move(clock), fixture::plugin::LocalMediaCapabilityStore{5min, 5min, 64, 1})
+    {
+    }
 
     const domain::LocalAssetId asset_{domain::Uuid::random_v4()};
     unsigned                   descriptions_{};
@@ -96,24 +108,30 @@ public:
 
 private:
     domain::Result<fixture::plugin::LocalMediaDescription>
-    do_prepare_authorization(const fixture::plugin::LocalFileSelection&, const domain::OperationContext&) override {
+    do_prepare_authorization(const fixture::plugin::LocalFileSelection&, const domain::OperationContext&) override
+    {
         return fixture::plugin::LocalMediaDescription{
             .asset_ = asset_, .displayName_ = "Local.flac", .mediaType_ = "audio/flac", .sizeBytes_ = 8};
     }
-    domain::Result<void> do_activate_authorization(domain::LocalAssetId, const domain::OperationContext&) override {
+    domain::Result<void> do_activate_authorization(domain::LocalAssetId, const domain::OperationContext&) override
+    {
         return {};
     }
     domain::Result<void> do_rollback_authorize(const fixture::plugin::LocalMediaDescription&,
-                                               const domain::OperationContext&) override {
+                                               const domain::OperationContext&) override
+    {
         return {};
     }
-    domain::Result<void> do_check_authorization(domain::LocalAssetId, const domain::OperationContext&) override {
+    domain::Result<void> do_check_authorization(domain::LocalAssetId, const domain::OperationContext&) override
+    {
         return {};
     }
     domain::Result<fixture::plugin::LocalMediaDescription> do_describe(domain::LocalAssetId,
-                                                                       const domain::OperationContext&) override {
+                                                                       const domain::OperationContext&) override
+    {
         ++descriptions_;
-        if (identityChanged_) {
+        if (identityChanged_)
+        {
             return std::unexpected(domain::ServiceError{.code_        = domain::ErrorCode::IntegrityFailure,
                                                         .messageKey_  = "test.file_identity_changed",
                                                         .safeDetails_ = {}});
@@ -121,38 +139,46 @@ private:
         return fixture::plugin::LocalMediaDescription{
             .asset_ = asset_, .displayName_ = "Local.flac", .mediaType_ = "audio/flac", .sizeBytes_ = 8};
     }
-    domain::Result<ByteStream> do_open_stream(domain::LocalAssetId, const domain::OperationContext&) override {
+    domain::Result<ByteStream> do_open_stream(domain::LocalAssetId, const domain::OperationContext&) override
+    {
         ++opens_;
         return std::unexpected(domain::ServiceError{
             .code_ = domain::ErrorCode::StreamOpenFailed, .messageKey_ = "test.no_file", .safeDetails_ = {}});
     }
-    domain::Result<void> do_persist_revocation(domain::LocalAssetId, const domain::OperationContext&) override {
+    domain::Result<void> do_persist_revocation(domain::LocalAssetId, const domain::OperationContext&) override
+    {
         revoked_ = true;
         return {};
     }
-    domain::Result<bool> do_is_revocation_persisted(domain::LocalAssetId, const domain::OperationContext&) override {
+    domain::Result<bool> do_is_revocation_persisted(domain::LocalAssetId, const domain::OperationContext&) override
+    {
         return revoked_;
     }
-    domain::Result<void> do_cleanup_revoked_asset(domain::LocalAssetId, const domain::OperationContext&) override {
+    domain::Result<void> do_cleanup_revoked_asset(domain::LocalAssetId, const domain::OperationContext&) override
+    {
         return {};
     }
 };
 
-[[nodiscard]] domain::OperationContext operation(std::chrono::seconds budget = 10s) {
+[[nodiscard]] domain::OperationContext operation(std::chrono::seconds budget = 10s)
+{
     return {.operationId_ = domain::OperationId{domain::Uuid::random_v4()},
             .deadline_    = std::chrono::steady_clock::now() + budget,
             .cancellation_{},
             .retryBudget_{}};
 }
 
-class TemporaryDirectory {
+class TemporaryDirectory
+{
 public:
-    TemporaryDirectory() {
+    TemporaryDirectory()
+    {
         char path[] = "/tmp/toneferry-local-file-XXXXXX";
         REQUIRE(::mkdtemp(path) != nullptr);
         path_ = path;
     }
-    ~TemporaryDirectory() {
+    ~TemporaryDirectory()
+    {
         std::error_code ignored;
         std::filesystem::remove_all(path_, ignored);
     }
@@ -161,14 +187,16 @@ public:
     std::filesystem::path path_;
 };
 
-void write_file(const std::filesystem::path& path, std::string_view bytes) {
+void write_file(const std::filesystem::path& path, std::string_view bytes)
+{
     std::ofstream out{path, std::ios::binary};
     out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
     out.close();
     REQUIRE(out.good());
 }
 
-struct ProviderServices final : app::ICompositionServices {
+struct ProviderServices final : app::ICompositionServices
+{
     std::vector<std::byte>                         archive_;
     fixture::plugin::Ed25519PublicKey              key_;
     std::unique_ptr<runtime::LocalProviderSession> session_{};
@@ -177,49 +205,76 @@ struct ProviderServices final : app::ICompositionServices {
     unsigned                                       stops_{};
 
     ProviderServices(std::vector<std::byte> archive, fixture::plugin::Ed25519PublicKey key)
-        : archive_{std::move(archive)}, key_{key} {}
+        : archive_{std::move(archive)}, key_{key}
+    {
+    }
 
-    app::Status open_storage() override { return {}; }
-    app::Status start_plugin_worker() override {
+    app::Status open_storage() override
+    {
+        return {};
+    }
+    app::Status start_plugin_worker() override
+    {
         startedOn_ = std::this_thread::get_id();
         auto started{
             runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive_, key_, operation())};
-        if (!started) {
+        if (!started)
+        {
             return std::unexpected(std::move(started.error()));
         }
         session_ = std::move(*started);
         return {};
     }
-    app::Status stop_plugin_worker(domain::SteadyTimePoint deadline) override {
+    app::Status stop_plugin_worker(domain::SteadyTimePoint deadline) override
+    {
         stoppedOn_ = std::this_thread::get_id();
         ++stops_;
         auto session{std::move(session_)};
-        if (!session) {
+        if (!session)
+        {
             return {};
         }
         auto context{operation()};
         context.deadline_ = deadline;
         return session->shutdown(context);
     }
-    void notify_closing() noexcept override {}
-    app::Status quiesce_work(domain::SteadyTimePoint) noexcept override { return {}; }
+    void notify_closing() noexcept override
+    {
+    }
+    app::Status quiesce_work(domain::SteadyTimePoint) noexcept override
+    {
+        return {};
+    }
     domain::Result<app::PlaybackCheckpoint> capture_playback_state(const domain::Result<audio::OutputTiming>&,
-                                                                   domain::SteadyTimePoint) override {
+                                                                   domain::SteadyTimePoint) override
+    {
         return app::PlaybackCheckpoint{};
     }
-    app::Status save_playback_state(app::PlaybackCheckpoint, domain::SteadyTimePoint) override { return {}; }
-    app::Status checkpoint_storage(domain::SteadyTimePoint) override { return {}; }
-    void close_storage() noexcept override {}
-    void release_platform() noexcept override {}
+    app::Status save_playback_state(app::PlaybackCheckpoint, domain::SteadyTimePoint) override
+    {
+        return {};
+    }
+    app::Status checkpoint_storage(domain::SteadyTimePoint) override
+    {
+        return {};
+    }
+    void close_storage() noexcept override
+    {
+    }
+    void release_platform() noexcept override
+    {
+    }
 };
 
 [[nodiscard]] domain::Result<void> check_startup(std::span<const std::byte>                              archive,
                                                  const std::optional<fixture::plugin::Ed25519PublicKey>& key,
-                                                 const domain::OperationContext&                         context) {
+                                                 const domain::OperationContext&                         context)
+{
     return runtime::check_official_plugin_startup(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive, key, context);
 }
 
-TEST_CASE("signed entry and bundle modules initialize to completion", "[plugin][quickjs]") {
+TEST_CASE("signed entry and bundle modules initialize to completion", "[plugin][quickjs]")
+{
     constexpr auto            kEntry = R"(
         import { data } from './modules/start.mjs';
         const ready = await Promise.resolve(data);
@@ -244,7 +299,8 @@ TEST_CASE("signed entry and bundle modules initialize to completion", "[plugin][
     REQUIRE(check_startup(archive, key.publicKey_, operation()));
 }
 
-TEST_CASE("signed local provider uses only scoped media references for import and playback", "[plugin][quickjs]") {
+TEST_CASE("signed local provider uses only scoped media references for import and playback", "[plugin][quickjs]")
+{
     std::ifstream source{TONE_FERRY_LOCAL_FILE_PROVIDER_SOURCE, std::ios::binary};
     REQUIRE(source.is_open());
     const std::string provider{std::istreambuf_iterator<char>{source}, std::istreambuf_iterator<char>{}};
@@ -304,7 +360,8 @@ TEST_CASE("signed local provider uses only scoped media references for import an
     REQUIRE(check_startup(archive, key.publicKey_, operation()));
 }
 
-TEST_CASE("startup rejects unverified or incompatible packages before compiling JS", "[plugin][quickjs]") {
+TEST_CASE("startup rejects unverified or incompatible packages before compiling JS", "[plugin][quickjs]")
+{
     const fixture::FixtureKey key{1};
     fixture::Files            payload{
         {"index.js", "invalid JavaScript !"}
@@ -315,15 +372,18 @@ TEST_CASE("startup rejects unverified or incompatible packages before compiling 
     std::string_view expectedKey;
     bool             tamper = false;
     bool             pinned = true;
-    SECTION("tampered code") {
+    SECTION("tampered code")
+    {
         tamper      = true;
         expectedKey = "plugin.package_signature_invalid";
     }
-    SECTION("missing trusted key") {
+    SECTION("missing trusted key")
+    {
         pinned      = false;
         expectedKey = "plugin.official_key_unconfigured";
     }
-    SECTION("valid signature but wrong declared runtime") {
+    SECTION("valid signature but wrong declared runtime")
+    {
         const std::string_view oldVersion{"0.18.0"};
         raw.replace(raw.find(oldVersion), oldVersion.size(), "0.18.1");
         canonical.replace(canonical.find(oldVersion), oldVersion.size(), "0.18.1");
@@ -331,7 +391,8 @@ TEST_CASE("startup rejects unverified or incompatible packages before compiling 
         expectedKey  = "plugin.load_package_runtime_incompatible";
     }
     auto files = fixture::sign_files(key, std::move(payload), {.raw_ = raw, .canonical_ = canonical});
-    if (tamper) {
+    if (tamper)
+    {
         files.front().second += " x";
     }
     const std::optional pin    = pinned ? std::optional{key.publicKey_} : std::nullopt;
@@ -341,7 +402,8 @@ TEST_CASE("startup rejects unverified or incompatible packages before compiling 
     CHECK(result.error().messageKey_ == expectedKey);
 }
 
-TEST_CASE("startup denies non-bundle imports and dynamic imports", "[plugin][quickjs]") {
+TEST_CASE("startup denies non-bundle imports and dynamic imports", "[plugin][quickjs]")
+{
     const std::string_view script = GENERATE(
         "import 'qjs:os'; export default { initialize() {} };",
         "import '/modules/sibling.js'; export default { initialize() {} };",
@@ -370,7 +432,8 @@ TEST_CASE("startup denies non-bundle imports and dynamic imports", "[plugin][qui
     CHECK(result.error().messageKey_ == "plugin.runtime_import_denied");
 }
 
-TEST_CASE("startup treats an empty static import-attribute clause as no attributes", "[plugin][quickjs]") {
+TEST_CASE("startup treats an empty static import-attribute clause as no attributes", "[plugin][quickjs]")
+{
     constexpr auto            kEntry = R"(
         import { answer } from './helper.js' with {};
         export default { initialize() { if (answer !== 42) throw Error('unexpected export'); } };
@@ -384,7 +447,8 @@ TEST_CASE("startup treats an empty static import-attribute clause as no attribut
     REQUIRE(check_startup(archive, key.publicKey_, operation()));
 }
 
-TEST_CASE("startup rejects ambiguous NUL module names before QuickJS resolves them", "[plugin][quickjs]") {
+TEST_CASE("startup rejects ambiguous NUL module names before QuickJS resolves them", "[plugin][quickjs]")
+{
     using namespace std::string_view_literals;
     const std::string_view moduleName =
         GENERATE("./helper.js\0suffix"sv, R"(./helper.js\0suffix)"sv, R"(./helper.js\x00suffix)"sv,
@@ -394,8 +458,11 @@ TEST_CASE("startup rejects ambiguous NUL module names before QuickJS resolves th
     source                 += "'; export default { initialize() {} };";
     std::string entry       = source;
     std::string dependency  = "export {};";
-    SECTION("entry") {}
-    SECTION("dependency") {
+    SECTION("entry")
+    {
+    }
+    SECTION("dependency")
+    {
         entry       = "import './dependency.js'; export default { initialize() {} };";
         dependency  = "export * from '";
         dependency += moduleName;
@@ -414,7 +481,8 @@ TEST_CASE("startup rejects ambiguous NUL module names before QuickJS resolves th
     CHECK(result.error().messageKey_ == "plugin.runtime_import_denied");
 }
 
-TEST_CASE("startup awaits thenables without using plugin-controlled Promise.resolve", "[plugin][quickjs]") {
+TEST_CASE("startup awaits thenables without using plugin-controlled Promise.resolve", "[plugin][quickjs]")
+{
     constexpr auto            kEntry = R"(
         import { answer } from './hel\x70er.js';
         Promise.resolve = () => { throw Error('replaced resolve'); };
@@ -435,58 +503,72 @@ TEST_CASE("startup awaits thenables without using plugin-controlled Promise.reso
     REQUIRE(check_startup(archive, key.publicKey_, operation()));
 }
 
-TEST_CASE("startup reports bounded failures without returning script text", "[plugin][quickjs]") {
+TEST_CASE("startup reports bounded failures without returning script text", "[plugin][quickjs]")
+{
     std::string_view script;
     std::string_view expectedKey;
-    SECTION("syntax error") {
+    SECTION("syntax error")
+    {
         script      = "export default {";
         expectedKey = "plugin.runtime_compile_failed";
     }
-    SECTION("top-level rejection") {
+    SECTION("top-level rejection")
+    {
         script      = "await Promise.reject(Error('private data'));";
         expectedKey = "plugin.runtime_evaluation_failed";
     }
-    SECTION("no provider") {
+    SECTION("no provider")
+    {
         script      = "export const other = 12;";
         expectedKey = "plugin.runtime_provider_missing";
     }
-    SECTION("missing initialize") {
+    SECTION("missing initialize")
+    {
         script      = "export default {};";
         expectedKey = "plugin.runtime_initialize_missing";
     }
-    SECTION("async initialize failure") {
+    SECTION("async initialize failure")
+    {
         script      = "export default { async initialize() { await 0; throw Error('private data'); } };";
         expectedKey = "plugin.runtime_initialize_failed";
     }
-    SECTION("thenable rejects") {
+    SECTION("thenable rejects")
+    {
         script = "export default { initialize() { return { then(resolve, reject) { reject('private data'); } }; } };";
         expectedKey = "plugin.runtime_initialize_failed";
     }
-    SECTION("thenable never settles") {
+    SECTION("thenable never settles")
+    {
         script      = "export default { initialize() { return { then() {} }; } };";
         expectedKey = "plugin.runtime_promise_unsettled";
     }
-    SECTION("pending promise with no producer") {
+    SECTION("pending promise with no producer")
+    {
         script      = "export default { initialize() { return new Promise(() => {}); } };";
         expectedKey = "plugin.runtime_promise_unsettled";
     }
-    SECTION("infinite loop") {
+    SECTION("infinite loop")
+    {
         script      = "export default { initialize() { for (;;) {} } };";
         expectedKey = "plugin.runtime_interrupt_budget_exceeded";
     }
-    SECTION("too many jobs") {
+    SECTION("too many jobs")
+    {
         script      = "export default { async initialize() { while (true) await 0; } };";
         expectedKey = "plugin.runtime_job_budget_exceeded";
     }
-    SECTION("detached jobs use the same budget") {
+    SECTION("detached jobs use the same budget")
+    {
         script      = "export default { initialize() { queueMicrotask(function spin() { queueMicrotask(spin); }); } };";
         expectedKey = "plugin.runtime_job_budget_exceeded";
     }
-    SECTION("blocking Atomics.wait is disabled") {
+    SECTION("blocking Atomics.wait is disabled")
+    {
         script = "export default { initialize() { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0); } };";
         expectedKey = "plugin.runtime_initialize_failed";
     }
-    SECTION("script cannot impersonate a heap quota failure") {
+    SECTION("script cannot impersonate a heap quota failure")
+    {
         script      = "export default { initialize() { throw Error('out of memory'); } };";
         expectedKey = "plugin.runtime_initialize_failed";
     }
@@ -504,20 +586,24 @@ TEST_CASE("startup reports bounded failures without returning script text", "[pl
     CHECK(result.error().safeDetails_.empty());
 }
 
-TEST_CASE("startup reports heap quota exhaustion even if the plugin handles it", "[plugin][quickjs]") {
+TEST_CASE("startup reports heap quota exhaustion even if the plugin handles it", "[plugin][quickjs]")
+{
     std::string_view script;
-    SECTION("module evaluation") {
+    SECTION("module evaluation")
+    {
         script = R"(
             new Uint8Array(80 * 1024 * 1024);
             export default { initialize() {} };
         )";
     }
-    SECTION("initializer property lookup") {
+    SECTION("initializer property lookup")
+    {
         script = R"(
             export default { get initialize() { return 'a'.repeat(80 * 1024 * 1024); } };
         )";
     }
-    SECTION("initializer retaining multiple allocations") {
+    SECTION("initializer retaining multiple allocations")
+    {
         script = R"(
             export default { initialize() {
                 const first = new ArrayBuffer(36 * 1024 * 1024);
@@ -526,7 +612,8 @@ TEST_CASE("startup reports heap quota exhaustion even if the plugin handles it",
             } };
         )";
     }
-    SECTION("caught buffer growth failure in a detached job") {
+    SECTION("caught buffer growth failure in a detached job")
+    {
         script = R"(
             export default { initialize() {
                 queueMicrotask(() => {
@@ -551,7 +638,8 @@ TEST_CASE("startup reports heap quota exhaustion even if the plugin handles it",
     CHECK(result.error().safeDetails_.empty());
 }
 
-TEST_CASE("startup reuses heap quota after buffer shrink and release", "[plugin][quickjs]") {
+TEST_CASE("startup reuses heap quota after buffer shrink and release", "[plugin][quickjs]")
+{
     constexpr auto            kEntry = R"(
         export default { initialize() {
             const MiB = 1024 * 1024;
@@ -573,26 +661,32 @@ TEST_CASE("startup reuses heap quota after buffer shrink and release", "[plugin]
     REQUIRE(check_startup(archive, key.publicKey_, operation()));
 }
 
-TEST_CASE("startup reports only Promise rejections that remain unhandled", "[plugin][quickjs]") {
+TEST_CASE("startup reports only Promise rejections that remain unhandled", "[plugin][quickjs]")
+{
     std::string_view entry;
     std::string_view expectedError = "plugin.runtime_unhandled_rejection";
-    SECTION("module rejects a detached promise") {
+    SECTION("module rejects a detached promise")
+    {
         entry = "void Promise.reject('private data'); export default { initialize() {} };";
     }
-    SECTION("detached Promise reaction throws") {
+    SECTION("detached Promise reaction throws")
+    {
         entry =
             "export default { initialize() { void Promise.resolve().then(() => { throw Error('private data'); }); } };";
     }
-    SECTION("catch attached during subsequent microtask") {
+    SECTION("catch attached during subsequent microtask")
+    {
         entry = "export default { initialize() { const p = Promise.reject('handled'); queueMicrotask(() => p.catch(() "
                 "=> {})); } };";
         expectedError = {};
     }
-    SECTION("initialize handles a Promise rejected during module evaluation") {
+    SECTION("initialize handles a Promise rejected during module evaluation")
+    {
         entry = "const p = Promise.reject('handled'); export default { initialize() { return p.catch(() => {}); } };";
         expectedError = {};
     }
-    SECTION("the tracker has a bounded capacity") {
+    SECTION("the tracker has a bounded capacity")
+    {
         entry         = "export default { initialize() { for (let i = 0; i < 300; i++) void Promise.reject(i); } };";
         expectedError = "plugin.runtime_rejection_budget_exceeded";
     }
@@ -603,9 +697,12 @@ TEST_CASE("startup reports only Promise rejections that remain unhandled", "[plu
     const auto archive = fixture::archive_bytes(fixture::sign_files(key, std::move(payload)));
     const auto context = operation();
     const auto result  = check_startup(archive, key.publicKey_, context);
-    if (expectedError.empty()) {
+    if (expectedError.empty())
+    {
         REQUIRE(result);
-    } else {
+    }
+    else
+    {
         REQUIRE_FALSE(result);
         CHECK(result.error().code_ == domain::ErrorCode::PluginFailure);
         CHECK(result.error().messageKey_ == expectedError);
@@ -614,9 +711,11 @@ TEST_CASE("startup reports only Promise rejections that remain unhandled", "[plu
     }
 }
 
-class BlockingWorkerFixture {
+class BlockingWorkerFixture
+{
 public:
-    BlockingWorkerFixture() {
+    BlockingWorkerFixture()
+    {
         char path[] = "/tmp/toneferry-startup-fixture-XXXXXX";
         REQUIRE(::mkdtemp(path) != nullptr);
         root_ = path;
@@ -625,19 +724,23 @@ public:
     }
     BlockingWorkerFixture(const BlockingWorkerFixture&)            = delete;
     BlockingWorkerFixture& operator=(const BlockingWorkerFixture&) = delete;
-    ~BlockingWorkerFixture() {
+    ~BlockingWorkerFixture()
+    {
         rejectSignalFor.store(0);
         blockingWorkerEnvironmentEntry.store({});
         std::error_code ignored;
         std::filesystem::remove_all(root_, ignored);
     }
 
-    [[nodiscard]] pid_t await_entry(domain::SteadyTimePoint deadline) const {
+    [[nodiscard]] pid_t await_entry(domain::SteadyTimePoint deadline) const
+    {
         const auto marker = root_ / "entered";
-        while (std::chrono::steady_clock::now() < deadline) {
+        while (std::chrono::steady_clock::now() < deadline)
+        {
             std::ifstream file(marker);
             pid_t         pid{};
-            if (file >> pid) {
+            if (file >> pid)
+            {
                 return pid;
             }
             std::this_thread::sleep_for(2ms);
@@ -645,12 +748,14 @@ public:
         return -1;
     }
 
-    void release() const {
+    void release() const
+    {
         std::ofstream marker(root_ / "release");
         REQUIRE(marker.good());
     }
 
-    void reject_allocation_on_teardown() const {
+    void reject_allocation_on_teardown() const
+    {
         std::ofstream marker(root_ / "reject-on-teardown");
         REQUIRE(marker.good());
     }
@@ -659,7 +764,8 @@ private:
     std::filesystem::path root_;
 };
 
-TEST_CASE("startup checks heap quota after QuickJS teardown", "[plugin][quickjs]") {
+TEST_CASE("startup checks heap quota after QuickJS teardown", "[plugin][quickjs]")
+{
     const BlockingWorkerFixture worker;
     const fixture::FixtureKey   key{1};
     const fixture::Files        payload{
@@ -682,20 +788,25 @@ TEST_CASE("startup checks heap quota after QuickJS teardown", "[plugin][quickjs]
     CHECK(result.error().safeDetails_.empty());
 }
 
-[[nodiscard]] bool await_reap(pid_t pid) {
+[[nodiscard]] bool await_reap(pid_t pid)
+{
     const auto deadline = std::chrono::steady_clock::now() + 1s;
-    do {
+    do
+    {
         siginfo_t info{};
         /* WNOWAIT 只观察退出状态，子进程仍由后台回收器负责回收。 */
-        if (::waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) < 0 && errno == ECHILD) {
+        if (::waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) < 0 && errno == ECHILD)
+        {
             return true;
         }
         std::this_thread::sleep_for(2ms);
-    } while (std::chrono::steady_clock::now() < deadline);
+    }
+    while (std::chrono::steady_clock::now() < deadline);
     return false;
 }
 
-TEST_CASE("a signed local provider keeps its worker and state until shutdown", "[plugin][quickjs]") {
+TEST_CASE("a signed local provider keeps its worker and state until shutdown", "[plugin][quickjs]")
+{
     const auto failDispose{GENERATE(false, true)};
     CAPTURE(failDispose);
     const fixture::FixtureKey key{1};
@@ -736,14 +847,16 @@ TEST_CASE("a signed local provider keeps its worker and state until shutdown", "
     const auto context{operation()};
     const auto stopped{(*provider)->shutdown(context)};
     REQUIRE(stopped.has_value() == !failDispose);
-    if (failDispose) {
+    if (failDispose)
+    {
         CHECK(stopped.error().code_ == domain::ErrorCode::PluginFailure);
         CHECK(stopped.error().messageKey_ == "plugin.runtime_dispose_failed");
         CHECK(stopped.error().operation_ == context.operationId_);
     }
     const auto repeated{(*provider)->shutdown(operation())};
     REQUIRE(repeated.has_value() == stopped.has_value());
-    if (failDispose) {
+    if (failDispose)
+    {
         CHECK(repeated.error().code_ == stopped.error().code_);
         CHECK(repeated.error().messageKey_ == stopped.error().messageKey_);
         CHECK(repeated.error().operation_ == stopped.error().operation_);
@@ -751,17 +864,27 @@ TEST_CASE("a signed local provider keeps its worker and state until shutdown", "
     CHECK(await_reap(pid));
 }
 
-TEST_CASE("a local provider session checks its signature and declared methods", "[plugin][quickjs]") {
-    enum class Fault { Tampered, MissingMethod, RemovedByInitializer, RejectionFromGetter };
+TEST_CASE("a local provider session checks its signature and declared methods", "[plugin][quickjs]")
+{
+    enum class Fault
+    {
+        Tampered,
+        MissingMethod,
+        RemovedByInitializer,
+        RejectionFromGetter
+    };
     const auto fault{
         GENERATE(Fault::Tampered, Fault::MissingMethod, Fault::RemovedByInitializer, Fault::RejectionFromGetter)};
     CAPTURE(std::to_underlying(fault));
     const fixture::FixtureKey key{1};
     std::string               script{"export default { initialize() {}, importLocal() {} };"};
-    if (fault == Fault::RemovedByInitializer) {
+    if (fault == Fault::RemovedByInitializer)
+    {
         script =
             "export default { initialize() { delete this.resolvePlayback; }, importLocal() {}, resolvePlayback() {} };";
-    } else if (fault == Fault::RejectionFromGetter) {
+    }
+    else if (fault == Fault::RejectionFromGetter)
+    {
         script = "export default { initialize() {}, importLocal() {}, get resolvePlayback() {"
                  " Promise.resolve().then(() => { throw Error('private'); }); return () => {}; } };";
     }
@@ -770,7 +893,8 @@ TEST_CASE("a local provider session checks its signature and declared methods", 
     };
     auto       files{fixture::sign_files(key, std::move(payload))};
     const bool tamper{fault == Fault::Tampered};
-    if (tamper) {
+    if (tamper)
+    {
         files.front().second += " x";
     }
     const auto archive{fixture::archive_bytes(files)};
@@ -784,7 +908,8 @@ TEST_CASE("a local provider session checks its signature and declared methods", 
     CHECK(provider.error().messageKey_ == expected);
 }
 
-TEST_CASE("the signed local file provider completes its lifecycle hooks", "[plugin][quickjs]") {
+TEST_CASE("the signed local file provider completes its lifecycle hooks", "[plugin][quickjs]")
+{
     std::ifstream source{TONE_FERRY_LOCAL_FILE_PROVIDER_SOURCE, std::ios::binary};
     REQUIRE(source.is_open());
     std::string providerCode{std::istreambuf_iterator<char>{source}, std::istreambuf_iterator<char>{}};
@@ -800,7 +925,8 @@ TEST_CASE("the signed local file provider completes its lifecycle hooks", "[plug
     REQUIRE((*provider)->shutdown(operation()));
 }
 
-TEST_CASE("local provider session calls the host with operation-scoped capabilities", "[plugin][quickjs]") {
+TEST_CASE("local provider session calls the host with operation-scoped capabilities", "[plugin][quickjs]")
+{
     std::ifstream source{TONE_FERRY_LOCAL_FILE_PROVIDER_SOURCE, std::ios::binary};
     REQUIRE(source.is_open());
     const std::string         code{std::istreambuf_iterator<char>{source}, std::istreambuf_iterator<char>{}};
@@ -853,7 +979,8 @@ TEST_CASE("local provider session calls the host with operation-scoped capabilit
     REQUIRE((*session)->shutdown(operation()));
 }
 
-TEST_CASE("a playback reference keeps the playback operation deadline after provider resolution", "[plugin][quickjs]") {
+TEST_CASE("a playback reference keeps the playback operation deadline after provider resolution", "[plugin][quickjs]")
+{
     using Clock = domain::SteadyTimePoint::clock;
     constexpr auto            kProvider{R"(
         export default {
@@ -904,7 +1031,8 @@ TEST_CASE("a playback reference keeps the playback operation deadline after prov
     REQUIRE((*session)->shutdown(operation()));
 }
 
-TEST_CASE("local provider receives the stable code for a file identity failure", "[plugin][quickjs]") {
+TEST_CASE("local provider receives the stable code for a file identity failure", "[plugin][quickjs]")
+{
     constexpr auto            kProvider{R"(
         export default {
             initialize() {},
@@ -946,7 +1074,8 @@ TEST_CASE("local provider receives the stable code for a file identity failure",
 void check_controlled_file_stream(const std::filesystem::path& path, std::unique_ptr<audio::IAudioOutput> output,
                                   const std::invocable<audio::IByteStream&, audio::IAudioOutput&, audio::PcmFormat,
                                                        const domain::OperationContext&> auto& useStream,
-                                  std::chrono::seconds                                        budget = 10s) {
+                                  std::chrono::seconds                                        budget = 10s)
+{
     std::ifstream source{TONE_FERRY_LOCAL_FILE_PROVIDER_SOURCE, std::ios::binary};
     REQUIRE(source.is_open());
     const std::string provider{std::istreambuf_iterator<char>{source}, std::istreambuf_iterator<char>{}};
@@ -998,12 +1127,14 @@ void check_controlled_file_stream(const std::filesystem::path& path, std::unique
             const std::stop_callback cancel{stop, [&current] { current.cancellation_.cancel(); }};
             calledOn = std::this_thread::get_id();
             auto description{owned.session_->import_local(*host, asset, current)};
-            if (!description) {
+            if (!description)
+            {
                 return std::unexpected(std::move(description.error()));
             }
             imported.emplace(std::move(*description));
             auto resolved{owned.session_->resolve_playback(*host, asset, current)};
-            if (!resolved) {
+            if (!resolved)
+            {
                 return std::unexpected(std::move(resolved.error()));
             }
             playback.emplace(std::move(*resolved));
@@ -1028,7 +1159,8 @@ void check_controlled_file_stream(const std::filesystem::path& path, std::unique
         const std::stop_callback cancel{stop, [&current] { current.cancellation_.cancel(); }};
         openedOn = std::this_thread::get_id();
         auto stream{host->open_stream(ref, current)};
-        if (!stream) {
+        if (!stream)
+        {
             return std::unexpected(std::move(stream.error()));
         }
         return useStream(**stream, device, format, current);
@@ -1051,15 +1183,18 @@ void check_controlled_file_stream(const std::filesystem::path& path, std::unique
 
 #if defined(TONE_FERRY_TEST_LOCAL_FLAC)
 app::Status start_and_submit(audio::IByteStream& stream, audio::IAudioOutput& device, audio::PcmFormat format,
-                             const domain::OperationContext& current) {
-    if (auto started{device.start()}; !started) {
+                             const domain::OperationContext& current)
+{
+    if (auto started{device.start()}; !started)
+    {
         return started;
     }
     return tone_ferry::platform::ffmpeg::submit_local_flac(stream, device, format, current);
 }
 #endif
 
-TEST_CASE("the composition root reads a signed provider's controlled file stream", "[plugin][quickjs]") {
+TEST_CASE("the composition root reads a signed provider's controlled file stream", "[plugin][quickjs]")
+{
     const TemporaryDirectory temp;
     const auto               path{temp.path_ / "private.flac"};
     REQUIRE(std::filesystem::copy_file(TONE_FERRY_LOCAL_MEDIA_SAMPLE, path));
@@ -1090,7 +1225,8 @@ TEST_CASE("the composition root reads a signed provider's controlled file stream
 }
 
 #if defined(TONE_FERRY_TEST_QT_DEVICE)
-TEST_CASE("the Qt device consumes the signed provider's local FLAC", "[.][qt-device]") {
+TEST_CASE("the Qt device consumes the signed provider's local FLAC", "[.][qt-device]")
+{
     int                    argc{1};
     char                   name[]{"qt-device"};
     char*                  argv[]{name, nullptr};
@@ -1103,11 +1239,13 @@ TEST_CASE("the Qt device consumes the signed provider's local FLAC", "[.][qt-dev
         selected ? selected : TONE_FERRY_LOCAL_MEDIA_SAMPLE, arch::make_qt_audio_output(),
         [&](auto& stream, auto& device, auto format, const auto& current) -> app::Status {
             rate = format.sampleRate_;
-            if (auto status{start_and_submit(stream, device, format, current)}; !status) {
+            if (auto status{start_and_submit(stream, device, format, current)}; !status)
+            {
                 return status;
             }
             auto timing{device.query_timing()};
-            if (!timing) {
+            if (!timing)
+            {
                 return std::unexpected(std::move(timing.error()));
             }
             submitted = timing->renderedFrames_ + timing->queuedFrames_;
@@ -1116,15 +1254,18 @@ TEST_CASE("the Qt device consumes the signed provider's local FLAC", "[.][qt-dev
             const auto                        stride{format.bytes_per_frame()};
             const std::array<std::byte, 8192> silence{};
             std::size_t                       guardFrames{rate};
-            for (;;) {
-                if (auto active{current.check_active(domain::SteadyTimePoint::clock::now())}; !active) {
+            for (;;)
+            {
+                if (auto active{current.check_active(domain::SteadyTimePoint::clock::now())}; !active)
+                {
                     return active;
                 }
-                if (guardFrames) {
+                if (guardFrames)
+                {
                     const auto chunk{std::min(guardFrames, silence.size() / stride)};
                     const auto written{device.submit_pcm({std::span{silence}.first(chunk * stride), chunk})};
-                    if (written.status_ != audio::WriteStatus::Ok &&
-                        written.status_ != audio::WriteStatus::WouldBlock) {
+                    if (written.status_ != audio::WriteStatus::Ok && written.status_ != audio::WriteStatus::WouldBlock)
+                    {
                         return std::unexpected(
                             domain::ServiceError{.code_       = written.status_ == audio::WriteStatus::DeviceUnavailable
                                                                     ? domain::ErrorCode::AudioDeviceUnavailable
@@ -1135,10 +1276,12 @@ TEST_CASE("the Qt device consumes the signed provider's local FLAC", "[.][qt-dev
                     guardFrames -= written.acceptedFrames_;
                 }
                 timing = device.query_timing();
-                if (!timing) {
+                if (!timing)
+                {
                     return std::unexpected(std::move(timing.error()));
                 }
-                if (!guardFrames && !timing->queuedFrames_) {
+                if (!guardFrames && !timing->queuedFrames_)
+                {
                     frames = timing->renderedFrames_;
                     return {};
                 }
@@ -1148,7 +1291,8 @@ TEST_CASE("the Qt device consumes the signed provider's local FLAC", "[.][qt-dev
         selected ? 5min : 10s);
     REQUIRE(submitted > 0);
     CHECK(frames == submitted + rate);
-    if (!selected) {
+    if (!selected)
+    {
         CHECK(submitted == audio::complete_pcm_frames(1800, rate));
     }
     std::cout << "Qt device consumed " << submitted << " media frames at " << rate
@@ -1156,7 +1300,8 @@ TEST_CASE("the Qt device consumes the signed provider's local FLAC", "[.][qt-dev
 }
 #endif
 
-TEST_CASE("the Linux local file host rechecks authorization and the opened file identity", "[plugin][quickjs]") {
+TEST_CASE("the Linux local file host rechecks authorization and the opened file identity", "[plugin][quickjs]")
+{
     const TemporaryDirectory temp;
     const auto               folder{temp.path_ / "selected"};
     REQUIRE(std::filesystem::create_directory(folder));
@@ -1172,7 +1317,8 @@ TEST_CASE("the Linux local file host rechecks authorization and the opened file 
     const auto playback{host->create_playback_ref(grant->assetRef_, context)};
     REQUIRE(playback);
 
-    SECTION("seek, EOF and cancellation on an owned file stream") {
+    SECTION("seek, EOF and cancellation on an owned file stream")
+    {
         const auto stream{host->open_stream(*playback, context)};
         REQUIRE(stream);
         CHECK((*stream)->capabilities().size_ == 3);
@@ -1199,7 +1345,8 @@ TEST_CASE("the Linux local file host rechecks authorization and the opened file 
         REQUIRE_FALSE(cancelled);
         CHECK(cancelled.error().code_ == domain::ErrorCode::Cancelled);
     }
-    SECTION("replacement at the same path does not authorize a different inode") {
+    SECTION("replacement at the same path does not authorize a different inode")
+    {
         const auto stream{host->open_stream(*playback, context)};
         REQUIRE(stream);
         std::filesystem::rename(path, folder / "old.flac");
@@ -1212,7 +1359,8 @@ TEST_CASE("the Linux local file host rechecks authorization and the opened file 
         REQUIRE((*stream)->read(bytes));
         CHECK(bytes.front() == std::byte{0x41});
     }
-    SECTION("metadata changes are checked again for a new operation") {
+    SECTION("metadata changes are checked again for a new operation")
+    {
         std::filesystem::last_write_time(path, std::filesystem::last_write_time(path) - 5s);
         const auto changed{host->describe(grant->assetRef_, context)};
         REQUIRE_FALSE(changed);
@@ -1222,7 +1370,8 @@ TEST_CASE("the Linux local file host rechecks authorization and the opened file 
         reissued.operationId_ = next.operationId_;
         REQUIRE_FALSE(host->reissue_asset_ref(grant->asset_, reissued));
     }
-    SECTION("symlinks need a new explicit selection, including in parent directories") {
+    SECTION("symlinks need a new explicit selection, including in parent directories")
+    {
         const auto renamed{temp.path_ / "moved"};
         std::filesystem::rename(folder, renamed);
         std::filesystem::create_directory_symlink(renamed, folder);
@@ -1231,7 +1380,8 @@ TEST_CASE("the Linux local file host rechecks authorization and the opened file 
         std::filesystem::create_symlink(renamed / "track.flac", link);
         REQUIRE_FALSE(host->authorize({.path_ = link, .displayName_ = "Link"}, context));
     }
-    SECTION("a FIFO is rejected and revocation still works after the file is gone") {
+    SECTION("a FIFO is rejected and revocation still works after the file is gone")
+    {
         const auto fifo{temp.path_ / "fifo"};
         REQUIRE(::mkfifo(fifo.c_str(), S_IRUSR | S_IWUSR) == 0);
         const auto denied{host->authorize({.path_ = fifo, .displayName_ = "FIFO"}, context)};
@@ -1250,7 +1400,8 @@ TEST_CASE("the Linux local file host rechecks authorization and the opened file 
     }
 }
 
-TEST_CASE("local provider logger accepts only the current allowlisted event", "[plugin][quickjs]") {
+TEST_CASE("local provider logger accepts only the current allowlisted event", "[plugin][quickjs]")
+{
     constexpr auto            kProvider{R"(
         let previous;
         function check(value) { if (!value) throw Error("logger contract"); }
@@ -1328,7 +1479,8 @@ TEST_CASE("local provider logger accepts only the current allowlisted event", "[
     CHECK_FALSE(unexpected);
 }
 
-TEST_CASE("local provider logger drops events after the session quota", "[plugin][quickjs]") {
+TEST_CASE("local provider logger drops events after the session quota", "[plugin][quickjs]")
+{
     constexpr auto            kProvider{R"(
         export default {
             initialize(ctx) { ctx.logger.info("provider.initialized"); },
@@ -1358,7 +1510,8 @@ TEST_CASE("local provider logger drops events after the session quota", "[plugin
     context.provider_ = domain::ProviderId{std::string{fixture::plugin::kOfficialLocalPluginId}};
     const auto grant{host.authorize({.path_ = "test.flac", .displayName_ = "Local.flac"}, context)};
     REQUIRE(grant);
-    for (unsigned call{}; call < 100; ++call) {
+    for (unsigned call{}; call < 100; ++call)
+    {
         REQUIRE((*session)->import_local(host, grant->assetRef_, context));
     }
     REQUIRE((*session)->shutdown(operation()));
@@ -1366,7 +1519,8 @@ TEST_CASE("local provider logger drops events after the session quota", "[plugin
     CHECK(count == 100);
 }
 
-TEST_CASE("local provider session cannot reuse an earlier host callback", "[plugin][quickjs]") {
+TEST_CASE("local provider session cannot reuse an earlier host callback", "[plugin][quickjs]")
+{
     constexpr auto            kProvider{R"(
         let previous;
         export default {
@@ -1393,7 +1547,8 @@ TEST_CASE("local provider session cannot reuse an earlier host callback", "[plug
         runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive, key.publicKey_, operation())};
     REQUIRE(session);
     SessionMediaHost host;
-    for (const auto index : {1U, 2U}) {
+    for (const auto index : {1U, 2U})
+    {
         auto context{operation()};
         context.provider_ = domain::ProviderId{std::string{fixture::plugin::kOfficialLocalPluginId}};
         const auto grant{host.authorize({.path_ = "test.flac", .displayName_ = "Local.flac"}, context)};
@@ -1404,7 +1559,8 @@ TEST_CASE("local provider session cannot reuse an earlier host callback", "[plug
     REQUIRE((*session)->shutdown(operation()));
 }
 
-TEST_CASE("local provider session rejects playback aliases not returned by the host", "[plugin][quickjs]") {
+TEST_CASE("local provider session rejects playback aliases not returned by the host", "[plugin][quickjs]")
+{
     constexpr auto            kProvider{R"(
         export default {
             initialize() {},
@@ -1438,7 +1594,8 @@ TEST_CASE("local provider session rejects playback aliases not returned by the h
     REQUIRE((*session)->shutdown(operation()));
 }
 
-TEST_CASE("cancelling a local provider call releases its unpublished playback reference", "[plugin][quickjs]") {
+TEST_CASE("cancelling a local provider call releases its unpublished playback reference", "[plugin][quickjs]")
+{
     using Clock = std::chrono::steady_clock;
     constexpr auto              kProvider{R"(
         export default {
@@ -1492,7 +1649,8 @@ TEST_CASE("cancelling a local provider call releases its unpublished playback re
     REQUIRE(host.create_playback_ref(*again, next));
 }
 
-TEST_CASE("a local provider session reaps a worker blocked in dispose", "[plugin][quickjs]") {
+TEST_CASE("a local provider session reaps a worker blocked in dispose", "[plugin][quickjs]")
+{
     using Clock = std::chrono::steady_clock;
     const bool cancel{GENERATE(true, false)};
     CAPTURE(cancel);
@@ -1506,7 +1664,8 @@ TEST_CASE("a local provider session reaps a worker blocked in dispose", "[plugin
     std::promise<domain::Result<void>> delivered;
     auto                               result{delivered.get_future()};
     auto                               context{operation()};
-    if (!cancel) {
+    if (!cancel)
+    {
         context.deadline_ = Clock::now() + 2s;
     }
     std::jthread caller{[&] {
@@ -1516,7 +1675,8 @@ TEST_CASE("a local provider session reaps a worker blocked in dispose", "[plugin
     }};
     const auto   pid{worker.await_entry(std::min(context.deadline_, Clock::now() + 3s))};
     REQUIRE(pid > 0);
-    if (cancel) {
+    if (cancel)
+    {
         context.cancellation_.cancel();
     }
     const auto waitUntil{cancel ? Clock::now() + 1s : context.deadline_ + 1s};
@@ -1528,7 +1688,8 @@ TEST_CASE("a local provider session reaps a worker blocked in dispose", "[plugin
     CHECK(await_reap(pid));
 }
 
-TEST_CASE("startup stops waiting while initialize is blocked in a native JS call", "[plugin][quickjs]") {
+TEST_CASE("startup stops waiting while initialize is blocked in a native JS call", "[plugin][quickjs]")
+{
     using Clock             = std::chrono::steady_clock;
     const auto cancel       = GENERATE(false, true);
     const auto rejectSignal = GENERATE(false, true);
@@ -1541,7 +1702,8 @@ TEST_CASE("startup stops waiting while initialize is blocked in a native JS call
     };
     const auto archive = fixture::archive_bytes(fixture::sign_files(key, payload));
     auto       context = operation();
-    if (!cancel) {
+    if (!cancel)
+    {
         context.deadline_ = Clock::now() + 1s;
     }
 
@@ -1554,12 +1716,14 @@ TEST_CASE("startup stops waiting while initialize is blocked in a native JS call
     /* 等待 JS 进入原生回调的握手信号，确保测试从实际阻塞点触发关停。 */
     const auto pid = blockingWorker.await_entry(std::min(context.deadline_, Clock::now() + 1s));
     REQUIRE(pid > 0);
-    if (rejectSignal) {
+    if (rejectSignal)
+    {
         rejectSignalFor.store(pid);
     }
     REQUIRE(Clock::now() < context.deadline_);
     auto latestReturn = context.deadline_ + 350ms;
-    if (cancel) {
+    if (cancel)
+    {
         context.cancellation_.cancel();
         latestReturn = Clock::now() + 350ms;
     }
@@ -1569,7 +1733,8 @@ TEST_CASE("startup stops waiting while initialize is blocked in a native JS call
     REQUIRE_FALSE(status);
     CHECK(status.error().code_ == (cancel ? domain::ErrorCode::Cancelled : domain::ErrorCode::DeadlineExceeded));
     CHECK(status.error().operation_ == context.operationId_);
-    if (rejectSignal) {
+    if (rejectSignal)
+    {
         const auto cleanup = status.error().safeDetails_.find("workerCleanup");
         REQUIRE(cleanup != status.error().safeDetails_.end());
         CHECK(cleanup->second == "signal_failed");
@@ -1581,7 +1746,8 @@ TEST_CASE("startup stops waiting while initialize is blocked in a native JS call
     CHECK(await_reap(pid));
 }
 
-TEST_CASE("startup returns before a stalled spawn completes", "[plugin][quickjs]") {
+TEST_CASE("startup returns before a stalled spawn completes", "[plugin][quickjs]")
+{
     using Clock       = std::chrono::steady_clock;
     const auto cancel = GENERATE(false, true);
     CAPTURE(cancel);
@@ -1596,7 +1762,8 @@ TEST_CASE("startup returns before a stalled spawn completes", "[plugin][quickjs]
     auto                               spawned = gate->spawned_.get_future();
     std::promise<domain::Result<void>> delivered;
     auto                               result = delivered.get_future();
-    if (!cancel) {
+    if (!cancel)
+    {
         context.deadline_ = Clock::now() + 1s;
     }
     nextSpawnGate.store(gate);
@@ -1607,7 +1774,8 @@ TEST_CASE("startup returns before a stalled spawn completes", "[plugin][quickjs]
     CHECK(entered.get());
     REQUIRE(Clock::now() < context.deadline_);
     auto latestReturn = context.deadline_ + 350ms;
-    if (cancel) {
+    if (cancel)
+    {
         context.cancellation_.cancel();
         latestReturn = Clock::now() + 350ms;
     }
@@ -1633,12 +1801,14 @@ TEST_CASE("startup returns before a stalled spawn completes", "[plugin][quickjs]
     CHECK(await_reap(pid));
 }
 
-TEST_CASE("abandoned spawns keep their supervision slots until cleanup", "[plugin][quickjs]") {
+TEST_CASE("abandoned spawns keep their supervision slots until cleanup", "[plugin][quickjs]")
+{
     constexpr std::size_t                             kCapacity = 8;
     std::array<std::shared_ptr<SpawnGate>, kCapacity> stalled;
     const fixture::FixtureKey                         key{1};
     const auto                                        archive = fixture::archive_bytes(fixture::signed_files(key));
-    for (auto& gate : stalled) {
+    for (auto& gate : stalled)
+    {
         gate                                       = std::make_shared<SpawnGate>();
         auto                               entered = gate->enteredWithEmptyEnvironment_.get_future();
         auto                               context = operation();
@@ -1658,10 +1828,12 @@ TEST_CASE("abandoned spawns keep their supervision slots until cleanup", "[plugi
     }
 
     const auto overflow = check_startup(archive, key.publicKey_, operation());
-    for (const auto& gate : stalled) {
+    for (const auto& gate : stalled)
+    {
         gate->release_.set_value();
     }
-    for (const auto& gate : stalled) {
+    for (const auto& gate : stalled)
+    {
         auto spawned = gate->spawned_.get_future();
         REQUIRE(spawned.wait_for(1s) == std::future_status::ready);
         const auto pid = spawned.get();
@@ -1672,7 +1844,8 @@ TEST_CASE("abandoned spawns keep their supervision slots until cleanup", "[plugi
     CHECK(overflow.error().code_ == domain::ErrorCode::Busy);
 }
 
-TEST_CASE("startup transfers multi-chunk signed archives to the worker", "[plugin][quickjs]") {
+TEST_CASE("startup transfers multi-chunk signed archives to the worker", "[plugin][quickjs]")
+{
     const fixture::FixtureKey key{1};
     constexpr std::size_t     kLargeResourceSize = 1024 * 1024;
     fixture::Files            payload{
@@ -1683,31 +1856,39 @@ TEST_CASE("startup transfers multi-chunk signed archives to the worker", "[plugi
     REQUIRE(check_startup(archive, key.publicKey_, operation()));
 }
 
-TEST_CASE("startup fails closed without a working trusted executable", "[plugin][quickjs]") {
+TEST_CASE("startup fails closed without a working trusted executable", "[plugin][quickjs]")
+{
     const fixture::FixtureKey key{1};
     const fixture::Files      payload{
         {"index.js", "export default { initialize() {} };"}
     };
     const auto archive = fixture::archive_bytes(fixture::sign_files(key, payload));
     const auto context = operation();
-    SECTION("never searches PATH") {
+    SECTION("never searches PATH")
+    {
         const auto result = runtime::check_official_plugin_startup("toneferry_quickjs_startup_worker", archive,
                                                                    key.publicKey_, context);
         REQUIRE_FALSE(result);
         CHECK(result.error().code_ == domain::ErrorCode::InvalidArgument);
     }
-    SECTION("helper exits without sending a reply") {
+    SECTION("helper exits without sending a reply")
+    {
         const auto result = runtime::check_official_plugin_startup("/bin/false", archive, key.publicKey_, context);
         REQUIRE_FALSE(result);
         CHECK(result.error().messageKey_ == "plugin.runtime_worker_failed");
     }
 }
 
-TEST_CASE("startup observes preflight cancellation and deadline", "[plugin][quickjs]") {
+TEST_CASE("startup observes preflight cancellation and deadline", "[plugin][quickjs]")
+{
     auto context      = operation();
     auto expectedCode = domain::ErrorCode::DeadlineExceeded;
-    SECTION("expired") { context.deadline_ = domain::SteadyTimePoint::min(); }
-    SECTION("cancelled even if also expired") {
+    SECTION("expired")
+    {
+        context.deadline_ = domain::SteadyTimePoint::min();
+    }
+    SECTION("cancelled even if also expired")
+    {
         context.deadline_ = domain::SteadyTimePoint::min();
         context.cancellation_.cancel();
         expectedCode = domain::ErrorCode::Cancelled;

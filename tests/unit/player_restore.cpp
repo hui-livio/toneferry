@@ -8,18 +8,21 @@ import ToneFerry.Core.Domain;
 import ToneFerry.Test.PlayerClockSample;
 import ToneFerry.Test.VirtualClock;
 
-namespace {
+namespace
+{
 namespace app    = tone_ferry::core::application;
 namespace domain = tone_ferry::core::domain;
 using namespace std::chrono_literals;
 
-app::PlaybackSnapshot send(app::PlayerService& player, const auto& message) {
+app::PlaybackSnapshot send(app::PlayerService& player, const auto& message)
+{
     const auto result = player.handle(message);
     REQUIRE(result);
     return *result;
 }
 
-struct RestartFixture {
+struct RestartFixture
+{
     tone_ferry::test::VirtualClock time_;
     app::PlayerService             fresh_{[this] { return time_.now(); }};
     app::PlaybackItem item_{domain::QueueItemId{domain::Uuid::random_v4()}, domain::TrackId{domain::Uuid::random_v4()},
@@ -32,7 +35,8 @@ struct RestartFixture {
     };
 
     app::PlaybackStarted start_at(const app::PlaybackEventContext& ctx, std::uint32_t ms,
-                                  app::PlaybackStartEvidence evidence = {}) const {
+                                  app::PlaybackStartEvidence evidence = {}) const
+    {
         app::PlaybackStarted start{ctx, time_.now(), ms, media_, evidence};
         if (media_.edition_.previewEndMs_)
             start.previewWindow_ =
@@ -40,7 +44,8 @@ struct RestartFixture {
         return start;
     }
 
-    app::SavedPlaybackPosition previous_checkpoint() {
+    app::SavedPlaybackPosition previous_checkpoint()
+    {
         app::PlayerService previous{[this] { return time_.now(); }};
         send(previous, app::LoadCommand{item_, true});
         const auto ctx = previous.event_context();
@@ -56,7 +61,8 @@ struct RestartFixture {
 };
 
 TEST_CASE_METHOD(RestartFixture, "a second player must settle the authorized checkpoint, not a catalog hint",
-                 "[application][restore]") {
+                 "[application][restore]")
+{
     const auto saved    = previous_checkpoint();
     const auto restored = send(fresh_, app::RestoreItemCommand{item_, saved});
     REQUIRE(restored.state_ == app::PlaybackState::Paused);
@@ -100,35 +106,54 @@ TEST_CASE_METHOD(RestartFixture, "a second player must settle the authorized che
     };
     send(fresh_, app::BufferingStarted{ctx});
 
-    SECTION("only the actual seek landing can enter Playing") {
+    SECTION("only the actual seek landing can enter Playing")
+    {
         auto landed = app::PlaybackStarted{
             ctx, time_.now(), target->positionMs_, target->source_,
             app::SeekLanding{target->positionMs_, target->request_}
         };
         bool valid = false;
-        SECTION("first frame at the target") { valid = true; }
-        SECTION("first decoded frame just after the target") {
+        SECTION("first frame at the target")
+        {
+            valid = true;
+        }
+        SECTION("first decoded frame just after the target")
+        {
             valid                    = true;
             landed.startPositionMs_ += 5;
         }
-        SECTION("ordinary zero start") {
+        SECTION("ordinary zero start")
+        {
             landed.startPositionMs_ = 0;
             landed.evidence_        = {};
         }
-        SECTION("correct number but ordinary start") { landed.evidence_ = {}; }
-        SECTION("seek to a different target") { landed.evidence_ = app::SeekLanding{5000, target->request_}; }
-        SECTION("first frame before the target") { --landed.startPositionMs_; }
-        SECTION("right number on a different version") {
+        SECTION("correct number but ordinary start")
+        {
+            landed.evidence_ = {};
+        }
+        SECTION("seek to a different target")
+        {
+            landed.evidence_ = app::SeekLanding{5000, target->request_};
+        }
+        SECTION("first frame before the target")
+        {
+            --landed.startPositionMs_;
+        }
+        SECTION("right number on a different version")
+        {
             landed.source_->edition_.version_ = domain::MediaVersionId{domain::Uuid::random_v4()};
         }
         const auto result = send(fresh_, landed);
         CHECK_FALSE(fresh_.restore_seek_target(ctx));
-        if (valid) {
+        if (valid)
+        {
             CHECK(result.state_ == app::PlaybackState::Playing);
             CHECK(result.positionMs_ == landed.startPositionMs_);
             CHECK(result.activeBinding_ == media_);
             CHECK_FALSE(result.durationMs_);
-        } else {
+        }
+        else
+        {
             CHECK(result.state_ == app::PlaybackState::Failed);
             CHECK_FALSE(result.activeBinding_);
             REQUIRE(fresh_.saved_position());
@@ -136,7 +161,8 @@ TEST_CASE_METHOD(RestartFixture, "a second player must settle the authorized che
             CHECK(ctx.cancellation_.is_cancelled());
         }
     }
-    SECTION("the exact frameless EOF is a successful landing") {
+    SECTION("the exact frameless EOF is a successful landing")
+    {
         const bool pause = GENERATE(false, true);
         if (pause)
             send(fresh_, app::PauseCommand{});
@@ -149,7 +175,8 @@ TEST_CASE_METHOD(RestartFixture, "a second player must settle the authorized che
         CHECK_FALSE(result.session_);
         CHECK(send(fresh_, issuedEnd).revision_ == result.revision_);
     }
-    SECTION("a superseding seek must keep its own target on reauthorization") {
+    SECTION("a superseding seek must keep its own target on reauthorization")
+    {
         send(fresh_, app::SeekCommand{9000, item_.queueItem_});
         const auto next = fresh_.event_context();
         REQUIRE_FALSE(fresh_.restore_seek_target(next));
@@ -164,7 +191,8 @@ TEST_CASE_METHOD(RestartFixture, "a second player must settle the authorized che
         send(fresh_, app::BufferingStarted{next});
         CHECK(send(fresh_, start_at(next, 9000, app::SeekLanding{9000, moved->request_})).positionMs_ == 9000);
     }
-    SECTION("a foreign timeline or wrong EOF cannot commit the restore") {
+    SECTION("a foreign timeline or wrong EOF cannot commit the restore")
+    {
         auto proof = std::get<app::DrainedSeekEnd>(issuedEnd.drain_);
         if (GENERATE(false, true))
             proof.edition_.version_ = domain::MediaVersionId{domain::Uuid::random_v4()};
@@ -180,17 +208,20 @@ TEST_CASE_METHOD(RestartFixture, "a second player must settle the authorized che
 }
 
 TEST_CASE_METHOD(RestartFixture, "restore resolution is per attempt even across failure or a released pause",
-                 "[application][restore]") {
+                 "[application][restore]")
+{
     const auto saved = previous_checkpoint();
     send(fresh_, app::RestoreItemCommand{item_, saved});
     send(fresh_, app::PlayCommand{});
     const auto old = fresh_.event_context();
-    SECTION("a different edition or a newly sequential stream cannot consume the checkpoint") {
+    SECTION("a different edition or a newly sequential stream cannot consume the checkpoint")
+    {
         auto       changed    = media_;
         const bool sequential = GENERATE(false, true);
         if (sequential)
             changed.seekable_ = false;
-        else {
+        else
+        {
             changed.edition_.extent_       = domain::MediaExtent::Preview;
             changed.edition_.previewEndMs_ = 30000;
         }
@@ -200,7 +231,8 @@ TEST_CASE_METHOD(RestartFixture, "restore resolution is per attempt even across 
         CHECK(failed.state_ == app::PlaybackState::Failed);
         CHECK_FALSE(fresh_.restore_seek_target(old));
     }
-    SECTION("release before the first physical landing revokes the resolved seek") {
+    SECTION("release before the first physical landing revokes the resolved seek")
+    {
         send(fresh_, app::SourceResolved{old, media_});
         REQUIRE(fresh_.restore_seek_target(old));
         send(fresh_, app::OutputControlReady{old});
@@ -233,7 +265,8 @@ TEST_CASE_METHOD(RestartFixture, "restore resolution is per attempt even across 
 }
 
 TEST_CASE_METHOD(RestartFixture, "restoring a preview uses its clip window and physical teardown evidence",
-                 "[application][restore]") {
+                 "[application][restore]")
+{
     media_.edition_.extent_       = domain::MediaExtent::Preview;
     media_.edition_.previewEndMs_ = 30000;
     const auto saved              = previous_checkpoint();
@@ -259,12 +292,23 @@ TEST_CASE_METHOD(RestartFixture, "restoring a preview uses its clip window and p
 }
 
 TEST_CASE_METHOD(RestartFixture, "restore only imports a checkpoint belonging to the current item at startup",
-                 "[application][restore]") {
+                 "[application][restore]")
+{
     auto saved = previous_checkpoint();
-    SECTION("another item") { saved.item_ = domain::QueueItemId{domain::Uuid::random_v4()}; }
-    SECTION("another track") { saved.track_ = domain::TrackId{domain::Uuid::random_v4()}; }
-    SECTION("no reproducible version") { saved.edition_.version_.reset(); }
-    SECTION("outside the bounded preview") {
+    SECTION("another item")
+    {
+        saved.item_ = domain::QueueItemId{domain::Uuid::random_v4()};
+    }
+    SECTION("another track")
+    {
+        saved.track_ = domain::TrackId{domain::Uuid::random_v4()};
+    }
+    SECTION("no reproducible version")
+    {
+        saved.edition_.version_.reset();
+    }
+    SECTION("outside the bounded preview")
+    {
         saved.edition_.extent_       = domain::MediaExtent::Preview;
         saved.edition_.previewEndMs_ = 7999;
     }

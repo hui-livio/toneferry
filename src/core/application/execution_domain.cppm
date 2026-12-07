@@ -3,13 +3,15 @@ export module ToneFerry.Core.Application:ExecutionDomain;
 import std;
 import ToneFerry.Core.Domain;
 
-export namespace tone_ferry::core::application {
+export namespace tone_ferry::core::application
+{
 
 /**
  * @brief Limits queued ordinary work.
  * zh_CN: 限额只统计 ToneFerry 管理的待执行普通工作，不包括正在运行的操作。
  */
-struct ExecutionDomainPolicy {
+struct ExecutionDomainPolicy
+{
     std::string_view name_;
     std::size_t      queueCapacity_;
 
@@ -21,11 +23,14 @@ struct ExecutionDomainPolicy {
      */
     [[nodiscard]] domain::Result<void> check_admission(const domain::OperationContext& context,
                                                        domain::SteadyTimePoint now, std::size_t queueDepth,
-                                                       bool accepting) const {
-        if (auto active = context.check_active(now); !active) {
+                                                       bool accepting) const
+    {
+        if (auto active = context.check_active(now); !active)
+        {
             return active;
         }
-        if (accepting && queueDepth < queueCapacity_) {
+        if (accepting && queueDepth < queueCapacity_)
+        {
             return {};
         }
         return std::unexpected(domain::ServiceError{
@@ -50,7 +55,13 @@ inline constexpr ExecutionDomainPolicy kAudioDomain{"audio", 32};
 inline constexpr ExecutionDomainPolicy kDatabaseDomain{"database", 64};
 inline constexpr ExecutionDomainPolicy kPluginDomain{"plugin", 16};
 
-enum class WorkerDomain : std::uint8_t { Music, Audio, Database, Plugin };
+enum class WorkerDomain : std::uint8_t
+{
+    Music,
+    Audio,
+    Database,
+    Plugin
+};
 
 /** Work executes on the domain thread. Blocking work must observe stop and its operation deadline. */
 using DomainWork = std::move_only_function<domain::Result<void>(const domain::OperationContext&, std::stop_token)>;
@@ -59,7 +70,8 @@ using DomainCompletion = std::move_only_function<void(domain::OperationId, domai
 
 class CompositionRoot;
 
-class ExecutionWorkers {
+class ExecutionWorkers
+{
     friend class CompositionRoot;
     ExecutionWorkers();
     ~ExecutionWorkers();

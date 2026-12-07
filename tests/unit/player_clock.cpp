@@ -8,7 +8,8 @@ import ToneFerry.Core.Domain;
 import ToneFerry.Test.PlayerClockSample;
 import ToneFerry.Test.VirtualClock;
 
-namespace {
+namespace
+{
 namespace app    = tone_ferry::core::application;
 namespace audio  = tone_ferry::core::audio;
 namespace domain = tone_ferry::core::domain;
@@ -16,22 +17,26 @@ using tone_ferry::test::checkpoint_at;
 using tone_ferry::test::clock_at;
 using namespace std::chrono_literals;
 
-struct PlayerClockFixture {
+struct PlayerClockFixture
+{
     tone_ferry::test::VirtualClock time_;
     bool                           failClockRead_ = false;
     app::PlayerService             player_{[this] {
-        if (failClockRead_) {
+        if (failClockRead_)
+        {
             throw std::runtime_error("injected clock failure");
         }
         return time_.now();
     }};
 
-    app::PlaybackSnapshot apply(const auto& input) {
+    app::PlaybackSnapshot apply(const auto& input)
+    {
         const auto result = player_.handle(input);
         REQUIRE(result);
         return *result;
     }
-    app::PlaybackEventContext load(std::optional<std::uint32_t> duration = 1000, bool seekable = true) {
+    app::PlaybackEventContext load(std::optional<std::uint32_t> duration = 1000, bool seekable = true)
+    {
         const app::PlaybackItem item{
             domain::QueueItemId{domain::Uuid::random_v4()},
             domain::TrackId{domain::Uuid::random_v4()},
@@ -41,21 +46,24 @@ struct PlayerClockFixture {
         REQUIRE(player_.handle(app::LoadCommand{item, true}));
         return player_.event_context();
     }
-    app::PlaybackStarted start(const app::PlaybackEventContext& context, std::uint32_t startPositionMs) {
+    app::PlaybackStarted start(const app::PlaybackEventContext& context, std::uint32_t startPositionMs)
+    {
         REQUIRE(player_.handle(app::BufferingStarted{context}));
         const app::PlaybackStarted started{context, time_.now(), startPositionMs};
         REQUIRE(apply(started).state_ == app::PlaybackState::Playing);
         return started;
     }
     app::PlaybackStarted seek_start(const app::PlaybackEventContext& context, const app::PlaybackSnapshot& request,
-                                    std::uint32_t actualMs) {
+                                    std::uint32_t actualMs)
+    {
         REQUIRE(request.source_);
         return {
             context, time_.now(), actualMs, app::PlaybackSource{*request.source_, true},
             app::SeekLanding{request.positionMs_}
         };
     }
-    app::PlaybackClockUpdated tick(const app::PlaybackEventContext& context, std::uint32_t position) {
+    app::PlaybackClockUpdated tick(const app::PlaybackEventContext& context, std::uint32_t position)
+    {
         time_.advance_by(50ms);
         return {
             context,
@@ -66,7 +74,8 @@ struct PlayerClockFixture {
               .sampledAt_  = time_.now()}
         };
     }
-    void expect_ignored(const app::PlaybackClockUpdated& event) {
+    void expect_ignored(const app::PlaybackClockUpdated& event)
+    {
         const auto before = player_.snapshot();
         const auto result = player_.handle(event);
         REQUIRE(result);
@@ -77,7 +86,8 @@ struct PlayerClockFixture {
 };
 
 TEST_CASE_METHOD(PlayerClockFixture, "player projects the audio clock position, not queued frames",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto context = load();
     start(context, 0);
     audio::AudioClock clock{context.session_, context.generation_, 48000, 0, time_.now()};
@@ -109,7 +119,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "player projects the audio clock position, 
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "reopening a nonseekable track adopts the new clock's media anchor",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto old         = load(std::nullopt, false);
     const auto actualStart = start(old, 0);
     REQUIRE(apply(tick(old, 30'000)).positionMs_ == 30'000);
@@ -136,8 +147,12 @@ TEST_CASE_METHOD(PlayerClockFixture, "reopening a nonseekable track adopts the n
 
     audio::AudioClock          clock{current.session_, current.generation_, 1000, 0, time_.now()};
     const app::PlaybackStarted ready{current, time_.now(), clock.snapshot().positionMs_};
-    SECTION("start arrives while buffering") { apply(ready); }
-    SECTION("retained pause is acknowledged before the start arrives") {
+    SECTION("start arrives while buffering")
+    {
+        apply(ready);
+    }
+    SECTION("retained pause is acknowledged before the start arrives")
+    {
         apply(app::OutputControlReady{current});
         const auto pause = apply(app::PauseCommand{});
         REQUIRE(pause.pendingPauseRequest_);
@@ -149,7 +164,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "reopening a nonseekable track adopts the n
         expect_ignored(whilePaused);
         time_.advance_by(1ms);
 
-        SECTION("late anchor is accepted while paused, then resume uses it") {
+        SECTION("late anchor is accepted while paused, then resume uses it")
+        {
             const auto confirmed = apply(ready);
             CHECK(confirmed.state_ == app::PlaybackState::Paused);
             CHECK(confirmed.intent_ == app::PlaybackIntent::Pause);
@@ -157,7 +173,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "reopening a nonseekable track adopts the n
             CHECK(confirmed.revision_ == held.revision_ + 1);
             apply(app::ResumeCommand{});
         }
-        SECTION("a resume request waits for the late anchor") {
+        SECTION("a resume request waits for the late anchor")
+        {
             const auto waiting = apply(app::ResumeCommand{});
             REQUIRE(waiting.state_ == app::PlaybackState::Buffering);
             CHECK(waiting.intent_ == app::PlaybackIntent::Play);
@@ -192,7 +209,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "reopening a nonseekable track adopts the n
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "a pending media anchor cannot revive a superseded pipeline",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto first = load();
     start(first, 0);
     REQUIRE(apply(tick(first, 600)).positionMs_ == 600);
@@ -215,7 +233,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "a pending media anchor cannot revive a sup
     CHECK(future.error().error_.code_ == domain::ErrorCode::InvalidArgument);
     REQUIRE(player_.snapshot().revision_ == held.revision_);
 
-    SECTION("pipeline is released while paused") {
+    SECTION("pipeline is released while paused")
+    {
         const auto released = apply(app::PlaybackPaused{
             pending,
             std::nullopt,
@@ -224,12 +243,14 @@ TEST_CASE_METHOD(PlayerClockFixture, "a pending media anchor cannot revive a sup
         REQUIRE_FALSE(released.session_);
         REQUIRE_FALSE(released.pipelineRetained_);
     }
-    SECTION("another seek creates a new generation under the same session") {
+    SECTION("another seek creates a new generation under the same session")
+    {
         const auto seeking = apply(app::SeekCommand{400});
         REQUIRE(seeking.generation_ != pending.generation_);
         REQUIRE(seeking.session_ == pending.session_);
     }
-    SECTION("preparation fails while the anchor is pending") {
+    SECTION("preparation fails while the anchor is pending")
+    {
         const auto failed = apply(app::PlaybackFailed{pending,
                                                       {.error_ = {.code_        = domain::ErrorCode::DecodeFailed,
                                                                   .messageKey_  = "test.decode_failed",
@@ -244,7 +265,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "a pending media anchor cannot revive a sup
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "a paused seek adopts its confirmed media anchor and retains it on resume",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto old = load(1000);
     start(old, 0);
     REQUIRE(apply(tick(old, 700)).positionMs_ == 700);
@@ -254,8 +276,11 @@ TEST_CASE_METHOD(PlayerClockFixture, "a paused seek adopts its confirmed media a
     const auto current = player_.event_context();
     REQUIRE(apply(app::BufferingStarted{current}).state_ == app::PlaybackState::Buffering);
     std::uint32_t reported = 205, expected = 205;
-    SECTION("first playable position after the seek target") {}
-    SECTION("the first playable frame can disprove the catalog duration") {
+    SECTION("first playable position after the seek target")
+    {
+    }
+    SECTION("the first playable frame can disprove the catalog duration")
+    {
         reported = 1005;
         expected = 1005;
     }
@@ -272,7 +297,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "a paused seek adopts its confirmed media a
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "queued playback start uses the audio start time rather than delivery time",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto context = load();
     REQUIRE(player_.handle(app::BufferingStarted{context}));
     const app::PlaybackStarted started{context, time_.now(), 0};
@@ -290,7 +316,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "queued playback start uses the audio start
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "future-dated playback start does not change buffering state",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto context   = load();
     const auto buffering = apply(app::BufferingStarted{context});
     const auto rejected  = player_.handle(app::PlaybackStarted{context, time_.now() + 1ms, 400});
@@ -303,15 +330,21 @@ TEST_CASE_METHOD(PlayerClockFixture, "future-dated playback start does not chang
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "clock failure leaves retained play and resume commands uncommitted",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto context = load();
     start(context, 0);
     REQUIRE(apply(tick(context, 100)).positionMs_ == 100);
     const auto paused = apply(app::PauseCommand{});
     REQUIRE(paused.pendingPauseRequest_);
     app::PlayerCommand command = app::ResumeCommand{};
-    SECTION("resume") {}
-    SECTION("play") { command = app::PlayCommand{}; }
+    SECTION("resume")
+    {
+    }
+    SECTION("play")
+    {
+        command = app::PlayCommand{};
+    }
     failClockRead_ = true;
     REQUIRE_THROWS_AS(player_.handle(command), std::runtime_error);
     const auto unchanged = player_.snapshot();
@@ -341,7 +374,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "clock failure leaves retained play and res
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "player drops clock events from inactive playback intervals",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto context = load(std::nullopt);
     expect_ignored(tick(context, 10));
     REQUIRE(player_.handle(app::BufferingStarted{context}));
@@ -357,8 +391,14 @@ TEST_CASE_METHOD(PlayerClockFixture, "player drops clock events from inactive pl
     apply(app::PlaybackPaused{context, *paused.pendingPauseRequest_, {app::RetainedOutput{}}});
     expect_ignored(late);
     time_.advance_by(1ms);
-    SECTION("retained pause and resume command") { apply(app::ResumeCommand{}); }
-    SECTION("retained pause and play command") { apply(app::PlayCommand{}); }
+    SECTION("retained pause and resume command")
+    {
+        apply(app::ResumeCommand{});
+    }
+    SECTION("retained pause and play command")
+    {
+        apply(app::PlayCommand{});
+    }
     CHECK(player_.snapshot().positionMs_ == 1500);
     CHECK(player_.snapshot().generation_ == context.generation_);
     expect_ignored(late);
@@ -366,7 +406,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "player drops clock events from inactive pl
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "only the outstanding pause request can acknowledge or release a pipeline",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto context     = load();
     const auto actualStart = start(context, 0);
     const auto first       = apply(app::PauseCommand{});
@@ -376,7 +417,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "only the outstanding pause request can ack
         context, *first.pendingPauseRequest_, {app::ReleasedOutput{checkpoint_at(actualStart, time_.now(), 0)}}};
     CHECK(apply(app::PauseCommand{}).revision_ == first.revision_);
 
-    SECTION("redelivery of an acknowledged pause cannot undo play") {
+    SECTION("redelivery of an acknowledged pause cannot undo play")
+    {
         const auto held = apply(ack);
         CHECK_FALSE(held.pendingPauseRequest_);
         CHECK(apply(ack).revision_ == held.revision_);
@@ -392,7 +434,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "only the outstanding pause request can ack
         CHECK(interrupted.state_ == app::PlaybackState::Paused);
         CHECK_FALSE(interrupted.session_);
     }
-    SECTION("a consumed release cannot affect a new pause after actually resuming") {
+    SECTION("a consumed release cannot affect a new pause after actually resuming")
+    {
         apply(ack);
         const auto resumed = apply(app::ResumeCommand{});
         REQUIRE_FALSE(resumed.pendingPauseRequest_);
@@ -408,7 +451,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "only the outstanding pause request can ack
         CHECK_FALSE(released.session_);
         CHECK_FALSE(released.pendingPauseRequest_);
     }
-    SECTION("pause-resume-pause while waiting coalesces onto the one physical pause") {
+    SECTION("pause-resume-pause while waiting coalesces onto the one physical pause")
+    {
         const auto waiting = apply(app::ResumeCommand{});
         CHECK(waiting.pendingPauseRequest_ == first.pendingPauseRequest_);
         CHECK(apply(app::ResumeCommand{}).revision_ == waiting.revision_);
@@ -418,7 +462,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "only the outstanding pause request can ack
         CHECK(released.state_ == app::PlaybackState::Paused);
         CHECK_FALSE(released.session_);
     }
-    SECTION("an unsolicited retained interruption changes intent but does not complete a physical pause") {
+    SECTION("an unsolicited retained interruption changes intent but does not complete a physical pause")
+    {
         apply(app::ResumeCommand{});
         const auto interrupted = apply(app::PlaybackPaused{
             context,
@@ -434,7 +479,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "only the outstanding pause request can ack
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "buffering and start do not change the outstanding pause request",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto context = load();
     CHECK_FALSE(apply(app::PauseCommand{}).pendingPauseRequest_);
     const auto pause = apply(app::OutputControlReady{context});
@@ -452,7 +498,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "buffering and start do not change the outs
     CHECK_FALSE(released.pendingPauseRequest_);
 }
 
-TEST_CASE_METHOD(PlayerClockFixture, "resume waits for the fate of the physical output", "[application][clock]") {
+TEST_CASE_METHOD(PlayerClockFixture, "resume waits for the fate of the physical output", "[application][clock]")
+{
     const auto old         = load();
     const auto actualStart = start(old, 0);
     auto       output      = audio::make_null_audio_output();
@@ -487,15 +534,18 @@ TEST_CASE_METHOD(PlayerClockFixture, "resume waits for the fate of the physical 
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "a terminal output result survives a racing pause after the anchor",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto context     = load(90000);
     const auto actualStart = start(context, 89995);
     const auto held        = apply(app::PauseCommand{});
     REQUIRE(held.pendingPauseRequest_);
-    if (GENERATE(false, true)) {
+    if (GENERATE(false, true))
+    {
         apply(app::PlaybackPaused{context, *held.pendingPauseRequest_, {app::RetainedOutput{}}});
     }
-    SECTION("drained") {
+    SECTION("drained")
+    {
         const auto ended =
             apply(app::PlaybackEnded{context, app::DrainedOutput{clock_at(context, time_.now(), 89995, 0)}});
         CHECK(ended.state_ == app::PlaybackState::Paused);
@@ -505,7 +555,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "a terminal output result survives a racing
         CHECK(ended.atConfirmedEnd_);
         CHECK(apply(app::ResumeCommand{}).state_ == app::PlaybackState::Stopped);
     }
-    SECTION("failed") {
+    SECTION("failed")
+    {
         const auto failed = apply(app::PlaybackFailed{
             context,
             {.error_          = {.code_        = domain::ErrorCode::DecodeFailed,
@@ -531,13 +582,15 @@ TEST_CASE_METHOD(PlayerClockFixture, "a terminal output result survives a racing
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "a measured output drain wins over pending control acknowledgements",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto context = load(std::nullopt);
     start(context, 89995);
     const auto pause = apply(app::PauseCommand{});
     REQUIRE(pause.pendingPauseRequest_);
     const bool resume = GENERATE(false, true);
-    if (resume) {
+    if (resume)
+    {
         REQUIRE(apply(app::PlayCommand{}).state_ == app::PlaybackState::Buffering);
     }
     const auto end = apply(app::PlaybackEnded{
@@ -552,12 +605,14 @@ TEST_CASE_METHOD(PlayerClockFixture, "a measured output drain wins over pending 
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "release and failure settle the same output regardless of delivery order",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto context     = load(90000);
     const auto actualStart = start(context, 30000);
     const auto pause       = apply(app::PauseCommand{});
     REQUIRE(pause.pendingPauseRequest_);
-    if (GENERATE(false, true)) {
+    if (GENERATE(false, true))
+    {
         apply(app::ResumeCommand{});
     }
     const auto                before = player_.snapshot();
@@ -574,10 +629,13 @@ TEST_CASE_METHOD(PlayerClockFixture, "release and failure settle the same output
     const app::PlaybackPaused receipt{context, *pause.pendingPauseRequest_, {fatal.failure_}};
     CHECK(apply(app::PlaybackPaused{context, app::PauseRequestId{0}, {fatal.failure_}}).revision_ == before.revision_);
     CHECK(player_.snapshot().pendingPauseRequest_ == pause.pendingPauseRequest_);
-    if (GENERATE(false, true)) {
+    if (GENERATE(false, true))
+    {
         apply(receipt);
         apply(fatal);
-    } else {
+    }
+    else
+    {
         apply(fatal);
         apply(receipt);
     }
@@ -598,25 +656,29 @@ TEST_CASE_METHOD(PlayerClockFixture, "release and failure settle the same output
     CHECK(apply(fatal).revision_ == retry.revision_);
 }
 
-TEST_CASE_METHOD(PlayerClockFixture, "a drain delivered before the start waits for its anchor",
-                 "[application][clock]") {
+TEST_CASE_METHOD(PlayerClockFixture, "a drain delivered before the start waits for its anchor", "[application][clock]")
+{
     const auto ctx = load(std::nullopt);
     apply(app::BufferingStarted{ctx});
     apply(app::OutputControlReady{ctx});
     const app::PlaybackStarted started{ctx, time_.now(), 0};
     time_.advance_by(100ms);
     app::DrainedOutput output{clock_at(ctx, time_.now(), 0, 100), 100};
-    if (GENERATE(false, true)) {
+    if (GENERATE(false, true))
+    {
         output.start_ = started.reference();
     }
     const app::PlaybackEnded eof{ctx, output};
     const auto               pause = apply(app::PauseCommand{});
     REQUIRE(pause.pendingPauseRequest_);
     const app::PlaybackPaused receipt{ctx, *pause.pendingPauseRequest_, {eof.drain_}};
-    if (GENERATE(false, true)) {
+    if (GENERATE(false, true))
+    {
         apply(receipt);
         apply(eof);
-    } else {
+    }
+    else
+    {
         apply(eof);
         apply(receipt);
     }
@@ -636,26 +698,33 @@ TEST_CASE_METHOD(PlayerClockFixture, "a drain delivered before the start waits f
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "a deferred output drain cannot end a replacement pipeline",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto               old      = load(std::nullopt);
     const auto               buffered = apply(app::BufferingStarted{old});
     const app::PlaybackEnded eof{
         old, app::DrainedOutput{clock_at(old, time_.now(), 0, 100), 100}
     };
     REQUIRE(apply(eof).revision_ == buffered.revision_);
-    SECTION("stop and replay") {
+    SECTION("stop and replay")
+    {
         apply(app::StopCommand{});
         apply(app::PlayCommand{});
     }
-    SECTION("load a different item") { load(std::nullopt); }
-    SECTION("failure and retry") {
+    SECTION("load a different item")
+    {
+        load(std::nullopt);
+    }
+    SECTION("failure and retry")
+    {
         apply(app::PlaybackFailed{old,
                                   {.error_ = {.code_        = domain::ErrorCode::DecodeFailed,
                                               .messageKey_  = "test.decode_failed",
                                               .safeDetails_ = {}}}});
         apply(app::PlayCommand{});
     }
-    SECTION("a seek supersedes this output under the same session") {
+    SECTION("a seek supersedes this output under the same session")
+    {
         const auto seek = apply(app::SeekCommand{50});
         const auto next = player_.event_context();
         apply(app::BufferingStarted{next});
@@ -672,7 +741,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "a deferred output drain cannot end a repla
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "an interruption first delivered after a newer resume does not pause output",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto ctx         = load();
     const auto actualStart = start(ctx, 0);
     const auto pause       = apply(app::PauseCommand{});
@@ -682,7 +752,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "an interruption first delivered after a ne
         ctx, std::nullopt, {app::RetainedOutput{}, app::DeviceInterruption{1, held.resumeEpoch_}}
     };
     const bool delayed = GENERATE(false, true);
-    if (!delayed) {
+    if (!delayed)
+    {
         CHECK(apply(interrupt).revision_ == held.revision_);
     }
     const auto resumed = apply(app::ResumeCommand{});
@@ -690,7 +761,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "an interruption first delivered after a ne
     CHECK(resumed.resumeEpoch_ != held.resumeEpoch_); /* All of these controls may share the same monotonic tick. */
     CHECK(apply(interrupt).revision_ == resumed.revision_);
     CHECK(player_.snapshot().state_ == app::PlaybackState::Playing);
-    SECTION("only an issued resume epoch can consume an interruption sequence") {
+    SECTION("only an issued resume epoch can consume an interruption sequence")
+    {
         const app::DeviceInterruption unissued{2, app::ResumeEpoch{resumed.resumeEpoch_.value() + 1}};
         REQUIRE_FALSE(player_.handle(app::PlaybackPaused{
             ctx, std::nullopt, {app::ReleasedOutput{checkpoint_at(actualStart, time_.now(), 0)}, unissued}
@@ -703,7 +775,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "an interruption first delivered after a ne
         CHECK(fresh.state_ == app::PlaybackState::Paused);
         CHECK(fresh.intent_ == app::PlaybackIntent::Pause);
     }
-    SECTION("a superseded release still invalidates the old device, without undoing resume") {
+    SECTION("a superseded release still invalidates the old device, without undoing resume")
+    {
         const app::DeviceInterruption previous{2, held.resumeEpoch_};
         const auto                    retry = apply(app::PlaybackPaused{
             ctx, std::nullopt, {app::ReleasedOutput{checkpoint_at(actualStart, time_.now(), 0)}, previous}
@@ -715,7 +788,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "an interruption first delivered after a ne
         CHECK(ctx.cancellation_.is_cancelled());
         CHECK(apply(interrupt).revision_ == retry.revision_);
     }
-    SECTION("terminal evidence still settles against the newer intent") {
+    SECTION("terminal evidence still settles against the newer intent")
+    {
         const app::DeviceInterruption previous{2, held.resumeEpoch_};
         const auto                    end = apply(app::PlaybackPaused{
             ctx,
@@ -729,7 +803,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "an interruption first delivered after a ne
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "a positive relative seek at EOF is a no-op even without an end position",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto ctx = load(std::nullopt);
     start(ctx, 0);
     apply(tick(ctx, 88000));
@@ -741,10 +816,12 @@ TEST_CASE_METHOD(PlayerClockFixture, "a positive relative seek at EOF is a no-op
     CHECK(forward.revision_ == ended.revision_);
     CHECK(forward.positionMs_ == 88000);
     CHECK(forward.atConfirmedEnd_);
-    SECTION("direct resume completes natural end") {
+    SECTION("direct resume completes natural end")
+    {
         CHECK(apply(app::ResumeCommand{}).state_ == app::PlaybackState::Stopped);
     }
-    SECTION("stepping back explicitly selects a new position") {
+    SECTION("stepping back explicitly selects a new position")
+    {
         const auto back = apply(app::SeekByCommand{-10000});
         CHECK(back.positionMs_ == 78000);
         CHECK_FALSE(back.atConfirmedEnd_);
@@ -754,7 +831,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "a positive relative seek at EOF is a no-op
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "one device release racing a pause receipt obeys the observed resume",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto ctx         = load();
     const auto actualStart = start(ctx, 0);
     const auto pause       = apply(app::PauseCommand{});
@@ -778,7 +856,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "one device release racing a pause receipt 
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "a retained interruption and its receipt settle distinct control facts",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto ctx = load();
     start(ctx, 0);
     const auto pause = apply(app::PauseCommand{});
@@ -793,7 +872,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "a retained interruption and its receipt se
     const app::PlaybackPaused receipt{ctx, *pause.pendingPauseRequest_, facts};
     REQUIRE_FALSE(player_.handle(app::PlaybackPaused{ctx, std::nullopt, {app::RetainedOutput{}}}));
     CHECK(apply(app::PlaybackPaused{ctx, app::PauseRequestId{0}, facts}).revision_ == resume.revision_);
-    if (GENERATE(false, true)) {
+    if (GENERATE(false, true))
+    {
         CHECK(apply(notice).pendingPauseRequest_ == pause.pendingPauseRequest_);
     }
     const auto settled = apply(receipt);
@@ -805,7 +885,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "a retained interruption and its receipt se
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "stepping back from unmeasured EOF can select zero before the first clock tick",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto ctx = load(std::nullopt);
     start(ctx, 0);
     apply(app::PauseCommand{});
@@ -823,7 +904,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "stepping back from unmeasured EOF can sele
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "exact consumption below a held estimate still constrains the drain",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto ctx = load(std::nullopt);
     start(ctx, 89995);
     audio::AudioClock clock{ctx.session_, ctx.generation_, 1000, 89995, time_.now()};
@@ -842,7 +924,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "exact consumption below a held estimate st
     const app::PlaybackClockUpdated exact{ctx, clock.snapshot()};
     time_.advance_by(1ms);
     const bool viaReceipt = GENERATE(false, true);
-    if (GENERATE(false, true)) {
+    if (GENERATE(false, true))
+    {
         CHECK(apply(exact).revision_ == est.revision_);
     }
     const auto paused = apply(app::PauseCommand{});
@@ -863,7 +946,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "exact consumption below a held estimate st
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "drain saves the confirmed floor even when the display froze behind it",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto ctx = load(1500);
     start(ctx, 1000);
     audio::AudioClock clock{ctx.session_, ctx.generation_, 1000, 1000, time_.now()};
@@ -894,7 +978,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "drain saves the confirmed floor even when 
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "exact frame fixture counts only frames since the media anchor",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto ctx     = load();
     const auto initial = clock_at(ctx, time_.now(), 89995, 0);
     CHECK(initial.renderedFrames_ == 0);
@@ -905,7 +990,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "exact frame fixture counts only frames sin
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "only a fresh clock of the paused output can constrain its end",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto ctx = load(std::nullopt);
     start(ctx, 0);
     const auto estimate = tick(ctx, 200);
@@ -913,10 +999,22 @@ TEST_CASE_METHOD(PlayerClockFixture, "only a fresh clock of the paused output ca
     auto exact                        = tick(ctx, 190);
     exact.clock_.confirmedPositionMs_ = 190;
     const auto pause                  = apply(app::PauseCommand{});
-    SECTION("another generation") { ++exact.clock_.generation_; }
-    SECTION("sampled in the future") { exact.clock_.sampledAt_ += 1ms; }
-    SECTION("not newer than the accepted observation") { exact.clock_.sampledAt_ -= 50ms; }
-    SECTION("contradictory confirmed position") { exact.clock_.positionMs_ = 180; }
+    SECTION("another generation")
+    {
+        ++exact.clock_.generation_;
+    }
+    SECTION("sampled in the future")
+    {
+        exact.clock_.sampledAt_ += 1ms;
+    }
+    SECTION("not newer than the accepted observation")
+    {
+        exact.clock_.sampledAt_ -= 50ms;
+    }
+    SECTION("contradictory confirmed position")
+    {
+        exact.clock_.positionMs_ = 180;
+    }
     CHECK(apply(exact).revision_ == pause.revision_);
     CHECK(player_.snapshot().positionMs_ == estimate.clock_.positionMs_);
     const auto end = apply(app::PlaybackEnded{
@@ -928,7 +1026,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "only a fresh clock of the paused output ca
 
 TEST_CASE_METHOD(PlayerClockFixture,
                  "a late confirmed checkpoint drives navigation without advancing the frozen display",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto        ctx         = load(1500);
     const auto        actualStart = start(ctx, 1000);
     audio::AudioClock clock{ctx.session_, ctx.generation_, 1000, 1000, time_.now()};
@@ -941,7 +1040,8 @@ TEST_CASE_METHOD(PlayerClockFixture,
     const app::PlaybackClockUpdated exact{ctx, clock.snapshot()};
     time_.advance_by(1ms);
     const bool sampleFirst = GENERATE(false, true);
-    if (sampleFirst) {
+    if (sampleFirst)
+    {
         REQUIRE(apply(exact).positionMs_ == 2100);
     }
     const auto pause = apply(app::PauseCommand{});
@@ -954,13 +1054,15 @@ TEST_CASE_METHOD(PlayerClockFixture,
     CHECK_FALSE(held.durationMeasured_);
     CHECK(held.revision_ == pause.revision_ + (sampleFirst ? 0 : 1)); /* Publish a revocation, not frozen progress. */
     CHECK(apply(exact).revision_ == held.revision_);
-    SECTION("release, then resume at the audible checkpoint") {
+    SECTION("release, then resume at the audible checkpoint")
+    {
         const auto released = apply(app::PlaybackPaused{
             ctx, *pause.pendingPauseRequest_, {app::ReleasedOutput{app::OutputCheckpoint{actualStart, exact.clock_}}}});
         CHECK(released.positionMs_ == 2100);
         CHECK(apply(app::ResumeCommand{}).positionMs_ == 2100);
     }
-    SECTION("failure and retry") {
+    SECTION("failure and retry")
+    {
         const app::PlaybackFailure failure{
             .error_      = {.code_ = domain::ErrorCode::DecodeFailed, .messageKey_ = "test.failed", .safeDetails_ = {}},
             .checkpoint_ = app::OutputCheckpoint{actualStart, exact.clock_}
@@ -968,23 +1070,27 @@ TEST_CASE_METHOD(PlayerClockFixture,
         CHECK(apply(app::PlaybackFailed{ctx, failure}).positionMs_ == 2100);
         CHECK(apply(app::PlayCommand{}).positionMs_ == 2100);
     }
-    SECTION("same-position switch") {
+    SECTION("same-position switch")
+    {
         const auto candidate =
             apply(app::SwitchSourceCommand{*held.currentItem_, domain::SourceId{domain::Uuid::random_v4()},
                                            app::SwitchStartMode::FromCurrentPosition});
         REQUIRE(candidate.pendingSourceSwitch_);
         CHECK(candidate.pendingSourceSwitch_->targetPositionMs_ == 2100);
     }
-    SECTION("absolute seek is not clipped to a disproven hint") {
+    SECTION("absolute seek is not clipped to a disproven hint")
+    {
         CHECK(apply(app::SeekCommand{2200}).positionMs_ == 2200);
     }
-    SECTION("relative seek uses the audible checkpoint, not an older display") {
+    SECTION("relative seek uses the audible checkpoint, not an older display")
+    {
         CHECK(apply(app::SeekByCommand{100}).positionMs_ == 2200);
     }
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "delivery expiry cannot strand the matching physical pause receipt",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto ctx = load();
     start(ctx, 0);
     const auto pause = apply(app::PauseCommand{});
@@ -999,18 +1105,23 @@ TEST_CASE_METHOD(PlayerClockFixture, "delivery expiry cannot strand the matching
     const bool                 cancelled = GENERATE(false, true);
     app::OutputPauseResult     result{app::ReleasedOutput{checkpoint_at(committed, time_.now(), 0)}};
     auto                       expected = app::PlaybackState::Resolving;
-    SECTION("release and rebuild from the user's later resume") {}
-    SECTION("retained pause acknowledges once and permits the later resume") {
+    SECTION("release and rebuild from the user's later resume")
+    {
+    }
+    SECTION("retained pause acknowledges once and permits the later resume")
+    {
         result.output_ = app::RetainedOutput{};
         expected       = app::PlaybackState::Playing;
     }
-    SECTION("drain instead of pause") {
+    SECTION("drain instead of pause")
+    {
         result.output_ = app::PlaybackDrain{
             app::DrainedOutput{clock_at(ctx, time_.now(), 0, 0), 0}
         };
         expected = app::PlaybackState::Stopped;
     }
-    SECTION("failure instead of pause") {
+    SECTION("failure instead of pause")
+    {
         result.output_ = app::PlaybackFailure{
             .error_      = {.code_ = domain::ErrorCode::DecodeFailed, .messageKey_ = "test.failed", .safeDetails_ = {}},
             .checkpoint_ = checkpoint_at(committed, time_.now(), 0)
@@ -1018,7 +1129,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "delivery expiry cannot strand the matching
         expected = app::PlaybackState::Failed;
     }
     const app::PlaybackPaused receipt{receiptCtx, *pause.pendingPauseRequest_, result};
-    if (cancelled) {
+    if (cancelled)
+    {
         producer.cancel(); /* Cancels the producer's work, not the already performed pause or later user resume. */
     }
     time_.advance_by(late ? 11ms : 9ms);
@@ -1036,7 +1148,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "delivery expiry cannot strand the matching
     CHECK(settled.state_ == expected);
     CHECK(settled.revision_ == resume.revision_ + 1);
     CHECK(ctx.cancellation_.is_cancelled() == (expected != app::PlaybackState::Playing));
-    if (expected == app::PlaybackState::Resolving) {
+    if (expected == app::PlaybackState::Resolving)
+    {
         CHECK(settled.session_ != ctx.session_);
         CHECK(settled.generation_ != ctx.generation_);
     }
@@ -1044,7 +1157,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "delivery expiry cannot strand the matching
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "a verified early start can acknowledge an existing pause before buffering",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto ctx = load();
     CHECK_FALSE(apply(app::PauseCommand{}).pendingPauseRequest_);
     const auto early = apply(app::PlaybackStarted{ctx, time_.now(), 100});
@@ -1061,27 +1175,32 @@ TEST_CASE_METHOD(PlayerClockFixture, "a verified early start can acknowledge an 
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "staged start admission depends on its delivery not the later buffering phase",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto ctx = load();
     apply(app::OutputControlReady{ctx});
     auto       producer    = ctx;
     const auto work        = ctx.cancellation_.child();
     producer.cancellation_ = work.observe();
     const bool cancel      = GENERATE(false, true);
-    if (!cancel) {
+    if (!cancel)
+    {
         producer.deadline_ = time_.now() + 10ms;
     }
     time_.advance_by(9ms);
     const app::PlaybackStarted started{producer, time_.now(), 100};
     const bool                 onTime = GENERATE(false, true);
-    if (onTime) {
+    if (onTime)
+    {
         apply(started);
     }
     time_.advance_by(2ms);
-    if (cancel) {
+    if (cancel)
+    {
         work.cancel();
     }
-    if (!onTime) {
+    if (!onTime)
+    {
         apply(started);
     }
     /* Redelivery under a live budget must not upgrade a late first delivery. */
@@ -1091,7 +1210,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "staged start admission depends on its deli
     CHECK(apply(duplicate).revision_ == waiting.revision_);
     CHECK(apply(app::BufferingStarted{producer}).revision_ == waiting.revision_);
     const bool sampled = GENERATE(false, true);
-    if (sampled) {
+    if (sampled)
+    {
         audio::AudioClock clock{ctx.session_, ctx.generation_, 1000, 100, started.startedAt_};
         REQUIRE(clock.set_running(true, started.startedAt_));
         REQUIRE(clock.observe({ctx.session_, ctx.generation_, 2, {}, time_.now()}));
@@ -1106,10 +1226,12 @@ TEST_CASE_METHOD(PlayerClockFixture, "staged start admission depends on its deli
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "a late physical start must issue the user's pause in either order",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto ctx            = load();
     const bool bufferingFirst = GENERATE(false, true);
-    if (bufferingFirst) {
+    if (bufferingFirst)
+    {
         apply(app::BufferingStarted{ctx});
     }
     auto       producer    = ctx;
@@ -1117,18 +1239,24 @@ TEST_CASE_METHOD(PlayerClockFixture, "a late physical start must issue the user'
     producer.cancellation_ = work.observe();
     producer.deadline_     = time_.now() + 10ms;
     const app::PlaybackStarted started{producer, time_.now(), 100};
-    if (GENERATE(false, true)) {
+    if (GENERATE(false, true))
+    {
         work.cancel();
-    } else {
+    }
+    else
+    {
         time_.advance_by(11ms);
     }
-    if (GENERATE(false, true)) {
+    if (GENERATE(false, true))
+    {
         CHECK_FALSE(apply(app::PauseCommand{}).pendingPauseRequest_);
         auto stale = started;
         ++stale.context_.generation_;
         CHECK_FALSE(apply(stale).pendingPauseRequest_);
         apply(started);
-    } else {
+    }
+    else
+    {
         const auto observed = apply(started);
         REQUIRE(observed.state_ != app::PlaybackState::Playing);
         apply(app::PauseCommand{});
@@ -1145,16 +1273,19 @@ TEST_CASE_METHOD(PlayerClockFixture, "a late physical start must issue the user'
     CHECK(held.state_ == app::PlaybackState::Paused);
     const auto resumed = apply(app::ResumeCommand{});
     CHECK(resumed.state_ == (bufferingFirst ? app::PlaybackState::Playing : app::PlaybackState::Buffering));
-    if (!bufferingFirst) {
+    if (!bufferingFirst)
+    {
         CHECK(apply(app::BufferingStarted{ctx}).state_ == app::PlaybackState::Playing);
     }
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "a retained resume authorizes an earlier physical start regardless of delivery",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto ctx      = load();
     const bool buffered = GENERATE(false, true);
-    if (buffered) {
+    if (buffered)
+    {
         apply(app::BufferingStarted{ctx});
     }
     apply(app::OutputControlReady{ctx});
@@ -1166,19 +1297,29 @@ TEST_CASE_METHOD(PlayerClockFixture, "a retained resume authorizes an earlier ph
     const app::PlaybackStarted start{producer, time_.now(), 100};
     const auto                 request = apply(app::PauseCommand{}).pendingPauseRequest_;
     REQUIRE(request);
-    if (GENERATE(false, true)) {
+    if (GENERATE(false, true))
+    {
         work.cancel();
-    } else {
+    }
+    else
+    {
         time_.advance_by(10ms);
     }
-    enum class Delivery { Start, Resume, Ack };
+    enum class Delivery
+    {
+        Start,
+        Resume,
+        Ack
+    };
     using enum Delivery;
     using Order      = std::array<Delivery, 3>;
     const auto order = GENERATE(Order{Start, Resume, Ack}, Order{Start, Ack, Resume}, Order{Resume, Start, Ack},
                                 Order{Resume, Ack, Start}, Order{Ack, Start, Resume}, Order{Ack, Resume, Start});
-    for (std::size_t i = 0; i < order.size(); ++i) {
+    for (std::size_t i = 0; i < order.size(); ++i)
+    {
         time_.advance_by(1ms);
-        switch (order[i]) {
+        switch (order[i])
+        {
         case Start:
             apply(start);
             break;
@@ -1201,7 +1342,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "a retained resume authorizes an earlier ph
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "an earlier resume is not authorization for a later expired start",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto ctx = load();
     apply(app::BufferingStarted{ctx});
     apply(app::OutputControlReady{ctx});
@@ -1214,10 +1356,13 @@ TEST_CASE_METHOD(PlayerClockFixture, "an earlier resume is not authorization for
     const app::PlaybackStarted start{producer, time_.now(), 100};
     time_.advance_by(2ms);
     const app::PlaybackPaused receipt{ctx, request, {app::RetainedOutput{}}};
-    if (GENERATE(false, true)) {
+    if (GENERATE(false, true))
+    {
         apply(receipt);
         apply(start);
-    } else {
+    }
+    else
+    {
         apply(start);
         apply(receipt);
     }
@@ -1226,7 +1371,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "an earlier resume is not authorization for
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "a same-tick start carries the resume epoch actually seen by the audio owner",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto ctx = load();
     apply(app::BufferingStarted{ctx});
     apply(app::OutputControlReady{ctx});
@@ -1253,7 +1399,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "a same-tick start carries the resume epoch
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "output closed before its first device sample can settle from its start anchor",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto        ctx = load();
     audio::AudioClock clock{ctx.session_, ctx.generation_, 1000, 100, time_.now()};
     const auto        preroll = clock.snapshot();
@@ -1268,12 +1415,14 @@ TEST_CASE_METHOD(PlayerClockFixture, "output closed before its first device samp
         ctx, pause.pendingPauseRequest_, {app::ReleasedOutput{app::OutputCheckpoint{started, preroll}}}}));
     CHECK(player_.snapshot().revision_ == pause.revision_);
     const app::OutputCheckpoint checkpoint{started, clock.snapshot()};
-    SECTION("released") {
+    SECTION("released")
+    {
         apply(app::PlaybackPaused{ctx, pause.pendingPauseRequest_, {app::ReleasedOutput{checkpoint}}});
         CHECK(player_.snapshot().state_ == app::PlaybackState::Paused);
         CHECK_FALSE(player_.snapshot().atConfirmedEnd_);
     }
-    SECTION("failed") {
+    SECTION("failed")
+    {
         apply(app::PlaybackFailed{
             ctx,
             {.error_      = {.code_        = domain::ErrorCode::AudioDeviceUnavailable,
@@ -1285,7 +1434,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "output closed before its first device samp
         REQUIRE(player_.snapshot().error_);
         CHECK(player_.snapshot().error_->code_ == domain::ErrorCode::AudioDeviceUnavailable);
     }
-    SECTION("drained") {
+    SECTION("drained")
+    {
         apply(app::PlaybackEnded{ctx, app::DrainedOutput{clock.snapshot()}});
         CHECK(player_.snapshot().atConfirmedEnd_);
         CHECK_FALSE(player_.snapshot().durationMeasured_);
@@ -1296,7 +1446,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "output closed before its first device samp
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "release carries the audible checkpoint even if the periodic tick never arrived",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto ctx = load(GENERATE(1500U, 2150U));
     apply(app::BufferingStarted{ctx});
     apply(app::OutputControlReady{ctx});
@@ -1317,24 +1468,33 @@ TEST_CASE_METHOD(PlayerClockFixture, "release carries the audible checkpoint eve
     REQUIRE(clock.snapshot().positionMs_ == 2200);
     REQUIRE(clock.snapshot().confirmedPositionMs_ == 2100);
     const app::PlaybackClockUpdated tick{ctx, clock.snapshot()};
-    enum class Control { UserPause, UserResume, DeviceLoss };
+    enum class Control
+    {
+        UserPause,
+        UserResume,
+        DeviceLoss
+    };
     const auto                         control = GENERATE(Control::UserPause, Control::UserResume, Control::DeviceLoss);
     std::optional<app::PauseRequestId> request;
-    if (control != Control::DeviceLoss) {
+    if (control != Control::DeviceLoss)
+    {
         request = apply(app::PauseCommand{}).pendingPauseRequest_;
         REQUIRE(request);
     }
     const bool resume = control == Control::UserResume;
-    if (resume) {
+    if (resume)
+    {
         apply(app::ResumeCommand{});
     }
     const app::OutputCheckpoint checkpoint{started, clock.snapshot()};
     const bool                  failed = GENERATE(false, true);
     app::OutputPauseResult      result{app::ReleasedOutput{checkpoint}};
-    if (control == Control::DeviceLoss) {
+    if (control == Control::DeviceLoss)
+    {
         result.interruption_ = app::DeviceInterruption{1, player_.snapshot().resumeEpoch_};
     }
-    if (failed) {
+    if (failed)
+    {
         result.output_ = app::PlaybackFailure{
             .error_      = {.code_ = domain::ErrorCode::DecodeFailed, .messageKey_ = "test.failed", .safeDetails_ = {}},
             .checkpoint_ = checkpoint
@@ -1342,14 +1502,21 @@ TEST_CASE_METHOD(PlayerClockFixture, "release carries the audible checkpoint eve
     }
     const app::PlaybackPaused receipt{ctx, request, result};
 
-    enum class Delivery { Start, Clock, Release };
+    enum class Delivery
+    {
+        Start,
+        Clock,
+        Release
+    };
     using enum Delivery;
     using Order = std::array<Delivery, 3>;
     const auto order =
         GENERATE(Order{Start, Clock, Release}, Order{Start, Release, Clock}, Order{Clock, Start, Release},
                  Order{Clock, Release, Start}, Order{Release, Start, Clock}, Order{Release, Clock, Start});
-    for (const auto delivery : order) {
-        switch (delivery) {
+    for (const auto delivery : order)
+    {
+        switch (delivery)
+        {
         case Start:
             apply(started);
             break;
@@ -1371,9 +1538,12 @@ TEST_CASE_METHOD(PlayerClockFixture, "release carries the audible checkpoint eve
                            : resume ? app::PlaybackState::Resolving
                                     : app::PlaybackState::Paused));
     CHECK(apply(receipt).revision_ == saved.revision_);
-    if (failed) {
+    if (failed)
+    {
         CHECK(apply(app::PlayCommand{}).positionMs_ == 2100);
-    } else if (!resume) {
+    }
+    else if (!resume)
+    {
         CHECK(apply(app::ResumeCommand{}).positionMs_ == 2100);
     }
     CHECK(apply(tick).positionMs_ == 2100);
@@ -1382,7 +1552,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "release carries the audible checkpoint eve
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "reopening uses the last consumption sample rather than the peak display",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto        ctx     = load();
     const auto        started = start(ctx, 0);
     audio::AudioClock clock{ctx.session_, ctx.generation_, 1000, 0, started.startedAt_};
@@ -1406,20 +1577,24 @@ TEST_CASE_METHOD(PlayerClockFixture, "reopening uses the last consumption sample
     REQUIRE_FALSE(final.exactFrameCount_);
     CHECK(final.confirmedPositionMs_ == 100);
     const app::PlaybackClockUpdated tick{ctx, final};
-    if (GENERATE(false, true)) {
+    if (GENERATE(false, true))
+    {
         CHECK(apply(tick).positionMs_ == 1000);
     }
     const auto pause = apply(app::PauseCommand{});
     REQUIRE(pause.pendingPauseRequest_);
     const app::OutputCheckpoint checkpoint{started, final};
     const bool                  failed = GENERATE(false, true);
-    if (failed) {
+    if (failed)
+    {
         apply(app::PlaybackFailed{
             ctx,
             {.error_ = {.code_ = domain::ErrorCode::DecodeFailed, .messageKey_ = "test.failed", .safeDetails_ = {}},
               .checkpoint_ = checkpoint}
         });
-    } else {
+    }
+    else
+    {
         apply(app::PlaybackPaused{ctx, pause.pendingPauseRequest_, {app::ReleasedOutput{checkpoint}}});
     }
     const auto saved = player_.snapshot();
@@ -1431,7 +1606,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "reopening uses the last consumption sample
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "a bad teardown checkpoint cannot consume a pause or overwrite the source",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto ctx     = load(1500);
     const auto started = start(ctx, 1000);
     time_.advance_by(100ms);
@@ -1441,34 +1617,68 @@ TEST_CASE_METHOD(PlayerClockFixture, "a bad teardown checkpoint cannot consume a
     time_.advance_by(1s);
     const auto    good = checkpoint_at(started, time_.now(), 1100);
     std::optional bad{good};
-    SECTION("started output requires a clock") { bad.reset(); }
-    SECTION("another session's clock") {
+    SECTION("started output requires a clock")
+    {
+        bad.reset();
+    }
+    SECTION("another session's clock")
+    {
         bad->finalClock_.session_ = domain::PlaybackSessionId{domain::Uuid::random_v4()};
     }
-    SECTION("another generation's clock") { ++bad->finalClock_.generation_; }
-    SECTION("wrong start operation") { bad->start_.context_.operation_.reset(); }
-    SECTION("wrong start position") { ++bad->start_.startPositionMs_; }
-    SECTION("future sample") { bad->finalClock_.sampledAt_ += 1ms; }
-    SECTION("sample predates the latest accepted observation") { bad->finalClock_.sampledAt_ = started.startedAt_; }
-    SECTION("confirmed frames regressed") { bad->finalClock_.confirmedPositionMs_ = 1099; }
-    SECTION("estimate below confirmation") { bad->finalClock_.positionMs_ = 2099; }
-    SECTION("the last estimate cannot fall below confirmed consumption") {
+    SECTION("another generation's clock")
+    {
+        ++bad->finalClock_.generation_;
+    }
+    SECTION("wrong start operation")
+    {
+        bad->start_.context_.operation_.reset();
+    }
+    SECTION("wrong start position")
+    {
+        ++bad->start_.startPositionMs_;
+    }
+    SECTION("future sample")
+    {
+        bad->finalClock_.sampledAt_ += 1ms;
+    }
+    SECTION("sample predates the latest accepted observation")
+    {
+        bad->finalClock_.sampledAt_ = started.startedAt_;
+    }
+    SECTION("confirmed frames regressed")
+    {
+        bad->finalClock_.confirmedPositionMs_ = 1099;
+    }
+    SECTION("estimate below confirmation")
+    {
+        bad->finalClock_.positionMs_ = 2099;
+    }
+    SECTION("the last estimate cannot fall below confirmed consumption")
+    {
         bad->finalClock_.precise_         = false;
         bad->finalClock_.exactFrameCount_ = false;
         --bad->finalClock_.sampledPositionMs_;
     }
-    SECTION("the last estimate cannot exceed the monotonic display") {
+    SECTION("the last estimate cannot exceed the monotonic display")
+    {
         bad->finalClock_.precise_         = false;
         bad->finalClock_.exactFrameCount_ = false;
         ++bad->finalClock_.sampledPositionMs_;
     }
-    SECTION("an exact count fixes the sampled position even when the display is held") {
+    SECTION("an exact count fixes the sampled position even when the display is held")
+    {
         bad->finalClock_.precise_     = false;
         bad->finalClock_.positionMs_ += 2;
         ++bad->finalClock_.sampledPositionMs_;
     }
-    SECTION("the display claims precision without an exact frame count") { bad->finalClock_.exactFrameCount_ = false; }
-    SECTION("the held estimate cannot be marked precise") { ++bad->finalClock_.positionMs_; }
+    SECTION("the display claims precision without an exact frame count")
+    {
+        bad->finalClock_.exactFrameCount_ = false;
+    }
+    SECTION("the held estimate cannot be marked precise")
+    {
+        ++bad->finalClock_.positionMs_;
+    }
     REQUIRE_FALSE(player_.handle(app::PlaybackPaused{ctx, pause.pendingPauseRequest_, {app::ReleasedOutput{bad}}}));
     REQUIRE_FALSE(player_.handle(app::PlaybackFailed{
         ctx,
@@ -1485,7 +1695,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "a bad teardown checkpoint cannot consume a
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "an invalid final clock cannot release or measure another output",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto ctx = load(std::nullopt);
     start(ctx, 1000);
     time_.advance_by(50ms);
@@ -1494,13 +1705,34 @@ TEST_CASE_METHOD(PlayerClockFixture, "an invalid final clock cannot release or m
     const auto pause = apply(app::PauseCommand{});
     REQUIRE(pause.pendingPauseRequest_);
     auto invalid = sample;
-    SECTION("a different clock generation") { ++invalid.generation_; }
-    SECTION("another session") { invalid.session_ = domain::PlaybackSessionId{domain::Uuid::random_v4()}; }
-    SECTION("a future observation") { invalid.sampledAt_ += 1ms; }
-    SECTION("older than the last accepted observation") { invalid.sampledAt_ -= 1ms; }
-    SECTION("confirmed frames cannot regress") { --invalid.confirmedPositionMs_; }
-    SECTION("the estimate cannot be below the confirmed floor") { --invalid.positionMs_; }
-    SECTION("there is no negotiated sample rate") { invalid.sampleRate_ = 0; }
+    SECTION("a different clock generation")
+    {
+        ++invalid.generation_;
+    }
+    SECTION("another session")
+    {
+        invalid.session_ = domain::PlaybackSessionId{domain::Uuid::random_v4()};
+    }
+    SECTION("a future observation")
+    {
+        invalid.sampledAt_ += 1ms;
+    }
+    SECTION("older than the last accepted observation")
+    {
+        invalid.sampledAt_ -= 1ms;
+    }
+    SECTION("confirmed frames cannot regress")
+    {
+        --invalid.confirmedPositionMs_;
+    }
+    SECTION("the estimate cannot be below the confirmed floor")
+    {
+        --invalid.positionMs_;
+    }
+    SECTION("there is no negotiated sample rate")
+    {
+        invalid.sampleRate_ = 0;
+    }
     const app::PlaybackEnded bad{
         ctx, app::DrainedOutput{invalid, 1200}
     };
@@ -1516,7 +1748,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "an invalid final clock cannot release or m
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "a pending drain validates its final clock against the actual start",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto ctx = load(std::nullopt);
     apply(app::BufferingStarted{ctx});
     time_.advance_by(1ms);
@@ -1525,12 +1758,16 @@ TEST_CASE_METHOD(PlayerClockFixture, "a pending drain validates its final clock 
     time_.advance_by(10ms);
     auto clock   = clock_at(ctx, time_.now(), 1000, 10);
     bool matches = true;
-    SECTION("the retained final floor is used even before periodic samples arrive") {}
-    SECTION("the output clock predates the eventual start") {
+    SECTION("the retained final floor is used even before periodic samples arrive")
+    {
+    }
+    SECTION("the output clock predates the eventual start")
+    {
         clock.sampledAt_ = start.startedAt_ - 1ms;
         matches          = false;
     }
-    SECTION("the final clock is behind the start's actual media position") {
+    SECTION("the final clock is behind the start's actual media position")
+    {
         clock   = clock_at(ctx, time_.now(), 900, 0);
         matches = false;
     }
@@ -1544,7 +1781,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "a pending drain validates its final clock 
     CHECK_FALSE(anchored.durationMeasured_);
     CHECK(anchored.atConfirmedEnd_ == matches);
     CHECK(anchored.positionMs_ == (matches ? 1010U : 1000U));
-    if (!matches) {
+    if (!matches)
+    {
         REQUIRE_FALSE(player_.handle(drain));
         CHECK(apply(app::PlaybackEnded{
                         ctx, app::DrainedOutput{clock_at(ctx, time_.now(), 1000, 10), 1015}
@@ -1553,7 +1791,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "a pending drain validates its final clock 
     }
 }
 
-TEST_CASE_METHOD(PlayerClockFixture, "a measured drain corrects the clock's final estimate", "[application][clock]") {
+TEST_CASE_METHOD(PlayerClockFixture, "a measured drain corrects the clock's final estimate", "[application][clock]")
+{
     const auto context = load(std::nullopt);
     start(context, 0);
     auto earlier   = tick(context, 89995);
@@ -1563,7 +1802,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "a measured drain corrects the clock's fina
     estimate.clock_.confirmedPositionMs_ = earlier.clock_.confirmedPositionMs_;
     REQUIRE_FALSE(estimate.clock_.precise_);
     REQUIRE(apply(estimate).positionMs_ == 90002);
-    SECTION("terminal evidence wins over an estimate") {
+    SECTION("terminal evidence wins over an estimate")
+    {
         const auto pause = apply(app::PauseCommand{});
         REQUIRE(pause.pendingPauseRequest_);
         const app::PlaybackEnded eof{
@@ -1579,7 +1819,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "a measured drain corrects the clock's fina
         CHECK(apply(app::SeekCommand{90000}).revision_ == end.revision_);
         CHECK(apply(app::ResumeCommand{}).state_ == app::PlaybackState::Stopped);
     }
-    SECTION("a precise sample can corroborate the estimate without a snapshot change") {
+    SECTION("a precise sample can corroborate the estimate without a snapshot change")
+    {
         const auto revision  = player_.snapshot().revision_;
         auto       confirmed = tick(context, 90002);
         confirmed.clock_     = clock_at(context, confirmed.clock_.sampledAt_, 0, 90002);
@@ -1595,7 +1836,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "a measured drain corrects the clock's fina
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "unbound drain does not publish a contradicted catalog hint",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto hint = GENERATE(std::optional<std::uint32_t>{}, std::optional<std::uint32_t>{90000},
                                std::optional<std::uint32_t>{90500}, std::optional<std::uint32_t>{91000});
     apply(app::LoadCommand{
@@ -1617,7 +1859,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "unbound drain does not publish a contradic
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "release and EOF settle the same output regardless of delivery order",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto context = load(std::nullopt, false);
     start(context, 0);
     const auto last = tick(context, 89995);
@@ -1629,15 +1872,19 @@ TEST_CASE_METHOD(PlayerClockFixture, "release and EOF settle the same output reg
     const auto pause = apply(app::PauseCommand{});
     REQUIRE(pause.pendingPauseRequest_);
     const bool resume = GENERATE(false, true);
-    if (resume) {
+    if (resume)
+    {
         REQUIRE(apply(app::ResumeCommand{}).state_ == app::PlaybackState::Buffering);
     }
     const auto                before = player_.snapshot();
     const app::PlaybackPaused release{context, *pause.pendingPauseRequest_, {eof.drain_}};
-    if (GENERATE(false, true)) {
+    if (GENERATE(false, true))
+    {
         apply(release);
         apply(eof);
-    } else {
+    }
+    else
+    {
         apply(eof);
         apply(release);
     }
@@ -1649,7 +1896,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "release and EOF settle the same output reg
     CHECK(settled.durationMs_ == (measured ? std::optional{90000U} : std::nullopt));
     REQUIRE(settled.state_ == (resume ? app::PlaybackState::Stopped : app::PlaybackState::Paused));
     CHECK(settled.atConfirmedEnd_ == !resume);
-    if (!resume) {
+    if (!resume)
+    {
         CHECK(settled.positionMs_ == (measured ? 90000U : 89995U));
         CHECK(apply(app::ResumeCommand{}).state_ == app::PlaybackState::Stopped);
     }
@@ -1664,7 +1912,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "release and EOF settle the same output reg
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "a drained estimate selects the same back step without a final periodic tick",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto ctx = load(10000);
     start(ctx, 0);
     audio::AudioClock clock{ctx.session_, ctx.generation_, 1000, 0, time_.now()};
@@ -1676,7 +1925,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "a drained estimate selects the same back s
     REQUIRE(clock.observe({ctx.session_, ctx.generation_, 10100, {}, time_.now()}));
     const app::PlaybackClockUpdated tick{ctx, clock.snapshot()};
     const bool                      tickFirst = GENERATE(false, true);
-    if (tickFirst) {
+    if (tickFirst)
+    {
         apply(tick);
     }
     const auto request = apply(app::PauseCommand{}).pendingPauseRequest_;
@@ -1700,7 +1950,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "a drained estimate selects the same back s
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "explicitly seeking to the last sample of an unmeasured EOF reopens the source",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto hint    = GENERATE(std::optional<std::uint32_t>{}, std::optional<std::uint32_t>{88000});
     const auto context = load(hint);
     start(context, 0);
@@ -1722,7 +1973,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "explicitly seeking to the last sample of a
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "only a live pause receipt can settle a drain, and never a newer navigation",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto old         = load(std::nullopt);
     const auto actualStart = start(old, 0);
     apply(tick(old, 100));
@@ -1749,9 +2001,11 @@ TEST_CASE_METHOD(PlayerClockFixture, "only a live pause receipt can settle a dra
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "pausing before output exists does not require a physical acknowledgement",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto context = load();
-    if (GENERATE(false, true)) {
+    if (GENERATE(false, true))
+    {
         apply(app::BufferingStarted{context});
     }
     const auto paused = apply(app::PauseCommand{});
@@ -1768,7 +2022,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "pausing before output exists does not requ
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "resuming a confirmed drained sequential source does not replay it",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto context = load(std::nullopt, false);
     start(context, 0);
     const auto last = tick(context, 88000);
@@ -1791,7 +2046,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "resuming a confirmed drained sequential so
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "a device interruption is consumed once across a retained resume",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto                context     = load();
     const auto                actualStart = start(context, 0);
     const app::PlaybackPaused interrupted{
@@ -1830,7 +2086,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "a device interruption is consumed once acr
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "interruption sequences may restart with a new output generation",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto old = load();
     start(old, 0);
     apply(app::PlaybackPaused{
@@ -1854,7 +2111,8 @@ TEST_CASE_METHOD(PlayerClockFixture, "interruption sequences may restart with a 
 }
 
 TEST_CASE_METHOD(PlayerClockFixture, "player validates clock event identity and freshness before advancing",
-                 "[application][clock]") {
+                 "[application][clock]")
+{
     const auto old = load();
     start(old, 0);
     REQUIRE(apply(tick(old, 600)).positionMs_ == 600);
@@ -1869,19 +2127,36 @@ TEST_CASE_METHOD(PlayerClockFixture, "player validates clock event identity and 
     const auto valid           = tick(current, 200);
     auto       invalid         = valid;
     invalid.clock_.positionMs_ = 650;
-    SECTION("old clock delivered with current context") { invalid.clock_.generation_ = old.generation_; }
-    SECTION("wrong session inside payload") {
+    SECTION("old clock delivered with current context")
+    {
+        invalid.clock_.generation_ = old.generation_;
+    }
+    SECTION("wrong session inside payload")
+    {
         invalid.clock_.session_ = domain::PlaybackSessionId{domain::Uuid::random_v4()};
     }
-    SECTION("wrong operation") { invalid.context_.operation_ = old.operation_; }
-    SECTION("expired context") { invalid.context_.deadline_ = time_.now(); }
-    SECTION("cancelled context") {
+    SECTION("wrong operation")
+    {
+        invalid.context_.operation_ = old.operation_;
+    }
+    SECTION("expired context")
+    {
+        invalid.context_.deadline_ = time_.now();
+    }
+    SECTION("cancelled context")
+    {
         domain::CancellationToken cancelled;
         cancelled.cancel();
         invalid.context_.cancellation_ = cancelled.observe();
     }
-    SECTION("future sample cannot poison subsequent updates") { invalid.clock_.sampledAt_ += 10s; }
-    SECTION("confirmed consumption cannot be ahead of the display") { invalid.clock_.confirmedPositionMs_ = 651; }
+    SECTION("future sample cannot poison subsequent updates")
+    {
+        invalid.clock_.sampledAt_ += 10s;
+    }
+    SECTION("confirmed consumption cannot be ahead of the display")
+    {
+        invalid.clock_.confirmedPositionMs_ = 651;
+    }
     expect_ignored(invalid);
     CHECK(player_.snapshot().positionMs_ == 150);
     REQUIRE(apply(valid).positionMs_ == 200); /* A rejected observation does not consume this timestamp. */

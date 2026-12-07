@@ -2,13 +2,15 @@ export module ToneFerry.Core.Domain:Identity;
 
 import std;
 
-export namespace tone_ferry::core::domain {
+export namespace tone_ferry::core::domain
+{
 
 /**
  * @brief Platform-independent 128-bit UUID value stored in standard UUID byte order.
  * zh_CN: 平台无关的 128 位 UUID 值，按标准字节顺序存储。
  */
-class Uuid {
+class Uuid
+{
 public:
     static constexpr std::size_t kByteCount = 16;
     using Bytes                             = std::array<std::uint8_t, kByteCount>;
@@ -17,7 +19,9 @@ public:
      * @brief Constructs from raw bytes without validating the version or variant.
      * zh_CN: 从原始字节构造，不校验版本或变体。
      */
-    constexpr explicit Uuid(Bytes bytes) noexcept : bytes_(bytes) {}
+    constexpr explicit Uuid(Bytes bytes) noexcept : bytes_(bytes)
+    {
+    }
 
     /**
      * @brief Parses canonical hyphenated text in either hex case; returns empty for malformed input.
@@ -43,7 +47,10 @@ public:
      * @brief Returns a byte copy without exposing any platform-specific UUID layout.
      * zh_CN: 返回原始字节的副本，不暴露平台 UUID 结构体布局。
      */
-    [[nodiscard]] constexpr Bytes bytes() const noexcept { return bytes_; }
+    [[nodiscard]] constexpr Bytes bytes() const noexcept
+    {
+        return bytes_;
+    }
     constexpr bool operator==(const Uuid&) const noexcept = default;
 
 private:
@@ -54,17 +61,29 @@ private:
  * @brief Tags IDs that share a representation so identifiers from different domains cannot be mixed.
  * zh_CN: 用标签区分底层表示相同的 ID，避免误传不同领域的标识。
  */
-template <typename Tag, typename Value> class StrongId {
+template <typename Tag, typename Value> class StrongId
+{
 public:
-    constexpr explicit StrongId(Value value) : value_(std::move(value)) {}
+    constexpr explicit StrongId(Value value) : value_(std::move(value))
+    {
+    }
 
     /**
      * @brief Lvalues borrow the stored value; rvalues return by value to avoid dangling references.
      * zh_CN: 左值借用内部值，右值按值返回以避免悬挂引用。
      */
-    [[nodiscard]] constexpr const Value& value() const& noexcept { return value_; }
-    [[nodiscard]] constexpr Value value() && { return std::move(value_); }
-    [[nodiscard]] constexpr Value value() const&& { return value_; }
+    [[nodiscard]] constexpr const Value& value() const& noexcept
+    {
+        return value_;
+    }
+    [[nodiscard]] constexpr Value value() &&
+    {
+        return std::move(value_);
+    }
+    [[nodiscard]] constexpr Value value() const&&
+    {
+        return value_;
+    }
     constexpr bool operator==(const StrongId&) const = default;
 
 private:
@@ -92,7 +111,8 @@ using EventId           = StrongId<struct EventIdTag, Uuid>;
  * @brief An external track ID is scoped to its provider; equality compares both parts.
  * zh_CN: 外部曲目 ID 只在对应 Provider 内有意义，必须组合比较。
  */
-struct ExternalTrackKey {
+struct ExternalTrackKey
+{
     ProviderId  provider_;
     std::string stableId_;
 

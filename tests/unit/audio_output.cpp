@@ -5,7 +5,8 @@ import ToneFerry.Core.Audio;
 import ToneFerry.Core.Domain;
 import ToneFerry.Test.MockAudioOutput;
 
-namespace {
+namespace
+{
 
 using namespace tone_ferry::core::audio;
 using tone_ferry::core::audio::test::MockAudioOutput;
@@ -18,11 +19,13 @@ constexpr PcmFormat kMonoFormat{
 };
 constexpr std::array<std::byte, 2> kOneFrame{};
 
-template <typename T> bool has_error(const tone_ferry::core::domain::Result<T>& result, ErrorCode code) {
+template <typename T> bool has_error(const tone_ferry::core::domain::Result<T>& result, ErrorCode code)
+{
     return !result && result.error().code_ == code;
 }
 
-TEST_CASE("audio.output.pump limits the actual submitted PCM prefix", "[audio][mock][limits]") {
+TEST_CASE("audio.output.pump limits the actual submitted PCM prefix", "[audio][mock][limits]")
+{
     using namespace tone_ferry::core::domain;
     auto format        = kMonoFormat;
     format.sampleRate_ = 44100;
@@ -62,7 +65,8 @@ TEST_CASE("audio.output.pump limits the actual submitted PCM prefix", "[audio][m
     CHECK_THROWS_AS((OutputPump{ring, output, clip, 45}), std::invalid_argument);
 }
 
-TEST_CASE("audio.output.pump requires clip-only input if a preview has no end", "[audio][mock][limits]") {
+TEST_CASE("audio.output.pump requires clip-only input if a preview has no end", "[audio][mock][limits]")
+{
     using namespace tone_ferry::core::domain;
     PcmRingBuffer   ring{kMonoFormat, 4};
     MockAudioOutput output{4, {}};
@@ -70,12 +74,16 @@ TEST_CASE("audio.output.pump requires clip-only input if a preview has no end", 
     REQUIRE(output.start());
     MediaEdition media{};
     auto         input = PreviewInput::RequireFrameLimit;
-    SECTION("already clipped preview") {
+    SECTION("already clipped preview")
+    {
         media.extent_ = MediaExtent::Preview;
         CHECK_THROWS_AS((OutputPump{ring, output, media, 0}), std::invalid_argument);
         input = PreviewInput::AlreadyClipped;
     }
-    SECTION("full track") { media.extent_ = MediaExtent::FullTrack; }
+    SECTION("full track")
+    {
+        media.extent_ = MediaExtent::FullTrack;
+    }
     OutputPump pump{ring, output, media, 0, input};
     CHECK(pump.pump_once().write_.status_ == WriteStatus::WouldBlock);
     REQUIRE(ring.write({kOneFrame, 1}).acceptedFrames_ == 1);
@@ -86,7 +94,8 @@ TEST_CASE("audio.output.pump requires clip-only input if a preview has no end", 
     CHECK(std::ranges::equal(output.captured_bytes(), kOneFrame));
 }
 
-TEST_CASE("audio.output.pump rejects unclassified media before submitting PCM", "[audio][mock][limits]") {
+TEST_CASE("audio.output.pump rejects unclassified media before submitting PCM", "[audio][mock][limits]")
+{
     using namespace tone_ferry::core::domain;
     PcmRingBuffer   ring{kMonoFormat, 4};
     MockAudioOutput output{4, {}};
@@ -94,17 +103,27 @@ TEST_CASE("audio.output.pump rejects unclassified media before submitting PCM", 
     REQUIRE(output.start());
     REQUIRE(ring.write({kOneFrame, 1}).acceptedFrames_ == 1);
     MediaEdition media{};
-    SECTION("structured variant") { media.variant_ = VariantId{Uuid::random_v4()}; }
-    SECTION("version without a variant") { media.version_ = MediaVersionId{Uuid::random_v4()}; }
-    SECTION("missing legacy metadata is not proof either") {}
-    for (const auto input : {PreviewInput::RequireFrameLimit, PreviewInput::AlreadyClipped}) {
+    SECTION("structured variant")
+    {
+        media.variant_ = VariantId{Uuid::random_v4()};
+    }
+    SECTION("version without a variant")
+    {
+        media.version_ = MediaVersionId{Uuid::random_v4()};
+    }
+    SECTION("missing legacy metadata is not proof either")
+    {
+    }
+    for (const auto input : {PreviewInput::RequireFrameLimit, PreviewInput::AlreadyClipped})
+    {
         CHECK_THROWS_AS((OutputPump{ring, output, media, 0, input}.pump_once()), std::invalid_argument);
         CHECK(output.captured_bytes().empty());
         CHECK(ring.readable_frames() == 1);
     }
 }
 
-TEST_CASE("audio.output.short_writes_and_timing", "[audio][mock]") {
+TEST_CASE("audio.output.short_writes_and_timing", "[audio][mock]")
+{
     constexpr std::size_t kFrameCount     = 4;
     constexpr std::size_t kHalfFrameCount = kFrameCount / 2;
     MockAudioOutput       output{
@@ -114,7 +133,8 @@ TEST_CASE("audio.output.short_writes_and_timing", "[audio][mock]") {
     REQUIRE(output.start().has_value());
 
     std::array<std::byte, kFrameCount * kMonoFormat.bytes_per_frame()> pcm{};
-    for (std::size_t index = 0; index < pcm.size(); ++index) {
+    for (std::size_t index = 0; index < pcm.size(); ++index)
+    {
         pcm[index] = static_cast<std::byte>(index + 1);
     }
     const auto     expected     = pcm;
@@ -154,7 +174,8 @@ TEST_CASE("audio.output.short_writes_and_timing", "[audio][mock]") {
     REQUIRE(has_error(output.query_timing(), ErrorCode::InvalidState));
 }
 
-TEST_CASE("audio.output.device_routing", "[audio][mock]") {
+TEST_CASE("audio.output.device_routing", "[audio][mock]")
+{
     MockAudioOutput output{
         1, {},
          {{"speaker", "Speaker", true}, {"headset", "Headset", false}}
@@ -185,7 +206,8 @@ TEST_CASE("audio.output.device_routing", "[audio][mock]") {
     REQUIRE(has_error(output.open(fixed, kMonoFormat), ErrorCode::AudioDeviceUnavailable));
 }
 
-TEST_CASE("audio.output.null_output", "[audio][null]") {
+TEST_CASE("audio.output.null_output", "[audio][null]")
+{
     auto output = make_null_audio_output();
     REQUIRE(has_error(output->start(), ErrorCode::InvalidState));
     REQUIRE(has_error(output->open({.mode_ = DeviceRouteMode::Fixed, .deviceId_ = "null"}, kMonoFormat),

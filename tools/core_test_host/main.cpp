@@ -9,10 +9,12 @@ namespace app    = tone_ferry::core::application;
 namespace domain = tone_ferry::core::domain;
 using domain::SteadyTimePoint;
 
-int main() {
+int main()
+{
     using domain::Uuid;
     const auto roundTrips{[](const Uuid& uuid) { return Uuid::parse(uuid.to_string()) == uuid; }};
-    if (!roundTrips(Uuid::random_v4()) || !roundTrips(Uuid::time_v7())) {
+    if (!roundTrips(Uuid::random_v4()) || !roundTrips(Uuid::time_v7()))
+    {
         std::cerr << "UUID backend failed round-trip validation\n";
         return EXIT_FAILURE;
     }
@@ -21,8 +23,8 @@ int main() {
     tone_ferry::tools::SmokeSession        session;
     auto&                                  root{session.root()};
     using enum app::HostOperation;
-    if (!app::run_logged_host_operation(std::clog, Start,
-                                        [&] { return root.start(tone_ferry::tools::kProbeFormat); })) {
+    if (!app::run_logged_host_operation(std::clog, Start, [&] { return root.start(tone_ferry::tools::kProbeFormat); }))
+    {
         return EXIT_FAILURE;
     }
     const auto                     selection{session.selection()};
@@ -33,26 +35,32 @@ int main() {
     const bool selected{app::run_logged_host_operation(std::clog, Dispatch, context.operationId_, [&] -> app::Status {
         auto admitted{session.commands().submit(
             selection, context, [&](app::PlayerCommandReply result) noexcept { reply = std::move(result); })};
-        if (!admitted) {
+        if (!admitted)
+        {
             return admitted;
         }
-        while (!reply && root.deliver_one(true)) {
+        while (!reply && root.deliver_one(true))
+        {
         }
-        if (!reply || reply->operation_ != context.operationId_) {
+        if (!reply || reply->operation_ != context.operationId_)
+        {
             return std::unexpected(domain::ServiceError{.code_        = domain::ErrorCode::Internal,
                                                         .messageKey_  = "host.selection_reply_missing",
                                                         .safeDetails_ = {}});
         }
-        if (!reply->result_) {
+        if (!reply->result_)
+        {
             return std::unexpected(std::move(reply->result_.error().error_));
         }
         return {};
     })};
     const bool closed{app::run_logged_host_operation(std::clog, Shutdown, [&] { return root.shutdown(); })};
-    if (!selected || !closed) {
+    if (!selected || !closed)
+    {
         return EXIT_FAILURE;
     }
-    if (!session.has_saved_selection()) {
+    if (!session.has_saved_selection())
+    {
         std::cerr << "Final selection was not saved\n";
         return EXIT_FAILURE;
     }

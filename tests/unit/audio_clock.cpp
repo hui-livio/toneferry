@@ -6,14 +6,16 @@ import ToneFerry.Core.Domain;
 import ToneFerry.Test.MockAudioOutput;
 import ToneFerry.Test.VirtualClock;
 
-namespace {
+namespace
+{
 using namespace std::chrono_literals;
 using namespace tone_ferry::core;
 using namespace tone_ferry::core::audio;
 constexpr domain::PlaybackSessionId kSession{domain::Uuid{domain::Uuid::Bytes{}}};
 constexpr domain::SteadyTimePoint   kOrigin{};
 
-TEST_CASE("audio clock follows consumed frames rather than writes or elapsed time", "[audio][clock]") {
+TEST_CASE("audio clock follows consumed frames rather than writes or elapsed time", "[audio][clock]")
+{
     constexpr PcmFormat kFormat{
         .sampleRate_ = 44100, .layout_ = ChannelLayout::Mono, .sampleType_ = SampleType::Signed16};
     audio::test::MockAudioOutput output{
@@ -69,7 +71,8 @@ TEST_CASE("audio clock follows consumed frames rather than writes or elapsed tim
     CHECK(clock.snapshot().positionMs_ == 1202);
 }
 
-TEST_CASE("audio clock estimates audible frames conservatively and never rewinds", "[audio][clock]") {
+TEST_CASE("audio clock estimates audible frames conservatively and never rewinds", "[audio][clock]")
+{
     AudioClock clock{kSession, 1, 44100, 0, kOrigin};
     REQUIRE(clock.set_running(true, kOrigin));
     AudioClockSample sample{kSession, 1, 40, {.latencyMs_ = 1}, kOrigin + 1ms};
@@ -115,7 +118,8 @@ TEST_CASE("audio clock estimates audible frames conservatively and never rewinds
     CHECK(clock.snapshot().restart_position_ms() == 10);
 }
 
-TEST_CASE("seek clock rejects old pipeline samples and preserves its anchor while buffering", "[audio][clock]") {
+TEST_CASE("seek clock rejects old pipeline samples and preserves its anchor while buffering", "[audio][clock]")
+{
     AudioClock       clock{kSession, 2, 1000, 500, kOrigin};
     AudioClockSample current{
         kSession, 2, 30, {.renderedFrames_ = 20, .queuedFrames_ = 10, .precise_ = true},
@@ -125,12 +129,22 @@ TEST_CASE("seek clock rejects old pipeline samples and preserves its anchor whil
     REQUIRE(clock.set_running(true, kOrigin + 1ms));
     const auto initial = clock.snapshot();
     auto       stale   = current;
-    SECTION("seek supersedes the old generation") { stale.generation_ = 1; }
-    SECTION("another session cannot update this clock") {
+    SECTION("seek supersedes the old generation")
+    {
+        stale.generation_ = 1;
+    }
+    SECTION("another session cannot update this clock")
+    {
         stale.session_ = domain::PlaybackSessionId{domain::Uuid::random_v4()};
     }
-    SECTION("sample at the initial start timestamp is rejected") { stale.sampledAt_ = kOrigin + 1ms; }
-    SECTION("inconsistent backend counters") { stale.timing_.renderedFrames_ = 21; }
+    SECTION("sample at the initial start timestamp is rejected")
+    {
+        stale.sampledAt_ = kOrigin + 1ms;
+    }
+    SECTION("inconsistent backend counters")
+    {
+        stale.timing_.renderedFrames_ = 21;
+    }
     CHECK_FALSE(clock.observe(stale));
     CHECK(clock.snapshot() == initial);
     REQUIRE(clock.observe(current));
@@ -152,7 +166,8 @@ TEST_CASE("seek clock rejects old pipeline samples and preserves its anchor whil
     CHECK(clock.snapshot() == confirmed);
 }
 
-TEST_CASE("audio clock dates the zero-frame anchor once at physical start", "[audio][clock]") {
+TEST_CASE("audio clock dates the zero-frame anchor once at physical start", "[audio][clock]")
+{
     AudioClock clock{kSession, 1, 1000, 500, kOrigin};
     auto       anchor = clock.snapshot();
     CHECK(anchor.restart_position_ms() == 500);
@@ -169,7 +184,8 @@ TEST_CASE("audio clock dates the zero-frame anchor once at physical start", "[au
     CHECK(clock.snapshot() == anchor);
 }
 
-TEST_CASE("audio clock bounds media milliseconds without overflowing frame counters", "[audio][clock]") {
+TEST_CASE("audio clock bounds media milliseconds without overflowing frame counters", "[audio][clock]")
+{
     constexpr auto kMaxMs     = std::numeric_limits<std::uint32_t>::max();
     constexpr auto kMaxFrames = std::numeric_limits<std::uint64_t>::max();
     REQUIRE_THROWS_AS((AudioClock{kSession, 1, 0, 0, kOrigin}), std::invalid_argument);

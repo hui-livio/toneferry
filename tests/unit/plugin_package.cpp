@@ -7,12 +7,14 @@ import ToneFerry.Core.Domain;
 import ToneFerry.Core.Plugin;
 import ToneFerry.Test.OfficialPluginFixture;
 
-namespace {
+namespace
+{
 
 using namespace tone_ferry::core;
 using namespace tone_ferry::test::official_plugin;
 
-TEST_CASE("official package gate returns the exact signed payload", "[plugin][package]") {
+TEST_CASE("official package gate returns the exact signed payload", "[plugin][package]")
+{
     const FixtureKey key{1};
     auto             files    = signed_files(key);
     auto             original = archive_bytes(files);
@@ -38,7 +40,8 @@ TEST_CASE("official package gate returns the exact signed payload", "[plugin][pa
     CHECK(reordered->package_digest() == result->package_digest());
 }
 
-TEST_CASE("verified file retains its bytes after the package is destroyed", "[plugin][package]") {
+TEST_CASE("verified file retains its bytes after the package is destroyed", "[plugin][package]")
+{
     const FixtureKey key{1};
     const auto       file = [&] {
         const auto verified = plugin::verify_official_local_plugin(archive_bytes(signed_files(key)), key.publicKey_);
@@ -50,7 +53,8 @@ TEST_CASE("verified file retains its bytes after the package is destroyed", "[pl
     CHECK(*file == "export default {};\n");
 }
 
-TEST_CASE("official package gate rejects unsupported compression before reading entries", "[plugin][package]") {
+TEST_CASE("official package gate rejects unsupported compression before reading entries", "[plugin][package]")
+{
     const FixtureKey     key{1};
     auto                 bytes = archive_bytes(signed_files(key));
     constexpr std::array kLocalHeader{std::byte{'P'}, std::byte{'K'}, std::byte{3}, std::byte{4}};
@@ -69,7 +73,8 @@ TEST_CASE("official package gate rejects unsupported compression before reading 
     CHECK(rejected.error().messageKey_ == "plugin.package_entry_invalid");
 }
 
-TEST_CASE("official package gate requires a host-owned publisher key", "[plugin][package]") {
+TEST_CASE("official package gate requires a host-owned publisher key", "[plugin][package]")
+{
     const FixtureKey official{1};
     const FixtureKey other{2};
     const auto       package = archive_bytes(signed_files(official));
@@ -78,52 +83,98 @@ TEST_CASE("official package gate requires a host-owned publisher key", "[plugin]
     CHECK_FALSE(plugin::verify_official_local_plugin(archive_bytes(signed_files(other)), official.publicKey_));
 }
 
-TEST_CASE("official package gate rejects content changes and missing signature", "[plugin][package]") {
+TEST_CASE("official package gate rejects content changes and missing signature", "[plugin][package]")
+{
     const FixtureKey key{1};
     auto             files = signed_files(key);
-    SECTION("changed entry") { files[0].second += "\n"; }
-    SECTION("changed resource") { files[1].second += "\n"; }
-    SECTION("changed raw manifest") { files[2].second += "\n"; }
-    SECTION("missing signature") { files.pop_back(); }
-    SECTION("extra file") { files.emplace_back("extra.txt", "additional content"); }
-    SECTION("missing resource") { files.erase(files.begin() + 1); }
+    SECTION("changed entry")
+    {
+        files[0].second += "\n";
+    }
+    SECTION("changed resource")
+    {
+        files[1].second += "\n";
+    }
+    SECTION("changed raw manifest")
+    {
+        files[2].second += "\n";
+    }
+    SECTION("missing signature")
+    {
+        files.pop_back();
+    }
+    SECTION("extra file")
+    {
+        files.emplace_back("extra.txt", "additional content");
+    }
+    SECTION("missing resource")
+    {
+        files.erase(files.begin() + 1);
+    }
     CHECK_FALSE(plugin::verify_official_local_plugin(archive_bytes(files), key.publicKey_));
 }
 
-TEST_CASE("official package gate rejects invalid signature records", "[plugin][package]") {
+TEST_CASE("official package gate rejects invalid signature records", "[plugin][package]")
+{
     const FixtureKey key{1};
     auto             files     = signed_files(key);
     auto&            signature = files.back().second;
-    SECTION("invalid record") { signature = "{}"; }
-    SECTION("unsupported version") { signature.replace(signature.find(":1"), 2, ":2"); }
-    SECTION("invalid fingerprint") { signature.replace(signature.find("sha256:"), 7, "SHA256:"); }
-    SECTION("unsupported algorithm") { signature.replace(signature.find("Ed25519"), 7, "unknown"); }
-    SECTION("duplicate field") { signature.insert(1, R"("keyId":"toneferry.test",)"); }
-    SECTION("unexpected field") { signature.insert(1, R"("extra":true,)"); }
-    SECTION("key ID mismatch") {
+    SECTION("invalid record")
+    {
+        signature = "{}";
+    }
+    SECTION("unsupported version")
+    {
+        signature.replace(signature.find(":1"), 2, ":2");
+    }
+    SECTION("invalid fingerprint")
+    {
+        signature.replace(signature.find("sha256:"), 7, "SHA256:");
+    }
+    SECTION("unsupported algorithm")
+    {
+        signature.replace(signature.find("Ed25519"), 7, "unknown");
+    }
+    SECTION("duplicate field")
+    {
+        signature.insert(1, R"("keyId":"toneferry.test",)");
+    }
+    SECTION("unexpected field")
+    {
+        signature.insert(1, R"("extra":true,)");
+    }
+    SECTION("key ID mismatch")
+    {
         signature.replace(signature.find("toneferry.test"), std::string_view{"toneferry.test"}.size(), "other.signer");
     }
-    SECTION("padded key encoding") {
+    SECTION("padded key encoding")
+    {
         const auto keyStart = signature.find(R"("publicKey":")") + std::string_view{R"("publicKey":")"}.size();
         signature.insert(signature.find('"', keyStart), "=");
     }
     CHECK_FALSE(plugin::verify_official_local_plugin(archive_bytes(files), key.publicKey_));
 }
-TEST_CASE("official package gate requires the official local scope and signed entry", "[plugin][package]") {
+TEST_CASE("official package gate requires the official local scope and signed entry", "[plugin][package]")
+{
     const FixtureKey key{1};
     Files            payload{
         {"index.js", "export default {};\n"}
     };
     std::string raw{kManifest};
     std::string canonical{kCanonicalManifest};
-    SECTION("different plugin ID") {
+    SECTION("different plugin ID")
+    {
         raw.replace(raw.find("toneferry.local-file"), std::string_view{"toneferry.local-file"}.size(),
                     "example.local-file");
         canonical.replace(canonical.find("toneferry.local-file"), std::string_view{"toneferry.local-file"}.size(),
                           "example.local-file");
     }
-    SECTION("missing entry") { payload[0].first = "alternative.js"; }
-    SECTION("account permission outside the local preview") {
+    SECTION("missing entry")
+    {
+        payload[0].first = "alternative.js";
+    }
+    SECTION("account permission outside the local preview")
+    {
         raw.replace(raw.find(R"("localMedia":true)"), std::string_view{R"("localMedia":true)"}.size(),
                     R"("account":{"profile":true,"refresh":false,"signing":false},"localMedia":true)");
         canonical.replace(canonical.find(R"("localMedia":true)"), std::string_view{R"("localMedia":true)"}.size(),
@@ -137,13 +188,17 @@ TEST_CASE("official package gate requires the official local scope and signed en
     CHECK(result.error().messageKey_ == "plugin.package_official_scope_invalid");
 }
 
-TEST_CASE("official load plan exposes only verified bytes and supported Host API grants", "[plugin][package][load]") {
+TEST_CASE("official load plan exposes only verified bytes and supported Host API grants", "[plugin][package][load]")
+{
     const FixtureKey key{1};
     std::string      raw{kManifest};
     std::string      canonical{kCanonicalManifest};
     bool             storageRequested = false;
-    SECTION("no storage permission") {}
-    SECTION("storage uses the signed quota") {
+    SECTION("no storage permission")
+    {
+    }
+    SECTION("storage uses the signed quota")
+    {
         constexpr std::string_view kPermission = R"("localMedia":true,)"
                                                  R"("storage":{"maxKeys":3,"quotaBytes":2048})";
         constexpr std::string_view kOriginal   = R"("localMedia":true)";
@@ -165,13 +220,15 @@ TEST_CASE("official load plan exposes only verified bytes and supported Host API
     CHECK(grants.localMedia_);
     CHECK(grants.logger_);
     REQUIRE(grants.storage_.has_value() == storageRequested);
-    if (grants.storage_) {
+    if (grants.storage_)
+    {
         CHECK(grants.storage_->quotaBytes_ == 2048);
         CHECK(grants.storage_->maxKeys_ == 3);
     }
 }
 
-TEST_CASE("official load plan rejects a signed but incompatible package or runtime", "[plugin][package][load]") {
+TEST_CASE("official load plan rejects a signed but incompatible package or runtime", "[plugin][package][load]")
+{
     const FixtureKey key{1};
     std::string      raw{kManifest};
     std::string      canonical{kCanonicalManifest};
@@ -183,24 +240,29 @@ TEST_CASE("official load plan rejects a signed but incompatible package or runti
     };
     std::string_view linkedVersion{"0.18.0"};
     std::string_view messageKey;
-    SECTION("a newer linked runtime is not automatically supported even when the package matches it") {
+    SECTION("a newer linked runtime is not automatically supported even when the package matches it")
+    {
         linkedVersion = "0.18.1";
         replaceVersion("0.18.0", linkedVersion);
         messageKey = "plugin.load_linked_runtime_unsupported";
     }
-    SECTION("the linked runtime version is missing") {
+    SECTION("the linked runtime version is missing")
+    {
         linkedVersion = "";
         messageKey    = "plugin.load_linked_runtime_unsupported";
     }
-    SECTION("a prerelease is not the packaged runtime release") {
+    SECTION("a prerelease is not the packaged runtime release")
+    {
         replaceVersion("0.18.0", "0.18.0-rc.1");
         messageKey = "plugin.load_package_runtime_incompatible";
     }
-    SECTION("a newer Host API minor version is not automatically supported") {
+    SECTION("a newer Host API minor version is not automatically supported")
+    {
         replaceVersion(R"("host":"1.0")", R"("host":"1.1")");
         messageKey = "plugin.load_host_api_incompatible";
     }
-    SECTION("the Provider API has an independent version check") {
+    SECTION("the Provider API has an independent version check")
+    {
         replaceVersion(R"("provider":"1.0")", R"("provider":"2.0")");
         messageKey = "plugin.load_provider_api_incompatible";
     }
@@ -213,7 +275,8 @@ TEST_CASE("official load plan rejects a signed but incompatible package or runti
     CHECK(plan.error().messageKey_ == messageKey);
 }
 
-TEST_CASE("official package gate treats a nested ZIP64 as ordinary signed content", "[plugin][package]") {
+TEST_CASE("official package gate treats a nested ZIP64 as ordinary signed content", "[plugin][package]")
+{
     const FixtureKey key{1};
     // An independent ZIP64 fixture containing only readme.txt, produced with Python zipfile.
     constexpr std::string_view kEncoded =
@@ -243,10 +306,12 @@ TEST_CASE("official package gate treats a nested ZIP64 as ordinary signed conten
     CHECK(*file == resource);
 }
 
-TEST_CASE("official package gate ignores a nested ZIP footer outside the footer search window", "[plugin][package]") {
+TEST_CASE("official package gate ignores a nested ZIP footer outside the footer search window", "[plugin][package]")
+{
     const FixtureKey key{1};
     Files            nestedFiles;
-    for (int index = 0; index < 257; ++index) {
+    for (int index = 0; index < 257; ++index)
+    {
         nestedFiles.emplace_back("notes/" + std::to_string(index) + ".txt", "Sample resource\n");
     }
     const auto        nestedBytes = archive_bytes(nestedFiles);
@@ -277,41 +342,54 @@ TEST_CASE("official package gate ignores a nested ZIP footer outside the footer 
         return bytes;
     };
 
-    SECTION("just outside the search window") {
+    SECTION("just outside the search window")
+    {
         const auto verified = plugin::verify_official_local_plugin(withFooterAtDistance(kScanSize + 1), key.publicKey_);
         REQUIRE(verified);
         const auto file = verified->file("resources/notes.zip");
         REQUIRE(file);
         CHECK(*file == resource);
     }
-    SECTION("at the start of the search window") {
+    SECTION("at the start of the search window")
+    {
         const auto rejected = plugin::verify_official_local_plugin(withFooterAtDistance(kScanSize), key.publicKey_);
         REQUIRE_FALSE(rejected);
         CHECK(rejected.error().messageKey_ == "plugin.package_entry_count_invalid");
     }
 }
 
-TEST_CASE("official package gate limits ZIP header metadata", "[plugin][package]") {
+TEST_CASE("official package gate limits ZIP header metadata", "[plugin][package]")
+{
     const FixtureKey key{1};
     zip_flags_t      location   = ZIP_FL_LOCAL;
     std::size_t      fieldBytes = 1;
     std::size_t      count      = 1;
-    SECTION("local extra field count") { count = 33; }
-    SECTION("central extra field count") {
+    SECTION("local extra field count")
+    {
+        count = 33;
+    }
+    SECTION("central extra field count")
+    {
         count    = 33;
         location = ZIP_FL_CENTRAL;
     }
-    SECTION("local extra field bytes") { fieldBytes = 4096; }
-    SECTION("central extra field bytes") {
+    SECTION("local extra field bytes")
+    {
+        fieldBytes = 4096;
+    }
+    SECTION("central extra field bytes")
+    {
         fieldBytes = 4096;
         location   = ZIP_FL_CENTRAL;
     }
     const auto bytes    = archive_bytes(signed_files(key), ZIP_CM_STORE, [&](zip_t* archive, zip_uint64_t entry) {
-        if (entry != 0) {
+        if (entry != 0)
+        {
             return;
         }
         const std::vector<unsigned char> data(fieldBytes, 1);
-        for (std::size_t index = 0; index < count; ++index) {
+        for (std::size_t index = 0; index < count; ++index)
+        {
             const auto fieldId = static_cast<zip_uint16_t>(0xca00U + index);
             REQUIRE(zip_file_extra_field_set(archive, entry, fieldId, ZIP_EXTRA_FIELD_NEW, data.data(),
                                              static_cast<zip_uint16_t>(data.size()), location) == 0);
@@ -322,20 +400,28 @@ TEST_CASE("official package gate limits ZIP header metadata", "[plugin][package]
     CHECK(rejected.error().messageKey_ == "plugin.package_zip_metadata_limit");
 }
 
-TEST_CASE("official package gate limits JSON metadata before parsing", "[plugin][package]") {
+TEST_CASE("official package gate limits JSON metadata before parsing", "[plugin][package]")
+{
     const FixtureKey      key{1};
     constexpr std::size_t kManifestLimit  = 64 * 1024;
     constexpr std::size_t kSignatureLimit = 4 * 1024;
     auto                  files           = signed_files(key);
     // JSON whitespace keeps the documents well formed and isolates the size policy.
-    SECTION("manifest") { files[2].second.resize(kManifestLimit + 1, ' '); }
-    SECTION("signature") { files[3].second.resize(kSignatureLimit + 1, ' '); }
+    SECTION("manifest")
+    {
+        files[2].second.resize(kManifestLimit + 1, ' ');
+    }
+    SECTION("signature")
+    {
+        files[3].second.resize(kSignatureLimit + 1, ' ');
+    }
     const auto rejected = plugin::verify_official_local_plugin(archive_bytes(files), key.publicKey_);
     REQUIRE_FALSE(rejected);
     CHECK(rejected.error().messageKey_ == "plugin.package_json_metadata_limit");
 }
 
-TEST_CASE("official package gate preserves UTF-8 resource paths", "[plugin][package]") {
+TEST_CASE("official package gate preserves UTF-8 resource paths", "[plugin][package]")
+{
     const FixtureKey key{1};
     Files            files{
         {"index.js",           "export default {};\n"},
@@ -351,7 +437,8 @@ TEST_CASE("official package gate preserves UTF-8 resource paths", "[plugin][pack
     CHECK(*resource == "fixture");
 }
 
-TEST_CASE("official package gate checks raw entry paths before opening the ZIP", "[plugin][package]") {
+TEST_CASE("official package gate checks raw entry paths before opening the ZIP", "[plugin][package]")
+{
     const FixtureKey key{1};
     auto             files = signed_files(key);
     files.emplace_back("resources/note.txt", "fixture");
@@ -360,14 +447,21 @@ TEST_CASE("official package gate checks raw entry paths before opening the ZIP",
     const auto matchesName = [&](std::byte byte, char character) { return byte == static_cast<std::byte>(character); };
     auto       local       = std::ranges::search(bytes, name, matchesName);
     REQUIRE_FALSE(local.empty());
-    SECTION("invalid path byte") { local.begin()[name.find('/')] = std::byte{}; }
-    SECTION("inconsistent header names") { *local.begin() = std::byte{'R'}; }
+    SECTION("invalid path byte")
+    {
+        local.begin()[name.find('/')] = std::byte{};
+    }
+    SECTION("inconsistent header names")
+    {
+        *local.begin() = std::byte{'R'};
+    }
     const auto rejected = plugin::verify_official_local_plugin(bytes, key.publicKey_);
     REQUIRE_FALSE(rejected);
     CHECK(rejected.error().messageKey_ == "plugin.package_path_invalid");
 }
 
-TEST_CASE("official package gate accepts an ordinary comment but rejects competing footers", "[plugin][package]") {
+TEST_CASE("official package gate accepts an ordinary comment but rejects competing footers", "[plugin][package]")
+{
     const FixtureKey      key{1};
     auto                  bytes       = archive_bytes(signed_files(key));
     constexpr std::size_t kFooterSize = 22;
@@ -376,17 +470,20 @@ TEST_CASE("official package gate accepts an ordinary comment but rejects competi
     std::vector<std::byte> footer{bytes.end() - kFooterSize, bytes.end()};
     bytes[footerOffset + 20] = std::byte{kFooterSize};
 
-    SECTION("ordinary comment") {
+    SECTION("ordinary comment")
+    {
         bytes.resize(bytes.size() + kFooterSize, std::byte{'a'});
         CHECK(plugin::verify_official_local_plugin(bytes, key.publicKey_));
     }
-    SECTION("comment with a second footer pointing to the same directory") {
+    SECTION("comment with a second footer pointing to the same directory")
+    {
         bytes.insert(bytes.end(), footer.begin(), footer.end());
         const auto rejected = plugin::verify_official_local_plugin(bytes, key.publicKey_);
         REQUIRE_FALSE(rejected);
         CHECK(rejected.error().messageKey_ == "plugin.package_open_failed");
     }
-    SECTION("a non-final footer still counts against the entry limit") {
+    SECTION("a non-final footer still counts against the entry limit")
+    {
         constexpr std::byte kLowByte{1};  // 257 entries, one above the limit.
         constexpr std::byte kHighByte{1};
         footer[8] = footer[10] = kLowByte;
@@ -400,19 +497,26 @@ TEST_CASE("official package gate accepts an ordinary comment but rejects competi
     }
 }
 
-TEST_CASE("official package gate enforces container limits", "[plugin][package]") {
+TEST_CASE("official package gate enforces container limits", "[plugin][package]")
+{
     const FixtureKey key{1};
-    SECTION("empty container") { CHECK_FALSE(plugin::verify_official_local_plugin({}, key.publicKey_)); }
-    SECTION("too many entries") {
+    SECTION("empty container")
+    {
+        CHECK_FALSE(plugin::verify_official_local_plugin({}, key.publicKey_));
+    }
+    SECTION("too many entries")
+    {
         auto files = signed_files(key);
-        for (int index = 0; index < 256; ++index) {
+        for (int index = 0; index < 256; ++index)
+        {
             files.emplace_back("resources/fixture" + std::to_string(index) + ".txt", "fixture");
         }
         const auto result = plugin::verify_official_local_plugin(archive_bytes(files), key.publicKey_);
         REQUIRE_FALSE(result);
         CHECK(result.error().messageKey_ == "plugin.package_entry_count_invalid");
     }
-    SECTION("directory contains more entries than declared") {
+    SECTION("directory contains more entries than declared")
+    {
         auto                 bytes = archive_bytes(signed_files(key));
         constexpr std::array kEndSignature{std::byte{'P'}, std::byte{'K'}, std::byte{5}, std::byte{6}};
         const auto           end = std::ranges::find_end(bytes, kEndSignature);
@@ -425,7 +529,8 @@ TEST_CASE("official package gate enforces container limits", "[plugin][package]"
         REQUIRE_FALSE(result);
         CHECK(result.error().messageKey_ == "plugin.package_entry_count_invalid");
     }
-    SECTION("oversized file") {
+    SECTION("oversized file")
+    {
         auto files = signed_files(key);
         files.emplace_back("resources/large.txt", std::string(16 * 1024 * 1024 + 1, 'a'));
         const auto result = plugin::verify_official_local_plugin(archive_bytes(files), key.publicKey_);

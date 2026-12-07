@@ -2,7 +2,8 @@ module ToneFerry.Core.Plugin:ZipDirectory;
 
 import std;
 
-namespace tone_ferry::core::plugin {
+namespace tone_ferry::core::plugin
+{
 
 /**
  * @brief Preflights the ZIP central directory.

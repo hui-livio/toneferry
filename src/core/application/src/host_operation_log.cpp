@@ -3,11 +3,15 @@ module ToneFerry.Core.Application;
 import std;
 import ToneFerry.Core.Domain;
 
-namespace tone_ferry::core::application {
-namespace {
+namespace tone_ferry::core::application
+{
+namespace
+{
 
-std::string_view operation_name(HostOperation operation) noexcept {
-    switch (operation) {
+std::string_view operation_name(HostOperation operation) noexcept
+{
+    switch (operation)
+    {
     case HostOperation::Start:
         return "host.start";
     case HostOperation::Dispatch:
@@ -18,9 +22,11 @@ std::string_view operation_name(HostOperation operation) noexcept {
     return "host.unknown";
 }
 
-std::string_view error_name(domain::ErrorCode code) noexcept {
+std::string_view error_name(domain::ErrorCode code) noexcept
+{
     using enum domain::ErrorCode;
-    switch (code) {
+    switch (code)
+    {
     case InvalidArgument:
         return "InvalidArgument";
     case InvalidState:
@@ -95,7 +101,8 @@ std::string_view error_name(domain::ErrorCode code) noexcept {
 
 std::string format_host_operation_log(HostOperation operation, domain::OperationId requestId,
                                       domain::UtcTimePoint finishedAt, domain::SteadyDuration elapsed,
-                                      const domain::Result<void>& result) {
+                                      const domain::Result<void>& result)
+{
     using namespace std::chrono;
     const auto timestamp = floor<milliseconds>(finishedAt.time_since_epoch()).count();
     const auto duration  = duration_cast<milliseconds>(std::max(elapsed, domain::SteadyDuration::zero())).count();
@@ -106,17 +113,22 @@ std::string format_host_operation_log(HostOperation operation, domain::Operation
 }
 
 bool run_logged_host_operation(std::ostream& sink, HostOperation operation,
-                               const std::function<domain::Result<void>()>& action) {
+                               const std::function<domain::Result<void>()>& action)
+{
     return run_logged_host_operation(sink, operation, domain::OperationId{domain::Uuid::random_v4()}, action);
 }
 
 bool run_logged_host_operation(std::ostream& sink, HostOperation operation, domain::OperationId requestId,
-                               const std::function<domain::Result<void>()>& action) {
+                               const std::function<domain::Result<void>()>& action)
+{
     const auto           start = domain::SteadyTimePoint::clock::now();
     domain::Result<void> result;
-    try {
+    try
+    {
         result = action();
-    } catch (...) {
+    }
+    catch (...)
+    {
         result = std::unexpected(
             domain::ServiceError{.code_ = domain::ErrorCode::Internal, .messageKey_ = {}, .safeDetails_ = {}});
     }

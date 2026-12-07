@@ -7,14 +7,16 @@ import ToneFerry.Core.Plugin;
 import ToneFerry.Test.MockByteStream;
 import ToneFerry.Test.VirtualClock;
 
-namespace {
+namespace
+{
 
 using namespace tone_ferry::core;
 using plugin::ProviderCapability;
 using plugin::ProviderManifest;
 using plugin::ProviderMode;
 
-TEST_CASE("byte stream read results enforce progress and buffer invariants", "[plugin][stream]") {
+TEST_CASE("byte stream read results enforce progress and buffer invariants", "[plugin][stream]")
+{
     CHECK(audio::ReadResult{.bytes_ = 1, .status_ = audio::ReadStatus::Progress}.is_valid_for(4));
     CHECK_FALSE(audio::ReadResult{.bytes_ = 0, .status_ = audio::ReadStatus::Progress}.is_valid_for(4));
     CHECK(audio::ReadResult{.bytes_ = 0, .status_ = audio::ReadStatus::WouldBlock}.is_valid_for(4));
@@ -23,14 +25,26 @@ TEST_CASE("byte stream read results enforce progress and buffer invariants", "[p
     CHECK_FALSE(audio::ReadResult{.bytes_ = 5, .status_ = audio::ReadStatus::Progress}.is_valid_for(4));
 }
 
-TEST_CASE("validated byte stream reads reject invalid adapter results", "[plugin][stream]") {
-    struct InvalidStream final : audio::IByteStream {
-        domain::Result<audio::ReadResult> read_raw(std::span<std::byte>) override {
+TEST_CASE("validated byte stream reads reject invalid adapter results", "[plugin][stream]")
+{
+    struct InvalidStream final : audio::IByteStream
+    {
+        domain::Result<audio::ReadResult> read_raw(std::span<std::byte>) override
+        {
             return audio::ReadResult{.bytes_ = 0, .status_ = audio::ReadStatus::Progress};
         }
-        domain::Result<audio::SeekResult> seek(audio::SeekTarget) override { return audio::SeekResult{}; }
-        audio::StreamCapabilities capabilities() const noexcept override { return {}; }
-        domain::Result<void> cancel() override { return {}; }
+        domain::Result<audio::SeekResult> seek(audio::SeekTarget) override
+        {
+            return audio::SeekResult{};
+        }
+        audio::StreamCapabilities capabilities() const noexcept override
+        {
+            return {};
+        }
+        domain::Result<void> cancel() override
+        {
+            return {};
+        }
     } stream;
 
     std::array<std::byte, 4> buffer{};
@@ -39,10 +53,18 @@ TEST_CASE("validated byte stream reads reject invalid adapter results", "[plugin
     CHECK(result.error().messageKey_ == "stream.invalid_read_result");
 }
 
-class HostProbe final : public plugin::LocalMediaHost {
+class HostProbe final : public plugin::LocalMediaHost
+{
 public:
-    enum class Authorization { Staged, Active, CleanupPending, Revoked };
-    struct StoredAsset {
+    enum class Authorization
+    {
+        Staged,
+        Active,
+        CleanupPending,
+        Revoked
+    };
+    struct StoredAsset
+    {
         plugin::LocalMediaDescription description_;
         domain::ProviderId            owner_;
         Authorization                 authorization_   = Authorization::Staged;
@@ -52,7 +74,9 @@ public:
     explicit HostProbe(std::shared_ptr<Assets>           saved = std::make_shared<Assets>(),
                        plugin::LocalMediaCapabilityStore store = plugin::LocalMediaCapabilityStore{})
         : LocalMediaHost([this]() noexcept { return clock_.now(); }, std::move(store)), saved_(std::move(saved)),
-          assets_(*saved_) {}
+          assets_(*saved_)
+    {
+    }
 
     tone_ferry::test::VirtualClock clock_;
 
@@ -82,10 +106,16 @@ public:
     unsigned              persistCalls_ = 0;
 
 private:
-    class ProbeStream final : public audio::test::MockByteStream {
+    class ProbeStream final : public audio::test::MockByteStream
+    {
     public:
-        ProbeStream(std::byte value, unsigned& destroyed) : MockByteStream({value}), destroyed_(destroyed) {}
-        ~ProbeStream() override { ++destroyed_; }
+        ProbeStream(std::byte value, unsigned& destroyed) : MockByteStream({value}), destroyed_(destroyed)
+        {
+        }
+        ~ProbeStream() override
+        {
+            ++destroyed_;
+        }
 
     private:
         unsigned& destroyed_;
@@ -93,20 +123,23 @@ private:
 
     domain::Result<plugin::LocalMediaDescription>
     do_prepare_authorization(const plugin::LocalFileSelection& selection,
-                             const domain::OperationContext&   context) override {
+                             const domain::OperationContext&   context) override
+    {
         plugin::LocalMediaDescription description{
             .asset_       = domain::LocalAssetId{domain::Uuid::random_v4()},
             .displayName_ = selection.displayName_,
             .mediaType_   = "audio/flac",
         };
         assets_.emplace_back(std::move(description), *context.provider_);
-        if (advanceDuringAuthorize_) {
+        if (advanceDuringAuthorize_)
+        {
             clock_.advance_by(std::chrono::seconds{1});
         }
         return assets_.back().description_;
     }
     domain::Result<void> do_activate_authorization(domain::LocalAssetId            id,
-                                                   const domain::OperationContext& context) override {
+                                                   const domain::OperationContext& context) override
+    {
         ++activationCalls_;
         const auto unconfirmed = [&] {
             return std::unexpected(domain::ServiceError{
@@ -117,17 +150,22 @@ private:
                 .safeDetails_ = {{"reason", "acknowledgement_lost"}},
             });
         };
-        for (auto& asset : assets_) {
+        for (auto& asset : assets_)
+        {
             if (asset.description_.asset_ == id && asset.owner_ == *context.provider_ &&
-                asset.authorization_ == Authorization::Staged && !failActivation_) {
-                if (unknownActivationBeforeCommit_) {
+                asset.authorization_ == Authorization::Staged && !failActivation_)
+            {
+                if (unknownActivationBeforeCommit_)
+                {
                     return unconfirmed();
                 }
                 asset.authorization_ = Authorization::Active;
-                if (afterActivation_) {
+                if (afterActivation_)
+                {
                     afterActivation_();
                 }
-                if (unknownActivationAfterCommit_) {
+                if (unknownActivationAfterCommit_)
+                {
                     return unconfirmed();
                 }
                 return {};
@@ -137,24 +175,31 @@ private:
             .code_ = domain::ErrorCode::StorageFailure, .messageKey_ = "test.activation_failed", .safeDetails_ = {}});
     }
     domain::Result<void> do_rollback_authorize(const plugin::LocalMediaDescription& description,
-                                               const domain::OperationContext&) override {
+                                               const domain::OperationContext&) override
+    {
         ++rollbackCalls_;
-        if (failRollback_) {
+        if (failRollback_)
+        {
             return std::unexpected(domain::ServiceError{.messageKey_ = "test.rollback_failed", .safeDetails_ = {}});
         }
         forget(description.asset_);
         return {};
     }
     domain::Result<void> do_check_authorization(domain::LocalAssetId            id,
-                                                const domain::OperationContext& context) override {
-        for (const auto& asset : assets_) {
-            if (asset.description_.asset_ == id) {
-                if (asset.owner_ != *context.provider_ || asset.authorization_ != Authorization::Active) {
+                                                const domain::OperationContext& context) override
+    {
+        for (const auto& asset : assets_)
+        {
+            if (asset.description_.asset_ == id)
+            {
+                if (asset.owner_ != *context.provider_ || asset.authorization_ != Authorization::Active)
+                {
                     return std::unexpected(domain::ServiceError{.code_        = domain::ErrorCode::Forbidden,
                                                                 .messageKey_  = "test.not_authorized",
                                                                 .safeDetails_ = {}});
                 }
-                if (!asset.identityMatches_) {
+                if (!asset.identityMatches_)
+                {
                     return std::unexpected(domain::ServiceError{.code_        = domain::ErrorCode::NotFound,
                                                                 .messageKey_  = "test.file_unavailable",
                                                                 .safeDetails_ = {}});
@@ -166,15 +211,20 @@ private:
             .code_ = domain::ErrorCode::NotFound, .messageKey_ = "test.not_found", .safeDetails_ = {}});
     }
     domain::Result<plugin::LocalMediaDescription> do_describe(domain::LocalAssetId            id,
-                                                              const domain::OperationContext& context) override {
+                                                              const domain::OperationContext& context) override
+    {
         const auto authorized = do_check_authorization(id, context);
-        if (!authorized) {
+        if (!authorized)
+        {
             return std::unexpected(authorized.error());
         }
-        for (const auto& asset : assets_) {
-            if (asset.description_.asset_ == id) {
+        for (const auto& asset : assets_)
+        {
+            if (asset.description_.asset_ == id)
+            {
                 auto result = asset.description_;
-                if (afterDescribe_) {
+                if (afterDescribe_)
+                {
                     afterDescribe_();
                 }
                 return result;
@@ -183,36 +233,44 @@ private:
         return std::unexpected(domain::ServiceError{
             .code_ = domain::ErrorCode::NotFound, .messageKey_ = "test.not_found", .safeDetails_ = {}});
     }
-    domain::Result<ByteStream> do_open_stream(domain::LocalAssetId            id,
-                                              const domain::OperationContext& context) override {
+    domain::Result<ByteStream> do_open_stream(domain::LocalAssetId id, const domain::OperationContext& context) override
+    {
         ++openStreamCalls_;
         const auto description = do_describe(id, context);
-        if (!description) {
+        if (!description)
+        {
             return std::unexpected(description.error());
         }
         auto stream =
             std::make_unique<ProbeStream>(static_cast<std::byte>(description->displayName_.front()), destroyedStreams_);
-        if (afterOpen_) {
+        if (afterOpen_)
+        {
             afterOpen_();
         }
         return stream;
     }
     domain::Result<void> do_persist_revocation(domain::LocalAssetId            id,
-                                               const domain::OperationContext& context) override {
+                                               const domain::OperationContext& context) override
+    {
         ++persistCalls_;
-        for (auto& asset : assets_) {
-            if (asset.description_.asset_ != id) {
+        for (auto& asset : assets_)
+        {
+            if (asset.description_.asset_ != id)
+            {
                 continue;
             }
-            if (asset.owner_ != *context.provider_) {
+            if (asset.owner_ != *context.provider_)
+            {
                 return std::unexpected(domain::ServiceError{
                     .code_ = domain::ErrorCode::Forbidden, .messageKey_ = "test.not_owner", .safeDetails_ = {}});
             }
             if (!failPersistBeforeCommit_ &&
-                (asset.authorization_ == Authorization::Active || asset.authorization_ == Authorization::Staged)) {
+                (asset.authorization_ == Authorization::Active || asset.authorization_ == Authorization::Staged))
+            {
                 asset.authorization_ = Authorization::CleanupPending;
             }
-            if (failPersistBeforeCommit_ || failPersistAfterCommit_) {
+            if (failPersistBeforeCommit_ || failPersistAfterCommit_)
+            {
                 return std::unexpected(domain::ServiceError{.code_        = domain::ErrorCode::StorageFailure,
                                                             .messageKey_  = "test.persist_failed",
                                                             .safeDetails_ = {}});
@@ -223,22 +281,28 @@ private:
             .code_ = domain::ErrorCode::NotFound, .messageKey_ = "test.not_found", .safeDetails_ = {}});
     }
     domain::Result<bool> do_is_revocation_persisted(domain::LocalAssetId            id,
-                                                    const domain::OperationContext& context) override {
-        if (failRevocationRead_) {
+                                                    const domain::OperationContext& context) override
+    {
+        if (failRevocationRead_)
+        {
             return std::unexpected(domain::ServiceError{
                 .code_ = domain::ErrorCode::StorageFailure, .messageKey_ = "test.read_failed", .safeDetails_ = {}});
         }
-        for (const auto& asset : assets_) {
-            if (asset.description_.asset_ != id) {
+        for (const auto& asset : assets_)
+        {
+            if (asset.description_.asset_ != id)
+            {
                 continue;
             }
-            if (asset.owner_ != *context.provider_) {
+            if (asset.owner_ != *context.provider_)
+            {
                 return std::unexpected(domain::ServiceError{
                     .code_ = domain::ErrorCode::Forbidden, .messageKey_ = "test.not_owner", .safeDetails_ = {}});
             }
             const bool persisted =
                 asset.authorization_ == Authorization::CleanupPending || asset.authorization_ == Authorization::Revoked;
-            if (afterRevocationRead_) {
+            if (afterRevocationRead_)
+            {
                 afterRevocationRead_();
             }
             return persisted;
@@ -246,15 +310,19 @@ private:
         return std::unexpected(domain::ServiceError{
             .code_ = domain::ErrorCode::NotFound, .messageKey_ = "test.not_found", .safeDetails_ = {}});
     }
-    domain::Result<void> do_cleanup_revoked_asset(domain::LocalAssetId id, const domain::OperationContext&) override {
+    domain::Result<void> do_cleanup_revoked_asset(domain::LocalAssetId id, const domain::OperationContext&) override
+    {
         ++revokeCalls_;
-        if (failRevoke_) {
+        if (failRevoke_)
+        {
             return std::unexpected(domain::ServiceError{
                 .code_ = domain::ErrorCode::OutcomeUnknown, .messageKey_ = "test.revoke_failed", .safeDetails_ = {}});
         }
-        for (auto& asset : assets_) {
+        for (auto& asset : assets_)
+        {
             if (asset.description_.asset_ == id && (asset.authorization_ == Authorization::CleanupPending ||
-                                                    asset.authorization_ == Authorization::Revoked)) {
+                                                    asset.authorization_ == Authorization::Revoked))
+            {
                 asset.authorization_ = Authorization::Revoked;
                 return {};
             }
@@ -262,12 +330,14 @@ private:
         return std::unexpected(domain::ServiceError{
             .code_ = domain::ErrorCode::InvalidState, .messageKey_ = "test.not_persisted", .safeDetails_ = {}});
     }
-    void forget(domain::LocalAssetId id) {
+    void forget(domain::LocalAssetId id)
+    {
         std::erase_if(assets_, [&](const auto& asset) { return asset.description_.asset_ == id; });
     }
 };
 
-domain::OperationContext host_context(domain::SteadyTimePoint deadline = domain::SteadyTimePoint::max()) {
+domain::OperationContext host_context(domain::SteadyTimePoint deadline = domain::SteadyTimePoint::max())
+{
     return {
         .operationId_        = domain::OperationId{domain::Uuid::random_v4()},
         .playbackSessionId_  = domain::PlaybackSessionId{domain::Uuid::random_v4()},
@@ -279,14 +349,16 @@ domain::OperationContext host_context(domain::SteadyTimePoint deadline = domain:
     };
 }
 
-TEST_CASE("LocalMediaHost routes each validated reference to its own asset", "[plugin][local-media]") {
+TEST_CASE("LocalMediaHost routes each validated reference to its own asset", "[plugin][local-media]")
+{
     HostProbe  host;
     const auto context = host_context();
     const auto a       = host.authorize({.path_ = "a.flac", .displayName_ = "a"}, context);
     const auto b       = host.authorize({.path_ = "b.flac", .displayName_ = "b"}, context);
     REQUIRE(a);
     REQUIRE(b);
-    for (const auto* grant : {&*a, &*b}) {
+    for (const auto* grant : {&*a, &*b})
+    {
         const auto description = host.describe(grant->assetRef_, context);
         REQUIRE(description);
         CHECK(description->asset_ == grant->asset_);
@@ -320,7 +392,8 @@ TEST_CASE("LocalMediaHost routes each validated reference to its own asset", "[p
     CHECK(host.describe(b->assetRef_, context));
 }
 
-TEST_CASE("LocalMediaHost issues new references from saved authorization", "[plugin][local-media]") {
+TEST_CASE("LocalMediaHost issues new references from saved authorization", "[plugin][local-media]")
+{
     HostProbe  host;
     const auto import  = host_context(host.clock_.now() + std::chrono::seconds{1});
     const auto granted = host.authorize({.path_ = "a.flac", .displayName_ = "a"}, import);
@@ -343,7 +416,8 @@ TEST_CASE("LocalMediaHost issues new references from saved authorization", "[plu
     CHECK(host.open_stream(*playback, play));
 }
 
-TEST_CASE("LocalMediaHost does not hand off streams after an operation becomes invalid", "[plugin][local-media]") {
+TEST_CASE("LocalMediaHost does not hand off streams after an operation becomes invalid", "[plugin][local-media]")
+{
     HostProbe  host;
     const auto context = host_context(host.clock_.now() + std::chrono::seconds{1});
     const auto grant   = host.authorize({.path_ = "a.flac", .displayName_ = "a"}, context);
@@ -351,14 +425,17 @@ TEST_CASE("LocalMediaHost does not hand off streams after an operation becomes i
     const auto playback = host.create_playback_ref(grant->assetRef_, context);
     REQUIRE(playback);
     auto expected = domain::ErrorCode::Cancelled;
-    SECTION("cancellation during file I/O") {
+    SECTION("cancellation during file I/O")
+    {
         host.afterOpen_ = [&] { context.cancellation_.cancel(); };
     }
-    SECTION("deadline during file I/O") {
+    SECTION("deadline during file I/O")
+    {
         expected        = domain::ErrorCode::DeadlineExceeded;
         host.afterOpen_ = [&] { host.clock_.advance_to(context.deadline_); };
     }
-    SECTION("revocation while file I/O is outstanding") {
+    SECTION("revocation while file I/O is outstanding")
+    {
         expected        = domain::ErrorCode::Forbidden;
         host.afterOpen_ = [&] {
             domain::Result<void> revoked;
@@ -369,16 +446,20 @@ TEST_CASE("LocalMediaHost does not hand off streams after an operation becomes i
     }
     const auto stream = host.open_stream(*playback, context);
     REQUIRE_FALSE(stream);
-    if (expected == domain::ErrorCode::Forbidden) {
+    if (expected == domain::ErrorCode::Forbidden)
+    {
         /* 清理可能已删除撤销的引用，因此也允许返回 NotFound。 */
         CHECK((stream.error().code_ == expected || stream.error().code_ == domain::ErrorCode::NotFound));
-    } else {
+    }
+    else
+    {
         CHECK(stream.error().code_ == expected);
     }
     CHECK(host.destroyedStreams_ == 1);
 }
 
-TEST_CASE("LocalMediaHost retries failed revocation without reactivating references", "[plugin][local-media]") {
+TEST_CASE("LocalMediaHost retries failed revocation without reactivating references", "[plugin][local-media]")
+{
     HostProbe  host;
     const auto context = host_context(host.clock_.now() + std::chrono::seconds{1});
     const auto grant   = host.authorize({.path_ = "a.flac", .displayName_ = "a"}, context);
@@ -416,7 +497,8 @@ TEST_CASE("LocalMediaHost retries failed revocation without reactivating referen
     CHECK(host.revokeCalls_ == 2);
 }
 
-TEST_CASE("trusted Core can revoke an unavailable asset after its reference expires", "[plugin][local-media]") {
+TEST_CASE("trusted Core can revoke an unavailable asset after its reference expires", "[plugin][local-media]")
+{
     HostProbe  host;
     const auto initial = host_context(host.clock_.now() + std::chrono::seconds{1});
     const auto grant   = host.authorize({.path_ = "a.flac", .displayName_ = "a"}, initial);
@@ -435,7 +517,8 @@ TEST_CASE("trusted Core can revoke an unavailable asset after its reference expi
     CHECK(host.assets_.front().authorization_ == HostProbe::Authorization::Revoked);
 }
 
-TEST_CASE("stable-ID cleanup retries do not repeat a committed denial write", "[plugin][local-media]") {
+TEST_CASE("stable-ID cleanup retries do not repeat a committed denial write", "[plugin][local-media]")
+{
     HostProbe  host;
     const auto context = host_context();
     const auto grant   = host.authorize({.path_ = "a.flac", .displayName_ = "a"}, context);
@@ -473,16 +556,22 @@ TEST_CASE("stable-ID cleanup retries do not repeat a committed denial write", "[
     CHECK_FALSE(host.reissue_asset_ref(grant->asset_, host_context()));
 }
 
-TEST_CASE("revocation checks saved denial before starting a persistence write", "[plugin][local-media]") {
+TEST_CASE("revocation checks saved denial before starting a persistence write", "[plugin][local-media]")
+{
     HostProbe  host;
     const auto context = host_context(host.clock_.now() + std::chrono::seconds{1});
     const auto grant   = host.authorize({.path_ = "a.flac", .displayName_ = "a"}, context);
     REQUIRE(grant);
-    SECTION("a saved-state read fails") { host.failRevocationRead_ = true; }
-    SECTION("cancellation during the read") {
+    SECTION("a saved-state read fails")
+    {
+        host.failRevocationRead_ = true;
+    }
+    SECTION("cancellation during the read")
+    {
         host.afterRevocationRead_ = [&] { context.cancellation_.cancel(); };
     }
-    SECTION("deadline during the read") {
+    SECTION("deadline during the read")
+    {
         host.afterRevocationRead_ = [&] { host.clock_.advance_to(context.deadline_); };
     }
     const auto result = host.revoke_asset(grant->asset_, context);
@@ -501,7 +590,8 @@ TEST_CASE("revocation checks saved denial before starting a persistence write", 
     CHECK(host.revokeCalls_ == 1);
 }
 
-TEST_CASE("revocation durability and cleanup are distinguished across host restart", "[plugin][local-media]") {
+TEST_CASE("revocation durability and cleanup are distinguished across host restart", "[plugin][local-media]")
+{
     auto                                saved = std::make_shared<HostProbe::Assets>();
     std::optional<domain::LocalAssetId> id;
     bool                                committed = true;
@@ -511,9 +601,16 @@ TEST_CASE("revocation durability and cleanup are distinguished across host resta
         const auto grant   = host.authorize({.path_ = "a.flac", .displayName_ = "a"}, context);
         REQUIRE(grant);
         id = grant->asset_;
-        SECTION("cleanup failure after committed denial") { host.failRevoke_ = true; }
-        SECTION("storage acknowledgement lost after commit") { host.failPersistAfterCommit_ = true; }
-        SECTION("storage write failed before commit") {
+        SECTION("cleanup failure after committed denial")
+        {
+            host.failRevoke_ = true;
+        }
+        SECTION("storage acknowledgement lost after commit")
+        {
+            host.failPersistAfterCommit_ = true;
+        }
+        SECTION("storage write failed before commit")
+        {
             host.failPersistBeforeCommit_ = true;
             committed                     = false;
         }
@@ -530,11 +627,14 @@ TEST_CASE("revocation durability and cleanup are distinguished across host resta
 
     HostProbe  restarted(saved);
     const auto context = host_context();
-    if (committed) {
+    if (committed)
+    {
         CHECK_FALSE(restarted.reissue_asset_ref(*id, context));
         CHECK(saved->front().authorization_ == HostProbe::Authorization::CleanupPending);
         restarted.failPersistBeforeCommit_ = true;
-    } else {
+    }
+    else
+    {
         /* 拒绝状态未持久化时，重启后需按资产 ID 重试未确认的撤销。 */
         CHECK(saved->front().authorization_ == HostProbe::Authorization::Active);
     }
@@ -544,20 +644,24 @@ TEST_CASE("revocation durability and cleanup are distinguished across host resta
     CHECK_FALSE(restarted.reissue_asset_ref(*id, context));
 }
 
-TEST_CASE("LocalMediaHost discards metadata returned after its operation becomes invalid", "[plugin][local-media]") {
+TEST_CASE("LocalMediaHost discards metadata returned after its operation becomes invalid", "[plugin][local-media]")
+{
     HostProbe  host;
     const auto context = host_context(host.clock_.now() + std::chrono::seconds{1});
     const auto grant   = host.authorize({.path_ = "a.flac", .displayName_ = "a"}, context);
     REQUIRE(grant);
     auto expected = domain::ErrorCode::Cancelled;
-    SECTION("cancelled") {
+    SECTION("cancelled")
+    {
         host.afterDescribe_ = [&] { context.cancellation_.cancel(); };
     }
-    SECTION("expired") {
+    SECTION("expired")
+    {
         expected            = domain::ErrorCode::DeadlineExceeded;
         host.afterDescribe_ = [&] { host.clock_.advance_to(context.deadline_); };
     }
-    SECTION("revoked") {
+    SECTION("revoked")
+    {
         expected            = domain::ErrorCode::NotFound;
         host.afterDescribe_ = [&] { REQUIRE(host.revoke_asset(grant->asset_, context)); };
     }
@@ -567,13 +671,15 @@ TEST_CASE("LocalMediaHost discards metadata returned after its operation becomes
            (expected == domain::ErrorCode::NotFound && description.error().code_ == domain::ErrorCode::Forbidden)));
 }
 
-TEST_CASE("failed authorization leaves no active record even when rollback fails", "[plugin][local-media]") {
+TEST_CASE("failed authorization leaves no active record even when rollback fails", "[plugin][local-media]")
+{
     const auto saved = std::make_shared<HostProbe::Assets>();
     HostProbe  host(saved);
     host.advanceDuringAuthorize_ = true;
     host.failRollback_           = true;
     const auto context           = host_context(host.clock_.now() + std::chrono::seconds{1});
-    SECTION("preparation timeout") {
+    SECTION("preparation timeout")
+    {
         host.failRollback_ = false;
         const auto result  = host.authorize({.path_ = "a.flac", .displayName_ = "a"}, context);
         REQUIRE_FALSE(result);
@@ -582,8 +688,11 @@ TEST_CASE("failed authorization leaves no active record even when rollback fails
         CHECK(host.assets_.empty());
         return;
     }
-    SECTION("preparation timeout with rollback failure") {}
-    SECTION("activation failure with rollback failure") {
+    SECTION("preparation timeout with rollback failure")
+    {
+    }
+    SECTION("activation failure with rollback failure")
+    {
         host.advanceDuringAuthorize_ = false;
         host.failActivation_         = true;
     }
@@ -598,20 +707,24 @@ TEST_CASE("failed authorization leaves no active record even when rollback fails
     CHECK_FALSE(restarted.reissue_asset_ref(saved->front().description_.asset_, host_context()));
 }
 
-TEST_CASE("committed authorization is preserved without delivering an unusable reference", "[plugin][local-media]") {
+TEST_CASE("committed authorization is preserved without delivering an unusable reference", "[plugin][local-media]")
+{
     using namespace std::chrono_literals;
     /* 只留一个活动引用配额，以便确认未交付的引用已被释放。 */
     HostProbe host(std::make_shared<HostProbe::Assets>(), plugin::LocalMediaCapabilityStore{1s, 1s, 1});
     auto      context  = host_context(host.clock_.now() + 1s);
     auto      expected = domain::ErrorCode::DeadlineExceeded;
-    SECTION("activation finishes at the deadline") {
+    SECTION("activation finishes at the deadline")
+    {
         host.afterActivation_ = [&] { host.clock_.advance_to(context.deadline_); };
     }
-    SECTION("operation is cancelled during activation") {
+    SECTION("operation is cancelled during activation")
+    {
         expected              = domain::ErrorCode::Cancelled;
         host.afterActivation_ = [&] { context.cancellation_.cancel(); };
     }
-    SECTION("reference TTL expires before the operation deadline") {
+    SECTION("reference TTL expires before the operation deadline")
+    {
         context.deadline_     = host.clock_.now() + 2s;
         host.afterActivation_ = [&] { host.clock_.advance_by(1s); };
     }
@@ -627,17 +740,23 @@ TEST_CASE("committed authorization is preserved without delivering an unusable r
     REQUIRE(host.reissue_asset_ref(asset.description_.asset_, host_context()));
 }
 
-TEST_CASE("unconfirmed activation returns a stable ID for trusted recovery", "[plugin][local-media]") {
+TEST_CASE("unconfirmed activation returns a stable ID for trusted recovery", "[plugin][local-media]")
+{
     HostProbe  host(std::make_shared<HostProbe::Assets>(),
                     plugin::LocalMediaCapabilityStore{std::chrono::minutes{5}, std::chrono::minutes{5}, 1});
     const auto context   = host_context();
     bool       committed = false;
-    SECTION("activation did not commit") { host.unknownActivationBeforeCommit_ = true; }
-    SECTION("activation committed but its acknowledgement was lost") {
+    SECTION("activation did not commit")
+    {
+        host.unknownActivationBeforeCommit_ = true;
+    }
+    SECTION("activation committed but its acknowledgement was lost")
+    {
         committed                          = true;
         host.unknownActivationAfterCommit_ = true;
     }
-    SECTION("activation committed and its operation was cancelled") {
+    SECTION("activation committed and its operation was cancelled")
+    {
         committed                          = true;
         host.unknownActivationAfterCommit_ = true;
         host.afterActivation_              = [&] { context.cancellation_.cancel(); };
@@ -666,7 +785,8 @@ TEST_CASE("unconfirmed activation returns a stable ID for trusted recovery", "[p
     CHECK_FALSE(host.revoke_asset(id, other));
     const auto recovered = host.reissue_asset_ref(id, host_context());
     CHECK(recovered.has_value() == committed);
-    if (!committed) {
+    if (!committed)
+    {
         /* 未激活的记录也要释放未交付引用占用的活动配额。 */
         host.unknownActivationBeforeCommit_ = false;
         const auto otherGrant = host.authorize({.path_ = "other.flac", .displayName_ = "other"}, host_context());
@@ -683,7 +803,8 @@ TEST_CASE("unconfirmed activation returns a stable ID for trusted recovery", "[p
     REQUIRE(host.authorize({.path_ = "b.flac", .displayName_ = "b"}, host_context()));
 }
 
-TEST_CASE("a full revocation retry cache does not block durable cleanup by asset ID", "[plugin][local-media]") {
+TEST_CASE("a full revocation retry cache does not block durable cleanup by asset ID", "[plugin][local-media]")
+{
     using namespace std::chrono_literals;
     HostProbe  host(std::make_shared<HostProbe::Assets>(), plugin::LocalMediaCapabilityStore{5s, 5s, 4, 4, 1});
     const auto context     = host_context();
@@ -730,7 +851,8 @@ TEST_CASE("a full revocation retry cache does not block durable cleanup by asset
     CHECK_FALSE(host.reissue_asset_ref(unconfirmed->asset_, context)); /* 未确认的撤销条目仍保留。 */
 }
 
-TEST_CASE("playback references cannot outlive their parent asset reference", "[plugin][local-media]") {
+TEST_CASE("playback references cannot outlive their parent asset reference", "[plugin][local-media]")
+{
     using namespace std::chrono_literals;
     const auto                        context = host_context();
     const auto                        now     = domain::SteadyTimePoint{};
@@ -749,49 +871,59 @@ TEST_CASE("playback references cannot outlive their parent asset reference", "[p
     CHECK_FALSE(store.validate_playback_ref(*playback, context, now + 2s));
 }
 
-TEST_CASE("local media refs are opaque and comparable", "[plugin][local-media]") {
-    struct RefProbe final : plugin::LocalMediaHost {
+TEST_CASE("local media refs are opaque and comparable", "[plugin][local-media]")
+{
+    struct RefProbe final : plugin::LocalMediaHost
+    {
         using plugin::LocalMediaHost::issue_asset_ref;
         using plugin::LocalMediaHost::issue_playback_ref;
 
     protected:
-        domain::Result<plugin::LocalMediaDescription>
-        do_prepare_authorization(const plugin::LocalFileSelection&, const domain::OperationContext&) override {
+        domain::Result<plugin::LocalMediaDescription> do_prepare_authorization(const plugin::LocalFileSelection&,
+                                                                               const domain::OperationContext&) override
+        {
             return std::unexpected(domain::ServiceError{
                 .code_ = domain::ErrorCode::Unsupported, .messageKey_ = "test.unsupported", .safeDetails_ = {}});
         }
-        domain::Result<void> do_activate_authorization(domain::LocalAssetId, const domain::OperationContext&) override {
+        domain::Result<void> do_activate_authorization(domain::LocalAssetId, const domain::OperationContext&) override
+        {
             return std::unexpected(domain::ServiceError{
                 .code_ = domain::ErrorCode::Unsupported, .messageKey_ = "test.unsupported", .safeDetails_ = {}});
         }
         domain::Result<void> do_rollback_authorize(const plugin::LocalMediaDescription&,
-                                                   const domain::OperationContext&) override {
+                                                   const domain::OperationContext&) override
+        {
             return {};
         }
-        domain::Result<void> do_check_authorization(domain::LocalAssetId, const domain::OperationContext&) override {
+        domain::Result<void> do_check_authorization(domain::LocalAssetId, const domain::OperationContext&) override
+        {
             return std::unexpected(domain::ServiceError{
                 .code_ = domain::ErrorCode::Unsupported, .messageKey_ = "test.unsupported", .safeDetails_ = {}});
         }
         domain::Result<plugin::LocalMediaDescription> do_describe(domain::LocalAssetId,
-                                                                  const domain::OperationContext&) override {
+                                                                  const domain::OperationContext&) override
+        {
             return std::unexpected(domain::ServiceError{
                 .code_ = domain::ErrorCode::Unsupported, .messageKey_ = "test.unsupported", .safeDetails_ = {}});
         }
         domain::Result<plugin::LocalMediaHost::ByteStream> do_open_stream(domain::LocalAssetId,
-                                                                          const domain::OperationContext&) override {
+                                                                          const domain::OperationContext&) override
+        {
             return std::unexpected(domain::ServiceError{
                 .code_ = domain::ErrorCode::Unsupported, .messageKey_ = "test.unsupported", .safeDetails_ = {}});
         }
-        domain::Result<void> do_persist_revocation(domain::LocalAssetId, const domain::OperationContext&) override {
+        domain::Result<void> do_persist_revocation(domain::LocalAssetId, const domain::OperationContext&) override
+        {
             return std::unexpected(domain::ServiceError{
                 .code_ = domain::ErrorCode::Unsupported, .messageKey_ = "test.unsupported", .safeDetails_ = {}});
         }
-        domain::Result<bool> do_is_revocation_persisted(domain::LocalAssetId,
-                                                        const domain::OperationContext&) override {
+        domain::Result<bool> do_is_revocation_persisted(domain::LocalAssetId, const domain::OperationContext&) override
+        {
             return std::unexpected(domain::ServiceError{
                 .code_ = domain::ErrorCode::Unsupported, .messageKey_ = "test.unsupported", .safeDetails_ = {}});
         }
-        domain::Result<void> do_cleanup_revoked_asset(domain::LocalAssetId, const domain::OperationContext&) override {
+        domain::Result<void> do_cleanup_revoked_asset(domain::LocalAssetId, const domain::OperationContext&) override
+        {
             return std::unexpected(domain::ServiceError{
                 .code_ = domain::ErrorCode::Unsupported, .messageKey_ = "test.unsupported", .safeDetails_ = {}});
         }
@@ -825,7 +957,8 @@ TEST_CASE("local media refs are opaque and comparable", "[plugin][local-media]")
     CHECK(emptyPlayback.error().messageKey_ == "local_media.empty_ref");
 }
 
-TEST_CASE("local media capability store enforces provider and playback scope", "[plugin][local-media]") {
+TEST_CASE("local media capability store enforces provider and playback scope", "[plugin][local-media]")
+{
     const auto               now = domain::SteadyTimePoint{};
     domain::OperationContext context{
         .operationId_        = domain::OperationId{domain::Uuid::random_v4()},
@@ -859,7 +992,8 @@ TEST_CASE("local media capability store enforces provider and playback scope", "
     CHECK_FALSE(store.validate_playback_ref(*playbackResult, context, now).has_value());
 }
 
-TEST_CASE("revocation retry slots are bounded separately from live references", "[plugin][local-media]") {
+TEST_CASE("revocation retry slots are bounded separately from live references", "[plugin][local-media]")
+{
     using namespace std::chrono_literals;
     const auto                        context = host_context();
     const auto                        now     = domain::SteadyTimePoint{};
@@ -890,7 +1024,8 @@ TEST_CASE("revocation retry slots are bounded separately from live references", 
     CHECK_FALSE(store.validate_asset_ref(*second, context, now));
 }
 
-TEST_CASE("local media capability store expires refs and enforces capacity", "[plugin][local-media]") {
+TEST_CASE("local media capability store expires refs and enforces capacity", "[plugin][local-media]")
+{
     const auto               now = domain::SteadyTimePoint{};
     domain::OperationContext context{
         .operationId_  = domain::OperationId{domain::Uuid::random_v4()},
@@ -916,7 +1051,8 @@ TEST_CASE("local media capability store expires refs and enforces capacity", "[p
     CHECK(afterExpiry.has_value());
 }
 
-TEST_CASE("local file identity supports metadata-only and fingerprint matching", "[plugin][local-media]") {
+TEST_CASE("local file identity supports metadata-only and fingerprint matching", "[plugin][local-media]")
+{
     const plugin::LocalFileIdentity expected{
         .deviceId_           = "dev-1",
         .inode_              = "inode-1",
@@ -939,7 +1075,8 @@ TEST_CASE("local file identity supports metadata-only and fingerprint matching",
                                                     plugin::LocalIdentityMatchMode::RequireFingerprint));
 }
 
-TEST_CASE("local media operations require a Provider-bound operation context", "[plugin][local-media]") {
+TEST_CASE("local media operations require a Provider-bound operation context", "[plugin][local-media]")
+{
     const domain::OperationContext withoutProvider{
         .operationId_  = domain::OperationId{domain::Uuid::random_v4()},
         .deadline_     = domain::SteadyTimePoint::max(),
@@ -958,7 +1095,8 @@ TEST_CASE("local media operations require a Provider-bound operation context", "
 }
 
 TEST_CASE("local media context validation rejects cancellation, expiry, and missing playback scope",
-          "[plugin][local-media]") {
+          "[plugin][local-media]")
+{
     domain::OperationContext context{
         .operationId_  = domain::OperationId{domain::Uuid::random_v4()},
         .deadline_     = domain::SteadyTimePoint::max(),
@@ -986,7 +1124,8 @@ TEST_CASE("local media context validation rejects cancellation, expiry, and miss
     CHECK(missingScope.error().messageKey_ == "playback.scope_required");
 }
 
-TEST_CASE("manifest JSON parsing validates schema and canonicalizes fields", "[plugin][manifest]") {
+TEST_CASE("manifest JSON parsing validates schema and canonicalizes fields", "[plugin][manifest]")
+{
     constexpr std::string_view kJson = R"json({
         "manifestVersion": 1,
         "id": "example.provider",
@@ -1024,7 +1163,8 @@ TEST_CASE("manifest JSON parsing validates schema and canonicalizes fields", "[p
     CHECK(parsed->language_ == "typescript");
     CHECK(parsed->typeDefinitions_ == "toneferry-plugin-sdk-1");
 
-    SECTION("a single leading UTF-8 BOM preserves the parsed manifest and signing bytes") {
+    SECTION("a single leading UTF-8 BOM preserves the parsed manifest and signing bytes")
+    {
         const auto marked       = std::string{"\xef\xbb\xbf"} + std::string{kJson};
         const auto parsedMarked = plugin::parse_manifest_json(marked);
         REQUIRE(parsedMarked);
@@ -1032,7 +1172,8 @@ TEST_CASE("manifest JSON parsing validates schema and canonicalizes fields", "[p
         CHECK(plugin::canonical_manifest_json(marked) == kExpected);
     }
 
-    SECTION("JSON whitespace and Unicode escapes preserve signing bytes") {
+    SECTION("JSON whitespace and Unicode escapes preserve signing bytes")
+    {
         auto equivalent = std::string{kJson};
         equivalent.replace(equivalent.find(R"("methods": [])"), std::string_view{R"("methods": [])"}.size(),
                            R"("methods" : [  ])");
@@ -1052,7 +1193,8 @@ TEST_CASE("manifest JSON parsing validates schema and canonicalizes fields", "[p
     CHECK(overflowResult.error().safeDetails_.at("reason") == "manifest_version_range");
     CHECK_FALSE(plugin::canonical_manifest_json(overflow));
 
-    SECTION("out-of-policy uint64 sizes retain the network permission error") {
+    SECTION("out-of-policy uint64 sizes retain the network permission error")
+    {
         auto oversized = std::string{kJson};
         oversized.replace(oversized.find("1024"), 4, "18446744073709551615");
         const auto result = plugin::parse_manifest_json(oversized);
@@ -1067,84 +1209,136 @@ TEST_CASE("manifest JSON parsing validates schema and canonicalizes fields", "[p
     CHECK(reparsed->capabilities_ == parsed->capabilities_);
 }
 
-TEST_CASE("signed Manifest parser rejects ambiguous documents before canonicalization", "[plugin][manifest]") {
+TEST_CASE("signed Manifest parser rejects ambiguous documents before canonicalization", "[plugin][manifest]")
+{
     std::string                     json = R"json({"manifestVersion":1,"id":"example.provider","version":"1.0.0",
         "displayName":"Example","mode":"local_only","runtime":{"name":"quickjs-ng","version":"0.18.0"},
         "api":{"host":"1.0","provider":"1.0"},"entry":"index.js","capabilities":["importLocal"],
         "permissions":{"localMedia":true},"signer":{"keyId":"toneferry.release.2026"}})json";
     std::optional<std::string_view> reason;
-    SECTION("floating point notation cannot supply an integer field") {
+    SECTION("floating point notation cannot supply an integer field")
+    {
         json.replace(json.find(":1"), 2, ":1.0");
         reason = "required_field";
     }
-    SECTION("scientific notation cannot supply an integer field") {
+    SECTION("scientific notation cannot supply an integer field")
+    {
         json.replace(json.find(":1"), 2, ":1e0");
         reason = "required_field";
     }
-    SECTION("a negative integer cannot supply an unsigned field") {
+    SECTION("a negative integer cannot supply an unsigned field")
+    {
         json.replace(json.find(":1"), 2, ":-1");
         reason = "required_field";
     }
-    SECTION("a required object cannot be null") {
+    SECTION("a required object cannot be null")
+    {
         const std::string_view signer = R"({"keyId":"toneferry.release.2026"})";
         json.replace(json.find(signer), signer.size(), "null");
         reason = "required_field";
     }
-    SECTION("null has the wrong type for a permission flag") {
+    SECTION("null has the wrong type for a permission flag")
+    {
         json.replace(json.find("true"), 4, "null");
         reason = "local_media_permission";
     }
-    SECTION("a non-object root has the wrong type") {
+    SECTION("a non-object root has the wrong type")
+    {
         json   = "[]";
         reason = "manifest_object";
     }
-    SECTION("a malformed decimal is a syntax error") {
+    SECTION("a malformed decimal is a syntax error")
+    {
         reason = "json_parse";
         json.replace(json.find(":1"), 2, ":1.");
     }
-    SECTION("a malformed exponent is a syntax error") {
+    SECTION("a malformed exponent is a syntax error")
+    {
         reason = "json_parse";
         json.replace(json.find(":1"), 2, ":1e+");
     }
-    SECTION("a repeated BOM is a syntax error") { json.insert(0, "\xef\xbb\xbf\xef\xbb\xbf"); }
-    SECTION("a BOM after whitespace is a syntax error") { json.insert(0, " \xef\xbb\xbf"); }
-    SECTION("leading zero is rejected") { json.replace(json.find(":1"), 2, ":01"); }
-    SECTION("whitespace cannot join two numbers") { json.replace(json.find(":1"), 2, ":0 1"); }
-    SECTION("comments are rejected") { json.insert(1, "/*comment*/"); }
-    SECTION("non-JSON whitespace is rejected") { json.insert(1, 1, '\v'); }
-    SECTION("missing required key is rejected") {
+    SECTION("a repeated BOM is a syntax error")
+    {
+        json.insert(0, "\xef\xbb\xbf\xef\xbb\xbf");
+    }
+    SECTION("a BOM after whitespace is a syntax error")
+    {
+        json.insert(0, " \xef\xbb\xbf");
+    }
+    SECTION("leading zero is rejected")
+    {
+        json.replace(json.find(":1"), 2, ":01");
+    }
+    SECTION("whitespace cannot join two numbers")
+    {
+        json.replace(json.find(":1"), 2, ":0 1");
+    }
+    SECTION("comments are rejected")
+    {
+        json.insert(1, "/*comment*/");
+    }
+    SECTION("non-JSON whitespace is rejected")
+    {
+        json.insert(1, 1, '\v');
+    }
+    SECTION("missing required key is rejected")
+    {
         reason = "required_field";
         json.erase(1, std::string_view{R"("manifestVersion":1,)"}.size());
     }
-    SECTION("invalid UTF-8 is rejected") { json.insert(json.find("Example"), 1, static_cast<char>(0xff)); }
-    SECTION("an unpaired surrogate is rejected") { json.insert(json.find("Example"), R"(\uD800)"); }
-    SECTION("an invalid escape is rejected") { json.insert(json.find("Example"), R"(\q)"); }
-    SECTION("an unescaped control is rejected") { json.insert(json.find("Example"), 1, '\t'); }
-    SECTION("an incomplete document is rejected") { json.pop_back(); }
-    SECTION("a second top-level value is rejected") { json += " {}"; }
-    SECTION("a Unicode-escaped duplicate key is still a duplicate") {
+    SECTION("invalid UTF-8 is rejected")
+    {
+        json.insert(json.find("Example"), 1, static_cast<char>(0xff));
+    }
+    SECTION("an unpaired surrogate is rejected")
+    {
+        json.insert(json.find("Example"), R"(\uD800)");
+    }
+    SECTION("an invalid escape is rejected")
+    {
+        json.insert(json.find("Example"), R"(\q)");
+    }
+    SECTION("an unescaped control is rejected")
+    {
+        json.insert(json.find("Example"), 1, '\t');
+    }
+    SECTION("an incomplete document is rejected")
+    {
+        json.pop_back();
+    }
+    SECTION("a second top-level value is rejected")
+    {
+        json += " {}";
+    }
+    SECTION("a Unicode-escaped duplicate key is still a duplicate")
+    {
         json.insert(1, R"("manifest\u0056ersion":1,)");
         reason = "manifest_object";
     }
-    SECTION("duplicate nested keys are rejected") {
+    SECTION("duplicate nested keys are rejected")
+    {
         const auto start = json.find(R"("localMedia":true)");
         REQUIRE(start != std::string::npos);
         json.insert(start, R"("localMedia":false,)");
         reason = "permissions_object";
     }
-    SECTION("duplicate runtime keys report the nested field error") {
+    SECTION("duplicate runtime keys report the nested field error")
+    {
         json.insert(json.find(R"("name":"quickjs-ng")"), R"("name":"quickjs-ng",)");
         reason = "nested_field";
     }
-    SECTION("duplicate keys in a specific permission retain that permission's error") {
+    SECTION("duplicate keys in a specific permission retain that permission's error")
+    {
         json.insert(json.find(R"("localMedia":true)"), R"("storage":{"quotaBytes":1,"quotaBytes":2,"maxKeys":3},)");
         reason = "storage_permission_keys";
     }
-    SECTION("a malformed value following a duplicate key is still a JSON syntax error") {
+    SECTION("a malformed value following a duplicate key is still a JSON syntax error")
+    {
         json.insert(1, R"("id":"example.provider","id":,)");
         reason = "json_parse";
     }
-    SECTION("unknown nested keys are rejected") {
+    SECTION("unknown nested keys are rejected")
+    {
         const auto start = json.find(R"("localMedia":true)");
         REQUIRE(start != std::string::npos);
         json.insert(start, R"("extra":false,)");
@@ -1154,13 +1348,15 @@ TEST_CASE("signed Manifest parser rejects ambiguous documents before canonicaliz
     const auto canonical = plugin::canonical_manifest_json(json);
     REQUIRE_FALSE(parsed);
     REQUIRE_FALSE(canonical);
-    if (reason) {
+    if (reason)
+    {
         CHECK(parsed.error().safeDetails_.at("reason") == *reason);
         CHECK(canonical.error().safeDetails_.at("reason") == *reason);
     }
 }
 
-TEST_CASE("manifest JSON parsing rejects duplicate fields and unsafe network permissions", "[plugin][manifest]") {
+TEST_CASE("manifest JSON parsing rejects duplicate fields and unsafe network permissions", "[plugin][manifest]")
+{
     constexpr std::string_view kDuplicate = R"json({
         "manifestVersion": 1,
         "manifestVersion": 1,
@@ -1199,7 +1395,8 @@ TEST_CASE("manifest JSON parsing rejects duplicate fields and unsafe network per
     CHECK(unsafeResult.error().messageKey_ == "plugin.manifest_network_permission_invalid");
 }
 
-TEST_CASE("manifest validation requires network permission for remote capabilities", "[plugin][manifest]") {
+TEST_CASE("manifest validation requires network permission for remote capabilities", "[plugin][manifest]")
+{
     ProviderManifest manifest{
         .manifestVersion = 1,
         .id_             = "example.provider",
@@ -1222,8 +1419,8 @@ TEST_CASE("manifest validation requires network permission for remote capabiliti
         plugin::NetworkPermission{.hosts_ = {"api.example.com:443"}, .methods_ = {"GET"}, .maxResponseBytes_ = 1024};
     const auto allowed = plugin::validate_manifest(manifest);
     CHECK(allowed.has_value());
-    for (const auto* address :
-         {"192.0.2.1:443", "192.0.2.1.:443", "[2001:db8::1]:443", "12345:443", "0xc0000201:443"}) {
+    for (const auto* address : {"192.0.2.1:443", "192.0.2.1.:443", "[2001:db8::1]:443", "12345:443", "0xc0000201:443"})
+    {
         CAPTURE(address);
         manifest.permissions_.network_->hosts_ = {address};
         const auto deniedAddress               = plugin::validate_manifest(manifest);
@@ -1234,7 +1431,8 @@ TEST_CASE("manifest validation requires network permission for remote capabiliti
     CHECK(plugin::validate_manifest(manifest));
 }
 
-TEST_CASE("official local provider manifest requires the local media permission", "[plugin][manifest]") {
+TEST_CASE("official local provider manifest requires the local media permission", "[plugin][manifest]")
+{
     const ProviderManifest manifest{
         .manifestVersion = 1,
         .id_             = "toneferry.local-file",
@@ -1267,7 +1465,8 @@ TEST_CASE("official local provider manifest requires the local media permission"
     CHECK(networkResult.error().messageKey_ == "plugin.manifest_network_permission_unexpected");
 }
 
-TEST_CASE("manifest validation keeps auth entry and capability in sync", "[plugin][manifest]") {
+TEST_CASE("manifest validation keeps auth entry and capability in sync", "[plugin][manifest]")
+{
     ProviderManifest manifest{
         .manifestVersion = 1,
         .id_             = "toneferry.local-file",
@@ -1288,7 +1487,8 @@ TEST_CASE("manifest validation keeps auth entry and capability in sync", "[plugi
     CHECK(result.error().messageKey_ == "plugin.manifest_auth_entry_capability_mismatch");
 }
 
-TEST_CASE("manifest validation requires runtime, API, and signer metadata", "[plugin][manifest]") {
+TEST_CASE("manifest validation requires runtime, API, and signer metadata", "[plugin][manifest]")
+{
     ProviderManifest manifest{
         .manifestVersion = 1,
         .id_             = "toneferry.local-file",
@@ -1344,7 +1544,8 @@ TEST_CASE("manifest validation requires runtime, API, and signer metadata", "[pl
     CHECK(result.error().messageKey_ == "plugin.manifest_identifier_invalid");
 }
 
-TEST_CASE("manifest validation accepts nested bundle paths", "[plugin][manifest]") {
+TEST_CASE("manifest validation accepts nested bundle paths", "[plugin][manifest]")
+{
     const ProviderManifest manifest{
         .manifestVersion = 1,
         .id_             = "toneferry.local-file",
@@ -1367,7 +1568,8 @@ TEST_CASE("manifest validation accepts nested bundle paths", "[plugin][manifest]
     CHECK(plugin::validate_manifest(manifest).has_value());
 }
 
-TEST_CASE("manifest validation rejects unsafe bundle paths", "[plugin][manifest]") {
+TEST_CASE("manifest validation rejects unsafe bundle paths", "[plugin][manifest]")
+{
     ProviderManifest manifest{
         .manifestVersion = 1,
         .id_             = "toneferry.local-file",
@@ -1383,13 +1585,15 @@ TEST_CASE("manifest validation rejects unsafe bundle paths", "[plugin][manifest]
         .signerKeyId_    = "toneferry.release.2026",
     };
 
-    SECTION("auth entry traversal is rejected") {
+    SECTION("auth entry traversal is rejected")
+    {
         const auto result = plugin::validate_manifest(manifest);
         REQUIRE_FALSE(result.has_value());
         CHECK(result.error().messageKey_ == "plugin.manifest_auth_entry_invalid");
     }
 
-    SECTION("entry traversal is rejected") {
+    SECTION("entry traversal is rejected")
+    {
         manifest.entry_ = "dist/../../index.js";
         manifest.authEntry_.reset();
         manifest.capabilities_ = {ProviderCapability::ImportLocal};
@@ -1398,7 +1602,8 @@ TEST_CASE("manifest validation rejects unsafe bundle paths", "[plugin][manifest]
         CHECK(result.error().messageKey_ == "plugin.manifest_entry_invalid");
     }
 
-    SECTION("platform-specific separators are rejected") {
+    SECTION("platform-specific separators are rejected")
+    {
         manifest.entry_ = R"(dist\index.js)";
         manifest.authEntry_.reset();
         manifest.capabilities_ = {ProviderCapability::ImportLocal};

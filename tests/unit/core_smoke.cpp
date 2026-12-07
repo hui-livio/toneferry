@@ -4,7 +4,8 @@ import std;
 import ToneFerry.Core.Domain;
 import ToneFerry.Test.DomainProbe;
 
-TEST_CASE("core.smoke", "[core][smoke]") {
+TEST_CASE("core.smoke", "[core][smoke]")
+{
     using tone_ferry::core::domain::project_name;
     using tone_ferry::core::domain::project_version;
 
@@ -12,7 +13,8 @@ TEST_CASE("core.smoke", "[core][smoke]") {
     CHECK(project_version() == TONE_FERRY_TEST_EXPECTED_VERSION);
 }
 
-TEST_CASE("core.modules.track_result", "[core][modules]") {
+TEST_CASE("core.modules.track_result", "[core][modules]")
+{
     namespace domain     = tone_ferry::core::domain;
     constexpr auto kText = "a60fd755-149b-441e-a50c-8977e3084e30";
     const auto     track = tone_ferry::test::read_track_id(kText);

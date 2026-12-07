@@ -4,7 +4,8 @@ import std;
 import ToneFerry.Core.Domain;
 import ToneFerry.Test.VirtualClock;
 
-namespace {
+namespace
+{
 
 using namespace tone_ferry::core::domain;
 using namespace std::chrono_literals;
@@ -16,7 +17,8 @@ static_assert(!std::is_convertible_v<PluginId, ProviderId>);
 static_assert(!std::is_default_constructible_v<OperationId>);
 static_assert(!std::is_same_v<SteadyTimePoint, UtcTimePoint>);
 
-TEST_CASE("virtual clock advances across threads without affecting other fixtures", "[core][clock]") {
+TEST_CASE("virtual clock advances across threads without affecting other fixtures", "[core][clock]")
+{
     tone_ferry::test::VirtualClock clock;
     tone_ferry::test::VirtualClock other;
     clock.advance_by(1s);
@@ -37,7 +39,8 @@ TEST_CASE("virtual clock advances across threads without affecting other fixture
     CHECK(clock.now() == SteadyTimePoint::max());
 }
 
-TEST_CASE("core.contracts.identity", "[core][uuid]") {
+TEST_CASE("core.contracts.identity", "[core][uuid]")
+{
     const auto parsed = Uuid::parse("00112233-4455-6677-8899-AABBCCDDEEFF");
     REQUIRE(parsed.has_value());
     constexpr Uuid::Bytes kExpectedBytes{
@@ -78,7 +81,8 @@ TEST_CASE("core.contracts.identity", "[core][uuid]") {
     constexpr unsigned int kBitsPerByte    = 8;
     const auto             bytes           = timeUuid.bytes();
     std::uint64_t          unixMillis      = 0;
-    for (std::size_t index = 0; index < kTimestampBytes; ++index) {
+    for (std::size_t index = 0; index < kTimestampBytes; ++index)
+    {
         unixMillis = (unixMillis << kBitsPerByte) | std::uint64_t{bytes[index]};
     }
     constexpr auto kClockPrecision = 1ms;
@@ -89,7 +93,8 @@ TEST_CASE("core.contracts.identity", "[core][uuid]") {
     REQUIRE(ExternalTrackKey{ProviderId{"one"}, "42"} != ExternalTrackKey{ProviderId{"two"}, "42"});
 }
 
-TEST_CASE("core.contracts.result", "[core][result]") {
+TEST_CASE("core.contracts.result", "[core][result]")
+{
     constexpr int kExpectedValue = 42;
     auto          data           = Result<std::unique_ptr<int>>{std::make_unique<int>(kExpectedValue)};
     REQUIRE((data.has_value() && **data == kExpectedValue));
@@ -104,7 +109,8 @@ TEST_CASE("core.contracts.result", "[core][result]") {
              !failure.error().retryable_));
 }
 
-TEST_CASE("core.contracts.cancellation", "[core][cancellation]") {
+TEST_CASE("core.contracts.cancellation", "[core][cancellation]")
+{
     const CancellationToken root;
     const auto              first      = root.child();
     const auto              sibling    = root.child();
@@ -124,7 +130,8 @@ TEST_CASE("core.contracts.cancellation", "[core][cancellation]") {
     REQUIRE(root.child().is_cancelled());
 }
 
-TEST_CASE("core.contracts.operation_context", "[core][operation]") {
+TEST_CASE("core.contracts.operation_context", "[core][operation]")
+{
     const auto parentId            = OperationId{Uuid{Uuid::Bytes{}}};
     auto       childBytes          = Uuid::Bytes{};
     childBytes.front()             = 1;
@@ -167,19 +174,23 @@ TEST_CASE("core.contracts.operation_context", "[core][operation]") {
              cancelled.error().messageKey_ == "operation.cancelled" && cancelled.error().operation_ == childId));
 }
 
-TEST_CASE("core.contracts.concurrent_budget", "[core][retry]") {
+TEST_CASE("core.contracts.concurrent_budget", "[core][retry]")
+{
     constexpr std::uint32_t     kAttempts = 127;
     const RetryBudget           budget{RetryLimits{.attemptsRemaining_ = kAttempts}};
     std::atomic<std::uint32_t>  consumed{0};
     std::array<std::jthread, 4> workers;
-    for (auto& worker : workers) {
+    for (auto& worker : workers)
+    {
         worker = std::jthread{[budget, &consumed] {
-            while (budget.take_attempt()) {
+            while (budget.take_attempt())
+            {
                 ++consumed;
             }
         }};
     }
-    for (auto& worker : workers) {
+    for (auto& worker : workers)
+    {
         worker.join();
     }
     REQUIRE((consumed.load() == kAttempts && budget.remaining().attemptsRemaining_ == 0));

@@ -10,7 +10,8 @@
 #include <string_view>
 #include <vector>
 
-namespace {
+namespace
+{
 
 using Bytes          = std::vector<unsigned char>;
 using PublicKey      = std::array<unsigned char, crypto_sign_ed25519_PUBLICKEYBYTES>;
@@ -18,22 +19,28 @@ using SecretKey      = std::array<unsigned char, crypto_sign_ed25519_SECRETKEYBY
 using SignatureBytes = std::array<unsigned char, crypto_sign_ed25519_BYTES>;
 using Digest         = std::array<unsigned char, crypto_hash_sha256_BYTES>;
 
-struct KeyPair {
+struct KeyPair
+{
     KeyPair()                          = default;
     KeyPair(const KeyPair&)            = delete;
     KeyPair& operator=(const KeyPair&) = delete;
-    ~KeyPair() { sodium_memzero(secretKey_.data(), secretKey_.size()); }
+    ~KeyPair()
+    {
+        sodium_memzero(secretKey_.data(), secretKey_.size());
+    }
 
     PublicKey publicKey_{};
     SecretKey secretKey_{};
 };
 
-struct Payload {
+struct Payload
+{
     std::string_view path_;
     std::string_view contents_;
 };
 
-struct BundleView {
+struct BundleView
+{
     std::string_view canonicalManifest_;
     std::string_view rawManifest_;
     // 已解析的测试夹具字段；生产实现必须由严格 JSON 解析器提供。
@@ -49,7 +56,8 @@ constexpr std::string_view kHashAlgorithm      = "SHA-256";
 
 // 已解码的签名记录，不是 signature.json 解析器。
 // Decoded signature record, not a signature.json parser.
-struct DetachedSignature {
+struct DetachedSignature
+{
     std::string      keyId_;
     PublicKey        publicKey_{};
     std::string      publicKeyFingerprint_;
@@ -61,44 +69,53 @@ struct DetachedSignature {
 
 // 由宿主提供的插件公钥绑定，不读取包内关于自身身份的声明。
 // Host-owned plugin key binding, not an assertion made by the package.
-struct PublisherBinding {
+struct PublisherBinding
+{
     std::string_view pluginId_;
     PublicKey        publicKey_;
     bool             official_ = false;
 };
 
-enum class TrustState : std::uint8_t {
+enum class TrustState : std::uint8_t
+{
     Rejected,
     Trusted,
     UntrustedSigner,
 };
 
-void append_length(Bytes& message, std::uint64_t length) {
+void append_length(Bytes& message, std::uint64_t length)
+{
     constexpr int kBitsPerByte = 8;
     constexpr int kFirstShift  = (sizeof(length) - 1) * kBitsPerByte;
-    for (int shift = kFirstShift; shift >= 0; shift -= kBitsPerByte) {
+    for (int shift = kFirstShift; shift >= 0; shift -= kBitsPerByte)
+    {
         message.push_back(static_cast<unsigned char>(length >> shift));
     }
 }
 
-void append_field(Bytes& message, std::string_view field) {
+void append_field(Bytes& message, std::string_view field)
+{
     append_length(message, field.size());
     message.insert(message.end(), field.begin(), field.end());
 }
 
-bool append_hash(Bytes& message, std::string_view input) {
+bool append_hash(Bytes& message, std::string_view input)
+{
     Digest digest{};
-    if (crypto_hash_sha256(digest.data(), reinterpret_cast<const unsigned char*>(input.data()), input.size()) != 0) {
+    if (crypto_hash_sha256(digest.data(), reinterpret_cast<const unsigned char*>(input.data()), input.size()) != 0)
+    {
         return false;
     }
     message.insert(message.end(), digest.begin(), digest.end());
     return true;
 }
 
-std::optional<Bytes> signature_message(BundleView bundle) {
+std::optional<Bytes> signature_message(BundleView bundle)
+{
     std::vector<Payload> sorted(bundle.payload_.begin(), bundle.payload_.end());
     std::ranges::sort(sorted, {}, &Payload::path_);
-    if (std::ranges::adjacent_find(sorted, {}, &Payload::path_) != sorted.end()) {
+    if (std::ranges::adjacent_find(sorted, {}, &Payload::path_) != sorted.end())
+    {
         return std::nullopt;
     }
 
@@ -107,39 +124,47 @@ std::optional<Bytes> signature_message(BundleView bundle) {
     Bytes message;
     append_field(message, "ToneFerry/plugin-signature-spike/test-only");
     append_field(message, bundle.canonicalManifest_);
-    if (!append_hash(message, bundle.rawManifest_)) {
+    if (!append_hash(message, bundle.rawManifest_))
+    {
         return std::nullopt;
     }
     append_length(message, sorted.size());
-    for (const auto& [path, contents] : sorted) {
-        if (path.empty() || path == "manifest.json" || path == "signature.json") {
+    for (const auto& [path, contents] : sorted)
+    {
+        if (path.empty() || path == "manifest.json" || path == "signature.json")
+        {
             return std::nullopt;
         }
         append_field(message, path);
-        if (!append_hash(message, contents)) {
+        if (!append_hash(message, contents))
+        {
             return std::nullopt;
         }
     }
     return message;
 }
 
-std::string fingerprint(const PublicKey& publicKey) {
+std::string fingerprint(const PublicKey& publicKey)
+{
     Digest digest{};
     crypto_hash_sha256(digest.data(), publicKey.data(), publicKey.size());
 
     constexpr char kHex[] = "0123456789abcdef";
     std::string    result = "sha256:";
     result.reserve(7 + digest.size() * 2);
-    for (const auto byte : digest) {
+    for (const auto byte : digest)
+    {
         result.push_back(kHex[byte >> 4]);
         result.push_back(kHex[byte & 0x0F]);
     }
     return result;
 }
 
-std::optional<DetachedSignature> sign(BundleView bundle, const KeyPair& key) {
+std::optional<DetachedSignature> sign(BundleView bundle, const KeyPair& key)
+{
     const auto message = signature_message(bundle);
-    if (!message) {
+    if (!message)
+    {
         return std::nullopt;
     }
 
@@ -152,21 +177,25 @@ std::optional<DetachedSignature> sign(BundleView bundle, const KeyPair& key) {
     unsigned long long signatureSize = 0;
     if (crypto_sign_ed25519_detached(record.bytes_.data(), &signatureSize, message->data(), message->size(),
                                      key.secretKey_.data()) != 0 ||
-        signatureSize != record.bytes_.size()) {
+        signatureSize != record.bytes_.size())
+    {
         return std::nullopt;
     }
     return record;
 }
 
 TrustState verify(BundleView bundle, const DetachedSignature* signature, std::span<const PublicKey> trustStore,
-                  std::span<const PublisherBinding> bindings = {}) {
-    if (signature == nullptr || bundle.pluginId_.empty()) {
+                  std::span<const PublisherBinding> bindings = {})
+{
+    if (signature == nullptr || bundle.pluginId_.empty())
+    {
         return TrustState::Rejected;
     }
     const auto& record = *signature;
     if (record.version_ != kSignatureVersion || record.algorithm_ != kSignatureAlgorithm ||
         record.hash_ != kHashAlgorithm || record.keyId_.empty() || record.keyId_ != bundle.manifestKeyId_ ||
-        fingerprint(record.publicKey_) != record.publicKeyFingerprint_) {
+        fingerprint(record.publicKey_) != record.publicKeyFingerprint_)
+    {
         return TrustState::Rejected;
     }
 
@@ -174,24 +203,29 @@ TrustState verify(BundleView bundle, const DetachedSignature* signature, std::sp
     // A bundled public key can verify the signature but cannot establish publisher trust.
     const auto message = signature_message(bundle);
     if (!message || crypto_sign_ed25519_verify_detached(record.bytes_.data(), message->data(), message->size(),
-                                                        record.publicKey_.data()) != 0) {
+                                                        record.publicKey_.data()) != 0)
+    {
         return TrustState::Rejected;
     }
 
     const bool trusted = std::ranges::contains(trustStore, record.publicKey_);
     // 通用发布者信任不授权接管已有插件；官方保留 ID 即使未安装也受保护。
     // Publisher trust does not authorize replacing an installed ID; official IDs are protected before install.
-    for (const auto& binding : bindings) {
+    for (const auto& binding : bindings)
+    {
         if (binding.pluginId_ == bundle.pluginId_ &&
-            (binding.publicKey_ != record.publicKey_ || (binding.official_ && !trusted))) {
+            (binding.publicKey_ != record.publicKey_ || (binding.official_ && !trusted)))
+        {
             return TrustState::Rejected;
         }
     }
     return trusted ? TrustState::Trusted : TrustState::UntrustedSigner;
 }
 
-void expect(bool condition, const char* scenario, bool& passed) {
-    if (!condition) {
+void expect(bool condition, const char* scenario, bool& passed)
+{
+    if (!condition)
+    {
         std::cerr << "Unexpected verification result: " << scenario << '\n';
         passed = false;
     }
@@ -199,8 +233,10 @@ void expect(bool condition, const char* scenario, bool& passed) {
 
 }  // namespace
 
-int main() {
-    if (sodium_init() < 0) {
+int main()
+{
+    if (sodium_init() < 0)
+    {
         std::cerr << "Cannot initialize libsodium\n";
         return EXIT_FAILURE;
     }
@@ -208,7 +244,8 @@ int main() {
     KeyPair signer;
     KeyPair unrelated;
     if (crypto_sign_ed25519_keypair(signer.publicKey_.data(), signer.secretKey_.data()) != 0 ||
-        crypto_sign_ed25519_keypair(unrelated.publicKey_.data(), unrelated.secretKey_.data()) != 0) {
+        crypto_sign_ed25519_keypair(unrelated.publicKey_.data(), unrelated.secretKey_.data()) != 0)
+    {
         std::cerr << "Cannot generate ephemeral test key pairs\n";
         return EXIT_FAILURE;
     }
@@ -233,7 +270,8 @@ int main() {
     const std::array<PublicKey, 1> trustedKeys{signer.publicKey_};
     const auto                     signature                 = sign(bundle, signer);
     const auto                     signatureWithDifferentKey = sign(bundle, unrelated);
-    if (!signature || !signatureWithDifferentKey) {
+    if (!signature || !signatureWithDifferentKey)
+    {
         std::cerr << "Signing the fixtures failed\n";
         return EXIT_FAILURE;
     }
@@ -257,7 +295,8 @@ int main() {
     const BundleView nextVersion{kNextManifest, kNextManifest, bundle.pluginId_, kEyId, payload};
     const auto       samePublisherUpgrade  = sign(nextVersion, signer);
     const auto       otherPublisherUpgrade = sign(nextVersion, unrelated);
-    if (!samePublisherUpgrade || !otherPublisherUpgrade) {
+    if (!samePublisherUpgrade || !otherPublisherUpgrade)
+    {
         std::cerr << "Signing the upgrade fixtures failed\n";
         return EXIT_FAILURE;
     }
@@ -340,7 +379,8 @@ int main() {
     damaged.hash_ = "unsupported";
     expect(verify(bundle, &damaged, trustedKeys) == TrustState::Rejected, "unsupported hash algorithm", passed);
 
-    if (!passed) {
+    if (!passed)
+    {
         return EXIT_FAILURE;
     }
     std::cout << "Ed25519 fixture verified: integrity, publisher trust and plugin key binding checked\n";

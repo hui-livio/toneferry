@@ -4,7 +4,8 @@ import std;
 import ToneFerry.Core.Audio;
 import ToneFerry.Core.Domain;
 
-export namespace tone_ferry::core::plugin {
+export namespace tone_ferry::core::plugin
+{
 
 class LocalMediaHost;
 class LocalMediaCapabilityStore;
@@ -13,18 +14,24 @@ class LocalMediaCapabilityStore;
  * @brief Represents an opaque asset capability.
  * zh_CN: 引用由宿主签发，引用值不是文件系统路径或文件描述符。
  */
-class AssetRef {
+class AssetRef
+{
 public:
     AssetRef(AssetRef&&) noexcept            = default;
     AssetRef& operator=(AssetRef&&) noexcept = default;
     AssetRef(const AssetRef&)                = default;
     AssetRef& operator=(const AssetRef&)     = default;
 
-    [[nodiscard]] bool empty() const noexcept { return value_.empty(); }
+    [[nodiscard]] bool empty() const noexcept
+    {
+        return value_.empty();
+    }
     bool operator==(const AssetRef&) const = default;
 
 private:
-    explicit AssetRef(std::string value) : value_(std::move(value)) {}
+    explicit AssetRef(std::string value) : value_(std::move(value))
+    {
+    }
 
     friend class LocalMediaHost;
     friend class LocalMediaCapabilityStore;
@@ -35,18 +42,24 @@ private:
  * @brief Represents a short-lived playback capability.
  * zh_CN: 短期引用只用于一次播放尝试。
  */
-class PlaybackRef {
+class PlaybackRef
+{
 public:
     PlaybackRef(PlaybackRef&&) noexcept            = default;
     PlaybackRef& operator=(PlaybackRef&&) noexcept = default;
     PlaybackRef(const PlaybackRef&)                = default;
     PlaybackRef& operator=(const PlaybackRef&)     = default;
 
-    [[nodiscard]] bool empty() const noexcept { return value_.empty(); }
+    [[nodiscard]] bool empty() const noexcept
+    {
+        return value_.empty();
+    }
     bool operator==(const PlaybackRef&) const = default;
 
 private:
-    explicit PlaybackRef(std::string value) : value_(std::move(value)) {}
+    explicit PlaybackRef(std::string value) : value_(std::move(value))
+    {
+    }
 
     friend class LocalMediaHost;
     friend class LocalMediaCapabilityStore;
@@ -57,7 +70,8 @@ private:
  * @brief Carries an explicit local file selection.
  * zh_CN: 输入来自文件选择器或等效的明确用户操作，仅宿主使用，不得传给 Provider 或 JavaScript。
  */
-struct LocalFileSelection {
+struct LocalFileSelection
+{
     std::filesystem::path path_;
     std::string           displayName_;
 };
@@ -66,7 +80,8 @@ struct LocalFileSelection {
  * @brief Identifies a selected local file.
  * zh_CN: 稳定的文件身份用于发现文件被替换、删除或权限发生变化；向 Provider 提供的身份信息不含路径。
  */
-struct LocalFileIdentity {
+struct LocalFileIdentity
+{
     std::string                deviceId_;
     std::string                inode_;
     std::uint64_t              size_       = 0;
@@ -76,7 +91,8 @@ struct LocalFileIdentity {
     bool operator==(const LocalFileIdentity&) const = default;
 };
 
-enum class LocalIdentityMatchMode : std::uint8_t {
+enum class LocalIdentityMatchMode : std::uint8_t
+{
     MetadataOnly,
     RequireFingerprint,
 };
@@ -89,14 +105,16 @@ enum class LocalIdentityMatchMode : std::uint8_t {
 matches_local_file_identity(const LocalFileIdentity& expected, const LocalFileIdentity& actual,
                             LocalIdentityMatchMode mode = LocalIdentityMatchMode::MetadataOnly) noexcept;
 
-struct LocalMediaDescription {
+struct LocalMediaDescription
+{
     domain::LocalAssetId asset_;
     std::string          displayName_;
     std::string          mediaType_;
     std::uint64_t        sizeBytes_ = 0;
 };
 
-struct LocalMediaGrant {
+struct LocalMediaGrant
+{
     domain::LocalAssetId  asset_;
     AssetRef              assetRef_;
     LocalMediaDescription description_;
@@ -106,8 +124,10 @@ struct LocalMediaGrant {
  * @brief Extracts the Provider scope from an operation context.
  * zh_CN: 宿主必须拒绝没有明确绑定 Provider 的调用。
  */
-[[nodiscard]] inline domain::Result<domain::ProviderId> require_provider(const domain::OperationContext& context) {
-    if (!context.provider_.has_value() || context.provider_->value().empty()) {
+[[nodiscard]] inline domain::Result<domain::ProviderId> require_provider(const domain::OperationContext& context)
+{
+    if (!context.provider_.has_value() || context.provider_->value().empty())
+    {
         return std::unexpected(domain::ServiceError{
             .code_        = domain::ErrorCode::InvalidArgument,
             .messageKey_  = "operation.provider_required",
@@ -123,9 +143,11 @@ struct LocalMediaGrant {
  * zh_CN: 开始宿主操作前检查 Provider 绑定、取消状态与截止时间。
  */
 [[nodiscard]] inline domain::Result<void> validate_local_media_context(const domain::OperationContext& context,
-                                                                       domain::SteadyTimePoint         now) {
+                                                                       domain::SteadyTimePoint         now)
+{
     const auto provider = require_provider(context);
-    if (!provider.has_value()) {
+    if (!provider.has_value())
+    {
         return std::unexpected(provider.error());
     }
     return context.check_active(now);
@@ -136,12 +158,15 @@ struct LocalMediaGrant {
  * zh_CN: 除常规宿主操作检查外，播放调用还必须绑定播放会话与播放代次。
  */
 [[nodiscard]] inline domain::Result<void> validate_local_playback_context(const domain::OperationContext& context,
-                                                                          domain::SteadyTimePoint         now) {
+                                                                          domain::SteadyTimePoint         now)
+{
     const auto active = validate_local_media_context(context, now);
-    if (!active.has_value()) {
+    if (!active.has_value())
+    {
         return active;
     }
-    if (!context.playbackSessionId_.has_value() || !context.playbackGeneration_.has_value()) {
+    if (!context.playbackSessionId_.has_value() || !context.playbackGeneration_.has_value())
+    {
         return std::unexpected(domain::ServiceError{
             .code_        = domain::ErrorCode::InvalidArgument,
             .messageKey_  = "playback.scope_required",
@@ -157,7 +182,8 @@ struct LocalMediaGrant {
  * @brief Stores in-memory local media capabilities.
  * zh_CN: 每个已签发的引用都绑定 Provider 和操作；播放引用还绑定播放会话与代次。
  */
-class LocalMediaCapabilityStore {
+class LocalMediaCapabilityStore
+{
 public:
     explicit LocalMediaCapabilityStore(domain::SteadyDuration assetTtl    = std::chrono::minutes{5},
                                        domain::SteadyDuration playbackTtl = std::chrono::minutes{5},
@@ -215,7 +241,8 @@ private:
  * @brief Defines the host boundary for the official local-file Provider.
  * zh_CN: 路径和文件句柄由宿主实现持有；Provider 只接收不透明引用。
  */
-class LocalMediaHost {
+class LocalMediaHost
+{
 public:
     using ByteStream = std::unique_ptr<audio::IByteStream>;
 
@@ -284,7 +311,9 @@ protected:
     using Clock = std::move_only_function<domain::SteadyTimePoint() const noexcept>;
     explicit LocalMediaHost(Clock                     clock = domain::SteadyTimePoint::clock::now,
                             LocalMediaCapabilityStore store = LocalMediaCapabilityStore{})
-        : clock_(std::move(clock)), capabilityStore_(std::move(store)) {}
+        : clock_(std::move(clock)), capabilityStore_(std::move(store))
+    {
+    }
 
     /**
      * @brief Stages a new inactive authorization record.
@@ -347,8 +376,10 @@ protected:
      * @brief Creates an opaque reference inside the host.
      * zh_CN: 只有宿主实现能签发不透明引用，调用方不能用字符串伪造。
      */
-    [[nodiscard]] static domain::Result<AssetRef> issue_asset_ref(std::string value) {
-        if (value.empty()) {
+    [[nodiscard]] static domain::Result<AssetRef> issue_asset_ref(std::string value)
+    {
+        if (value.empty())
+        {
             return std::unexpected(domain::ServiceError{
                 .code_        = domain::ErrorCode::InvalidArgument,
                 .messageKey_  = "local_media.empty_ref",
@@ -357,8 +388,10 @@ protected:
         }
         return AssetRef{std::move(value)};
     }
-    [[nodiscard]] static domain::Result<PlaybackRef> issue_playback_ref(std::string value) {
-        if (value.empty()) {
+    [[nodiscard]] static domain::Result<PlaybackRef> issue_playback_ref(std::string value)
+    {
+        if (value.empty())
+        {
             return std::unexpected(domain::ServiceError{
                 .code_        = domain::ErrorCode::InvalidArgument,
                 .messageKey_  = "local_media.empty_ref",

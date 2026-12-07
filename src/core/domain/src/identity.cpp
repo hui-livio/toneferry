@@ -3,27 +3,38 @@ module ToneFerry.Core.Domain;
 import std;
 import :UuidBackend;
 
-namespace tone_ferry::core::domain {
+namespace tone_ferry::core::domain
+{
 namespace backend = detail::uuid_backend;
 
-std::optional<Uuid> Uuid::parse(std::string_view text) noexcept {
+std::optional<Uuid> Uuid::parse(std::string_view text) noexcept
+{
     /* 公共层统一拒绝错误长度，避免不同后端接受不一致的输入。
      * Reject invalid lengths at the API boundary so all backends behave the same way. */
-    if (text.size() != backend::kTextSize) {
+    if (text.size() != backend::kTextSize)
+    {
         return std::nullopt;
     }
     const auto bytes = backend::parse(text);
-    if (!bytes) {
+    if (!bytes)
+    {
         return std::nullopt;
     }
     return Uuid{*bytes};
 }
 
-Uuid Uuid::random_v4() noexcept { return Uuid{backend::generate_v4()}; }
+Uuid Uuid::random_v4() noexcept
+{
+    return Uuid{backend::generate_v4()};
+}
 
-Uuid Uuid::time_v7() noexcept { return Uuid{backend::generate_v7()}; }
+Uuid Uuid::time_v7() noexcept
+{
+    return Uuid{backend::generate_v7()};
+}
 
-std::string Uuid::to_string() const {
+std::string Uuid::to_string() const
+{
     const auto text = backend::format(bytes_);
     /* 固定长度不包含后端缓冲区的 NUL，保持持久化格式一致。
      * Use the fixed text length, excluding the backend buffer's NUL terminator. */

@@ -4,18 +4,33 @@ import std;
 import ToneFerry.Core.Application;
 import ToneFerry.Platform.Arch.LocalPlaybackSession;
 
-export namespace tone_ferry::ui::desktop {
+export namespace tone_ferry::ui::desktop
+{
 
-/** 单文件 Alpha 窗口。仅在 Qt 应用线程使用；会话和样例文件须存活到关停完成。 */
-class LocalPlayback {
+/** en: Single-file window for the Qt application thread. The session and sample must outlive shutdown.
+ * zh_CN: 在 Qt 应用线程使用的单文件窗口；会话和样例文件须存活到关停完成。
+ */
+class LocalPlayback
+{
 public:
+    /** en: Borrows the session and stores the path to the bundled sample.
+ * zh_CN: 借用播放会话并保存随包样例路径。
+ */
     LocalPlayback(platform::arch::LocalPlaybackSession& session, std::filesystem::path sample);
+    /** en: Shuts down the window before releasing its widgets.
+ * zh_CN: 先关停窗口，再释放其控件。
+ */
     ~LocalPlayback();
     LocalPlayback(const LocalPlayback&)            = delete;
     LocalPlayback& operator=(const LocalPlayback&) = delete;
 
-    /** 即使启动失败也显示窗口，并禁用不可用的入口。 */
+    /** en: Shows the window even if startup fails, with unavailable actions disabled.
+ * zh_CN: 即使启动失败也显示窗口，并禁用不可用的操作。
+ */
     [[nodiscard]] core::application::Status start();
+    /** en: Stops UI event delivery and shuts down the playback session.
+ * zh_CN: 停止界面事件交付并关停播放会话。
+ */
     [[nodiscard]] core::application::Status shutdown();
 
 private:

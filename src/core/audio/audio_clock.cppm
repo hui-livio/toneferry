@@ -4,13 +4,15 @@ import std;
 import :AudioOutput;
 import ToneFerry.Core.Domain;
 
-export namespace tone_ferry::core::audio {
+export namespace tone_ferry::core::audio
+{
 
 /**
  * @brief A timing observation from one output generation, not a count of decoded PCM.
  * zh_CN: acceptedFrames 是同一输出代次截至采样时累计实际接收的帧数，不含环形缓冲中的帧。
  */
-struct AudioClockSample {
+struct AudioClockSample
+{
     domain::PlaybackSessionId  session_;
     domain::PlaybackGeneration generation_;
     std::uint64_t              acceptedFrames_;
@@ -22,7 +24,8 @@ struct AudioClockSample {
  * @brief Audible media position and the backend observation used to derive it.
  * zh_CN: positionMs 在同一代次不倒退；使用延迟估计或保持上次位置时 precise 为 false。
  */
-struct AudioClockSnapshot {
+struct AudioClockSnapshot
+{
     domain::PlaybackSessionId  session_;
     domain::PlaybackGeneration generation_;
     std::uint64_t              renderedFrames_ = 0;
@@ -38,12 +41,16 @@ struct AudioClockSnapshot {
     std::uint32_t sampledPositionMs_ = exactFrameCount_ ? confirmedPositionMs_ : positionMs_;
     /* The last exact device count survives an estimated sample, even if the earlier snapshot was not delivered. */
     std::uint64_t lastExactFrames_ = 0;
-    [[nodiscard]] std::uint64_t confirmed_frame_count() const noexcept {
+    [[nodiscard]] std::uint64_t confirmed_frame_count() const noexcept
+    {
         return exactFrameCount_ ? renderedFrames_ : lastExactFrames_;
     }
 
     /** Restart from the last observation, not from a higher historical display estimate. */
-    [[nodiscard]] std::uint32_t restart_position_ms() const noexcept { return sampledPositionMs_; }
+    [[nodiscard]] std::uint32_t restart_position_ms() const noexcept
+    {
+        return sampledPositionMs_;
+    }
     bool operator==(const AudioClockSnapshot&) const = default;
 };
 
@@ -51,7 +58,8 @@ struct AudioClockSnapshot {
  * @brief Frame-driven clock owned and called serially by the audio execution domain.
  * zh_CN: 新输出代次使用新时钟；本代帧计数从零开始，起点为起播、seek 或设备重建的媒体位置。
  */
-class AudioClock final {
+class AudioClock final
+{
 public:
     /**
      * @brief Start frozen at the media anchor. A zero negotiated sample rate throws invalid_argument.
@@ -69,10 +77,18 @@ public:
      * zh_CN: 精确时直接使用后端消费帧；不精确时按实际接收帧减估计延迟，且不计入已知排队帧。
      */
     [[nodiscard]] bool observe(const AudioClockSample& sample) noexcept;
-    [[nodiscard]] AudioClockSnapshot snapshot() const noexcept { return snapshot_; }
+    [[nodiscard]] AudioClockSnapshot snapshot() const noexcept
+    {
+        return snapshot_;
+    }
 
 private:
-    enum class Phase { BeforeStart, Running, Frozen };
+    enum class Phase
+    {
+        BeforeStart,
+        Running,
+        Frozen
+    };
     std::uint32_t           startPositionMs_;
     AudioClockSnapshot      snapshot_;
     domain::SteadyTimePoint lastControl_;

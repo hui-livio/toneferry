@@ -3,11 +3,14 @@ module ToneFerry.Core.Application;
 import std;
 import ToneFerry.Core.Domain;
 
-namespace tone_ferry::core::application {
-namespace {
+namespace tone_ferry::core::application
+{
+namespace
+{
 constexpr std::array kPolicies{kMusicDomain, kAudioDomain, kDatabaseDomain, kPluginDomain};
 
-struct Task {
+struct Task
+{
     WorkerDomain             target_;
     domain::OperationContext context_;
     DomainWork               work_;
@@ -15,21 +18,27 @@ struct Task {
     Status                   result_{};
 };
 
-struct LifecycleCall {
+struct LifecycleCall
+{
     const std::function<Status()>& action_;
     Status                         result_{};
     std::exception_ptr             exception_{};
 
-    void invoke() noexcept {
-        try {
+    void invoke() noexcept
+    {
+        try
+        {
             result_ = action_();
-        } catch (...) {
+        }
+        catch (...)
+        {
             exception_ = std::current_exception();
         }
     }
 };
 
-struct Lane {
+struct Lane
+{
     LifecycleCall*          lifecycle_{};
     std::list<Task>         pending_;
     std::size_t             outstanding_{};
@@ -37,11 +46,14 @@ struct Lane {
     std::jthread            thread_;
 };
 
-Status execute(Task& task, std::stop_token stop) {
-    if (auto active = task.context_.check_active(domain::SteadyTimePoint::clock::now()); !active) {
+Status execute(Task& task, std::stop_token stop)
+{
+    if (auto active = task.context_.check_active(domain::SteadyTimePoint::clock::now()); !active)
+    {
         return active;
     }
-    if (stop.stop_requested()) {
+    if (stop.stop_requested())
+    {
         return std::unexpected(domain::ServiceError{.code_        = domain::ErrorCode::Cancelled,
                                                     .messageKey_  = "execution.stopping",
                                                     .provider_    = task.context_.provider_,
@@ -51,7 +63,8 @@ Status execute(Task& task, std::stop_token stop) {
 }
 } /* namespace */
 
-struct ExecutionWorkers::State {
+struct ExecutionWorkers::State
+{
     std::mutex                         mutex_;
     std::array<Lane, kPolicies.size()> lanes_;
     std::list<Task>                    completed_;
@@ -61,13 +74,16 @@ struct ExecutionWorkers::State {
     bool                               exiting_{};
     std::size_t                        outstanding_{};
 
-    void run(Lane& lane) {
-        for (;;) {
+    void run(Lane& lane)
+    {
+        for (;;)
+        {
             std::list<Task> current;
             {
                 std::unique_lock lock{mutex_};
                 lane.ready_.wait(lock, [&] { return exiting_ || lane.lifecycle_ || !lane.pending_.empty(); });
-                if (auto* call{lane.lifecycle_}) {
+                if (auto* call{lane.lifecycle_})
+                {
                     lock.unlock();
                     call->invoke();
                     lock.lock();
@@ -75,22 +91,27 @@ struct ExecutionWorkers::State {
                     resultReady_.notify_one();
                     continue;
                 }
-                if (lane.pending_.empty()) {
+                if (lane.pending_.empty())
+                {
                     return;
                 }
                 current.splice(current.end(), lane.pending_, lane.pending_.begin());
             }
             auto& task = current.front();
-            try {
+            try
+            {
                 task.result_ = execute(task, stopping_.get_token());
-            } catch (...) {
+            }
+            catch (...)
+            {
                 task.result_ = std::unexpected(domain::ServiceError{.code_        = domain::ErrorCode::Internal,
                                                                     .messageKey_  = "execution.task_exception",
                                                                     .safeDetails_ = {}});
             }
             /* Release work-owned resources on this lane, before publishing completion. */
             task.work_ = nullptr;
-            if (!task.result_ && !task.result_.error().operation_) {
+            if (!task.result_ && !task.result_.error().operation_)
+            {
                 task.result_.error().operation_ = task.context_.operationId_;
             }
             {
@@ -102,21 +123,27 @@ struct ExecutionWorkers::State {
     }
 };
 
-ExecutionWorkers::ExecutionWorkers() : state_(std::make_unique<State>()) {}
+ExecutionWorkers::ExecutionWorkers() : state_(std::make_unique<State>())
+{
+}
 ExecutionWorkers::~ExecutionWorkers() = default;
 
-void ExecutionWorkers::start() {
-    for (auto& lane : state_->lanes_) {
+void ExecutionWorkers::start()
+{
+    for (auto& lane : state_->lanes_)
+    {
         lane.thread_ = std::jthread([this, &lane] { state_->run(lane); });
     }
 }
 
-void ExecutionWorkers::open_admission() {
+void ExecutionWorkers::open_admission()
+{
     std::lock_guard lock{state_->mutex_};
     state_->accepting_ = true;
 }
 
-Status ExecutionWorkers::run_lifecycle(WorkerDomain target, const std::function<Status()>& action) {
+Status ExecutionWorkers::run_lifecycle(WorkerDomain target, const std::function<Status()>& action)
+{
     LifecycleCall call{action};
     auto&         lane{state_->lanes_[std::to_underlying(target)]};
     {
@@ -125,16 +152,19 @@ Status ExecutionWorkers::run_lifecycle(WorkerDomain target, const std::function<
         lane.ready_.notify_one();
         state_->resultReady_.wait(lock, [&] { return lane.lifecycle_ == nullptr; });
     }
-    if (call.exception_) {
+    if (call.exception_)
+    {
         std::rethrow_exception(call.exception_);
     }
     return std::move(call.result_);
 }
 
 Status ExecutionWorkers::post(WorkerDomain target, domain::OperationContext context, DomainWork work,
-                              DomainCompletion completion) {
+                              DomainCompletion completion)
+{
     const auto index = std::to_underlying(target);
-    if (index >= kPolicies.size() || !work || !completion) {
+    if (index >= kPolicies.size() || !work || !completion)
+    {
         return std::unexpected(domain::ServiceError{.code_        = domain::ErrorCode::InvalidArgument,
                                                     .messageKey_  = "execution.invalid_task",
                                                     .operation_   = context.operationId_,
@@ -148,11 +178,13 @@ Status ExecutionWorkers::post(WorkerDomain target, domain::OperationContext cont
         std::lock_guard lock{state_->mutex_};
         auto admitted = policy.check_admission(context, domain::SteadyTimePoint::clock::now(), lane.pending_.size(),
                                                state_->accepting_);
-        if (!admitted) {
+        if (!admitted)
+        {
             return admitted;
         }
         /* One running slot in addition to the ordinary waiting slots; completed tasks keep their slot until delivery. */
-        if (lane.outstanding_ >= policy.queueCapacity_ + 1) {
+        if (lane.outstanding_ >= policy.queueCapacity_ + 1)
+        {
             return std::unexpected(domain::ServiceError{
                 .code_        = domain::ErrorCode::Busy,
                 .messageKey_  = "execution.completion_full",
@@ -172,14 +204,17 @@ Status ExecutionWorkers::post(WorkerDomain target, domain::OperationContext cont
     return {};
 }
 
-bool ExecutionWorkers::deliver_one(bool wait) {
+bool ExecutionWorkers::deliver_one(bool wait)
+{
     std::list<Task> delivery;
     {
         std::unique_lock lock{state_->mutex_};
-        if (wait) {
+        if (wait)
+        {
             state_->resultReady_.wait(lock, [&] { return !state_->completed_.empty() || !state_->outstanding_; });
         }
-        if (state_->completed_.empty()) {
+        if (state_->completed_.empty())
+        {
             return false;
         }
         delivery.splice(delivery.end(), state_->completed_, state_->completed_.begin());
@@ -191,25 +226,31 @@ bool ExecutionWorkers::deliver_one(bool wait) {
     return true;
 }
 
-void ExecutionWorkers::close_admission() noexcept {
+void ExecutionWorkers::close_admission() noexcept
+{
     std::lock_guard lock{state_->mutex_};
     state_->accepting_ = false;
 }
 
-void ExecutionWorkers::cancel_and_drain() noexcept {
+void ExecutionWorkers::cancel_and_drain() noexcept
+{
     state_->stopping_.request_stop();
-    while (deliver_one(true)) {
+    while (deliver_one(true))
+    {
     }
 }
 
-void ExecutionWorkers::join() noexcept {
+void ExecutionWorkers::join() noexcept
+{
     {
         std::lock_guard lock{state_->mutex_};
         state_->exiting_ = true;
     }
-    for (auto& lane : state_->lanes_) {
+    for (auto& lane : state_->lanes_)
+    {
         lane.ready_.notify_one();
-        if (lane.thread_.joinable()) {
+        if (lane.thread_.joinable())
+        {
             lane.thread_.join();
         }
     }

@@ -4,14 +4,16 @@ import std;
 import ToneFerry.Core.Application;
 import ToneFerry.Core.Audio;
 
-export namespace tone_ferry::tools {
+export namespace tone_ferry::tools
+{
 
 inline constexpr core::audio::PcmFormat kProbeFormat{.sampleRate_ = 48000,
                                                      .layout_     = core::audio::ChannelLayout::Mono,
                                                      .sampleType_ = core::audio::SampleType::Signed16};
 
 /** Owns the in-memory playback assembly shared by the two development hosts. */
-class SmokeSession {
+class SmokeSession
+{
 public:
     SmokeSession();
     SmokeSession(const SmokeSession&)            = delete;

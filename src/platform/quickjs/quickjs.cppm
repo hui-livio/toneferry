@@ -4,7 +4,8 @@ import std;
 import ToneFerry.Core.Domain;
 import ToneFerry.Core.Plugin;
 
-export namespace tone_ferry::platform::quickjs {
+export namespace tone_ferry::platform::quickjs
+{
 
 /**
  * @brief Synchronously checks startup in a one-shot Linux worker.
@@ -20,7 +21,8 @@ check_official_plugin_startup(const std::filesystem::path& trustedWorker, std::s
                               const core::domain::OperationContext&                operation);
 
 /** Structured diagnostics from an allowlisted event and host-owned context. */
-struct ProviderLogEvent {
+struct ProviderLogEvent
+{
     std::string_view          event_;
     std::string_view          pluginId_;
     std::string_view          providerId_;
@@ -36,7 +38,8 @@ using ProviderLogSink = std::move_only_function<void(const ProviderLogEvent&) no
  * start 使用宿主配置的 Worker 绝对路径和官方公钥。调用方在同一 Plugin 执行域串行调用。
  * 显式关停会在原实例上运行可选的 dispose。析构仅触发进程清理兜底。
  */
-class LocalProviderSession {
+class LocalProviderSession
+{
 public:
     [[nodiscard]] static core::domain::Result<std::unique_ptr<LocalProviderSession>>
     start(const std::filesystem::path& trustedWorker, std::span<const std::byte> archive,

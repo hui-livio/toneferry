@@ -5,14 +5,16 @@ import ToneFerry.Core.Audio;
 import ToneFerry.Core.Domain;
 import ToneFerry.Test.MockByteStream;
 
-namespace {
+namespace
+{
 using namespace tone_ferry::core::audio;
 using test::MockByteStream;
 using tone_ferry::core::domain::ErrorCode;
 
 constexpr std::byte kA{0xa1}, kB{0xb2}, kC{0xc3}, kUntouched{0xff};
 
-TEST_CASE("scripted stream distinguishes short reads, stalls and EOF", "[audio][stream]") {
+TEST_CASE("scripted stream distinguishes short reads, stalls and EOF", "[audio][stream]")
+{
     MockByteStream stream{
         {kA, kB, kC},
         {1, 0, 8, 0}
@@ -37,7 +39,8 @@ TEST_CASE("scripted stream distinguishes short reads, stalls and EOF", "[audio][
     CHECK(last->status_ == ReadStatus::Progress);
     CHECK(last->bytes_ == 2);
     CHECK(buffer == std::array{kB, kC});
-    for (int attempt = 0; attempt < 2; ++attempt) {
+    for (int attempt = 0; attempt < 2; ++attempt)
+    {
         const auto eof = stream.read(buffer);
         REQUIRE(eof);
         CHECK(eof->status_ == ReadStatus::EndOfStream);
@@ -54,7 +57,8 @@ TEST_CASE("scripted stream distinguishes short reads, stalls and EOF", "[audio][
     CHECK(buffer == std::array{kA, kB});
 }
 
-TEST_CASE("finite stream validates seeks without disturbing the cursor", "[audio][stream]") {
+TEST_CASE("finite stream validates seeks without disturbing the cursor", "[audio][stream]")
+{
     MockByteStream stream{
         {kA, kB, kC}
     };
@@ -73,7 +77,8 @@ TEST_CASE("finite stream validates seeks without disturbing the cursor", "[audio
     REQUIRE(relative);
     CHECK(relative->position_ == 1);
     for (auto offset : {std::numeric_limits<std::int64_t>::min(), std::int64_t{-2}, std::int64_t{3},
-                        std::numeric_limits<std::int64_t>::max()}) {
+                        std::numeric_limits<std::int64_t>::max()})
+    {
         const auto invalid = stream.seek({SeekOrigin::Current, offset});
         REQUIRE_FALSE(invalid);
         CHECK(invalid.error().code_ == ErrorCode::InvalidArgument);
@@ -83,7 +88,8 @@ TEST_CASE("finite stream validates seeks without disturbing the cursor", "[audio
     CHECK(buffer.front() == kB);
 }
 
-TEST_CASE("nonseekable stream can be cancelled after a stall", "[audio][stream]") {
+TEST_CASE("nonseekable stream can be cancelled after a stall", "[audio][stream]")
+{
     MockByteStream stream{{kA}, {0}, false};
     std::array     buffer{kUntouched};
     REQUIRE_FALSE(stream.capabilities().seekable_);
