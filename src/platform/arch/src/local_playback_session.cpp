@@ -119,6 +119,15 @@ private:
     std::unique_ptr<quickjs::LocalProviderSession> provider_;
 };
 
+enum class Control
+{
+    Running,
+    PauseRequested,
+    Paused,
+    ResumeRequested,
+    Resumed
+};
+
 struct Track
 {
     app::PlaybackEventContext attempt_;
@@ -130,9 +139,49 @@ struct Track
     std::optional<app::OutputCheckpoint>    checkpoint_{};
     std::optional<domain::ErrorCode>        stopError_{};
     std::atomic<bool>                       startReady_{};
+    std::atomic<Control>                    control_{Control::Running};
 };
 
-app::Status finish_tail(audio::IAudioOutput& output, audio::PcmFormat format, const domain::OperationContext& current)
+app::Status service_control(Track& track, audio::IAudioOutput& output, const domain::OperationContext& current)
+{
+    if (track.control_.load() != Control::PauseRequested)
+    {
+        return {};
+    }
+    if (auto paused{output.pause()}; !paused)
+    {
+        return paused;
+    }
+    /* en: Keep the decoder and unwritten PCM on Audio while waiting for resume or cancellation.
+ * zh_CN: 等待继续或取消时，解码器和未写入 PCM 均保留在 Audio 域。
+ */
+    track.control_.store(Control::Paused);
+    while (track.control_.load() == Control::Paused)
+    {
+        if (auto active{current.check_active(domain::SteadyTimePoint::clock::now())}; !active)
+        {
+            return active;
+        }
+        if (const auto timing{output.query_timing()}; !timing)
+        {
+            return std::unexpected(timing.error());
+        }
+        std::this_thread::sleep_for(5ms);
+    }
+    if (auto active{current.check_active(domain::SteadyTimePoint::clock::now())}; !active)
+    {
+        return active;
+    }
+    if (auto resumed{output.start()}; !resumed)
+    {
+        return resumed;
+    }
+    track.control_.store(Control::Resumed);
+    return {};
+}
+
+app::Status finish_tail(Track& track, audio::IAudioOutput& output, audio::PcmFormat format,
+                        const domain::OperationContext& current)
 {
     /* en: shortcut: append one second of silence until the backend can confirm hardware drain.
  * zh_CN: 追加一秒静音作为缓冲；回调消费不等于硬件排空，待后端提供真实排空后替换。
@@ -140,10 +189,21 @@ app::Status finish_tail(audio::IAudioOutput& output, audio::PcmFormat format, co
     const std::array<std::byte, 8192> silence{};
     const auto                        stride{format.bytes_per_frame()};
     std::size_t                       remaining{format.sampleRate_};
-    const auto                        deadline{std::min(current.deadline_, domain::SteadyTimePoint::clock::now() + 5s)};
+    auto                              deadline{domain::SteadyTimePoint::clock::now() + 5s};
     while (auto active{current.check_active(domain::SteadyTimePoint::clock::now())})
     {
-        if (domain::SteadyTimePoint::clock::now() >= deadline)
+        const auto began{domain::SteadyTimePoint::clock::now()};
+        if (auto ready{service_control(track, output, current)}; !ready)
+        {
+            return ready;
+        }
+        const auto now{domain::SteadyTimePoint::clock::now()};
+        if (auto stillActive{current.check_active(now)}; !stillActive)
+        {
+            return stillActive;
+        }
+        deadline += now - began;
+        if (now >= deadline)
         {
             return failure(domain::ErrorCode::DeadlineExceeded, "local_playback.audio_tail_timeout",
                            current.operationId_);
@@ -189,13 +249,16 @@ app::Status play_track(Track& track, audio::IAudioOutput& output, audio::PcmForm
         if (played)
         {
             std::optional<audio::AudioClock> clock;
-            played = platform::ffmpeg::submit_local_flac(**stream, output, format, current, [&] {
-                const auto now{domain::SteadyTimePoint::clock::now()};
-                clock.emplace(track.attempt_.session_, track.attempt_.generation_, format.sampleRate_, 0, now);
-                static_cast<void>(clock->set_running(true, now));
-                track.checkpoint_.emplace(app::PlaybackStarted{track.attempt_, now, 0}, clock->snapshot());
-                track.startReady_.store(true, std::memory_order_release);
-            });
+            played = platform::ffmpeg::submit_local_flac(
+                **stream, output, format, current,
+                [&] {
+                    const auto now{domain::SteadyTimePoint::clock::now()};
+                    clock.emplace(track.attempt_.session_, track.attempt_.generation_, format.sampleRate_, 0, now);
+                    static_cast<void>(clock->set_running(true, now));
+                    track.checkpoint_.emplace(app::PlaybackStarted{track.attempt_, now, 0}, clock->snapshot());
+                    track.startReady_.store(true, std::memory_order_release);
+                },
+                [&] { return service_control(track, output, current); });
             if (clock)
             {
                 /* en: Sample before adding the silence tail; padding is not media position.
@@ -212,7 +275,7 @@ app::Status play_track(Track& track, audio::IAudioOutput& output, audio::PcmForm
         }
         if (played)
         {
-            played = finish_tail(output, format, current);
+            played = finish_tail(track, output, format, current);
         }
     }
     catch (...)
@@ -378,6 +441,33 @@ public:
             return failure(domain::ErrorCode::Internal, "local_playback.selection_failed");
         }
     }
+    app::Status pause()
+    {
+        if (closing_ || !track_ || player_.snapshot().state_ != app::PlaybackState::Playing ||
+            track_->control_.load() != Control::Running)
+        {
+            return failure(domain::ErrorCode::InvalidState, "local_playback.pause_unavailable");
+        }
+        return root_.dispatch([this] -> app::Status {
+            auto paused{player_.handle(app::PauseCommand{})};
+            if (!paused)
+            {
+                return std::unexpected(std::move(paused.error().error_));
+            }
+            track_->control_.store(Control::PauseRequested);
+            return {};
+        });
+    }
+    app::Status resume()
+    {
+        if (closing_ || !track_ || player_.snapshot().state_ != app::PlaybackState::Paused ||
+            player_.snapshot().pendingPauseRequest_ || track_->control_.load() != Control::Paused)
+        {
+            return failure(domain::ErrorCode::InvalidState, "local_playback.resume_unavailable");
+        }
+        track_->control_.store(Control::ResumeRequested);
+        return {};
+    }
     app::Status stop()
     {
         if (closing_ || !track_ || track_->attempt_.cancellation_.is_cancelled())
@@ -404,6 +494,29 @@ public:
         if (stopError_)
         {
             return {.state_ = LocalPlaybackState::OutputClosed, .error_ = stopError_};
+        }
+        if (track_ && player_.snapshot().state_ == app::PlaybackState::Paused)
+        {
+            const auto control{track_->control_.load()};
+            if (control == Control::Paused)
+            {
+                if (const auto request{player_.snapshot().pendingPauseRequest_})
+                {
+                    static_cast<void>(
+                        player_.handle(app::PlaybackPaused{track_->attempt_, request, {app::RetainedOutput{}}}));
+                }
+                return {.state_ = LocalPlaybackState::Paused};
+            }
+            if (control == Control::Resumed)
+            {
+                static_cast<void>(player_.handle(app::ResumeCommand{}));
+                track_->control_.store(Control::Running);
+            }
+            else
+            {
+                return {.state_ = control == Control::PauseRequested ? LocalPlaybackState::Pausing
+                                                                     : LocalPlaybackState::Resuming};
+            }
         }
         const auto snapshot{player_.snapshot()};
         switch (snapshot.state_)
@@ -496,6 +609,14 @@ app::Status LocalPlaybackSession::start()
 app::Status LocalPlaybackSession::open_file(std::filesystem::path path, std::string displayName)
 {
     return impl_->open_file(std::move(path), std::move(displayName));
+}
+app::Status LocalPlaybackSession::pause()
+{
+    return impl_->pause();
+}
+app::Status LocalPlaybackSession::resume()
+{
+    return impl_->resume();
 }
 app::Status LocalPlaybackSession::stop()
 {

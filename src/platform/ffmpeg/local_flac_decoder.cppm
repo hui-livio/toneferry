@@ -33,13 +33,13 @@ extern "C++"
  * zh_CN: 用已启动输出协商的格式提交经授权的 FLAC。
  * zh_CN: 在 Audio 域串行调用。返回成功表示设备已接收全部 PCM，消费完毕由调用方另行确认。
  * zh_CN: 调用方负责设备的启停。失败或取消后调用方须停止该次输出并丢弃设备内的尾部。
- * zh_CN: onFirstPcm 在 Audio 域首次有 PCM 被接收时调用一次。
+ * en: beforeWrite may wait for retained-output controls on Audio; failure aborts submission. Its wait is excluded from the stall budget, not the operation deadline.
+ * zh_CN: onFirstPcm 在 Audio 域首次有 PCM 被接收时调用一次。beforeWrite 可等待保留输出的控制，失败终止提交；等待不计入停滞预算，但仍受操作截止时间约束。
  */
-    [[nodiscard]] core::audio::Status submit_local_flac(core::audio::IByteStream&             stream,
-                                                        core::audio::IAudioOutput&            output,
-                                                        core::audio::PcmFormat                outputFormat,
-                                                        const core::domain::OperationContext& operation,
-                                                        std::function<void()>                 onFirstPcm = {});
+    [[nodiscard]] core::audio::Status
+    submit_local_flac(core::audio::IByteStream& stream, core::audio::IAudioOutput& output,
+                      core::audio::PcmFormat outputFormat, const core::domain::OperationContext& operation,
+                      std::function<void()> onFirstPcm = {}, std::function<core::audio::Status()> beforeWrite = {});
 }
 
 } /* namespace tone_ferry::platform::ffmpeg */

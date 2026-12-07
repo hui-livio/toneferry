@@ -17,6 +17,9 @@ enum class LocalPlaybackState
     Idle,
     Opening,
     Playing,
+    Pausing,
+    Paused,
+    Resuming,
     Stopping,
     Stopped,
     Finished,
@@ -60,6 +63,14 @@ public:
  * zh_CN: 只接受用户明确选择的绝对路径或可信随包样例；播放任务在途时拒绝新请求。
  */
     [[nodiscard]] core::application::Status open_file(std::filesystem::path path, std::string displayName);
+    /** en: Requests retained pause after start. Poll for Paused before resuming.
+ * zh_CN: 起播后请求保留管线的暂停；轮询至 Paused 后才能继续。
+ */
+    [[nodiscard]] core::application::Status pause();
+    /** en: Requests continuation of a confirmed retained pause; poll for Playing.
+ * zh_CN: 请求继续已确认的保留式暂停；轮询至 Playing。
+ */
+    [[nodiscard]] core::application::Status resume();
     /** en: Requests cancellation without waiting. Poll for Stopped before submitting another file; OutputClosed cannot retry.
  * zh_CN: 请求取消，不等待收尾；轮询至 Stopped 后可提交下一文件，OutputClosed 则不可重试。
  */
