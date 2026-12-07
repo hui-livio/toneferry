@@ -9,16 +9,19 @@ import ToneFerry.Core.Plugin;
 export namespace tone_ferry::platform::arch
 {
 
-/** en: Owner-thread states of a single local playback operation.
- * zh_CN: 单次本地播放操作在拥有者线程上呈现的状态。
+/** en: Owner-thread playback states. OutputClosed requires restarting the session before playing again.
+ * zh_CN: 拥有者线程上的播放状态；OutputClosed 表示须重启会话后才能继续播放。
  */
 enum class LocalPlaybackState
 {
     Idle,
     Opening,
     Playing,
+    Stopping,
+    Stopped,
     Finished,
-    Failed
+    Failed,
+    OutputClosed
 };
 
 /** en: Read-only playback state with an error code on failure.
@@ -57,6 +60,10 @@ public:
  * zh_CN: 只接受用户明确选择的绝对路径或可信随包样例；播放任务在途时拒绝新请求。
  */
     [[nodiscard]] core::application::Status open_file(std::filesystem::path path, std::string displayName);
+    /** en: Requests cancellation without waiting. Poll for Stopped before submitting another file; OutputClosed cannot retry.
+ * zh_CN: 请求取消，不等待收尾；轮询至 Stopped 后可提交下一文件，OutputClosed 则不可重试。
+ */
+    [[nodiscard]] core::application::Status stop();
     /** en: Delivers ready results. Playing means the output accepted PCM, not that it was audible.
  * zh_CN: 交付就绪结果。Playing 表示输出已接收 PCM，不代表已确认设备出声。
  */

@@ -9,7 +9,7 @@ INTERFACES = {
     "platform/arch/local_playback_session.cppm": (
         "enum class LocalPlaybackState", "struct LocalPlaybackSnapshot", "class LocalPlaybackSession",
         "LocalPlaybackSession(std::filesystem", "~LocalPlaybackSession();", "Status start();",
-        "Status open_file(", "LocalPlaybackSnapshot poll();", "Status shutdown();",
+        "Status open_file(", "Status stop();", "LocalPlaybackSnapshot poll();", "Status shutdown();",
     ),
     "platform/arch/qt_audio_output.cppm": ("make_qt_audio_output();",),
     "platform/ffmpeg/local_flac_decoder.cppm": ("using PcmSink", "decode_local_flac(", "submit_local_flac("),
@@ -21,7 +21,7 @@ INTERFACES = {
 CORE_STEPS = {
     "platform/arch/src/local_playback_session.cpp": (
         "const std::array<std::byte, 8192> silence", "auto admitted{root_.post(",
-        "auto queued{root_.post_audio(", "auto stopped{output.stop()}",
+        "auto queued{root_.post_audio(", "try\n    {\n        auto stopped{output.stop()}",
     ),
     "platform/ffmpeg/src/local_flac_output.cpp": (
         "pcm.bytes_ =", "progressDeadline =", "while (resampler.context_)",
