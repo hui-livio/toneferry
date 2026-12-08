@@ -7,8 +7,12 @@ module;
 #include <QFrame>
 #include <QKeySequence>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QPushButton>
 #include <QShortcut>
+#include <QSignalBlocker>
+#include <QSlider>
+#include <QStyleOptionSlider>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -26,9 +30,48 @@ namespace app    = core::application;
 namespace domain = core::domain;
 namespace arch   = platform::arch;
 
+class SeekSlider final : public QSlider
+{
+public:
+    using QSlider::QSlider;
+
+private:
+    void mousePressEvent(QMouseEvent* event) override
+    {
+        /* en: Groove presses can change the value before QSlider marks the handle down. Include both
+         * style-defined groove actions in the same press/preview/release gesture as a handle drag.
+         * zh_CN: 轨道按下可能先改值再标记把手按下。把样式定义的跳转和翻页都纳入与拖动把手相同的按下、预览、释放流程。
+         */
+        QStyleOptionSlider option{};
+        initStyleOption(&option);
+        const auto buttons{style()->styleHint(QStyle::SH_Slider_AbsoluteSetButtons, &option, this) |
+                           style()->styleHint(QStyle::SH_Slider_PageSetButtons, &option, this)};
+        if (minimum() != maximum() && event->buttons() == event->button() && (buttons & event->button()))
+        {
+            setSliderDown(true);
+        }
+        QSlider::mousePressEvent(event);
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override
+    {
+        QSlider::mouseReleaseEvent(event);
+        if (event->buttons() == Qt::NoButton)
+        {
+            setSliderDown(false);
+        }
+    }
+};
+
 QString text(const char* message)
 {
     return QCoreApplication::translate("LocalPlayback", message);
+}
+
+QString playback_time(std::uint32_t milliseconds)
+{
+    const auto seconds{milliseconds / 1000};
+    return QStringLiteral("%1:%2").arg(seconds / 60).arg(seconds % 60, 2, 10, QLatin1Char{'0'});
 }
 
 QString playback_error(domain::ErrorCode code)
@@ -73,6 +116,41 @@ public:
             label->setWordWrap(true);
             bottom->addWidget(label);
         }
+        bottom->addWidget(&time_);
+        bottom->addWidget(&progress_);
+        connect(&progress_, &QSlider::sliderMoved, this, [this](int value) {
+            previewMoved_ = true;
+            show_time(value);
+        });
+        progress_.setObjectName(QStringLiteral("playbackProgress"));
+        progress_.setAccessibleName(text("Playback position in milliseconds"));
+        progress_.setSingleStep(5000);
+        progress_.setPageStep(10000);
+        progress_.setEnabled(false);
+        const auto seek = [this](int value) {
+            if (session_.seek(static_cast<std::uint32_t>(value)))
+            {
+                playing_ = false;
+                paused_  = false;
+                pause_.setEnabled(false);
+                show_status(text("Seeking…"));
+            }
+        };
+        /* en: Commit a drag on release even if it returned to its start. Non-drag changes (e.g. keys) seek directly.
+         * zh_CN: 拖回起点也在释放时定位；键盘等非拖动改值直接定位。
+         */
+        connect(&progress_, &QSlider::sliderReleased, this, [this, seek] {
+            if (std::exchange(previewMoved_, false) && progress_.isEnabled())
+            {
+                seek(progress_.sliderPosition());
+            }
+        });
+        connect(&progress_, &QSlider::valueChanged, this, [this, seek](int value) {
+            if (!progress_.isSliderDown() && progress_.isEnabled())
+            {
+                seek(value);
+            }
+        });
         bottom->addWidget(&pause_);
         pause_.setObjectName(QStringLiteral("pausePlayback"));
         pause_.setEnabled(false);
@@ -113,6 +191,34 @@ public:
         });
         connect(&pump_, &QTimer::timeout, this, [this] {
             const auto snapshot{session_.poll()};
+            const bool canSeek{snapshot.durationMs_ > 0 && (snapshot.state_ == arch::LocalPlaybackState::Playing ||
+                                                            snapshot.state_ == arch::LocalPlaybackState::Paused)};
+            /* en: Change availability on poll, outside input handlers, so Qt can finish the gesture before focus moves.
+             * zh_CN: 在轮询中而非输入回调内改变可用状态，让 Qt 在焦点移动前完成手势处理。
+             */
+            const bool hadSeekFocus{!canSeek && progress_.isEnabled() && focusWidget() == &progress_};
+            progress_.setEnabled(canSeek);
+            if (hadSeekFocus)
+            {
+                seekFocus_ = focusWidget();
+            }
+            if (canSeek && seekFocus_)
+            {
+                if (focusWidget() == seekFocus_)
+                {
+                    progress_.setFocus();
+                }
+                seekFocus_ = nullptr;
+            }
+            if (canSeek && !progress_.isSliderDown())
+            {
+                const QSignalBlocker blocker{progress_};
+                progress_.setRange(0, static_cast<int>(std::min<std::uint32_t>(snapshot.durationMs_,
+                                                                               std::numeric_limits<int>::max())));
+                progress_.setValue(
+                    static_cast<int>(std::min<std::uint32_t>(snapshot.positionMs_, progress_.maximum())));
+                show_time(progress_.value());
+            }
             if (snapshot.state_ == arch::LocalPlaybackState::Playing && (!playing_ || paused_))
             {
                 playing_ = true;
@@ -133,6 +239,13 @@ public:
                      snapshot.state_ == arch::LocalPlaybackState::Stopped ||
                      snapshot.state_ == arch::LocalPlaybackState::OutputClosed)
             {
+                if (snapshot.state_ == arch::LocalPlaybackState::Finished && !time_.text().isEmpty())
+                {
+                    const QSignalBlocker blocker{progress_};
+                    progress_.setValue(progress_.maximum());
+                    show_time(progress_.maximum());
+                }
+                seekFocus_ = nullptr;
                 pump_.stop();
                 pause_.setEnabled(false);
                 stop_.setEnabled(false);
@@ -183,6 +296,7 @@ public:
     app::Status shutdown()
     {
         closing_ = true;
+        progress_.setEnabled(false);
         pump_.stop();
         pause_.setEnabled(false);
         stop_.setEnabled(false);
@@ -214,6 +328,11 @@ private:
         playSample_.setEnabled(enabled && !sample_.empty());
     }
 
+    void show_time(int positionMs)
+    {
+        time_.setText(text("%1 / %2").arg(playback_time(positionMs), playback_time(progress_.maximum())));
+    }
+
     void show_status(const QString& message)
     {
         status_.setText(message);
@@ -237,6 +356,11 @@ private:
         paused_  = false;
         pause_.setText(text("Pause"));
         pause_.setEnabled(false);
+        {
+            const QSignalBlocker blocker{progress_};
+            progress_.setValue(0);
+            time_.clear();
+        }
         title_.setText(title);
         returnFocus_ = &trigger;
         set_enabled(false);
@@ -255,9 +379,13 @@ private:
     QPushButton                 pause_{text("Pause"), this};
     QPushButton                 stop_{text("Stop playback"), this};
     QPushButton*                returnFocus_{};
+    QLabel                      time_{this};
+    QWidget*                    seekFocus_{};
+    SeekSlider                  progress_{Qt::Horizontal, this};
     QShortcut                   openShortcut_{QKeySequence::Open, this};
     QFileDialog                 picker_{this, text("Open local FLAC")};
     QTimer                      pump_;
+    bool                        previewMoved_{};
     bool                        playing_{};
     bool                        paused_{};
     bool                        closing_{};

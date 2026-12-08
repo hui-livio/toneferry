@@ -230,6 +230,7 @@ public:
 
 private:
     friend class LocalMediaHost;
+    void release_operation_refs(domain::OperationId operation);
     void discard_unpublished(const AssetRef& assetRef);
     void discard_unpublished(const PlaybackRef& playbackRef);
     [[nodiscard]] bool is_revocation_confirmed(domain::LocalAssetId asset, const domain::ProviderId& provider) const;
@@ -265,6 +266,12 @@ public:
      */
     [[nodiscard]] domain::Result<AssetRef> reissue_asset_ref(domain::LocalAssetId            asset,
                                                              const domain::OperationContext& context);
+
+    /** en: Trusted owner only: once work for this operation has settled, release its transient references.
+     * Repeated calls are harmless; saved authorizations and revocation records are unchanged.
+     * zh_CN: 仅供可信拥有者在该操作收尾后释放其临时引用。可重复调用，不影响已存授权与撤销记录。
+     */
+    void release_operation_refs(domain::OperationId operation);
 
     /**
      * @brief Reads allowlisted metadata for a local asset.

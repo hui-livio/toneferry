@@ -12,6 +12,15 @@ export namespace tone_ferry::platform::ffmpeg
  */
 using PcmSink = std::function<core::audio::Status(core::audio::PcmFormat, core::audio::PcmView)>;
 
+/** en: Audio-thread target in milliseconds on a fresh FLAC stream. Only seekable streams with a known duration report it (rounded up). A nonzero target requires that capability; physical EOF yields no PCM.
+ * zh_CN: 在 Audio 线程对新 FLAC 流按毫秒定位。仅在可定位且已知时长时回调向上取整的毫秒数；非零目标要求此能力，定位到实际曲尾时不交付 PCM。
+ */
+struct FlacPosition
+{
+    std::uint32_t                      targetMs_{};
+    std::function<void(std::uint32_t)> onDuration_{};
+};
+
 /* en: Match the conventional implementation unit that includes the FFmpeg C headers.
  * zh_CN: 与包含 FFmpeg C 头文件的传统实现单元使用相同链接方式。
  */
@@ -23,10 +32,9 @@ extern "C++"
  * zh_CN: 交付原采样率的 S16 单声道或立体声 PCM 块，借用数据只在回调内有效。
  * zh_CN: 消费者拒绝、读取失败、取消或到期时结束解码。取消令牌应与宿主字节流共享取消范围。
  */
-    [[nodiscard]] core::audio::Status
-    decode_local_flac(core::audio::IByteStream& stream, const core::domain::CancellationToken& cancellation,
-                      const PcmSink&                sink,
-                      core::domain::SteadyTimePoint deadline = core::domain::SteadyTimePoint::max());
+    [[nodiscard]] core::audio::Status decode_local_flac(
+        core::audio::IByteStream& stream, const core::domain::CancellationToken& cancellation, const PcmSink& sink,
+        core::domain::SteadyTimePoint deadline = core::domain::SteadyTimePoint::max(), FlacPosition position = {});
 
     /**
  * en: Submit authorized FLAC in the started output's negotiated format. Success means submission, not drain. The caller stops the output and discards the tail on failure; onFirstPcm fires once after acceptance.
@@ -39,7 +47,8 @@ extern "C++"
     [[nodiscard]] core::audio::Status
     submit_local_flac(core::audio::IByteStream& stream, core::audio::IAudioOutput& output,
                       core::audio::PcmFormat outputFormat, const core::domain::OperationContext& operation,
-                      std::function<void()> onFirstPcm = {}, std::function<core::audio::Status()> beforeWrite = {});
+                      std::function<void()> onFirstPcm = {}, std::function<core::audio::Status()> beforeWrite = {},
+                      FlacPosition position = {});
 }
 
 } /* namespace tone_ferry::platform::ffmpeg */

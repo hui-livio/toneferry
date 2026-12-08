@@ -707,6 +707,33 @@ TEST_CASE("failed authorization leaves no active record even when rollback fails
     CHECK_FALSE(restarted.reissue_asset_ref(saved->front().description_.asset_, host_context()));
 }
 
+TEST_CASE("finished playback operations release only their own local references", "[plugin][local-media]")
+{
+    using namespace std::chrono_literals;
+    HostProbe host{
+        std::make_shared<HostProbe::Assets>(), plugin::LocalMediaCapabilityStore{5min, 5min, 2, 2}
+    };
+    const auto live{host_context()};
+    const auto grant{host.authorize({.path_ = "a.flac", .displayName_ = "a"}, live)};
+    REQUIRE(grant);
+    const auto livePlayback{host.create_playback_ref(grant->assetRef_, live)};
+    REQUIRE(livePlayback);
+    for (int i{}; i < 3; ++i)
+    {
+        const auto current{host_context()};
+        const auto asset{host.reissue_asset_ref(grant->asset_, current)};
+        REQUIRE(asset);
+        const auto playback{host.create_playback_ref(*asset, current)};
+        REQUIRE(playback);
+        REQUIRE(host.open_stream(*playback, current));
+        host.release_operation_refs(current.operationId_);
+        CHECK_FALSE(host.describe(*asset, current));
+        CHECK_FALSE(host.open_stream(*playback, current));
+    }
+    CHECK(host.describe(grant->assetRef_, live));
+    CHECK(host.open_stream(*livePlayback, live));
+}
+
 TEST_CASE("committed authorization is preserved without delivering an unusable reference", "[plugin][local-media]")
 {
     using namespace std::chrono_literals;

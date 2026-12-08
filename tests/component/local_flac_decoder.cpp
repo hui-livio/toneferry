@@ -78,6 +78,84 @@ TEST_CASE("local FLAC distinguishes short reads, EOF and stream errors", "[audio
     }
 }
 
+TEST_CASE("local FLAC seeks to the first sample at or after the requested millisecond", "[audio][ffmpeg]")
+{
+    std::ifstream           file{TONE_FERRY_LOCAL_MEDIA_SAMPLE, std::ios::binary};
+    const std::vector<char> encoded{std::istreambuf_iterator<char>{file}, {}};
+    const auto              bytes{std::as_bytes(std::span{encoded})};
+    auto                    decode = [&](std::uint32_t target) {
+        audio::test::MockByteStream stream{
+            {bytes.begin(), bytes.end()}
+        };
+        std::vector<std::byte> samples;
+        std::uint32_t          duration{};
+        const auto             result{decode_local_flac(stream, {},
+                                                        [&](audio::PcmFormat format, audio::PcmView pcm) {
+                                                REQUIRE(format.sampleRate_ == 44'100);
+                                                REQUIRE(format.bytes_per_frame() == 4);
+                                                samples.insert(samples.end(), pcm.bytes_.begin(), pcm.bytes_.end());
+                                                return audio::Status{};
+                                                        },
+                                                        domain::SteadyTimePoint::max(), {target, [&](auto ms) { duration = ms; }})};
+        INFO((result ? "decoded" : result.error().messageKey_));
+        REQUIRE(result);
+        REQUIRE(duration == 1800);
+        return samples;
+    };
+    const auto full{decode(0)};
+    for (const unsigned target : {1U, 713U, 1799U, 1800U})
+    {
+        const auto offset{(target * 44'100U + 999U) / 1000U};
+        CHECK(std::ranges::equal(decode(target), std::span{full}.subspan(offset * 4)));
+    }
+    const auto reject = [&](std::span<const std::byte> input, bool seekable, unsigned target) {
+        audio::test::MockByteStream stream{
+            {input.begin(), input.end()},
+            {},
+            seekable
+        };
+        unsigned   delivered{};
+        const auto result{decode_local_flac(stream, {},
+                                            [&](auto, auto) {
+                                                ++delivered;
+                                                return audio::Status{};
+                                            },
+                                            domain::SteadyTimePoint::max(), {target})};
+        REQUIRE_FALSE(result);
+        CHECK(delivered == 0);
+        return result.error().code_;
+    };
+    CHECK(reject(bytes, false, 300) == domain::ErrorCode::Unsupported);
+    CHECK(reject(bytes, true, 1801) == domain::ErrorCode::Unsupported);
+    CHECK(reject(bytes.first(bytes.size() / 2), true, 1800) == domain::ErrorCode::DecodeFailed);
+}
+
+TEST_CASE("local FLAC preserves a short seek tail through a long downsampling filter", "[audio][ffmpeg]")
+{
+    std::ifstream               file{TONE_FERRY_LOCAL_MEDIA_SAMPLE, std::ios::binary};
+    const std::vector<char>     encoded{std::istreambuf_iterator<char>{file}, {}};
+    const auto                  bytes{std::as_bytes(std::span{encoded})};
+    audio::test::MockByteStream stream{
+        {bytes.begin(), bytes.end()}
+    };
+    const audio::PcmFormat format{
+        .sampleRate_ = 1500, .layout_ = audio::ChannelLayout::Mono, .sampleType_ = audio::SampleType::Signed16};
+    audio::test::MockAudioOutput output{
+        8, {1, 0, 1}
+    };
+    REQUIRE(output.open({}, format) == format);
+    REQUIRE(output.start());
+    unsigned                       starts{};
+    const domain::OperationContext operation{.operationId_ = domain::OperationId{domain::Uuid::random_v4()},
+                                             .deadline_ =
+                                                 domain::SteadyTimePoint::clock::now() + std::chrono::seconds{2},
+                                             .cancellation_{},
+                                             .retryBudget_{}};
+    REQUIRE(submit_local_flac(stream, output, format, operation, [&] { ++starts; }, {}, {.targetMs_ = 1799}));
+    CHECK(starts == 1);
+    CHECK(output.captured_bytes().size() == 2 * format.bytes_per_frame());
+}
+
 TEST_CASE("local FLAC stops delivering PCM at cancellation or a sink error", "[audio][ffmpeg]")
 {
     std::ifstream file{TONE_FERRY_LOCAL_MEDIA_SAMPLE, std::ios::binary};

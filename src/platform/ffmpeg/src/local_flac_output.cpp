@@ -47,11 +47,14 @@ struct Resampler
     }
 
     const audio::PcmFormat                          outputFormat_;
+    audio::PcmFormat                                inputFormat_{};
+    std::optional<std::uint64_t>                    primingFrames_{0};
     std::unique_ptr<SwrContext, decltype(&release)> context_{nullptr, &release};
     std::vector<std::byte>                          buffer_;
 
     [[nodiscard]] bool open(audio::PcmFormat inputFormat) noexcept
     {
+        inputFormat_ = inputFormat;
         auto        inputLayout{channel_layout(inputFormat.layout_)};
         auto        outputLayout{channel_layout(outputFormat_.layout_)};
         const auto  sampleFormat{outputFormat_.sampleType_ == audio::SampleType::Signed16 ? AV_SAMPLE_FMT_S16
@@ -172,7 +175,7 @@ audio::Status submit_block(audio::PcmView pcm, audio::PcmRingBuffer& ring, audio
 core::audio::Status submit_local_flac(core::audio::IByteStream& stream, core::audio::IAudioOutput& output,
                                       core::audio::PcmFormat                outputFormat,
                                       const core::domain::OperationContext& operation, std::function<void()> onFirstPcm,
-                                      std::function<core::audio::Status()> beforeWrite)
+                                      std::function<core::audio::Status()> beforeWrite, FlacPosition position)
 {
     if (auto active{operation.check_active(domain::SteadyTimePoint::clock::now())}; !active)
     {
@@ -210,10 +213,23 @@ core::audio::Status submit_local_flac(core::audio::IByteStream& stream, core::au
             }
         }
         const auto converted{resampler.convert(pcm)};
-        return converted ? submit_block(*converted, ring, pump, operation, onFirstPcm, beforeWrite)
-                         : output_error(domain::ErrorCode::DecodeFailed, "audio.resampler_convert_failed", operation);
+        if (!converted)
+        {
+            return output_error(domain::ErrorCode::DecodeFailed, "audio.resampler_convert_failed", operation);
+        }
+        if (converted->frameCount_ != 0)
+        {
+            resampler.primingFrames_.reset();
+        }
+        else if (resampler.primingFrames_)
+        {
+            *resampler.primingFrames_ += pcm.frameCount_;
+        }
+        return submit_block(*converted, ring, pump, operation, onFirstPcm, beforeWrite);
     }};
-    if (auto decoded{decode_local_flac(stream, operation.cancellation_, onPcm, operation.deadline_)}; !decoded)
+    if (auto decoded{
+            decode_local_flac(stream, operation.cancellation_, onPcm, operation.deadline_, std::move(position))};
+        !decoded)
     {
         if (auto active{operation.check_active(domain::SteadyTimePoint::clock::now())}; !active)
         {
@@ -221,23 +237,48 @@ core::audio::Status submit_local_flac(core::audio::IByteStream& stream, core::au
         }
         return decoded;
     }
+    /* en: A suffix shorter than the filter startup delay can disappear on a normal flush.
+     * Extend that input with zeros, submitting only the output frames covered by real input.
+     * zh_CN: 短于滤波器启动延迟的尾段在普通排空时可能消失。用零延展输入，仅提交真实输入时长所覆盖的输出帧。
+     */
+    std::optional<std::uint64_t> shortTailFrames;
+    if (resampler.context_ && resampler.primingFrames_)
+    {
+        const auto rate{resampler.inputFormat_.sampleRate_};
+        shortTailFrames = (*resampler.primingFrames_ * outputFormat.sampleRate_ + rate - 1) / rate;
+    }
+    constexpr std::array<std::byte, 256> kZeros{};
     /* en: Flush delayed resampler frames after EOF so the end of the track is not cut off.
  * zh_CN: 输入到尾后排出重采样器的延迟帧，避免截掉曲尾。
  */
     while (resampler.context_)
     {
-        const auto tail{resampler.convert({})};
+        const auto padding{
+            shortTailFrames ? audio::PcmView{kZeros, kZeros.size() / resampler.inputFormat_.bytes_per_frame()}
+                            : audio::PcmView{}
+        };
+        auto tail{resampler.convert(padding)};
         if (!tail)
         {
             return output_error(domain::ErrorCode::DecodeFailed, "audio.resampler_flush_failed", operation);
         }
-        if (tail->frameCount_ == 0)
+        if (shortTailFrames)
+        {
+            tail->frameCount_  = std::min<std::uint64_t>(tail->frameCount_, *shortTailFrames);
+            tail->bytes_       = tail->bytes_.first(tail->frameCount_ * outputFormat.bytes_per_frame());
+            *shortTailFrames  -= tail->frameCount_;
+        }
+        else if (tail->frameCount_ == 0)
         {
             break;
         }
         if (auto status{submit_block(*tail, ring, pump, operation, onFirstPcm, beforeWrite)}; !status)
         {
             return status;
+        }
+        if (shortTailFrames == 0)
+        {
+            break;
         }
     }
     return operation.check_active(domain::SteadyTimePoint::clock::now());
