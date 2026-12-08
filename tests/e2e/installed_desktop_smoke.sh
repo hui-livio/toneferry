@@ -3,6 +3,7 @@ set -euo pipefail
 
 cmake=$1 desktop_build=$2 config=$3 bindir=$4 runner=$5 signed=$6
 root=$(mktemp -d)
+[[ $root == /* ]] || root=$PWD/$root
 trap 'rm -rf -- "$root"' EXIT
 DESTDIR="$root/stage" "$cmake" --install "$desktop_build" --config "$config" --prefix /usr --component ToneFerryDesktop
 [[ $bindir == /* ]] || bindir=/usr/$bindir
