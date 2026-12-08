@@ -3,6 +3,16 @@ set -euo pipefail
 
 cmake=$1 desktop_build=$2 config=$3 bindir=$4 runner=$5 signed=$6
 shift 6
+# Only acceptance playback may connect to the operator's explicitly selected PipeWire server.
+audio_env=(QT_AUDIO_BACKEND=pulseaudio PULSE_SERVER=unix:/dev/null)
+if [[ ${1-} == --pipewire ]]; then
+    shift
+    socket=${TONEFERRY_TEST_PIPEWIRE_SOCKET-}
+    if [[ $socket == /* ]]; then
+        audio_env=(QT_AUDIO_BACKEND=pipewire PULSE_SERVER=unix:/dev/null "PIPEWIRE_RUNTIME_DIR=$(dirname -- "$socket")"
+                   "PIPEWIRE_REMOTE=$(basename -- "$socket")" "TONEFERRY_TEST_PIPEWIRE_SOCKET=$socket")
+    fi
+fi
 if (( $# == 0 )); then set -- '[installed-runtime]'; fi
 root=$(mktemp -d)
 [[ $root == /* ]] || root=$PWD/$root
@@ -17,6 +27,6 @@ done
 mkdir -m 700 "$root/home" "$root/runtime" "$root/tmp"
 cd "$root/home"
 env -i HOME="$PWD" TMPDIR="$root/tmp" XDG_RUNTIME_DIR="$root/runtime" QT_QPA_PLATFORM=offscreen \
-    QT_AUDIO_BACKEND=pulseaudio PULSE_SERVER=unix:/dev/null \
+    "${audio_env[@]}" \
     TONEFERRY_TEST_INSTALL_BIN="$bin" TONEFERRY_TEST_SIGNED_DESKTOP="$signed" \
     "$runner" "$@"
