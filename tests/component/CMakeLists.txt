@@ -81,7 +81,7 @@ if(TARGET toneferry_desktop_local_playback)
     qt_add_executable(toneferry_desktop_local_playback_tests desktop_local_playback.cpp)
     target_link_libraries(toneferry_desktop_local_playback_tests PRIVATE
         toneferry_desktop_local_playback toneferry_test_support toneferry_arch_qt_audio_output
-        Qt6::Widgets Qt6::Test Catch2::Catch2)
+        Qt6::Widgets Qt6::Test Qt6::MultimediaPrivate Catch2::Catch2)
     add_dependencies(toneferry_desktop_local_playback_tests toneferry_desktop)
     target_compile_definitions(toneferry_desktop_local_playback_tests PRIVATE
         "TONE_FERRY_SAMPLE=\"${PROJECT_SOURCE_DIR}/assets/audio/sample.flac\""
