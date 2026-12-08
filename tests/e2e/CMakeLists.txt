@@ -1,7 +1,6 @@
 target_sources(toneferry_tests PRIVATE offline_playback_acceptance.cpp)
 
 # Keep both required IDs visible, including builds without an installable desktop.
-add_test(NAME toneferry.FIRST-01 COMMAND toneferry_tests FIRST-01 --warn NoAssertions)
 set(local_runner toneferry_tests)
 if(TARGET toneferry_desktop_local_playback_tests)
     target_link_libraries(toneferry_tests PRIVATE toneferry::quickjs_adapter toneferry_arch_local_file_host
@@ -32,6 +31,11 @@ if(TARGET toneferry_desktop_local_playback_tests)
             COMMAND unshare --user --map-root-user --net -- ${stage_desktop}
                 "$<TARGET_FILE:toneferry_desktop_local_playback_tests>" "${signed_desktop}" --pipewire
                 "LOCAL-01 installed missing file recovery" --warn NoAssertions)
+        add_test(NAME toneferry.desktop.installed_sample_playback
+            COMMAND unshare --user --map-root-user --net -- ${stage_desktop}
+                "$<TARGET_FILE:toneferry_desktop_local_playback_tests>" "${signed_desktop}" --pipewire
+                "FIRST-01 installed sample playback" --warn NoAssertions)
+        set_tests_properties(toneferry.desktop.installed_sample_playback PROPERTIES TIMEOUT 40 RESOURCE_LOCK desktop_install)
         set_tests_properties(toneferry.local_media.installed_playback PROPERTIES TIMEOUT 30 RESOURCE_LOCK desktop_install)
         set_tests_properties(toneferry.local_media.installed_missing_file PROPERTIES TIMEOUT 40 RESOURCE_LOCK desktop_install)
         list(APPEND local_runner --pipewire)
@@ -39,8 +43,9 @@ if(TARGET toneferry_desktop_local_playback_tests)
     set_tests_properties(toneferry.local_media.installed_revocation toneferry.local_media.installed_provider_isolation
         toneferry.local_media.installed_file_replacement toneferry.desktop.installed_runtime PROPERTIES TIMEOUT 30 RESOURCE_LOCK desktop_install)
 endif()
+add_test(NAME toneferry.FIRST-01 COMMAND ${local_runner} FIRST-01 --warn NoAssertions)
 add_test(NAME toneferry.LOCAL-01 COMMAND ${local_runner} LOCAL-01 --warn NoAssertions)
-set_tests_properties(toneferry.LOCAL-01 PROPERTIES RESOURCE_LOCK desktop_install TIMEOUT 60)
+set_tests_properties(toneferry.FIRST-01 toneferry.LOCAL-01 PROPERTIES RESOURCE_LOCK desktop_install TIMEOUT 60)
 if(TONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE)
     # The nested CTest run must not overwrite the outer run's test logs.
     set(offline_acceptance_runner "${PROJECT_BINARY_DIR}/offline-acceptance-runner")
