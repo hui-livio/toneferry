@@ -1336,7 +1336,14 @@ std::filesystem::path extract_installed_sample(QProcess& desktop, const std::fil
     return QFile::encodeName(sample->absoluteFilePath()).constData();
 }
 
-void check_offline_home_playback(bool selectLocalFile)
+enum class OfflineHomeScenario
+{
+    Sample,
+    LocalFile,
+    SourceToggle
+};
+
+void check_offline_home_playback(OfflineHomeScenario scenario)
 {
     const std::filesystem::path bin{qgetenv("TONEFERRY_TEST_INSTALL_BIN").toStdString()};
     REQUIRE(bin.is_absolute());
@@ -1371,18 +1378,61 @@ void check_offline_home_playback(bool selectLocalFile)
     REQUIRE(play->isVisible());
     REQUIRE(play->isEnabled());
     CHECK(title->text() == QStringLiteral("No track playing"));
-    play->click();
-    CHECK(title->text() == QStringLiteral("Bundled sample"));
     const auto expect_status{[&](const QString& text) {
         const auto matched{wait_for([&] { return status->text() == text; })};
         CAPTURE(text.toStdString(), status->text().toStdString());
         REQUIRE(matched);
     }};
-    expect_status(QStringLiteral("Playing"));
+    const auto start_sample{[&] {
+        REQUIRE(play->isEnabled());
+        play->click();
+        CHECK(title->text() == QStringLiteral("Bundled sample"));
+        expect_status(QStringLiteral("Playing"));
+    }};
+    start_sample();
+    if (scenario == OfflineHomeScenario::SourceToggle)
+    {
+        auto* toggle{window->findChild<QPushButton*>(QStringLiteral("toggleLocalProvider"))};
+        auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
+        REQUIRE(toggle);
+        REQUIRE(open);
+        REQUIRE(toggle->isVisible());
+        REQUIRE(toggle->isEnabled());
+        REQUIRE(toggle->text() == QStringLiteral("Disable local source"));
+        toggle->click();
+        CHECK_FALSE(play->isEnabled());
+        CHECK_FALSE(open->isEnabled());
+        const auto prompt{QStringLiteral("Local source disabled. Enable it to read files you choose or play the "
+                                         "bundled sample.")};
+        expect_status(prompt);
+        CHECK(status->isVisible());
+        REQUIRE(toggle->isEnabled());
+        REQUIRE(toggle->text() == QStringLiteral("Enable local source"));
+        CHECK_FALSE(play->isEnabled());
+        CHECK_FALSE(open->isEnabled());
+        CHECK(title->text() == QStringLiteral("No track playing"));
+        CHECK(session.poll().state_ == arch::LocalPlaybackState::Stopped);
+        const auto denied{session.open_file(sample, "Disabled sample")};
+        REQUIRE_FALSE(denied);
+        CHECK(denied.error().code_ == domain::ErrorCode::ProviderUnavailable);
+        play->click();
+        open->click();
+        CHECK(status->text() == prompt);
+        const auto* picker{window->findChild<QFileDialog*>()};
+        REQUIRE(picker);
+        CHECK_FALSE(picker->isVisible());
+
+        toggle->click();
+        expect_status(QStringLiteral("Local source enabled. Choose a file or play the bundled sample."));
+        CHECK(open->isEnabled());
+        CHECK(title->text() == QStringLiteral("No track playing"));
+        CHECK(session.poll().state_ == arch::LocalPlaybackState::Stopped);
+        start_sample();
+    }
     expect_status(QStringLiteral("Playback finished."));
     REQUIRE(progress->maximum() == 1800);
     CHECK(progress->value() == progress->maximum());
-    if (selectLocalFile)
+    if (scenario == OfflineHomeScenario::LocalFile)
     {
         /* en: A shorter FLAC distinguishes the chosen file from a second playback of the bundled sample.
          * zh_CN: 用更短的 FLAC 区分选中的文件和再次播放随包样例。
@@ -1410,12 +1460,17 @@ void check_offline_home_playback(bool selectLocalFile)
 
 TEST_CASE("FIRST-01 installed sample playback", "[.][offline-acceptance]")
 {
-    check_offline_home_playback(false);
+    check_offline_home_playback(OfflineHomeScenario::Sample);
 }
 
 TEST_CASE("FIRST-01 installed sample and local file playback", "[.][offline-acceptance]")
 {
-    check_offline_home_playback(true);
+    check_offline_home_playback(OfflineHomeScenario::LocalFile);
+}
+
+TEST_CASE("FIRST-01 installed local source toggle", "[.][offline-acceptance]")
+{
+    check_offline_home_playback(OfflineHomeScenario::SourceToggle);
 }
 
 TEST_CASE("staged desktop starts and its sibling worker can play a signed local source", "[.][installed-runtime]")

@@ -22,14 +22,6 @@ import ToneFerry.Test.OfficialPluginFixture;
 namespace
 {
 
-/* en: Unwired scenarios must fail the strict gate, never skip.
- * zh_CN: 未接入的场景必须使严格门禁失败，不得跳过。
- */
-void pending(std::string_view missingIntegration)
-{
-    FAIL(missingIntegration);
-}
-
 enum class ReferenceCheck
 {
     Playback,
@@ -317,10 +309,20 @@ void check_installed_desktop(const char* scenario)
     char                   name[]{"local-acceptance"};
     char*                  argv[]{name, nullptr};
     const QCoreApplication app{argc, argv};
-    QProcess               desktop;
-    /* en: Reuse the desktop test executable so the scenario has its own QApplication and inherits the staged install.
-     * zh_CN: 复用桌面测试程序，使场景拥有自己的 QApplication，并继承同一临时安装环境。
+
+    /* en: Keep the staged executables, but never reuse a profile or scratch files left by another Catch section.
+     * zh_CN: 复用临时安装的程序，但不能复用其他 Catch 场景留下的用户配置或临时文件。
      */
+    const QTemporaryDir home;
+    const QTemporaryDir scratch;
+    REQUIRE(home.isValid());
+    REQUIRE(scratch.isValid());
+    auto environment{QProcessEnvironment::systemEnvironment()};
+    environment.insert(QStringLiteral("HOME"), home.path());
+    environment.insert(QStringLiteral("TMPDIR"), scratch.path());
+    QProcess desktop;
+    desktop.setProcessEnvironment(environment);
+    desktop.setWorkingDirectory(home.path());
     desktop.setProcessChannelMode(QProcess::MergedChannels);
     desktop.start(QString::fromUtf8(TONE_FERRY_DESKTOP_ACCEPTANCE_RUNNER),
                   {QString::fromUtf8(scenario), QStringLiteral("--warn"), QStringLiteral("NoAssertions")});
@@ -362,8 +364,7 @@ TEST_CASE("FIRST-01", "[.][offline-acceptance][offline][first-launch]")
     }
     SECTION("A disabled provider shows an enable prompt and can play only after being re-enabled")
     {
-        pending("Requires observing disable, the home-page prompt, and re-enabled playback in the offline installed "
-                "desktop");
+        check_installed_desktop("FIRST-01 installed local source toggle");
     }
 }
 
