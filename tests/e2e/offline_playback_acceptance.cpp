@@ -3,11 +3,16 @@
 #include <string_view>
 
 #if defined(TONE_FERRY_LOCAL_PROVIDER_SOURCE)
+#include <QCoreApplication>
+#include <QtMultimedia/private/qplatformmediaintegration_p.h>
+
 import std;
 import ToneFerry.Core.Audio;
 import ToneFerry.Core.Domain;
 import ToneFerry.Core.Plugin;
 import ToneFerry.Platform.Arch.LocalFileHost;
+import ToneFerry.Platform.Arch.QtAudioOutput;
+import ToneFerry.Platform.FFmpeg.LocalFlacDecoder;
 import ToneFerry.Platform.QuickJS;
 import ToneFerry.Test.OfficialPluginFixture;
 #endif
@@ -25,13 +30,16 @@ void pending(std::string_view missingIntegration)
 
 enum class ReferenceCheck
 {
+    Playback,
     Revocation,
     ProviderIsolation
 };
 
 #if defined(TONE_FERRY_LOCAL_PROVIDER_SOURCE)
-namespace domain = tone_ferry::core::domain;
-namespace plugin = tone_ferry::core::plugin;
+namespace audio    = tone_ferry::core::audio;
+namespace domain   = tone_ferry::core::domain;
+namespace platform = tone_ferry::platform;
+namespace plugin   = tone_ferry::core::plugin;
 
 void check_flac_header(plugin::LocalMediaHost& host, const plugin::PlaybackRef& ref,
                        const domain::OperationContext& context)
@@ -43,6 +51,57 @@ void check_flac_header(plugin::LocalMediaHost& host, const plugin::PlaybackRef& 
     REQUIRE(read);
     REQUIRE(read->bytes_ == header.size());
     REQUIRE(std::memcmp(header.data(), "fLaC", header.size()) == 0);
+}
+
+void check_output_consumption(plugin::LocalMediaHost& host, const plugin::PlaybackRef& ref,
+                              const domain::OperationContext& context)
+{
+    const auto* socket{std::getenv("TONEFERRY_TEST_PIPEWIRE_SOCKET")};
+    if (!socket)
+    {
+        FAIL("Set TONEFERRY_TEST_PIPEWIRE_SOCKET to the PipeWire socket for the intended output.");
+    }
+    const std::filesystem::path path{socket};
+    REQUIRE(path.is_absolute());
+    REQUIRE(std::filesystem::is_socket(path));
+
+    int                    argc{1};
+    char                   name[]{"local-acceptance"};
+    char*                  argv[]{name, nullptr};
+    const QCoreApplication app{argc, argv};
+    const auto             output{platform::arch::make_qt_audio_output()};
+    const auto             format{output->open({}, {.sampleRate_ = 48000})};
+    INFO((format ? "Qt output opened" : format.error().messageKey_));
+    REQUIRE(format);
+    REQUIRE(QPlatformMediaIntegration::audioBackendName() == QLatin1StringView{"PipeWire"});
+    const auto stream{host.open_stream(ref, context)};
+    REQUIRE(stream);
+    REQUIRE(output->start());
+    const auto submitted{platform::ffmpeg::submit_local_flac(**stream, *output, *format, context)};
+    INFO((submitted ? "FLAC submitted" : submitted.error().messageKey_));
+    REQUIRE(submitted);
+
+    /* en: The known 1.8 s fixture must fully reach the Qt callback, not merely fit in the application buffer.
+     * zh_CN: 已知 1.8 秒的夹具须全部由 Qt 回调消费，不能只停留在应用缓冲区。
+     */
+    const auto expected{audio::complete_pcm_frames(1800, format->sampleRate_)};
+    CAPTURE(expected, format->sampleRate_);
+    REQUIRE(expected > 0);
+    for (;;)
+    {
+        const auto timing{output->query_timing()};
+        REQUIRE(timing);
+        if (timing->queuedFrames_ == 0)
+        {
+            REQUIRE(timing->renderedFrames_ == expected);
+            break;
+        }
+        INFO("Qt did not consume the full FLAC before the deadline.");
+        REQUIRE(context.check_active(domain::SteadyTimePoint::clock::now()));
+        QCoreApplication::processEvents();
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+    REQUIRE(output->stop());
 }
 
 /* en: A test-only second provider. Its host binding fixes the caller identity; it never gets a path or a stream.
@@ -98,8 +157,7 @@ void check_provider_isolation(plugin::LocalMediaHost& host, const plugin::AssetR
 void check_installed_reference(ReferenceCheck check)
 {
 #if defined(TONE_FERRY_LOCAL_PROVIDER_SOURCE)
-    namespace fixture  = tone_ferry::test::official_plugin;
-    namespace platform = tone_ferry::platform;
+    namespace fixture = tone_ferry::test::official_plugin;
     const auto* installBin{std::getenv("TONEFERRY_TEST_INSTALL_BIN")};
     REQUIRE(installBin);
     const std::filesystem::path bin{installBin};
@@ -131,14 +189,19 @@ void check_installed_reference(ReferenceCheck check)
     REQUIRE(imported->asset_ == grant->asset_);
     const auto ref{(*provider)->resolve_playback(*host, grant->assetRef_, context)};
     REQUIRE(ref);
-    check_flac_header(*host, *ref, context);
-    if (check == ReferenceCheck::ProviderIsolation)
+    switch (check)
     {
+    case ReferenceCheck::Playback:
+        check_output_consumption(*host, *ref, context);
+        break;
+    case ReferenceCheck::ProviderIsolation:
+        check_flac_header(*host, *ref, context);
         check_provider_isolation(*host, grant->assetRef_, *ref, context);
         REQUIRE((*provider)->resolve_playback(*host, grant->assetRef_, context));
-    }
-    else
+        break;
+    case ReferenceCheck::Revocation:
     {
+        check_flac_header(*host, *ref, context);
         /* en: Keep the file, provider and operation unchanged: revocation alone must deny the next open.
          * zh_CN: 文件、音源和操作保持不变；再次开流被拒绝的唯一变量应为授权撤销。
          */
@@ -150,15 +213,21 @@ void check_installed_reference(ReferenceCheck check)
         const auto fresh{host->reissue_asset_ref(grant->asset_, context)};
         REQUIRE_FALSE(fresh);
         CHECK(fresh.error().code_ == domain::ErrorCode::Forbidden);
+        break;
+    }
     }
     REQUIRE((*provider)->shutdown(context));
 #else
     static_cast<void>(check);
-    FAIL("LOCAL-01 reference checks require a full desktop install including the QuickJS worker");
+    FAIL("LOCAL-01 installed checks require a full desktop install including the QuickJS worker");
 #endif
 }
 
 #if defined(TONE_FERRY_LOCAL_PROVIDER_SOURCE)
+TEST_CASE("LOCAL-01 installed controlled playback", "[.][offline-acceptance]")
+{
+    check_installed_reference(ReferenceCheck::Playback);
+}
 TEST_CASE("LOCAL-01 revoked playback reference", "[.][offline-acceptance]")
 {
     check_installed_reference(ReferenceCheck::Revocation);
@@ -190,7 +259,7 @@ TEST_CASE("LOCAL-01", "[.][offline-acceptance][offline][local-media]")
 {
     SECTION("The owning provider plays the selected file through a host-controlled stream")
     {
-        pending("Requires LocalMediaHost authorization, the actual byte stream, and decoder integration");
+        check_installed_reference(ReferenceCheck::Playback);
     }
     SECTION("Another provider cannot use the same granted reference")
     {

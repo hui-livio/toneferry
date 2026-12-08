@@ -4,7 +4,8 @@ target_sources(toneferry_tests PRIVATE offline_playback_acceptance.cpp)
 add_test(NAME toneferry.FIRST-01 COMMAND toneferry_tests FIRST-01 --warn NoAssertions)
 set(local_runner toneferry_tests)
 if(TARGET toneferry_desktop_local_playback_tests)
-    target_link_libraries(toneferry_tests PRIVATE toneferry::quickjs_adapter toneferry_arch_local_file_host)
+    target_link_libraries(toneferry_tests PRIVATE toneferry::quickjs_adapter toneferry_arch_local_file_host
+        toneferry_platform_ffmpeg toneferry_arch_qt_audio_output Qt6::MultimediaPrivate)
     set_property(SOURCE offline_playback_acceptance.cpp TARGET_DIRECTORY toneferry_tests APPEND PROPERTY COMPILE_DEFINITIONS
         "TONE_FERRY_LOCAL_PROVIDER_SOURCE=\"${PROJECT_SOURCE_DIR}/plugins/local_file/index.js\"")
     add_dependencies(toneferry_tests toneferry_desktop)
@@ -21,6 +22,10 @@ if(TARGET toneferry_desktop_local_playback_tests)
         "$<TARGET_FILE:toneferry_desktop_local_playback_tests>" "${signed_desktop}")
     if(TONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE)
         list(PREPEND local_runner unshare --user --map-root-user --net --)
+        add_test(NAME toneferry.local_media.installed_playback COMMAND ${local_runner} --pipewire
+            "LOCAL-01 installed controlled playback" --warn NoAssertions)
+        set_tests_properties(toneferry.local_media.installed_playback PROPERTIES TIMEOUT 30 RESOURCE_LOCK desktop_install)
+        list(APPEND local_runner --pipewire)
     endif()
     set_tests_properties(toneferry.local_media.installed_revocation toneferry.local_media.installed_provider_isolation
         toneferry.desktop.installed_runtime PROPERTIES TIMEOUT 30 RESOURCE_LOCK desktop_install)
