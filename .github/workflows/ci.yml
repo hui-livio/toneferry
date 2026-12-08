@@ -130,15 +130,16 @@ jobs:
           manifest=build/quickjs/install_manifest_ToneFerryDesktop.txt
           cp "$manifest" "$RUNNER_TEMP/desktop-install-manifest.txt"
           report=$(mktemp "$RUNNER_TEMP/installed-runtime.XXXXXX")
-          ctest --preset quickjs -R '^toneferry[.]desktop[.]installed_runtime$' --no-tests=error --output-junit "$report"
+          ctest --preset quickjs -R '^toneferry[.](desktop[.]installed_runtime|local_media[.]installed_revocation)$' --no-tests=error --output-junit "$report"
           python3 - "$report" <<'PYTHON'
           import sys
           import xml.etree.ElementTree as ET
 
           cases = list(ET.parse(sys.argv[1]).iter("testcase"))
-          name = "toneferry.desktop.installed_runtime"
-          if len(cases) != 1 or cases[0].get("name") != name or cases[0].get("status") != "run":
-              sys.exit(f"{name} did not run and pass; see {sys.argv[1]}")
+          expected = {"toneferry.desktop.installed_runtime", "toneferry.local_media.installed_revocation"}
+          ran = {case.get("name") for case in cases if case.get("status") == "run"}
+          if len(cases) != len(expected) or ran != expected:
+              sys.exit(f"Installed checks did not both run and pass; see {sys.argv[1]}")
           PYTHON
           cmp "$RUNNER_TEMP/desktop-install-manifest.txt" "$manifest"
 

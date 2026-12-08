@@ -2,6 +2,8 @@
 set -euo pipefail
 
 cmake=$1 desktop_build=$2 config=$3 bindir=$4 runner=$5 signed=$6
+shift 6
+if (( $# == 0 )); then set -- '[installed-runtime]'; fi
 root=$(mktemp -d)
 [[ $root == /* ]] || root=$PWD/$root
 trap 'rm -rf -- "$root"' EXIT
@@ -17,4 +19,4 @@ cd "$root/home"
 env -i HOME="$PWD" TMPDIR="$root/tmp" XDG_RUNTIME_DIR="$root/runtime" QT_QPA_PLATFORM=offscreen \
     QT_AUDIO_BACKEND=pulseaudio PULSE_SERVER=unix:/dev/null \
     TONEFERRY_TEST_INSTALL_BIN="$bin" TONEFERRY_TEST_SIGNED_DESKTOP="$signed" \
-    "$runner" '[installed-runtime]'
+    "$runner" "$@"
