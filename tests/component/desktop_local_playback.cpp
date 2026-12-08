@@ -15,6 +15,9 @@
 #include <QTest>
 #include <catch2/catch_session.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <cerrno>
+#include <csignal>
+#include <sys/wait.h>
 
 import std;
 import ToneFerry.Core.Application;
@@ -86,6 +89,10 @@ public:
     }
     audio::Status stop() override
     {
+        if (stopGate_.valid())
+        {
+            static_cast<void>(stopGate_.wait_for(3s));
+        }
         if (failStop_)
         {
             return std::unexpected(domain::ServiceError{.code_        = domain::ErrorCode::AudioDeviceUnavailable,
@@ -139,6 +146,7 @@ public:
     std::atomic<unsigned>            writes_{};
     std::atomic<bool>                failWrites_{};
     std::atomic<bool>                failTiming_{};
+    std::shared_future<void>         stopGate_;
     std::atomic<bool>                failStop_{};
     std::atomic<bool>                closed_{};
 
@@ -295,8 +303,20 @@ bool run(bool realDevice, bool failStop = false)
         sample->click();
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
         recording->failStop_ = true;
-        stop->click();
-        REQUIRE(wait_for([&] { return status->text().contains(QStringLiteral("restart ToneFerry")); }));
+        SECTION("Stop closes the failing output")
+        {
+            stop->click();
+            REQUIRE(wait_for([&] { return status->text().contains(QStringLiteral("restart ToneFerry")); }));
+        }
+        SECTION("Disable reports the closed output as well as the disabled source")
+        {
+            auto* toggle{window->findChild<QPushButton*>(QStringLiteral("toggleLocalProvider"))};
+            REQUIRE(toggle);
+            toggle->click();
+            REQUIRE(wait_for([&] { return toggle->isEnabled(); }));
+            CHECK(status->text().contains(QStringLiteral("disabled")));
+            CHECK(status->text().contains(QStringLiteral("restart ToneFerry")));
+        }
         CHECK(recording->closed_);
         CHECK_FALSE(stop->isEnabled());
         CHECK_FALSE(open->isEnabled());
@@ -581,10 +601,12 @@ bool run(bool realDevice, bool failStop = false)
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Paused"); }));
         const auto stopsBefore{recording->stops_.load()};
         REQUIRE(stop->isEnabled());
-        CHECK(window->focusWidget() == stop);
+        window->activateWindow();
+        REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+        REQUIRE(window->focusWidget() == stop);
         auto pressSpace = [&](QEvent::Type type) {
             QKeyEvent keyEvent{type, Qt::Key_Space, Qt::NoModifier};
-            QApplication::sendEvent(stop, &keyEvent);
+            QApplication::sendEvent(window->focusWidget(), &keyEvent);
         };
         pressSpace(QEvent::KeyPress);
         pressSpace(QEvent::KeyRelease);
@@ -707,6 +729,37 @@ TEST_CASE("desktop controls remain usable across pre-PCM resume and natural comp
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Paused"); }));
         CHECK(device.frames_ == 0);
     }
+    SECTION("keyboard stop during opening returns focus to the launch button")
+    {
+        window->activateWindow();
+        REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+        sample->click();
+        auto* stop{window->findChild<QPushButton*>(QStringLiteral("stopPlayback"))};
+        REQUIRE(stop);
+        REQUIRE(window->focusWidget() == stop);
+        QTest::keyClick(window->focusWidget(), Qt::Key_Space);
+        REQUIRE(status->text() == QStringLiteral("Stopping playback…"));
+        REQUIRE(window->focusWidget());
+        QTest::keyClick(window->focusWidget(), Qt::Key_Space);
+        CHECK(status->text() == QStringLiteral("Stopping playback…"));
+        CHECK(session.plugins().local_source_state() == tone_ferry::core::application::PluginViewState::Enabled);
+        SECTION("focus returns to the launch button if left on the status")
+        {
+            REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playback stopped."); }));
+            REQUIRE(window->focusWidget() == sample);
+            QTest::keyClick(window->focusWidget(), Qt::Key_Space);
+            CHECK(status->text() == QStringLiteral("Opening audio…"));
+        }
+        SECTION("explicit Tab navigation out of the status is preserved")
+        {
+            auto* toggle{window->findChild<QPushButton*>(QStringLiteral("toggleLocalProvider"))};
+            REQUIRE(toggle);
+            QTest::keyClick(window->focusWidget(), Qt::Key_Tab);
+            REQUIRE(window->focusWidget() == toggle);
+            REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playback stopped."); }));
+            CHECK(window->focusWidget() == toggle);
+        }
+    }
     SECTION("EOF preserves the user's Open focus and Space opens the picker")
     {
         device.manualDrain_ = true;
@@ -738,6 +791,8 @@ TEST_CASE("local file loss or replacement requires explicit reselection before p
     const fixture::FixtureKey key{1};
     auto                      output{std::make_unique<RecordingOutput>()};
     auto&                     device{*output};
+    std::promise<void>        allowStop;
+    device.stopGate_    = allowStop.get_future().share();
     device.manualDrain_ = true;
     arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output)};
     desktop::LocalPlayback     shell{session, TONE_FERRY_SAMPLE};
@@ -769,13 +824,28 @@ TEST_CASE("local file loss or replacement requires explicit reselection before p
         retryPath       = selected;
         expectedMessage = QStringLiteral("The selected file has changed. Choose it again to play this version.");
     }
-    progress->setValue(700);
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    progress->setFocus(Qt::TabFocusReason);
+    REQUIRE(window->focusWidget() == progress);
+    QTest::keyClick(window->focusWidget(), Qt::Key_Right);
+    REQUIRE(wait_for([&] { return !progress->isEnabled(); }));
+    REQUIRE(status->text() == QStringLiteral("Seeking…"));
+    REQUIRE(window->focusWidget());
+    QTest::keyClick(window->focusWidget(), Qt::Key_Space);
+    CHECK(status->text() == QStringLiteral("Seeking…"));
+    allowStop.set_value();
     REQUIRE(wait_for([&] { return !stop->isEnabled(); }));
     CHECK(status->text().toStdString() == expectedMessage.toStdString());
     CHECK(device.starts_ == 1);
     CHECK(device.frames_ == 134'400);
     REQUIRE(open->isEnabled());
-    REQUIRE(select_file(*open, {}));
+    REQUIRE(window->focusWidget() == open);
+    QTest::keyClick(window->focusWidget(), Qt::Key_Space);
+    auto* picker{window->findChild<QFileDialog*>()};
+    REQUIRE(picker);
+    REQUIRE(picker->isVisible());
+    picker->reject();
     CHECK(status->text().toStdString() == expectedMessage.toStdString());
     REQUIRE(select_file(*open, retryPath));
     REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
@@ -890,18 +960,55 @@ TEST_CASE("a failed provider dispose stays unavailable until a fresh lifecycle c
     };
     arch::LocalPlaybackSession session{TONE_FERRY_WORKER, std::move(archive), key.publicKey_,
                                        std::make_unique<RecordingOutput>()};
-    REQUIRE(session.start());
+    desktop::LocalPlayback     shell{session, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* toggle{window->findChild<QPushButton*>(QStringLiteral("toggleLocalProvider"))};
+    REQUIRE(toggle);
     auto& plugins{session.plugins()};
-    REQUIRE(plugins.set_local_source_enabled(false));
-    REQUIRE(wait_for([&] {
-        static_cast<void>(session.poll());
-        return plugins.local_source_state() == Unavailable;
-    }));
+    toggle->click();
+    REQUIRE(wait_for([&] { return toggle->isEnabled(); }));
+    CHECK(plugins.local_source_state() == Unavailable);
     CHECK_FALSE(session.open_file(TONE_FERRY_SAMPLE, "Unavailable"));
-    REQUIRE(plugins.set_local_source_enabled(false));
+    CHECK(toggle->text().contains(QStringLiteral("Retry disable")));
+    toggle->click();
+    REQUIRE(wait_for([&] { return toggle->isEnabled(); }));
+    CHECK(plugins.local_source_state() == Disabled);
+}
+
+TEST_CASE("shutdown cancels an in-flight local source dispose and reaps its worker")
+{
+    const fixture::FixtureKey  key{1};
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
+                                       std::make_unique<RecordingOutput>()};
+    REQUIRE(session.start());
+    pid_t worker{};
+    for (const auto& task : std::filesystem::directory_iterator{"/proc/self/task"})
+    {
+        std::ifstream children{task.path() / "children"};
+        for (pid_t pid{}; children >> pid;)
+        {
+            std::error_code error;
+            if (std::filesystem::read_symlink("/proc/" + std::to_string(pid) + "/exe", error) == TONE_FERRY_WORKER)
+            {
+                worker = pid;
+            }
+        }
+    }
+    REQUIRE(worker > 0);
+    REQUIRE(::kill(worker, SIGSTOP) == 0);
+    REQUIRE(session.plugins().set_local_source_enabled(false));
+    /* en: Let the Plugin lane enter the dispose wait before canceling it; a stopped worker cannot reply.
+     * zh_CN: 先让 Plugin 域进入释放等待再取消；已暂停的 Worker 无法回复。
+     */
+    std::this_thread::sleep_for(200ms);
+    const auto started{std::chrono::steady_clock::now()};
+    REQUIRE(session.shutdown());
+    CHECK(std::chrono::steady_clock::now() - started < 2s);
     REQUIRE(wait_for([&] {
-        static_cast<void>(session.poll());
-        return plugins.local_source_state() == Disabled;
+        siginfo_t info{};
+        return ::waitid(P_PID, static_cast<id_t>(worker), &info, WEXITED | WNOHANG | WNOWAIT) < 0 && errno == ECHILD;
     }));
 }
 
