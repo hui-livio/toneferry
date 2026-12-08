@@ -9,6 +9,8 @@ module;
 #include <QLabel>
 #include <QPushButton>
 #include <QShortcut>
+#include <QSignalBlocker>
+#include <QSlider>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -29,6 +31,12 @@ namespace arch   = platform::arch;
 QString text(const char* message)
 {
     return QCoreApplication::translate("LocalPlayback", message);
+}
+
+QString playback_time(std::uint32_t milliseconds)
+{
+    const auto seconds{milliseconds / 1000};
+    return QStringLiteral("%1:%2").arg(seconds / 60).arg(seconds % 60, 2, 10, QLatin1Char{'0'});
 }
 
 QString playback_error(domain::ErrorCode code)
@@ -73,6 +81,27 @@ public:
             label->setWordWrap(true);
             bottom->addWidget(label);
         }
+        bottom->addWidget(&time_);
+        bottom->addWidget(&progress_);
+        connect(&progress_, &QSlider::sliderMoved, this, [this](int value) { show_time(value); });
+        progress_.setObjectName(QStringLiteral("playbackProgress"));
+        progress_.setAccessibleName(text("Playback position in milliseconds"));
+        progress_.setSingleStep(5000);
+        progress_.setPageStep(10000);
+        progress_.setTracking(false);
+        progress_.setEnabled(false);
+        connect(&progress_, &QSlider::valueChanged, this, [this](int value) {
+            if (session_.seek(static_cast<std::uint32_t>(value)))
+            {
+                const bool hadFocus{focusWidget() == &progress_};
+                playing_ = false;
+                paused_  = false;
+                pause_.setEnabled(false);
+                progress_.setEnabled(false);
+                seekFocus_ = hadFocus ? focusWidget() : nullptr;
+                show_status(text("Seeking…"));
+            }
+        });
         bottom->addWidget(&pause_);
         pause_.setObjectName(QStringLiteral("pausePlayback"));
         pause_.setEnabled(false);
@@ -113,6 +142,26 @@ public:
         });
         connect(&pump_, &QTimer::timeout, this, [this] {
             const auto snapshot{session_.poll()};
+            const bool canSeek{snapshot.durationMs_ > 0 && (snapshot.state_ == arch::LocalPlaybackState::Playing ||
+                                                            snapshot.state_ == arch::LocalPlaybackState::Paused)};
+            progress_.setEnabled(canSeek);
+            if (canSeek && seekFocus_)
+            {
+                if (focusWidget() == seekFocus_)
+                {
+                    progress_.setFocus();
+                }
+                seekFocus_ = nullptr;
+            }
+            if (canSeek && !progress_.isSliderDown())
+            {
+                const QSignalBlocker blocker{progress_};
+                progress_.setRange(0, static_cast<int>(std::min<std::uint32_t>(snapshot.durationMs_,
+                                                                               std::numeric_limits<int>::max())));
+                progress_.setValue(
+                    static_cast<int>(std::min<std::uint32_t>(snapshot.positionMs_, progress_.maximum())));
+                show_time(progress_.value());
+            }
             if (snapshot.state_ == arch::LocalPlaybackState::Playing && (!playing_ || paused_))
             {
                 playing_ = true;
@@ -133,6 +182,13 @@ public:
                      snapshot.state_ == arch::LocalPlaybackState::Stopped ||
                      snapshot.state_ == arch::LocalPlaybackState::OutputClosed)
             {
+                if (snapshot.state_ == arch::LocalPlaybackState::Finished && !time_.text().isEmpty())
+                {
+                    const QSignalBlocker blocker{progress_};
+                    progress_.setValue(progress_.maximum());
+                    show_time(progress_.maximum());
+                }
+                seekFocus_ = nullptr;
                 pump_.stop();
                 pause_.setEnabled(false);
                 stop_.setEnabled(false);
@@ -183,6 +239,7 @@ public:
     app::Status shutdown()
     {
         closing_ = true;
+        progress_.setEnabled(false);
         pump_.stop();
         pause_.setEnabled(false);
         stop_.setEnabled(false);
@@ -214,6 +271,11 @@ private:
         playSample_.setEnabled(enabled && !sample_.empty());
     }
 
+    void show_time(int positionMs)
+    {
+        time_.setText(text("%1 / %2").arg(playback_time(positionMs), playback_time(progress_.maximum())));
+    }
+
     void show_status(const QString& message)
     {
         status_.setText(message);
@@ -237,6 +299,11 @@ private:
         paused_  = false;
         pause_.setText(text("Pause"));
         pause_.setEnabled(false);
+        {
+            const QSignalBlocker blocker{progress_};
+            progress_.setValue(0);
+            time_.clear();
+        }
         title_.setText(title);
         returnFocus_ = &trigger;
         set_enabled(false);
@@ -255,6 +322,9 @@ private:
     QPushButton                 pause_{text("Pause"), this};
     QPushButton                 stop_{text("Stop playback"), this};
     QPushButton*                returnFocus_{};
+    QLabel                      time_{this};
+    QWidget*                    seekFocus_{};
+    QSlider                     progress_{Qt::Horizontal, this};
     QShortcut                   openShortcut_{QKeySequence::Open, this};
     QFileDialog                 picker_{this, text("Open local FLAC")};
     QTimer                      pump_;

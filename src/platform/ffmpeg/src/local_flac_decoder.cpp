@@ -73,6 +73,41 @@ struct LocalInput
         return domain::SteadyTimePoint::clock::now() >= deadline_;
     }
 
+    static std::int64_t seek(void* opaque, std::int64_t offset, int whence) noexcept
+    {
+        auto& input{*static_cast<LocalInput*>(opaque)};
+        if (input.cancellation_.is_cancelled() || input.expired())
+        {
+            return AVERROR_EXIT;
+        }
+        try
+        {
+            whence &= ~AVSEEK_FORCE;
+            if (whence == AVSEEK_SIZE)
+            {
+                const auto size{input.stream_.capabilities().size_};
+                return size && std::in_range<std::int64_t>(*size) ? static_cast<std::int64_t>(*size) : AVERROR(ENOSYS);
+            }
+            if (whence != SEEK_SET)
+            {
+                return AVERROR(ENOSYS);
+            }
+            auto result{input.stream_.seek({audio::SeekOrigin::Begin, offset})};
+            if (!result)
+            {
+                input.error_.emplace(std::move(result.error()));
+                return AVERROR(EIO);
+            }
+            return std::in_range<std::int64_t>(result->position_) ? static_cast<std::int64_t>(result->position_)
+                                                                  : AVERROR(EOVERFLOW);
+        }
+        catch (...)
+        {
+            input.callbackFailed_ = true;
+            return AVERROR(EIO);
+        }
+    }
+
     static int read(void* opaque, std::uint8_t* buffer, int capacity) noexcept
     {
         auto& input{*static_cast<LocalInput*>(opaque)};
@@ -135,7 +170,8 @@ int reject_external_input(AVFormatContext*, AVIOContext**, const char*, int, AVD
     return AVERROR(EACCES);
 }
 
-audio::Status decode_frames(AVFormatContext& format, const AVStream& stream, LocalInput& input, const PcmSink& sink)
+audio::Status decode_frames(AVFormatContext& format, const AVStream& stream, LocalInput& input, const PcmSink& sink,
+                            const FlacPosition& position)
 {
     const auto* decoder{avcodec_find_decoder(AV_CODEC_ID_FLAC)};
     if (!decoder)
@@ -161,6 +197,42 @@ audio::Status decode_frames(AVFormatContext& format, const AVStream& stream, Loc
         return fail(DecodeFailed, "audio.flac_decoder_open_failed");
     }
 
+    /* en: Native FLAC timestamps count samples even when codecpar lacks the rate before the first packet.
+     * zh_CN: 原生 FLAC 时间戳按样本计数，读取首包前 codecpar 的采样率可能尚未填充。
+     */
+    const int  rate{stream.time_base.num == 1 ? stream.time_base.den : 0};
+    const auto duration{rate > 0 && stream.duration > 0
+                            ? av_rescale_q_rnd(stream.duration, stream.time_base, {1, 1000}, AV_ROUND_UP)
+                            : 0};
+    const bool bounded{std::in_range<std::uint32_t>(duration) && duration > 0 &&
+                       input.stream_.capabilities().seekable_};
+    if (bounded && position.onDuration_)
+    {
+        position.onDuration_(static_cast<std::uint32_t>(duration));
+    }
+    std::uint64_t targetFrame{};
+    if (position.targetMs_ != 0)
+    {
+        if (!bounded || position.targetMs_ > duration)
+        {
+            return fail(Unsupported, "audio.flac_seek_unavailable");
+        }
+        const auto total{static_cast<std::uint64_t>(stream.duration)};
+        targetFrame = std::min<std::uint64_t>((std::uint64_t{position.targetMs_} * rate + 999) / 1000, total);
+        /* en: Probe the final sample for an EOF seek so truncated input cannot confirm a metadata-only end.
+         * zh_CN: 定位曲尾时读取最后一个样本，避免仅凭元数据将截断文件确认为曲终。
+         */
+        const auto pts{static_cast<std::int64_t>(std::min(targetFrame, total - 1))};
+        const auto moved{av_seek_frame(&format, stream.index, pts, AVSEEK_FLAG_BACKWARD)};
+        if (auto status{input.status()}; !status)
+        {
+            return status;
+        }
+        if (moved < 0)
+        {
+            return fail(DecodeFailed, "audio.flac_seek_failed");
+        }
+    }
     std::optional<audio::PcmFormat> pcmFormat{};
     std::uint64_t                   decodedFrames{};
     for (;;)
@@ -224,6 +296,16 @@ audio::Status decode_frames(AVFormatContext& format, const AVStream& stream, Loc
         {
             return fail(DecodeFailed, "audio.flac_pcm_format_changed");
         }
+        if (position.targetMs_ != 0)
+        {
+            const auto first{frame->pts};
+            if (frame->sample_rate != rate || first < 0 ||
+                (pcmFormat ? std::cmp_not_equal(first, decodedFrames) : std::cmp_greater(first, targetFrame)))
+            {
+                return fail(DecodeFailed, "audio.flac_seek_unconfirmed");
+            }
+            decodedFrames = static_cast<std::uint64_t>(first);
+        }
         pcmFormat = pcm;
         const auto count{static_cast<std::size_t>(frame->nb_samples)};
         const auto bytes{std::as_bytes(std::span{frame->data[0], count * pcm.bytes_per_frame()})};
@@ -231,9 +313,14 @@ audio::Status decode_frames(AVFormatContext& format, const AVStream& stream, Loc
         {
             return status;
         }
-        if (auto status{sink(pcm, audio::PcmView{.bytes_ = bytes, .frameCount_ = count})}; !status)
+        const auto skip{static_cast<std::size_t>(
+            targetFrame > decodedFrames ? std::min<std::uint64_t>(count, targetFrame - decodedFrames) : 0)};
+        if (skip < count)
         {
-            return status;
+            if (auto status{sink(pcm, {bytes.subspan(skip * pcm.bytes_per_frame()), count - skip})}; !status)
+            {
+                return status;
+            }
         }
         decodedFrames += count;
         av_frame_unref(frame.get());
@@ -244,7 +331,7 @@ audio::Status decode_frames(AVFormatContext& format, const AVStream& stream, Loc
 
 core::audio::Status decode_local_flac(core::audio::IByteStream&              stream,
                                       const core::domain::CancellationToken& cancellation, const PcmSink& sink,
-                                      core::domain::SteadyTimePoint deadline)
+                                      core::domain::SteadyTimePoint deadline, FlacPosition position)
 {
     const auto capabilities{stream.capabilities()};
     if (!sink || !capabilities.readable_ || !capabilities.finite_)
@@ -268,9 +355,11 @@ core::audio::Status decode_local_flac(core::audio::IByteStream&              str
     {
         return fail(DecodeFailed, "audio.flac_allocation_failed");
     }
-    /* shortcut: sequential AVIO is sufficient for FLAC decoding, add time seeking with playback controls. */
+
     const std::unique_ptr<AVIOContext, decltype(&release_io)> io{
-        avio_alloc_context(buffer, kBufferSize, 0, &input, &LocalInput::read, nullptr, nullptr), &release_io};
+        avio_alloc_context(buffer, kBufferSize, 0, &input, &LocalInput::read, nullptr,
+                           position.targetMs_ != 0 && capabilities.seekable_ ? &LocalInput::seek : nullptr),
+        &release_io};
     if (!io)
     {
         av_free(buffer);
@@ -295,7 +384,7 @@ core::audio::Status decode_local_flac(core::audio::IByteStream&              str
     {
         return fail(DecodeFailed, "audio.flac_open_failed");
     }
-    return decode_frames(*format, *format->streams[0], input, sink);
+    return decode_frames(*format, *format->streams[0], input, sink, position);
 }
 
 } /* namespace tone_ferry::platform::ffmpeg */

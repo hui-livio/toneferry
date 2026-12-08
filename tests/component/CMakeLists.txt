@@ -84,6 +84,7 @@ if(TARGET toneferry_desktop_local_playback)
     target_compile_definitions(toneferry_desktop_local_playback_tests PRIVATE
         "TONE_FERRY_SAMPLE=\"${PROJECT_SOURCE_DIR}/assets/audio/sample.flac\""
         "TONE_FERRY_PROVIDER=\"${PROJECT_SOURCE_DIR}/plugins/local_file/index.js\""
+        "TONE_FERRY_SEEK_FIXTURES=\"${CMAKE_CURRENT_SOURCE_DIR}/../fixtures\""
         "TONE_FERRY_WORKER=\"$<TARGET_FILE:toneferry_quickjs_startup_worker>\"")
     set_target_properties(toneferry_desktop_local_playback_tests PROPERTIES CXX_SCAN_FOR_MODULES ON)
     toneferry_enable_warnings(toneferry_desktop_local_playback_tests)

@@ -16,6 +16,7 @@ enum class LocalPlaybackState
 {
     Idle,
     Opening,
+    Seeking,
     Playing,
     Pausing,
     Paused,
@@ -34,6 +35,8 @@ struct LocalPlaybackSnapshot
 {
     LocalPlaybackState                     state_{LocalPlaybackState::Idle};
     std::optional<core::domain::ErrorCode> error_{};
+    std::uint32_t                          positionMs_{};
+    std::uint32_t                          durationMs_{};
 };
 
 /** en: Owns the composition root and provider. Call all methods on the root owner thread.
@@ -67,6 +70,11 @@ public:
  * zh_CN: 起播后请求保留管线的暂停；轮询至 Paused 后才能继续。
  */
     [[nodiscard]] core::application::Status pause();
+    /** en: Seek a playing or retained paused local file in milliseconds, clamped to its known duration.
+     * The owner polls for the new generation; unavailable controls return InvalidState.
+     * zh_CN: 播放或保留暂停时按毫秒定位，目标限制在已知时长内。拥有者轮询新代次；不可用时返回 InvalidState。
+     */
+    [[nodiscard]] core::application::Status seek(std::uint32_t positionMs);
     /** en: Requests continuation of a confirmed retained pause; poll for Playing.
  * zh_CN: 请求继续已确认的保留式暂停；轮询至 Playing。
  */
@@ -75,8 +83,8 @@ public:
  * zh_CN: 请求取消，不等待收尾；轮询至 Stopped 后可提交下一文件，OutputClosed 则不可重试。
  */
     [[nodiscard]] core::application::Status stop();
-    /** en: Delivers ready results. Playing means the output accepted PCM, not that it was audible.
- * zh_CN: 交付就绪结果。Playing 表示输出已接收 PCM，不代表已确认设备出声。
+    /** en: Delivers ready results. Playing means the output accepted PCM. After shutdown, polling returns OutputClosed.
+ * zh_CN: 交付就绪结果。Playing 表示输出已接收 PCM。关停后轮询返回 OutputClosed。
  */
     [[nodiscard]] LocalPlaybackSnapshot poll();
     /** en: Stops admission, cancels and drains work, then releases the provider and output.
