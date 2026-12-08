@@ -28,8 +28,8 @@ enum class LocalPlaybackState
     OutputClosed
 };
 
-/** en: Read-only playback state with an error code on failure.
- * zh_CN: 只读播放状态；失败时附带错误码。
+/** en: Read-only playback state. On failure, error_ is the code; messageKey_, when available, distinguishes causes without exposing a path.
+ * zh_CN: 只读播放状态；失败时附带错误码。若有消息键，可进一步区分原因，不暴露文件路径。
  */
 struct LocalPlaybackSnapshot
 {
@@ -37,6 +37,7 @@ struct LocalPlaybackSnapshot
     std::optional<core::domain::ErrorCode> error_{};
     std::uint32_t                          positionMs_{};
     std::uint32_t                          durationMs_{};
+    std::string                            messageKey_{};
 };
 
 /** en: Owns the composition root and provider. Call all methods on the root owner thread.

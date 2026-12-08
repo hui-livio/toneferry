@@ -190,6 +190,32 @@ QWidget* playback_window()
     return nullptr;
 }
 
+bool select_file(QPushButton& open, const QString& path)
+{
+    open.click();
+    auto* picker{open.window()->findChild<QFileDialog*>()};
+    if (!picker || !picker->isVisible())
+    {
+        return false;
+    }
+    if (path.isEmpty())
+    {
+        picker->reject();
+    }
+    else
+    {
+        picker->setDirectory(QFileInfo{path}.absolutePath());
+        auto* filename{picker->findChild<QLineEdit*>(QStringLiteral("fileNameEdit"))};
+        if (!filename)
+        {
+            return false;
+        }
+        filename->setText(path);
+        static_cast<QDialog*>(picker)->accept();
+    }
+    return !picker->isVisible();
+}
+
 bool run(bool realDevice, bool failStop = false)
 {
     const QTemporaryDir tracks;
@@ -277,38 +303,15 @@ bool run(bool realDevice, bool failStop = false)
         CHECK_FALSE(sample->isEnabled());
         return window->close();
     }
-    auto select = [&](const QString& path) {
-        open->click();
-        auto* picker{window->findChild<QFileDialog*>()};
-        if (!picker || !picker->isVisible())
-        {
-            return false;
-        }
-        if (path.isEmpty())
-        {
-            picker->reject();
-        }
-        else
-        {
-            picker->setDirectory(QFileInfo{path}.absolutePath());
-            auto* filename{picker->findChild<QLineEdit*>(QStringLiteral("fileNameEdit"))};
-            if (!filename)
-            {
-                return false;
-            }
-            filename->setText(path);
-            static_cast<QDialog*>(picker)->accept();
-        }
-        return !picker->isVisible();
-    };
     const auto before{status->text()};
-    if (!check(select({}) && status->text() == before && open->isEnabled(), "cancel changed playback state"))
+    if (!check(select_file(*open, {}) && status->text() == before && open->isEnabled(),
+               "cancel changed playback state"))
     {
         return false;
     }
     auto* pause{window->findChild<QPushButton*>(QStringLiteral("pausePlayback"))};
     REQUIRE(pause);
-    REQUIRE(select(invalid));
+    REQUIRE(select_file(*open, invalid));
     REQUIRE(pause->isEnabled());
     pause->click();
     if (!check(wait_for([&] { return status->text().contains(QStringLiteral("could not")); }) && open->isEnabled(),
@@ -320,7 +323,7 @@ bool run(bool realDevice, bool failStop = false)
     {
         CHECK(recording->frames_ == 0);
     }
-    if (!check(select(selected) && open->isEnabled() &&
+    if (!check(select_file(*open, selected) && open->isEnabled() &&
                    wait_for([&] { return status->text() == QStringLiteral("Playback finished."); }) &&
                    title->text() == QStringLiteral("Selected.flac"),
                "selected file did not finish playback"))
@@ -450,9 +453,9 @@ bool run(bool realDevice, bool failStop = false)
             return status->text() == QStringLiteral("Playing") && recording->stops_ == beforeHome + 1 &&
                    progress->value() == 0;
         }));
-        REQUIRE(select({}));
+        REQUIRE(select_file(*open, {}));
         REQUIRE(title->text() == QStringLiteral("Bundled sample"));
-        REQUIRE(select(selected));
+        REQUIRE(select_file(*open, selected));
         REQUIRE(title->text() == QStringLiteral("Selected.flac"));
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
         CHECK(title->text() == QStringLiteral("Selected.flac"));
@@ -508,7 +511,7 @@ bool run(bool realDevice, bool failStop = false)
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playback stopped."); }));
 
         recording->frames_ = 0;
-        REQUIRE(select(selected));
+        REQUIRE(select_file(*open, selected));
         REQUIRE(wait_for([&] { return progress->isEnabled(); }));
         pause->click();
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Paused"); }));
@@ -527,7 +530,7 @@ bool run(bool realDevice, bool failStop = false)
         })
         {
             recording->frames_ = 0;
-            REQUIRE(select(QString::fromUtf8(TONE_FERRY_SEEK_FIXTURES) + "/" + file));
+            REQUIRE(select_file(*open, QString::fromUtf8(TONE_FERRY_SEEK_FIXTURES) + "/" + file));
             REQUIRE(wait_for([&] { return progress->isEnabled(); }));
             REQUIRE(progress->maximum() == target + 1);
             pause->click();
@@ -553,12 +556,12 @@ bool run(bool realDevice, bool failStop = false)
         }
 
         recording->frames_ = 0;
-        REQUIRE(select(selected));
+        REQUIRE(select_file(*open, selected));
         REQUIRE(wait_for([&] { return progress->isEnabled(); }));
         REQUIRE(QFile::rename(selected, selected + QStringLiteral(".old")));
         REQUIRE(QFile::copy(QString::fromUtf8(TONE_FERRY_SAMPLE), selected));
         progress->setValue(600);
-        REQUIRE(wait_for([&] { return status->text().contains(QStringLiteral("could not")); }));
+        REQUIRE(wait_for([&] { return status->text().contains(QStringLiteral("selected file has changed")); }));
         recording->frames_ = 0;
         recording->block_  = true;
         sample->click();
@@ -641,7 +644,7 @@ bool run(bool realDevice, bool failStop = false)
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
         progress->setValue(200);
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing") && progress->value() >= 200; }));
-        REQUIRE(select(selected));
+        REQUIRE(select_file(*open, selected));
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
         CHECK(title->text() == QStringLiteral("Selected.flac"));
         stop->click();
@@ -723,6 +726,61 @@ TEST_CASE("desktop controls remain usable across pre-PCM resume and natural comp
         CHECK(status->text() == QStringLiteral("Playback finished."));
         CHECK(device.starts_ == 1);
     }
+}
+
+TEST_CASE("local file loss or replacement requires explicit reselection before playback")
+{
+    const QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const auto selected{dir.filePath(QStringLiteral("Selected.flac"))};
+    const auto moved{dir.filePath(QStringLiteral("Moved.flac"))};
+    REQUIRE(QFile::copy(QString::fromUtf8(TONE_FERRY_SAMPLE), selected));
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output)};
+    desktop::LocalPlayback     shell{session, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
+    auto* progress{window->findChild<QSlider*>(QStringLiteral("playbackProgress"))};
+    auto* status{window->findChild<QLabel*>(QStringLiteral("playbackStatus"))};
+    auto* stop{window->findChild<QPushButton*>(QStringLiteral("stopPlayback"))};
+    REQUIRE(open);
+    REQUIRE(progress);
+    REQUIRE(status);
+    REQUIRE(stop);
+    REQUIRE(select_file(*open, selected));
+    REQUIRE(wait_for([&] { return progress->isEnabled() && device.frames_ == 134'400; }));
+    REQUIRE(QFile::rename(selected, moved));
+    QString retryPath;
+    QString expectedMessage;
+    SECTION("the selected file moved")
+    {
+        retryPath = moved;
+        expectedMessage =
+            QStringLiteral("The selected file was not found. Choose another file or select it in its new location.");
+    }
+    SECTION("the original path now refers to another file")
+    {
+        REQUIRE(QFile::copy(QString::fromUtf8(TONE_FERRY_SEEK_FIXTURES) + "/last_sample.flac", selected));
+        retryPath       = selected;
+        expectedMessage = QStringLiteral("The selected file has changed. Choose it again to play this version.");
+    }
+    progress->setValue(700);
+    REQUIRE(wait_for([&] { return !stop->isEnabled(); }));
+    CHECK(status->text().toStdString() == expectedMessage.toStdString());
+    CHECK(device.starts_ == 1);
+    CHECK(device.frames_ == 134'400);
+    REQUIRE(open->isEnabled());
+    REQUIRE(select_file(*open, {}));
+    CHECK(status->text().toStdString() == expectedMessage.toStdString());
+    REQUIRE(select_file(*open, retryPath));
+    REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
+    CHECK(device.starts_ == 2);
+    CHECK(progress->maximum() == (retryPath == selected ? 1801 : 1800));
 }
 
 TEST_CASE("home disables the local provider and requires fresh startup before playback")

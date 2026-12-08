@@ -74,8 +74,19 @@ QString playback_time(std::uint32_t milliseconds)
     return QStringLiteral("%1:%2").arg(seconds / 60).arg(seconds % 60, 2, 10, QLatin1Char{'0'});
 }
 
-QString playback_error(domain::ErrorCode code)
+QString playback_error(domain::ErrorCode code, std::string_view messageKey = {})
 {
+    /* en: A package verification failure may also report IntegrityFailure; only a changed file needs reselection.
+     * zh_CN: 包验签失败也可能报告 IntegrityFailure；仅文件身份变化时提示重新选择该版本。
+     */
+    if (code == domain::ErrorCode::IntegrityFailure && messageKey == "local_media.file_identity_changed")
+    {
+        return text("The selected file has changed. Choose it again to play this version.");
+    }
+    if (code == domain::ErrorCode::NotFound && messageKey == "local_media.file_missing")
+    {
+        return text("The selected file was not found. Choose another file or select it in its new location.");
+    }
     switch (code)
     {
     case domain::ErrorCode::AudioDeviceUnavailable:
@@ -315,7 +326,7 @@ public:
                 {
                     returnFocus_->setFocus();
                 }
-                show_status(snapshot.error_                                        ? playback_error(*snapshot.error_)
+                show_status(snapshot.error_ ? playback_error(*snapshot.error_, snapshot.messageKey_)
                             : snapshot.state_ == arch::LocalPlaybackState::Stopped ? text("Playback stopped.")
                                                                                    : text("Playback finished."));
             }
@@ -412,7 +423,7 @@ private:
         auto accepted{session_.open_file(path, title.toUtf8().toStdString())};
         if (!accepted)
         {
-            show_status(playback_error(accepted.error().code_));
+            show_status(playback_error(accepted.error().code_, accepted.error().messageKey_));
             return;
         }
         playing_ = false;
