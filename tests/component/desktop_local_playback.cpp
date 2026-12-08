@@ -1335,9 +1335,8 @@ std::filesystem::path extract_installed_sample(QProcess& desktop, const std::fil
 
     return QFile::encodeName(sample->absoluteFilePath()).constData();
 }
-} /* namespace */
 
-TEST_CASE("FIRST-01 installed sample playback", "[.][offline-acceptance]")
+void check_offline_home_playback(bool selectLocalFile)
 {
     const std::filesystem::path bin{qgetenv("TONEFERRY_TEST_INSTALL_BIN").toStdString()};
     REQUIRE(bin.is_absolute());
@@ -1381,11 +1380,42 @@ TEST_CASE("FIRST-01 installed sample playback", "[.][offline-acceptance]")
     }};
     expect_status(QStringLiteral("Playing"));
     expect_status(QStringLiteral("Playback finished."));
-    CHECK(progress->maximum() == 1800);
+    REQUIRE(progress->maximum() == 1800);
     CHECK(progress->value() == progress->maximum());
+    if (selectLocalFile)
+    {
+        /* en: A shorter FLAC distinguishes the chosen file from a second playback of the bundled sample.
+         * zh_CN: 用更短的 FLAC 区分选中的文件和再次播放随包样例。
+         */
+        const QTemporaryDir files;
+        REQUIRE(files.isValid());
+        const auto path{files.filePath(QStringLiteral("Offline choice.flac"))};
+        REQUIRE(QFile::copy(QString::fromUtf8(TONE_FERRY_SEEK_FIXTURES) + "/offline_local.flac", path));
+        auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
+        REQUIRE(open);
+        REQUIRE(open->isVisible());
+        REQUIRE(open->isEnabled());
+        REQUIRE(select_file(*open, path));
+        REQUIRE(title->text() == QFileInfo{path}.fileName());
+        expect_status(QStringLiteral("Playing"));
+        expect_status(QStringLiteral("Playback finished."));
+        CHECK(progress->maximum() == 650);
+        CHECK(progress->value() == progress->maximum());
+    }
     REQUIRE(shell.shutdown());
     installed.terminate();
     REQUIRE(installed.waitForFinished());
+}
+} /* namespace */
+
+TEST_CASE("FIRST-01 installed sample playback", "[.][offline-acceptance]")
+{
+    check_offline_home_playback(false);
+}
+
+TEST_CASE("FIRST-01 installed sample and local file playback", "[.][offline-acceptance]")
+{
+    check_offline_home_playback(true);
 }
 
 TEST_CASE("staged desktop starts and its sibling worker can play a signed local source", "[.][installed-runtime]")
