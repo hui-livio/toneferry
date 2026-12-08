@@ -126,20 +126,28 @@ jobs:
           python3 tools/check_core_dependencies.py build/quickjs
           cmake --build --preset quickjs --target toneferry_quickjs_tests toneferry_tests toneferry_qt_audio_tests toneferry_desktop toneferry_desktop_local_playback_tests --parallel
           ctest --preset quickjs -R '^toneferry\.(quickjs\.|qt_audio\.|local FLAC |desktop\.local_playback$)' --no-tests=error
-          cmake --install build/quickjs --prefix "$RUNNER_TEMP/desktop-prefix" --component ToneFerryDesktop
+          prefix="$RUNNER_TEMP/desktop-prefix"
+          cmake --install build/quickjs --prefix "$prefix" --component ToneFerryDesktop
+          for exe in toneferry_desktop toneferry_quickjs_startup_worker; do
+            if [[ ! -f "$prefix/bin/$exe" || ! -x "$prefix/bin/$exe" ]]; then
+              echo "Missing executable from top-level install: $prefix/bin/$exe" >&2
+              exit 1
+            fi
+          done
           manifest=build/quickjs/install_manifest_ToneFerryDesktop.txt
           cp "$manifest" "$RUNNER_TEMP/desktop-install-manifest.txt"
           report=$(mktemp "$RUNNER_TEMP/installed-runtime.XXXXXX")
-          ctest --preset quickjs -R '^toneferry[.](desktop[.]installed_runtime|local_media[.]installed_revocation)$' --no-tests=error --output-junit "$report"
+          ctest --preset quickjs -R '^toneferry[.](desktop[.]installed_runtime|local_media[.]installed_(revocation|provider_isolation))$' --no-tests=error --output-junit "$report"
           python3 - "$report" <<'PYTHON'
           import sys
           import xml.etree.ElementTree as ET
 
           cases = list(ET.parse(sys.argv[1]).iter("testcase"))
-          expected = {"toneferry.desktop.installed_runtime", "toneferry.local_media.installed_revocation"}
+          expected = {"toneferry.desktop.installed_runtime", "toneferry.local_media.installed_revocation",
+                      "toneferry.local_media.installed_provider_isolation"}
           ran = {case.get("name") for case in cases if case.get("status") == "run"}
           if len(cases) != len(expected) or ran != expected:
-              sys.exit(f"Installed checks did not both run and pass; see {sys.argv[1]}")
+              sys.exit(f"Not all installed checks ran and passed; see {sys.argv[1]}")
           PYTHON
           cmp "$RUNNER_TEMP/desktop-install-manifest.txt" "$manifest"
 

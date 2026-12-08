@@ -15,13 +15,15 @@ if(TARGET toneferry_desktop_local_playback_tests)
     set(local_runner ${stage_desktop} "$<TARGET_FILE:toneferry_tests>" "${signed_desktop}")
     add_test(NAME toneferry.local_media.installed_revocation COMMAND ${local_runner}
         "LOCAL-01 revoked playback reference" --warn NoAssertions)
+    add_test(NAME toneferry.local_media.installed_provider_isolation COMMAND ${local_runner}
+        "LOCAL-01 provider isolation" --warn NoAssertions)
     add_test(NAME toneferry.desktop.installed_runtime COMMAND ${stage_desktop}
         "$<TARGET_FILE:toneferry_desktop_local_playback_tests>" "${signed_desktop}")
     if(TONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE)
         list(PREPEND local_runner unshare --user --map-root-user --net --)
     endif()
-    set_tests_properties(toneferry.local_media.installed_revocation toneferry.desktop.installed_runtime
-        PROPERTIES TIMEOUT 30 RESOURCE_LOCK desktop_install)
+    set_tests_properties(toneferry.local_media.installed_revocation toneferry.local_media.installed_provider_isolation
+        toneferry.desktop.installed_runtime PROPERTIES TIMEOUT 30 RESOURCE_LOCK desktop_install)
 endif()
 add_test(NAME toneferry.LOCAL-01 COMMAND ${local_runner} LOCAL-01 --warn NoAssertions)
 set_tests_properties(toneferry.LOCAL-01 PROPERTIES RESOURCE_LOCK desktop_install TIMEOUT 60)

@@ -23,10 +23,81 @@ void pending(std::string_view missingIntegration)
     FAIL(missingIntegration);
 }
 
-void check_revoked_reference()
+enum class ReferenceCheck
+{
+    Revocation,
+    ProviderIsolation
+};
+
+#if defined(TONE_FERRY_LOCAL_PROVIDER_SOURCE)
+namespace domain = tone_ferry::core::domain;
+namespace plugin = tone_ferry::core::plugin;
+
+void check_flac_header(plugin::LocalMediaHost& host, const plugin::PlaybackRef& ref,
+                       const domain::OperationContext& context)
+{
+    const auto stream{host.open_stream(ref, context)};
+    REQUIRE(stream);
+    std::array<std::byte, 4> header{};
+    const auto               read{(*stream)->read(header)};
+    REQUIRE(read);
+    REQUIRE(read->bytes_ == header.size());
+    REQUIRE(std::memcmp(header.data(), "fLaC", header.size()) == 0);
+}
+
+/* en: A test-only second provider. Its host binding fixes the caller identity; it never gets a path or a stream.
+ * zh_CN: 仅用于测试的第二个音源。宿主绑定固定其调用身份，不向它提供路径或媒体流。
+ */
+struct LocalProviderFixture
+{
+    plugin::LocalMediaHost&        host_;
+    const domain::OperationContext context_;
+
+    auto import_local(const plugin::AssetRef& asset) const
+    {
+        return host_.describe(asset, context_);
+    }
+
+    auto resolve_playback(const plugin::AssetRef& asset) const
+    {
+        return host_.create_playback_ref(asset, context_);
+    }
+};
+
+void check_provider_isolation(plugin::LocalMediaHost& host, const plugin::AssetRef& asset,
+                              const plugin::PlaybackRef& playback, const domain::OperationContext& owner)
+{
+    /* en: Change only the caller. A different operation, session or generation would reject even the owner's reference.
+     * zh_CN: 只改变调用者；若改变操作、会话或代次，即使原音源也会被拒绝。
+     */
+    auto scope{owner};
+    scope.provider_ = domain::ProviderId{"fixture.other-local"};
+    const LocalProviderFixture other{host, std::move(scope)};
+    const auto ownGrant{host.authorize({TONE_FERRY_LOCAL_MEDIA_SAMPLE, "Selected FLAC"}, other.context_)};
+    REQUIRE(ownGrant);
+    const auto imported{other.import_local(ownGrant->assetRef_)};
+    REQUIRE(imported);
+    CHECK(imported->asset_ == ownGrant->asset_);
+    const auto ownRef{other.resolve_playback(ownGrant->assetRef_)};
+    REQUIRE(ownRef);
+    check_flac_header(host, *ownRef, other.context_);
+
+    const auto checkForbidden = [&](const auto& result) {
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code_ == domain::ErrorCode::Forbidden);
+        CHECK(result.error().messageKey_ == "local_media.reference_forbidden");
+        CHECK(result.error().provider_ == other.context_.provider_);
+    };
+    checkForbidden(other.import_local(asset));
+    checkForbidden(other.resolve_playback(asset));
+    checkForbidden(host.open_stream(playback, other.context_));
+    check_flac_header(host, playback, owner);
+}
+#endif
+
+void check_installed_reference(ReferenceCheck check)
 {
 #if defined(TONE_FERRY_LOCAL_PROVIDER_SOURCE)
-    namespace domain   = tone_ferry::core::domain;
     namespace fixture  = tone_ferry::test::official_plugin;
     namespace platform = tone_ferry::platform;
     const auto* installBin{std::getenv("TONEFERRY_TEST_INSTALL_BIN")};
@@ -60,36 +131,41 @@ void check_revoked_reference()
     REQUIRE(imported->asset_ == grant->asset_);
     const auto ref{(*provider)->resolve_playback(*host, grant->assetRef_, context)};
     REQUIRE(ref);
+    check_flac_header(*host, *ref, context);
+    if (check == ReferenceCheck::ProviderIsolation)
     {
-        const auto stream{host->open_stream(*ref, context)};
-        REQUIRE(stream);
-        std::array<std::byte, 4> header{};
-        const auto               read{(*stream)->read(header)};
-        REQUIRE(read);
-        REQUIRE(read->bytes_ == header.size());
-        REQUIRE(std::memcmp(header.data(), "fLaC", header.size()) == 0);
+        check_provider_isolation(*host, grant->assetRef_, *ref, context);
+        REQUIRE((*provider)->resolve_playback(*host, grant->assetRef_, context));
     }
-    /* en: Keep the file, provider and operation unchanged: revocation alone must deny the next open.
-     * zh_CN: 文件、音源和操作保持不变；再次开流被拒绝的唯一变量应为授权撤销。
-     */
-    REQUIRE(host->revoke_asset(grant->asset_, context));
-    const auto stale{host->open_stream(*ref, context)};
-    REQUIRE_FALSE(stale);
-    CHECK(stale.error().code_ == domain::ErrorCode::NotFound);
-    CHECK(stale.error().messageKey_ == "local_media.reference_not_found");
-    const auto fresh{host->reissue_asset_ref(grant->asset_, context)};
-    REQUIRE_FALSE(fresh);
-    CHECK(fresh.error().code_ == domain::ErrorCode::Forbidden);
+    else
+    {
+        /* en: Keep the file, provider and operation unchanged: revocation alone must deny the next open.
+         * zh_CN: 文件、音源和操作保持不变；再次开流被拒绝的唯一变量应为授权撤销。
+         */
+        REQUIRE(host->revoke_asset(grant->asset_, context));
+        const auto stale{host->open_stream(*ref, context)};
+        REQUIRE_FALSE(stale);
+        CHECK(stale.error().code_ == domain::ErrorCode::NotFound);
+        CHECK(stale.error().messageKey_ == "local_media.reference_not_found");
+        const auto fresh{host->reissue_asset_ref(grant->asset_, context)};
+        REQUIRE_FALSE(fresh);
+        CHECK(fresh.error().code_ == domain::ErrorCode::Forbidden);
+    }
     REQUIRE((*provider)->shutdown(context));
 #else
-    FAIL("LOCAL-01 revocation requires a full desktop install including the QuickJS worker");
+    static_cast<void>(check);
+    FAIL("LOCAL-01 reference checks require a full desktop install including the QuickJS worker");
 #endif
 }
 
 #if defined(TONE_FERRY_LOCAL_PROVIDER_SOURCE)
 TEST_CASE("LOCAL-01 revoked playback reference", "[.][offline-acceptance]")
 {
-    check_revoked_reference();
+    check_installed_reference(ReferenceCheck::Revocation);
+}
+TEST_CASE("LOCAL-01 provider isolation", "[.][offline-acceptance]")
+{
+    check_installed_reference(ReferenceCheck::ProviderIsolation);
 }
 #endif
 
@@ -118,11 +194,11 @@ TEST_CASE("LOCAL-01", "[.][offline-acceptance][offline][local-media]")
     }
     SECTION("Another provider cannot use the same granted reference")
     {
-        pending("Requires a second isolated provider fixture and host denial observation");
+        check_installed_reference(ReferenceCheck::ProviderIsolation);
     }
     SECTION("A revoked reference does not open a stream")
     {
-        check_revoked_reference();
+        check_installed_reference(ReferenceCheck::Revocation);
     }
     SECTION("A different file at the same path is rejected until explicitly reselected")
     {
