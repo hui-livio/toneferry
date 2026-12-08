@@ -438,6 +438,14 @@ void LocalMediaCapabilityStore::finish_revocation(domain::LocalAssetId asset, co
     }
 }
 
+void LocalMediaCapabilityStore::release_operation_refs(domain::OperationId operation)
+{
+    std::scoped_lock lock{state_->mutex_};
+    const auto       matches{[&](const auto& grant) { return grant.operation_ == operation; }};
+    std::erase_if(state_->playbacks_, matches);
+    std::erase_if(state_->assets_, matches);
+}
+
 void LocalMediaCapabilityStore::discard_unpublished(const AssetRef& assetRef)
 {
     std::scoped_lock lock(state_->mutex_);
@@ -565,6 +573,11 @@ domain::Result<AssetRef> LocalMediaHost::reissue_asset_ref(domain::LocalAssetId 
         return std::unexpected(authorized.error());
     }
     return capabilityStore_.grant(asset, context, clock_());
+}
+
+void LocalMediaHost::release_operation_refs(domain::OperationId operation)
+{
+    capabilityStore_.release_operation_refs(operation);
 }
 
 domain::Result<LocalMediaDescription> LocalMediaHost::describe(const AssetRef&                 assetRef,

@@ -9,6 +9,7 @@
 #include <QPushButton>
 #include <QSlider>
 #include <QTemporaryDir>
+#include <QTest>
 #include <catch2/catch_session.hpp>
 #include <catch2/catch_test_macros.hpp>
 
@@ -54,7 +55,16 @@ public:
                                                         .messageKey_  = "test.device_lost",
                                                         .safeDetails_ = {}});
         }
-        return mock_.query_timing();
+        if (manualDrain_)
+        {
+            static_cast<void>(mock_.advance_frames(consume_.exchange(0)));
+        }
+        auto timing{mock_.query_timing()};
+        if (timing && estimatedTiming_)
+        {
+            timing->precise_ = false;
+        }
+        return timing;
     }
     audio::Status start() override
     {
@@ -107,10 +117,13 @@ public:
             return {0, audio::WriteStatus::WouldBlock};
         }
         const auto write{mock_.submit_pcm(pcm)};
-        frames_ += mock_.advance_frames(write.acceptedFrames_);
+        frames_ += manualDrain_ ? write.acceptedFrames_ : mock_.advance_frames(write.acceptedFrames_);
         return write;
     }
 
+    bool                             manualDrain_{};
+    bool                             estimatedTiming_{};
+    mutable std::atomic<std::size_t> consume_{};
     std::atomic<std::size_t> frames_{};
     std::atomic<bool>        block_{};
     std::atomic<unsigned>    stops_{};
@@ -123,7 +136,7 @@ public:
     std::atomic<bool>        closed_{};
 
 private:
-    audio::test::MockAudioOutput mock_{
+    mutable audio::test::MockAudioOutput mock_{
         200'000, {2, 0, 7}
     };
 };
@@ -344,8 +357,85 @@ bool run(bool realDevice, bool failStop = false)
         CHECK(recording->lastPcm_ == expectedPcm);
         auto* progress{window->findChild<QSlider*>(QStringLiteral("playbackProgress"))};
         REQUIRE(progress);
-        recording->frames_ = 0;
-        recording->block_  = true;
+        recording->frames_      = 0;
+        recording->manualDrain_ = true;
+        sample->click();
+        REQUIRE(wait_for([&] { return progress->isEnabled() && recording->frames_ == 86'400 + 48'000; }));
+        const auto   beforeReturn{recording->stops_.load()};
+        const auto   origin{progress->value()};
+        const QPoint handle{2, progress->height() / 2};
+        QTest::mousePress(progress, Qt::LeftButton, Qt::NoModifier, handle);
+        REQUIRE(progress->isSliderDown());
+        QTest::mouseMove(progress, {progress->width() / 2, handle.y()});
+        REQUIRE(progress->sliderPosition() > origin);
+        recording->consume_ = 24'000;
+        REQUIRE(wait_for([&] { return session.poll().positionMs_ == 500; }));
+        QTest::mouseMove(progress, handle);
+        CHECK(recording->stops_ == beforeReturn);
+        QTest::mouseRelease(progress, Qt::LeftButton, Qt::NoModifier, handle);
+        REQUIRE(status->text() == QStringLiteral("Seeking…"));
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
+        CHECK(recording->stops_ == beforeReturn + 1);
+        CHECK(progress->value() == origin);
+
+        const QPoint groove{progress->width() * 3 / 4, progress->height() / 2};
+        const auto   beforeClick{recording->stops_.load()};
+        const auto   pageStep{progress->pageStep()};
+        progress->setPageStep(250);
+        QTest::mouseClick(progress, Qt::LeftButton, Qt::NoModifier, groove);
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing") && progress->value() == 250; }));
+        /* en: A released groove click must not fire again when Qt's page-repeat timer would expire.
+         * zh_CN: 单击轨道释放后，即使超过 Qt 翻页重复计时器的等待时间也不应再次定位。
+         */
+        QTest::qWait(1200);
+        CHECK(recording->stops_ == beforeClick + 1);
+        progress->setPageStep(pageStep);
+
+        const auto beforeJump{recording->stops_.load()};
+        QTest::mouseClick(progress, Qt::MiddleButton, Qt::NoModifier, groove);
+        REQUIRE(wait_for(
+            [&] { return status->text() == QStringLiteral("Playing") && recording->stops_ == beforeJump + 1; }));
+        CHECK_FALSE(progress->isSliderDown());
+        const QPoint quarter{progress->width() / 4, groove.y()};
+        const QPoint middle{progress->width() / 2, groove.y()};
+        for (const auto& [press, release, holdMs] : {
+                 std::tuple{quarter, middle,  0  },
+                 std::tuple{groove,  quarter, 100}
+        })
+        {
+            const auto beforeDrag{recording->stops_.load()};
+            const auto initial{progress->value()};
+            QTest::mousePress(progress, Qt::MiddleButton, Qt::NoModifier, press);
+            const auto atPress{progress->sliderPosition()};
+            REQUIRE(atPress != initial);
+            CHECK(status->text() == QStringLiteral("Playing"));
+            if (holdMs != 0)
+            {
+                QTest::qWait(holdMs);
+            }
+            QTest::mouseMove(progress, release);
+            const auto target{progress->sliderPosition()};
+            REQUIRE(target != atPress);
+            REQUIRE(target != initial);
+            CHECK(recording->stops_ == beforeDrag);
+            QTest::mouseRelease(progress, Qt::MiddleButton, Qt::NoModifier, release);
+            REQUIRE(wait_for(
+                [&] { return status->text() == QStringLiteral("Playing") && recording->stops_ > beforeDrag; }));
+            CHECK(recording->stops_ == beforeDrag + 1);
+            CHECK(progress->value() == target);
+        }
+        const auto beforeHome{recording->stops_.load()};
+        QTest::keyClick(progress, Qt::Key_Home);
+        CHECK(status->text() == QStringLiteral("Seeking…"));
+        REQUIRE(wait_for([&] {
+            return status->text() == QStringLiteral("Playing") && recording->stops_ == beforeHome + 1 &&
+                   progress->value() == 0;
+        }));
+        stop->click();
+        REQUIRE(wait_for([&] { return sample->isEnabled(); }));
+        recording->manualDrain_ = false;
+        recording->frames_      = 0;
+        recording->block_       = true;
         sample->click();
         REQUIRE(wait_for([&] { return progress->isEnabled(); }));
         REQUIRE(progress->maximum() == 1800);
@@ -552,6 +642,35 @@ TEST_CASE("desktop opens a selected FLAC and the bundled sample through the sign
 TEST_CASE("desktop disables playback after stop failure closes the output")
 {
     REQUIRE(run(false, true));
+}
+
+TEST_CASE("tail progress follows consumed media but not silence")
+{
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    SECTION("exact frame count")
+    {
+    }
+    SECTION("estimated queue latency")
+    {
+        device.estimatedTiming_ = true;
+    }
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output)};
+    REQUIRE(session.start());
+    REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "Sample"));
+    REQUIRE(wait_for([&] {
+        return session.poll().state_ == arch::LocalPlaybackState::Playing && device.frames_ == 86'400 + 48'000;
+    }));
+    CHECK(session.poll().positionMs_ == 0);
+    device.consume_ = 48'000;
+    REQUIRE(wait_for([&] { return session.poll().positionMs_ == 1000; }));
+    device.consume_ = 48'000;
+    REQUIRE(wait_for([&] { return session.poll().positionMs_ == 1800; }));
+    CHECK(session.poll().state_ == arch::LocalPlaybackState::Playing);
+    device.consume_ = 38'400;
+    REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
 }
 
 TEST_CASE("polling after shutdown of playing output returns a stable terminal snapshot")

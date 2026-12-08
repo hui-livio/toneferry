@@ -189,8 +189,29 @@ app::Status service_control(Track& track, audio::IAudioOutput& output, const dom
     return {};
 }
 
+void observe_position(Track& track, audio::AudioClock& clock, audio::OutputTiming timing,
+                      std::uint64_t paddingFrames = 0)
+{
+    if (paddingFrames != 0)
+    {
+        /* en: Padding is a FIFO suffix. Remove it from the queue first, then from consumption and estimated latency.
+         * zh_CN: 补入的静音位于队列末尾；先从排队帧扣除，再扣除已消费的静音，并折减估算延迟。
+         */
+        const auto queuedPadding{std::min(timing.queuedFrames_, paddingFrames)};
+        timing.queuedFrames_   -= queuedPadding;
+        timing.renderedFrames_ -= std::min(timing.renderedFrames_, paddingFrames - queuedPadding);
+        const auto paddingMs{static_cast<std::uint32_t>(paddingFrames * 1000 / clock.snapshot().sampleRate_)};
+        timing.latencyMs_ -= std::min(timing.latencyMs_, paddingMs);
+    }
+    static_cast<void>(
+        clock.observe({track.attempt_.session_, track.attempt_.generation_,
+                       timing.renderedFrames_ + timing.queuedFrames_, timing, domain::SteadyTimePoint::clock::now()}));
+    track.checkpoint_->finalClock_ = clock.snapshot();
+    track.positionMs_.store(track.checkpoint_->finalClock_.positionMs_);
+}
+
 app::Status finish_tail(Track& track, audio::IAudioOutput& output, audio::PcmFormat format,
-                        const domain::OperationContext& current)
+                        const domain::OperationContext& current, audio::AudioClock& clock)
 {
     /* en: shortcut: append one second of silence until the backend can confirm hardware drain.
  * zh_CN: 追加一秒静音作为缓冲；回调消费不等于硬件排空，待后端提供真实排空后替换。
@@ -233,6 +254,7 @@ app::Status finish_tail(Track& track, audio::IAudioOutput& output, audio::PcmFor
         {
             return std::unexpected(timing.error());
         }
+        observe_position(track, clock, *timing, format.sampleRate_ - remaining);
         if (remaining == 0 && timing->queuedFrames_ == 0)
         {
             return {};
@@ -283,33 +305,23 @@ app::Status play_track(Track& track, audio::IAudioOutput& output, audio::PcmForm
                         {
                             return std::unexpected(timing.error());
                         }
-                        static_cast<void>(
-                            clock->observe({track.attempt_.session_, track.attempt_.generation_,
-                                            timing->renderedFrames_ + timing->queuedFrames_, *timing, now}));
-                        track.positionMs_.store(clock->snapshot().positionMs_);
+                        observe_position(track, *clock, *timing);
                     }
                     return service_control(track, output, current);
                 },
                 {anchor, [&](auto ms) { track.durationMs_.store(ms); }});
             if (clock)
             {
-                /* en: Sample before adding the silence tail; padding is not media position.
- * zh_CN: 在追加静音前采样；补帧不计入媒体位置。
- */
                 if (const auto timing{output.query_timing()})
                 {
-                    static_cast<void>(clock->observe({track.attempt_.session_, track.attempt_.generation_,
-                                                      timing->renderedFrames_ + timing->queuedFrames_, *timing,
-                                                      domain::SteadyTimePoint::clock::now()}));
-                    track.checkpoint_->finalClock_ = clock->snapshot();
-                    track.positionMs_.store(clock->snapshot().positionMs_);
+                    observe_position(track, *clock, *timing);
                 }
             }
-        }
-        if (played)
-        {
-            played = track.checkpoint_ ? finish_tail(track, output, format, current)
-                                       : service_control(track, output, current);
+            if (played)
+            {
+                played = clock ? finish_tail(track, output, format, current, *clock)
+                               : service_control(track, output, current);
+            }
         }
     }
     catch (...)
@@ -660,6 +672,7 @@ private:
         {
             try
             {
+                track.host_->release_operation_refs(*track.attempt_.operation_);
                 const auto deadline{track.attempt_.deadline_};
                 track.attempt_           = player_.event_context();
                 track.attempt_.deadline_ = deadline;
