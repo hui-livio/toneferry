@@ -7,3 +7,4 @@ export import :InitialSourceSelection;
 export import :PlaybackCheckpoint;
 export import :PlaybackCommands;
 export import :PlayerContract;
+export import :PluginApplicationService;

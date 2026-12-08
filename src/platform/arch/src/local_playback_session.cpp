@@ -352,7 +352,7 @@ app::Status play_track(Track& track, audio::IAudioOutput& output, audio::PcmForm
 
 } /* namespace */
 
-class LocalPlaybackSession::Impl
+class LocalPlaybackSession::Impl final : public app::PluginApplicationService
 {
 public:
     Impl(std::unique_ptr<LocalServices> services, std::unique_ptr<audio::IAudioOutput> output)
@@ -361,7 +361,58 @@ public:
     }
     app::Status start()
     {
-        return root_.start({.sampleRate_ = 48000});
+        auto started{root_.start({.sampleRate_ = 48000})};
+        if (started)
+        {
+            workerState_ = app::PluginViewState::Enabled;
+        }
+        return started;
+    }
+
+    app::PluginViewState local_source_state() const noexcept override
+    {
+        using enum app::PluginViewState;
+        if (closing_)
+            return Unavailable;
+        /* en: Disposal and audio teardown run on different lanes. Do not offer Enable until both have settled.
+         * zh_CN: Worker 释放与音频收尾分属不同执行域；两者都完成后才允许启用。
+         */
+        return track_ && (workerState_ == Disabled || workerState_ == Unavailable) ? Disabling : workerState_;
+    }
+
+    app::Status set_local_source_enabled(bool enabled) override
+    {
+        using enum app::PluginViewState;
+        const auto state{local_source_state()};
+        if (closing_ || !root_.accepts_commands())
+            return failure(domain::ErrorCode::InvalidState, "local_playback.closed");
+        if (state == Enabling || state == Disabling)
+            return failure(domain::ErrorCode::Busy, "local_playback.provider_changing");
+        if (state == (enabled ? Enabled : Disabled))
+            return {};
+        if (!enabled && track_ && player_.snapshot().state_ != app::PlaybackState::Stopped)
+        {
+            if (auto stopped{stop()}; !stopped)
+                return stopped;
+        }
+        /* en: Queue disposal behind already admitted plugin work. Its bounded shutdown budget starts on the lane,
+         * not while waiting in the queue. Enable always starts a freshly verified worker after disposal.
+         * zh_CN: 释放任务排在已准入的插件任务之后，限时从实际收尾开始计算。释放后启用必须重新验签并启动 Worker。
+         */
+        auto posted{root_.post(
+            app::WorkerDomain::Plugin,
+            operation(enabled ? domain::SteadyTimePoint::clock::now() + 5s : domain::SteadyTimePoint::max()),
+            [this, enabled](const domain::OperationContext& current, std::stop_token stop) {
+                const std::stop_callback cancel{stop, [&current] { current.cancellation_.cancel(); }};
+                return enabled ? services_.ensure_provider(current)
+                               : services_.stop_plugin_worker(domain::SteadyTimePoint::clock::now() + 5s);
+            },
+            [this, enabled](domain::OperationId, app::Status result) noexcept {
+                workerState_ = !result ? Unavailable : enabled ? Enabled : Disabled;
+            })};
+        if (posted)
+            workerState_ = enabled ? Enabling : Disabling;
+        return posted;
     }
 
     app::Status open_file(std::filesystem::path path, std::string displayName)
@@ -369,6 +420,10 @@ public:
         if (closing_ || !root_.accepts_commands())
         {
             return failure(domain::ErrorCode::InvalidState, "local_playback.closed");
+        }
+        if (local_source_state() != app::PluginViewState::Enabled)
+        {
+            return failure(domain::ErrorCode::ProviderUnavailable, "local_playback.provider_unavailable");
         }
         if (track_ && player_.snapshot().state_ == app::PlaybackState::Stopped)
         {
@@ -782,6 +837,7 @@ private:
         }
     }
 
+    app::PluginViewState                      workerState_{app::PluginViewState::Unavailable};
     LocalServices&                            services_;
     app::CompositionRoot                      root_;
     app::PlayerService                        player_;
@@ -816,6 +872,10 @@ LocalPlaybackSession::~LocalPlaybackSession()
 app::Status LocalPlaybackSession::start()
 {
     return impl_->start();
+}
+app::PluginApplicationService& LocalPlaybackSession::plugins() noexcept
+{
+    return *impl_;
 }
 app::Status LocalPlaybackSession::open_file(std::filesystem::path path, std::string displayName)
 {

@@ -104,6 +104,28 @@ public:
         home->addWidget(new QLabel{text("Local playback"), this});
         home->addWidget(&playSample_);
         home->addWidget(&open_);
+        home->addWidget(&toggle_);
+        toggle_.setObjectName(QStringLiteral("toggleLocalProvider"));
+        toggle_.setEnabled(false);
+        connect(&toggle_, &QPushButton::clicked, this, [this] {
+            const bool enable{session_.plugins().local_source_state() != app::PluginViewState::Enabled};
+            if (!session_.plugins().set_local_source_enabled(enable))
+            {
+                show_status(text("The local source could not change state. Try again."));
+                return;
+            }
+            changingSource_ = true;
+            set_enabled(false);
+            toggle_.setEnabled(false);
+            picker_.reject();
+            pause_.setEnabled(false);
+            stop_.setEnabled(false);
+            progress_.setEnabled(false);
+            seekFocus_ = nullptr;
+            show_status(enable ? text("Verifying and enabling the local source…")
+                               : text("Disabling the local source…"));
+            pump_.start(10);
+        });
         home->addStretch();
         auto* player{new QFrame{this}};
         player->setFrameShape(QFrame::StyledPanel);
@@ -191,7 +213,33 @@ public:
             }
         });
         connect(&pump_, &QTimer::timeout, this, [this] {
-            const auto  snapshot{session_.poll()};
+            const auto snapshot{session_.poll()};
+            if (changingSource_)
+            {
+                using enum app::PluginViewState;
+                const auto source{session_.plugins().local_source_state()};
+                if (source == Disabling || source == Enabling)
+                    return;
+                changingSource_ = false;
+                pump_.stop();
+                title_.setText(text("No track playing"));
+                progress_.setValue(0);
+                time_.clear();
+                toggle_.setText(source == Enabled ? text("Disable local source") : text("Enable local source"));
+                toggle_.setEnabled(true);
+                toggle_.setFocus();
+                const bool outputClosed{snapshot.state_ == arch::LocalPlaybackState::OutputClosed};
+                set_enabled(source == Enabled && !outputClosed);
+                show_status(
+                    source == Disabled
+                        ? text("Local source disabled. Enable it to read files you choose or play the bundled sample.")
+                    : source != Enabled ? text("Local source unavailable. Check the signed provider package, then "
+                                               "enable it to read selected files.")
+                    : outputClosed      ? playback_error(domain::ErrorCode::AudioDeviceUnavailable)
+                    : sample_.empty()   ? text("Local source enabled. Open a FLAC file.")
+                                        : text("Local source enabled. Choose a file or play the bundled sample."));
+                return;
+            }
             const auto* focusBeforeUpdate{focusWidget()};
             const bool  canSeek{snapshot.durationMs_ > 0 && (snapshot.state_ == arch::LocalPlaybackState::Playing ||
                                                              snapshot.state_ == arch::LocalPlaybackState::Paused)};
@@ -287,6 +335,8 @@ public:
                 .code_ = domain::ErrorCode::Internal, .messageKey_ = "desktop.start_failed", .safeDetails_ = {}});
         }
         set_enabled(started.has_value());
+        toggle_.setEnabled(started.has_value());
+        toggle_.setVisible(started.has_value());
         if (!started)
         {
             status_.setText(
@@ -308,6 +358,7 @@ public:
     app::Status shutdown()
     {
         closing_ = true;
+        toggle_.setEnabled(false);
         progress_.setEnabled(false);
         pump_.stop();
         pause_.setEnabled(false);
@@ -389,6 +440,7 @@ private:
     QLabel                      status_{text("Choose a file or play the bundled sample."), this};
     QPushButton                 playSample_{text("Play sample"), this};
     QPushButton                 open_{text("Open file…"), this};
+    QPushButton                 toggle_{text("Disable local source"), this};
     QPushButton                 pause_{text("Pause"), this};
     QPushButton                 stop_{text("Stop playback"), this};
     QPushButton*                returnFocus_{};
@@ -401,6 +453,7 @@ private:
     bool                        previewMoved_{};
     bool                        playing_{};
     bool                        paused_{};
+    bool                        changingSource_{};
     bool                        closing_{};
 };
 

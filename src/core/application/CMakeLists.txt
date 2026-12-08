@@ -8,7 +8,8 @@ add_library(toneferry_core_application STATIC
 )
 target_sources(toneferry_core_application PUBLIC FILE_SET CXX_MODULES FILES
     application.cppm composition_root.cppm execution_domain.cppm host_operation_log.cppm
-    initial_source_selection.cppm playback_checkpoint.cppm playback_commands.cppm player_contract.cppm)
+    initial_source_selection.cppm playback_checkpoint.cppm playback_commands.cppm player_contract.cppm
+    plugin_application_service.cppm)
 add_library(toneferry::core_application ALIAS toneferry_core_application)
 target_link_libraries(toneferry_core_application PUBLIC toneferry::core_audio PRIVATE Threads::Threads)
 toneferry_enable_warnings(toneferry_core_application)

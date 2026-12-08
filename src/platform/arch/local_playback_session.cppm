@@ -62,6 +62,10 @@ public:
  * zh_CN: 启动已验签的音源并打开默认输出，然后才接受工作。
  */
     [[nodiscard]] core::application::Status start();
+    /** en: Borrows the local provider controls for the lifetime of this owner-thread session.
+     * zh_CN: 在本会话存活期间借用本地源控制接口，仅供拥有者线程调用。
+     */
+    [[nodiscard]] core::application::PluginApplicationService& plugins() noexcept;
     /** en: A selected absolute path or trusted sample replaces the current track. Only the latest choice starts after teardown; explicit stop teardown returns Busy.
  * zh_CN: 仅接受用户选择的绝对路径或可信样例。换曲取消旧任务，收尾后只启动最后一次选择；显式停止收尾中返回 Busy。
  */
