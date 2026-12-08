@@ -74,18 +74,22 @@ QString playback_time(std::uint32_t milliseconds)
     return QStringLiteral("%1:%2").arg(seconds / 60).arg(seconds % 60, 2, 10, QLatin1Char{'0'});
 }
 
+bool needs_file_reselection(domain::ErrorCode code, std::string_view messageKey)
+{
+    /* en: An integrity failure in the signed package is not a change to the selected file.
+     * zh_CN: 签名包的完整性错误不表示所选文件发生了变化。
+     */
+    return (code == domain::ErrorCode::IntegrityFailure && messageKey == "local_media.file_identity_changed") ||
+           (code == domain::ErrorCode::NotFound && messageKey == "local_media.file_missing");
+}
+
 QString playback_error(domain::ErrorCode code, std::string_view messageKey = {})
 {
-    /* en: A package verification failure may also report IntegrityFailure; only a changed file needs reselection.
-     * zh_CN: 包验签失败也可能报告 IntegrityFailure；仅文件身份变化时提示重新选择该版本。
-     */
-    if (code == domain::ErrorCode::IntegrityFailure && messageKey == "local_media.file_identity_changed")
+    if (needs_file_reselection(code, messageKey))
     {
-        return text("The selected file has changed. Choose it again to play this version.");
-    }
-    if (code == domain::ErrorCode::NotFound && messageKey == "local_media.file_missing")
-    {
-        return text("The selected file was not found. Choose another file or select it in its new location.");
+        return code == domain::ErrorCode::IntegrityFailure
+                   ? text("The selected file has changed. Choose it again to play this version.")
+                   : text("The selected file was not found. Choose another file or select it in its new location.");
     }
     switch (code)
     {
@@ -119,20 +123,20 @@ public:
         toggle_.setObjectName(QStringLiteral("toggleLocalProvider"));
         toggle_.setEnabled(false);
         connect(&toggle_, &QPushButton::clicked, this, [this] {
-            const bool enable{session_.plugins().local_source_state() != app::PluginViewState::Enabled};
+            const bool enable{!retryDisable_ &&
+                              session_.plugins().local_source_state() != app::PluginViewState::Enabled};
             if (!session_.plugins().set_local_source_enabled(enable))
             {
                 show_status(text("The local source could not change state. Try again."));
                 return;
             }
-            changingSource_ = true;
+            sourceRequest_ = enable;
             set_enabled(false);
             toggle_.setEnabled(false);
             picker_.reject();
             pause_.setEnabled(false);
             stop_.setEnabled(false);
             progress_.setEnabled(false);
-            seekFocus_ = nullptr;
             show_status(enable ? text("Verifying and enabling the local source…")
                                : text("Disabling the local source…"));
             pump_.start(10);
@@ -217,6 +221,12 @@ public:
         connect(&stop_, &QPushButton::clicked, this, [this] {
             if (const auto stopped{session_.stop()}; stopped)
             {
+                const auto* focus{focusWidget()};
+                if (focus == &stop_ || focus == &pause_ || focus == &open_ || focus == &playSample_ ||
+                    focus == &progress_)
+                {
+                    park_focus();
+                }
                 stop_.setEnabled(false);
                 pause_.setEnabled(false);
                 set_enabled(false);
@@ -225,30 +235,55 @@ public:
         });
         connect(&pump_, &QTimer::timeout, this, [this] {
             const auto snapshot{session_.poll()};
-            if (changingSource_)
+            if (sourceRequest_.has_value())
             {
                 using enum app::PluginViewState;
                 const auto source{session_.plugins().local_source_state()};
                 if (source == Disabling || source == Enabling)
                     return;
-                changingSource_ = false;
+                retryDisable_ = source == Unavailable && !*sourceRequest_;
+                sourceRequest_.reset();
                 pump_.stop();
                 title_.setText(text("No track playing"));
                 progress_.setValue(0);
                 time_.clear();
-                toggle_.setText(source == Enabled ? text("Disable local source") : text("Enable local source"));
+                toggle_.setText(retryDisable_       ? text("Retry disable")
+                                : source == Enabled ? text("Disable local source")
+                                                    : text("Enable local source"));
                 toggle_.setEnabled(true);
                 toggle_.setFocus();
                 const bool outputClosed{snapshot.state_ == arch::LocalPlaybackState::OutputClosed};
                 set_enabled(source == Enabled && !outputClosed);
-                show_status(
-                    source == Disabled
-                        ? text("Local source disabled. Enable it to read files you choose or play the bundled sample.")
-                    : source != Enabled ? text("Local source unavailable. Check the signed provider package, then "
-                                               "enable it to read selected files.")
-                    : outputClosed      ? playback_error(domain::ErrorCode::AudioDeviceUnavailable)
-                    : sample_.empty()   ? text("Local source enabled. Open a FLAC file.")
-                                        : text("Local source enabled. Choose a file or play the bundled sample."));
+                QString message;
+                if (retryDisable_)
+                {
+                    message = text("Disabling the local source failed. Retry disabling it.");
+                }
+                else if (source == Disabled)
+                {
+                    message = outputClosed ? text("Local source disabled.")
+                                           : text("Local source disabled. Enable it to read files you choose or play "
+                                                  "the bundled sample.");
+                }
+                else if (source != Enabled)
+                {
+                    message = text("Local source unavailable. Check the signed provider package, then enable it to "
+                                   "read selected files.");
+                }
+                else if (!outputClosed)
+                {
+                    message = sample_.empty() ? text("Local source enabled. Open a FLAC file.")
+                                              : text("Local source enabled. Choose a file or play the bundled sample.");
+                }
+                if (outputClosed)
+                {
+                    if (!message.isEmpty())
+                    {
+                        message += QLatin1Char{' '};
+                    }
+                    message += playback_error(domain::ErrorCode::AudioDeviceUnavailable);
+                }
+                show_status(message);
                 return;
             }
             const auto* focusBeforeUpdate{focusWidget()};
@@ -257,19 +292,14 @@ public:
             /* en: Change availability on poll, outside input handlers, so Qt can finish the gesture before focus moves.
              * zh_CN: 在轮询中而非输入回调内改变可用状态，让 Qt 在焦点移动前完成手势处理。
              */
-            const bool hadSeekFocus{!canSeek && progress_.isEnabled() && focusBeforeUpdate == &progress_};
-            progress_.setEnabled(canSeek);
-            if (hadSeekFocus)
+            if (!canSeek && focusBeforeUpdate == &progress_)
             {
-                seekFocus_ = focusWidget();
+                park_focus();
             }
-            if (canSeek && seekFocus_)
+            progress_.setEnabled(canSeek);
+            if (canSeek && focusWidget() == &status_)
             {
-                if (focusWidget() == seekFocus_)
-                {
-                    progress_.setFocus();
-                }
-                seekFocus_ = nullptr;
+                progress_.setFocus();
             }
             if (canSeek && !progress_.isSliderDown())
             {
@@ -311,7 +341,6 @@ public:
                     progress_.setValue(progress_.maximum());
                     show_time(progress_.maximum());
                 }
-                seekFocus_ = nullptr;
                 pump_.stop();
                 pause_.setEnabled(false);
                 stop_.setEnabled(false);
@@ -320,11 +349,13 @@ public:
                  * zh_CN: 保留仍可操作的键盘焦点；仅在原焦点失效时恢复到启动按钮。
                  */
                 const bool restoreFocus{!focusBeforeUpdate || !focusBeforeUpdate->isEnabled() ||
-                                        focusBeforeUpdate->focusPolicy() == Qt::NoFocus};
+                                        focusBeforeUpdate == &status_};
                 set_enabled(canOpen);
                 if (canOpen && restoreFocus)
                 {
-                    returnFocus_->setFocus();
+                    const bool reselect{snapshot.error_ &&
+                                        needs_file_reselection(*snapshot.error_, snapshot.messageKey_)};
+                    (reselect ? &open_ : returnFocus_)->setFocus();
                 }
                 show_status(snapshot.error_ ? playback_error(*snapshot.error_, snapshot.messageKey_)
                             : snapshot.state_ == arch::LocalPlaybackState::Stopped ? text("Playback stopped.")
@@ -407,6 +438,15 @@ private:
         time_.setText(text("%1 / %2").arg(playback_time(positionMs), playback_time(progress_.maximum())));
     }
 
+    void park_focus()
+    {
+        /* en: Focus the non-interactive status before disabling a control so Space cannot click a fallback button.
+         * The label stays out of the Tab order; restore focus only if the user leaves it here.
+         * zh_CN: 禁用控件前将焦点放到不可操作的状态标签，避免空格触发其他按钮。标签不进入 Tab 顺序；用户未移走焦点时才恢复。
+         */
+        status_.setFocus();
+    }
+
     void show_status(const QString& message)
     {
         status_.setText(message);
@@ -435,7 +475,6 @@ private:
             progress_.setValue(0);
             time_.clear();
         }
-        seekFocus_ = nullptr;
         progress_.setEnabled(false);
         title_.setText(title);
         returnFocus_ = &trigger;
@@ -456,7 +495,6 @@ private:
     QPushButton                 stop_{text("Stop playback"), this};
     QPushButton*                returnFocus_{};
     QLabel                      time_{this};
-    QWidget*                    seekFocus_{};
     SeekSlider                  progress_{Qt::Horizontal, this};
     QShortcut                   openShortcut_{QKeySequence::Open, this};
     QFileDialog                 picker_{this, text("Open local FLAC")};
@@ -464,7 +502,8 @@ private:
     bool                        previewMoved_{};
     bool                        playing_{};
     bool                        paused_{};
-    bool                        changingSource_{};
+    std::optional<bool>         sourceRequest_;
+    bool                        retryDisable_{};
     bool                        closing_{};
 };
 

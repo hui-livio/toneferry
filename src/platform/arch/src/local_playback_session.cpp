@@ -62,8 +62,12 @@ public:
     }
     app::Status stop_plugin_worker(domain::SteadyTimePoint deadline) override
     {
+        return dispose_provider(operation(deadline));
+    }
+    app::Status dispose_provider(const domain::OperationContext& context)
+    {
         const auto provider{std::move(provider_)};
-        return provider ? provider->shutdown(operation(deadline)) : app::Status{};
+        return provider ? provider->shutdown(context) : app::Status{};
     }
     app::Status open_storage() override
     {
@@ -404,11 +408,30 @@ public:
             operation(enabled ? domain::SteadyTimePoint::clock::now() + 5s : domain::SteadyTimePoint::max()),
             [this, enabled](const domain::OperationContext& current, std::stop_token stop) {
                 const std::stop_callback cancel{stop, [&current] { current.cancellation_.cancel(); }};
-                return enabled ? services_.ensure_provider(current)
-                               : services_.stop_plugin_worker(domain::SteadyTimePoint::clock::now() + 5s);
+                if (enabled)
+                {
+                    return services_.ensure_provider(current);
+                }
+                auto disposal{current};
+                disposal.deadline_ = domain::SteadyTimePoint::clock::now() + 5s;
+                return services_.dispose_provider(disposal);
             },
             [this, enabled](domain::OperationId, app::Status result) noexcept {
                 workerState_ = !result ? Unavailable : enabled ? Enabled : Disabled;
+                if (closing_ && !enabled && !result)
+                {
+                    /* en: A canceled graceful reply is fine after forced termination or handoff to the reaper.
+                     * Keep actual disposal or signal failures visible to the caller of shutdown.
+                     * zh_CN: 强制终止或移交回收后无需正常回复；关停调用方仍须收到释放或发送信号失败。
+                     */
+                    auto&      error{result.error()};
+                    const auto cleanup{error.safeDetails_.find("workerCleanup")};
+                    if (error.code_ != domain::ErrorCode::Cancelled ||
+                        (cleanup != error.safeDetails_.end() && cleanup->second != "pending_reap"))
+                    {
+                        closingDisposeError_.emplace(std::move(error));
+                    }
+                }
             })};
         if (posted)
             workerState_ = enabled ? Enabling : Disabling;
@@ -632,7 +655,8 @@ public:
     app::Status shutdown()
     {
         closing_ = true;
-        return root_.shutdown();
+        auto result{root_.shutdown()};
+        return result && closingDisposeError_ ? std::unexpected(*closingDisposeError_) : result;
     }
 
 private:
@@ -839,6 +863,7 @@ private:
         }
     }
 
+    std::optional<domain::ServiceError>       closingDisposeError_{};
     app::PluginViewState                      workerState_{app::PluginViewState::Unavailable};
     LocalServices&                            services_;
     app::CompositionRoot                      root_;
