@@ -68,6 +68,7 @@ public:
     }
     audio::Status start() override
     {
+        ++starts_;
         return mock_.start();
     }
     audio::Status pause() override
@@ -112,7 +113,7 @@ public:
         {
             return {0, audio::WriteStatus::DeviceUnavailable};
         }
-        if (block_ && frames_ != 0)
+        if (block_ && frames_ >= blockFromFrame_)
         {
             return {0, audio::WriteStatus::WouldBlock};
         }
@@ -126,6 +127,8 @@ public:
     mutable std::atomic<std::size_t> consume_{};
     std::atomic<std::size_t>         frames_{};
     std::atomic<bool>                block_{};
+    std::size_t                      blockFromFrame_{1};
+    std::atomic<unsigned>            starts_{};
     std::atomic<unsigned>            stops_{};
     std::atomic<unsigned>            pauses_{};
     std::vector<std::byte>           lastPcm_;
@@ -169,6 +172,18 @@ std::vector<std::byte> signed_provider(const fixture::FixtureKey& key)
     return fixture::archive_bytes(fixture::sign_files(key, {
                                                                {"index.js", code}
     }));
+}
+
+QWidget* playback_window()
+{
+    for (auto* widget : QApplication::topLevelWidgets())
+    {
+        if (widget->objectName() == QStringLiteral("localPlaybackWindow"))
+        {
+            return widget;
+        }
+    }
+    return nullptr;
 }
 
 bool run(bool realDevice, bool failStop = false)
@@ -228,14 +243,7 @@ bool run(bool realDevice, bool failStop = false)
     {
         return false;
     }
-    QWidget* window{};
-    for (auto* widget : QApplication::topLevelWidgets())
-    {
-        if (widget->objectName() == QStringLiteral("localPlaybackWindow"))
-        {
-            window = widget;
-        }
-    }
+    auto* window{playback_window()};
     if (!window)
     {
         return false;
@@ -294,8 +302,12 @@ bool run(bool realDevice, bool failStop = false)
     {
         return false;
     }
-    if (!check(select(invalid) && wait_for([&] { return open->isEnabled(); }) &&
-                   status->text().contains(QStringLiteral("could not")),
+    auto* pause{window->findChild<QPushButton*>(QStringLiteral("pausePlayback"))};
+    REQUIRE(pause);
+    REQUIRE(select(invalid));
+    REQUIRE(pause->isEnabled());
+    pause->click();
+    if (!check(wait_for([&] { return status->text().contains(QStringLiteral("could not")); }) && open->isEnabled(),
                "invalid FLAC did not report a readable error"))
     {
         return false;
@@ -304,17 +316,26 @@ bool run(bool realDevice, bool failStop = false)
     {
         CHECK(recording->frames_ == 0);
     }
-    if (!check(select(selected) && !open->isEnabled() && wait_for([&] { return open->isEnabled(); }) &&
-                   status->text() == QStringLiteral("Playback finished.") &&
+    if (!check(select(selected) && open->isEnabled() &&
+                   wait_for([&] { return status->text() == QStringLiteral("Playback finished."); }) &&
                    title->text() == QStringLiteral("Selected.flac"),
                "selected file did not finish playback"))
     {
         std::cerr << "status=" << status->text().toStdString() << " title=" << title->text().toStdString() << "\n";
         return false;
     }
+    const auto expectedPcm{realDevice ? std::vector<std::byte>{} : recording->lastPcm_};
     sample->click();
-    if (!check(!sample->isEnabled() && wait_for([&] { return sample->isEnabled(); }) &&
-                   status->text() == QStringLiteral("Playback finished."),
+    REQUIRE(pause->isEnabled());
+    pause->click();
+    REQUIRE(status->text() == QStringLiteral("Pausing…"));
+    REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Paused"); }));
+    if (!realDevice)
+    {
+        CHECK(recording->frames_ == 86'400 + 48'000);
+    }
+    pause->click();
+    if (!check(sample->isEnabled() && wait_for([&] { return status->text() == QStringLiteral("Playback finished."); }),
                "bundled sample did not finish playback"))
     {
         return false;
@@ -326,33 +347,27 @@ bool run(bool realDevice, bool failStop = false)
         {
             return false;
         }
-        const auto expectedPcm{recording->lastPcm_};
+        CHECK(recording->lastPcm_ == expectedPcm);
         recording->frames_ = 0;
         recording->block_  = true;
         sample->click();
-        const auto busy{session.open_file(TONE_FERRY_SAMPLE, "Second request")};
-        REQUIRE_FALSE(busy);
-        CHECK(busy.error().code_ == domain::ErrorCode::Busy);
         if (!check(wait_for([&] { return status->text() == QStringLiteral("Playing"); }),
                    "Playing was not delivered after the output accepted PCM"))
         {
             return false;
         }
-        auto* pause{window->findChild<QPushButton*>(QStringLiteral("pausePlayback"))};
-        REQUIRE(pause);
         REQUIRE(pause->isEnabled());
         pause->click();
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Paused"); }));
-        CHECK(recording->pauses_ == 1);
+        CHECK(recording->pauses_ == 2);
         const auto pausedWrites{recording->writes_.load()};
         recording->block_ = false;
         std::this_thread::sleep_for(5200ms);
         QApplication::processEvents();
         CHECK(recording->writes_ == pausedWrites);
-        CHECK_FALSE(sample->isEnabled());
+        CHECK(sample->isEnabled());
         pause->click();
-        REQUIRE(wait_for([&] { return sample->isEnabled(); }));
-        CHECK(status->text() == QStringLiteral("Playback finished."));
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playback finished."); }));
         CHECK(recording->frames_ == 86'400 + 48'000);
         CHECK(recording->lastPcm_ == expectedPcm);
         auto* progress{window->findChild<QSlider*>(QStringLiteral("playbackProgress"))};
@@ -431,6 +446,15 @@ bool run(bool realDevice, bool failStop = false)
             return status->text() == QStringLiteral("Playing") && recording->stops_ == beforeHome + 1 &&
                    progress->value() == 0;
         }));
+        REQUIRE(select({}));
+        REQUIRE(title->text() == QStringLiteral("Bundled sample"));
+        REQUIRE(select(selected));
+        REQUIRE(title->text() == QStringLiteral("Selected.flac"));
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
+        CHECK(title->text() == QStringLiteral("Selected.flac"));
+        sample->click();
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
+        CHECK(title->text() == QStringLiteral("Bundled sample"));
         stop->click();
         REQUIRE(wait_for([&] { return sample->isEnabled(); }));
         recording->manualDrain_ = false;
@@ -460,8 +484,7 @@ bool run(bool realDevice, bool failStop = false)
         recording->frames_ = 0;
         recording->block_  = false;
         pause->click();
-        REQUIRE(wait_for([&] { return sample->isEnabled(); }));
-        CHECK(status->text() == QStringLiteral("Playback finished."));
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playback finished."); }));
         CHECK(recording->frames_ == 74'400 + 48'000);
 
         recording->frames_ = 0;
@@ -470,8 +493,7 @@ bool run(bool realDevice, bool failStop = false)
         REQUIRE(wait_for([&] { return progress->isEnabled(); }));
         const auto beforeEnd{recording->frames_.load()};
         progress->triggerAction(QAbstractSlider::SliderToMaximum);
-        REQUIRE(wait_for([&] { return sample->isEnabled(); }));
-        CHECK(status->text() == QStringLiteral("Playback finished."));
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playback finished."); }));
         CHECK_FALSE(progress->isEnabled());
         CHECK(recording->frames_ == beforeEnd);
         recording->frames_ = 0;
@@ -479,8 +501,7 @@ bool run(bool realDevice, bool failStop = false)
         REQUIRE(wait_for([&] { return progress->isEnabled(); }));
         progress->setValue(400);
         stop->click();
-        REQUIRE(wait_for([&] { return sample->isEnabled(); }));
-        CHECK(status->text() == QStringLiteral("Playback stopped."));
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playback stopped."); }));
 
         recording->frames_ = 0;
         REQUIRE(select(selected));
@@ -490,8 +511,7 @@ bool run(bool realDevice, bool failStop = false)
         progress->triggerAction(QAbstractSlider::SliderToMaximum);
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Paused") && progress->value() == 1800; }));
         pause->click();
-        REQUIRE(wait_for([&] { return sample->isEnabled(); }));
-        CHECK(status->text() == QStringLiteral("Playback finished."));
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playback finished."); }));
 
         /* en: Both fixtures contain constant nonzero 44.1 kHz mono S16. At the target, one has a single
          * sample left and the other ends between sample boundaries with no remaining sample.
@@ -513,8 +533,7 @@ bool run(bool realDevice, bool failStop = false)
             CHECK(progress->value() == target);
             recording->block_ = false;
             pause->click();
-            REQUIRE(wait_for([&] { return sample->isEnabled(); }));
-            CHECK(status->text() == QStringLiteral("Playback finished."));
+            REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playback finished."); }));
             if (target == 1800)
             {
                 constexpr std::size_t kStride{2 * sizeof(float)};
@@ -535,8 +554,7 @@ bool run(bool realDevice, bool failStop = false)
         REQUIRE(QFile::rename(selected, selected + QStringLiteral(".old")));
         REQUIRE(QFile::copy(QString::fromUtf8(TONE_FERRY_SAMPLE), selected));
         progress->setValue(600);
-        REQUIRE(wait_for([&] { return sample->isEnabled(); }));
-        CHECK(status->text().contains(QStringLiteral("could not")));
+        REQUIRE(wait_for([&] { return status->text().contains(QStringLiteral("could not")); }));
         recording->frames_ = 0;
         recording->block_  = true;
         sample->click();
@@ -583,13 +601,11 @@ bool run(bool realDevice, bool failStop = false)
         sample->click();
         REQUIRE(stop->isEnabled());
         stop->click();
-        REQUIRE(wait_for([&] { return sample->isEnabled(); }));
-        CHECK(status->text() == QStringLiteral("Playback stopped."));
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playback stopped."); }));
         CHECK(recording->writes_ == stoppedWrites);
 
         sample->click();
-        REQUIRE(wait_for([&] { return sample->isEnabled(); }));
-        CHECK(status->text() == QStringLiteral("Playback finished."));
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playback finished."); }));
         CHECK(recording->frames_ == stoppedFrames + 86'400 + 48'000);
 
         recording->frames_ = 0;
@@ -597,8 +613,7 @@ bool run(bool realDevice, bool failStop = false)
         sample->click();
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
         recording->failWrites_ = true;
-        REQUIRE(wait_for([&] { return sample->isEnabled(); }));
-        CHECK(status->text().contains(QStringLiteral("Audio output is unavailable")));
+        REQUIRE(wait_for([&] { return status->text().contains(QStringLiteral("Audio output is unavailable")); }));
         recording->failWrites_ = false;
 
         recording->frames_ = 0;
@@ -610,8 +625,6 @@ bool run(bool realDevice, bool failStop = false)
     }
     else
     {
-        auto* pause{window->findChild<QPushButton*>(QStringLiteral("pausePlayback"))};
-        REQUIRE(pause);
         sample->click();
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
         pause->click();
@@ -624,9 +637,11 @@ bool run(bool realDevice, bool failStop = false)
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
         progress->setValue(200);
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing") && progress->value() >= 200; }));
+        REQUIRE(select(selected));
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
+        CHECK(title->text() == QStringLiteral("Selected.flac"));
         stop->click();
-        REQUIRE(wait_for([&] { return sample->isEnabled(); }));
-        CHECK(status->text() == QStringLiteral("Playback stopped."));
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playback stopped."); }));
         sample->click();
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
     }
@@ -642,6 +657,68 @@ TEST_CASE("desktop opens a selected FLAC and the bundled sample through the sign
 TEST_CASE("desktop disables playback after stop failure closes the output")
 {
     REQUIRE(run(false, true));
+}
+
+TEST_CASE("desktop controls remain usable across pre-PCM resume and natural completion")
+{
+    const fixture::FixtureKey  key{1};
+    auto                       output{std::make_unique<RecordingOutput>()};
+    auto&                      device{*output};
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output)};
+    desktop::LocalPlayback     shell{session, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* sample{window->findChild<QPushButton*>(QStringLiteral("playSample"))};
+    auto* status{window->findChild<QLabel*>(QStringLiteral("playbackStatus"))};
+    REQUIRE(sample);
+    REQUIRE(status);
+    SECTION("pause again while the resumed output still rejects its first frame")
+    {
+        device.blockFromFrame_ = 0;
+        device.block_          = true;
+        auto* pause{window->findChild<QPushButton*>(QStringLiteral("pausePlayback"))};
+        REQUIRE(pause);
+        sample->click();
+        pause->click();
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Paused"); }));
+        SECTION("initial opening")
+        {
+        }
+        SECTION("after a paused seek")
+        {
+            auto* progress{window->findChild<QSlider*>(QStringLiteral("playbackProgress"))};
+            REQUIRE(progress);
+            progress->setValue(700);
+            REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Paused") && progress->value() == 700; }));
+        }
+        pause->click();
+        REQUIRE(wait_for([&] { return device.writes_ != 0 && pause->isEnabled(); }));
+        CHECK(pause->text() == QStringLiteral("Pause"));
+        CHECK(status->text() == QStringLiteral("Opening audio…"));
+        pause->click();
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Paused"); }));
+        CHECK(device.frames_ == 0);
+    }
+    SECTION("EOF preserves the user's Open focus and Space opens the picker")
+    {
+        device.manualDrain_ = true;
+        sample->click();
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing") && device.frames_ == 134'400; }));
+        auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
+        REQUIRE(open);
+        open->setFocus(Qt::TabFocusReason);
+        REQUIRE(window->focusWidget() == open);
+        device.consume_ = 134'400;
+        REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playback finished."); }));
+        REQUIRE(window->focusWidget() == open);
+        QTest::keyClick(window->focusWidget(), Qt::Key_Space);
+        auto* picker{window->findChild<QFileDialog*>()};
+        REQUIRE(picker);
+        CHECK(picker->isVisible());
+        CHECK(status->text() == QStringLiteral("Playback finished."));
+        CHECK(device.starts_ == 1);
+    }
 }
 
 TEST_CASE("tail progress follows consumed media but not silence")
@@ -671,6 +748,186 @@ TEST_CASE("tail progress follows consumed media but not silence")
     CHECK(session.poll().state_ == arch::LocalPlaybackState::Playing);
     device.consume_ = 38'400;
     REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
+}
+
+TEST_CASE("local file replacement waits for the outgoing attempt and ignores its terminal result")
+{
+    using State = arch::LocalPlaybackState;
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output)};
+    REQUIRE(session.start());
+    const auto b{std::filesystem::path{TONE_FERRY_SEEK_FIXTURES} / "last_sample.flac"};
+    REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "A"));
+    SECTION("replace an opening A and supersede an unopened candidate")
+    {
+        REQUIRE(session.open_file(b.parent_path() / "missing.flac", "discarded"));
+        REQUIRE(session.open_file(b, "B"));
+        REQUIRE(session.pause());
+        REQUIRE(wait_for([&] { return session.poll().state_ == State::Paused; }));
+        CHECK(session.poll().durationMs_ == 1801);
+        CHECK(device.writes_ == 0);
+    }
+    SECTION("A completion already queued when B is chosen")
+    {
+        REQUIRE(wait_for([&] { return session.poll().state_ == State::Playing && device.frames_ == 134'400; }));
+        device.consume_ = 134'400;
+        REQUIRE(wait_for([&] { return device.stops_ == 1; }));
+        REQUIRE(session.open_file(b, "B"));
+        REQUIRE(wait_for([&] { return session.poll().state_ == State::Playing; }));
+        CHECK(session.poll().durationMs_ == 1801);
+    }
+    SECTION("short-write backpressure on A does not block or leak PCM into paused B")
+    {
+        device.manualDrain_ = false;
+        device.block_       = true;
+        REQUIRE(wait_for([&] { return session.poll().state_ == State::Playing && device.writes_ > 1; }));
+        const auto acceptedA{device.frames_.load()};
+        REQUIRE(session.open_file(b, "B"));
+        REQUIRE(session.pause());
+        REQUIRE(wait_for([&] { return session.poll().state_ == State::Paused; }));
+        CHECK(device.frames_ == acceptedA);
+        CHECK(device.stops_ == 1);
+        CHECK(session.poll().durationMs_ == 1801);
+        device.block_ = false;
+        REQUIRE(session.resume());
+        REQUIRE(wait_for([&] { return session.poll().state_ == State::Finished; }));
+        CHECK(device.frames_ > acceptedA);
+    }
+    SECTION("late A timing failure cannot fail B or mix samples into B")
+    {
+        REQUIRE(wait_for([&] { return session.poll().state_ == State::Playing; }));
+        device.failTiming_ = true;
+        REQUIRE(wait_for([&] { return device.stops_ == 1; }));
+        device.failTiming_  = false;
+        device.manualDrain_ = false;
+        REQUIRE(session.open_file(b, "B"));
+        REQUIRE(wait_for([&] { return session.poll().state_ == State::Finished; }));
+        const auto switchedPcm{device.lastPcm_};
+        REQUIRE_FALSE(switchedPcm.empty());
+        REQUIRE(session.open_file(b, "B alone"));
+        REQUIRE(wait_for([&] { return session.poll().state_ == State::Finished; }));
+        CHECK(device.lastPcm_ == switchedPcm);
+    }
+    SECTION("a file selection supersedes an in-flight seek on paused A")
+    {
+        REQUIRE(session.pause());
+        REQUIRE(wait_for([&] { return session.poll().state_ == State::Paused; }));
+        REQUIRE(session.seek(700));
+        REQUIRE(session.open_file(b, "B"));
+        REQUIRE(wait_for([&] { return session.poll().state_ == State::Playing; }));
+        const auto current{session.poll()};
+        CHECK(current.durationMs_ == 1801);
+        CHECK(current.positionMs_ == 0);
+        CHECK(device.starts_ == 2);
+    }
+    SECTION("B must pass its own authorization and a failed B does not resume A")
+    {
+        REQUIRE(wait_for([&] { return session.poll().state_ == State::Playing; }));
+        REQUIRE(session.open_file(b.parent_path() / "missing.flac", "Missing B"));
+        REQUIRE(wait_for([&] { return session.poll().state_ == State::Failed; }));
+        CHECK(device.starts_ == 1);
+        CHECK(device.stops_ == 1);
+        REQUIRE(session.open_file(b, "Retry"));
+        REQUIRE(wait_for([&] { return session.poll().state_ == State::Playing; }));
+        CHECK(session.poll().durationMs_ == 1801);
+    }
+    SECTION("shutdown during handoff does not start B")
+    {
+        REQUIRE(wait_for([&] { return session.poll().state_ == State::Playing; }));
+        REQUIRE(session.open_file(b, "B"));
+        REQUIRE(session.shutdown());
+        CHECK(session.poll().state_ == State::OutputClosed);
+        CHECK(device.starts_ == 1);
+    }
+    SECTION("stop cancels the handoff before B reaches the output")
+    {
+        REQUIRE(wait_for([&] { return session.poll().state_ == State::Playing; }));
+        REQUIRE(session.open_file(b, "B"));
+        REQUIRE(session.stop());
+        REQUIRE(wait_for([&] { return session.poll().state_ == State::Stopped; }));
+        CHECK(device.stops_ == 1);
+        CHECK(device.starts_ == 1);
+    }
+    SECTION("A stop failure closes the output instead of playing B")
+    {
+        REQUIRE(wait_for([&] { return session.poll().state_ == State::Playing; }));
+        device.failStop_ = true;
+        REQUIRE(session.open_file(b, "B"));
+        REQUIRE(wait_for([&] { return session.poll().state_ == State::OutputClosed; }));
+        CHECK(session.poll().error_ == domain::ErrorCode::AudioDeviceUnavailable);
+        CHECK_FALSE(session.open_file(b, "Retry"));
+        CHECK(device.starts_ == 1);
+    }
+}
+
+TEST_CASE("buffering pause waits for resume when the first write would block")
+{
+    using State = arch::LocalPlaybackState;
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.blockFromFrame_ = 0;
+    device.block_          = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output)};
+    REQUIRE(session.start());
+    REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "Sample"));
+    REQUIRE(wait_for([&] { return session.poll().state_ == State::Opening && device.writes_ > 0; }));
+    REQUIRE(session.pause());
+    REQUIRE(wait_for([&] { return session.poll().state_ == State::Paused; }));
+    CHECK(device.frames_ == 0);
+    device.block_ = false;
+    REQUIRE(session.resume());
+    REQUIRE(wait_for([&] { return session.poll().state_ == State::Finished; }));
+    CHECK(device.frames_ == 86'400 + 48'000);
+}
+
+TEST_CASE("opening pause retains unwritten PCM until resume, stop or shutdown")
+{
+    using State = arch::LocalPlaybackState;
+    const fixture::FixtureKey  key{1};
+    auto                       output{std::make_unique<RecordingOutput>()};
+    auto&                      device{*output};
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output)};
+    REQUIRE(session.start());
+    REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "Sample"));
+    REQUIRE(session.pause());
+    CHECK_FALSE(session.resume());
+    SECTION("stop before output acknowledges pause")
+    {
+        REQUIRE(session.stop());
+        REQUIRE(wait_for([&] { return session.poll().state_ == State::Stopped; }));
+    }
+    SECTION("stop retained output")
+    {
+        REQUIRE(wait_for([&] { return session.poll().state_ == State::Paused; }));
+        REQUIRE(session.stop());
+        REQUIRE(wait_for([&] { return session.poll().state_ == State::Stopped; }));
+    }
+    SECTION("close retained output")
+    {
+        REQUIRE(wait_for([&] { return session.poll().state_ == State::Paused; }));
+        REQUIRE(session.shutdown());
+        CHECK(session.poll().state_ == State::OutputClosed);
+    }
+    SECTION("seek the prepared source before first PCM")
+    {
+        REQUIRE(wait_for([&] { return session.poll().state_ == State::Paused; }));
+        CHECK(device.writes_ == 0);
+        REQUIRE(session.seek(700));
+        REQUIRE(wait_for([&] {
+            const auto state{session.poll()};
+            return state.state_ == State::Paused && state.positionMs_ == 700;
+        }));
+        CHECK(device.writes_ == 0);
+        REQUIRE(session.resume());
+        REQUIRE(wait_for([&] { return session.poll().state_ == State::Finished; }));
+        CHECK(device.frames_ == 52'800 + 48'000);
+        return;
+    }
+    CHECK(device.writes_ == 0);
 }
 
 TEST_CASE("polling after shutdown of playing output returns a stable terminal snapshot")

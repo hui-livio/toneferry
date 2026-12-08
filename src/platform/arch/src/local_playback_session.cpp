@@ -370,7 +370,7 @@ public:
         {
             return failure(domain::ErrorCode::InvalidState, "local_playback.closed");
         }
-        if (track_)
+        if (track_ && player_.snapshot().state_ == app::PlaybackState::Stopped)
         {
             return failure(domain::ErrorCode::Busy, "local_playback.busy");
         }
@@ -396,10 +396,23 @@ public:
              * zh_CN: 整轨及后续定位共用一小时上限，待读写具备独立截止后移除。
              */
             track->attempt_.deadline_ = domain::SteadyTimePoint::clock::now() + 1h;
-            return submit(track, plugin::LocalFileSelection{std::move(path), std::move(displayName)});
+            plugin::LocalFileSelection selection{std::move(path), std::move(displayName)};
+            if (track_)
+            {
+                /* en: Load cancelled the outgoing attempt. Publish the new track to controls now, but only
+                 * its predecessor's completion may hand over the device. Keep just the latest selection.
+                 * zh_CN: Load 已取消旧操作。控制命令立即指向新曲目，但设备须在旧任务完成后交接，只保留最后一次选择。
+                 */
+                pendingSeek_.reset();
+                pendingFile_ = std::move(selection);
+                track_       = std::move(track);
+                return {};
+            }
+            return submit(track, std::move(selection));
         }
         catch (...)
         {
+            pendingSeek_.reset();
             if (player_.snapshot().session_)
             {
                 static_cast<void>(player_.handle(app::StopCommand{}));
@@ -409,8 +422,12 @@ public:
     }
     app::Status pause()
     {
-        if (closing_ || !track_ || player_.snapshot().state_ != app::PlaybackState::Playing ||
-            track_->control_.load() != Control::Running)
+        const auto snapshot{player_.snapshot()};
+        const bool opening{snapshot.state_ == app::PlaybackState::Resolving ||
+                           snapshot.state_ == app::PlaybackState::Buffering};
+        if (closing_ || !track_ || pendingSeek_ || track_->control_.load() != Control::Running ||
+            !(snapshot.state_ == app::PlaybackState::Playing ||
+              (opening && (!track_->targetMs_ || snapshot.pipelineRetained_))))
         {
             return failure(domain::ErrorCode::InvalidState, "local_playback.pause_unavailable");
         }
@@ -504,6 +521,14 @@ public:
             {
                 if (!player_.snapshot().pipelineRetained_)
                 {
+                    /* en: Before first PCM there is no start record to bind the source. Audio has now paused
+                     * with the decoded block retained, so Core can use its verified timeline even before resume.
+                     * zh_CN: 首帧前没有起播记录绑定来源。Audio 已保留解码块并暂停，此时即可将已核验的时间线交给 Core。
+                     */
+                    if (!track_->targetMs_ && !track_->checkpoint_)
+                    {
+                        static_cast<void>(player_.handle(app::SourceResolved{track_->attempt_, track_->source()}));
+                    }
                     static_cast<void>(player_.handle(app::OutputControlReady{track_->attempt_}));
                 }
                 if (const auto request{player_.snapshot().pendingPauseRequest_})
@@ -662,12 +687,34 @@ private:
 
     void finish(Track& track, app::Status result) noexcept
     {
-        auto previous{std::move(track_)};
+        auto selected{std::move(track_)};
+        auto selection{std::exchange(pendingFile_, std::nullopt)};
         if (closing_)
         {
             return;
         }
         stopError_ = track.stopError_;
+        if (selection)
+        {
+            /* en: Only a physical stop failure belongs to the shared output. Never publish A's result or
+             * checkpoint for B; a stop during handoff has already cancelled B as well.
+             * zh_CN: 只有物理停止失败影响共用设备。不能把 A 的结果或检查点用于 B；交接中停止也会取消 B。
+             */
+            if (!stopError_ && !selected->attempt_.cancellation_.is_cancelled())
+            {
+                try
+                {
+                    static_cast<void>(submit(selected, std::move(selection)));
+                }
+                catch (...)
+                {
+                    static_cast<void>(player_.handle(app::PlaybackFailed{
+                        selected->attempt_,
+                        {.error_ = failure(domain::ErrorCode::Internal, "local_playback.selection_failed").error()}}));
+                }
+            }
+            return;
+        }
         if (auto target{std::exchange(pendingSeek_, std::nullopt)}; target && !stopError_)
         {
             try
@@ -683,7 +730,7 @@ private:
                 track.playback_.reset();
                 track.control_ = player_.snapshot().intent_ == app::PlaybackIntent::Pause ? Control::PauseRequested
                                                                                           : Control::Running;
-                static_cast<void>(submit(previous, std::nullopt));
+                static_cast<void>(submit(selected, std::nullopt));
             }
             catch (...)
             {
@@ -735,14 +782,15 @@ private:
         }
     }
 
-    LocalServices&                   services_;
-    app::CompositionRoot             root_;
-    app::PlayerService               player_;
-    std::shared_ptr<Track>           track_;
-    std::optional<domain::ErrorCode> stopError_{};
-    std::optional<std::uint32_t>     pendingSeek_{};
-    bool                             finished_{};
-    bool                             closing_{};
+    LocalServices&                            services_;
+    app::CompositionRoot                      root_;
+    app::PlayerService                        player_;
+    std::shared_ptr<Track>                    track_;
+    std::optional<domain::ErrorCode>          stopError_{};
+    std::optional<std::uint32_t>              pendingSeek_{};
+    std::optional<plugin::LocalFileSelection> pendingFile_{};
+    bool                                      finished_{};
+    bool                                      closing_{};
 };
 
 LocalPlaybackSession::LocalPlaybackSession(std::filesystem::path worker, std::vector<std::byte> archive,
