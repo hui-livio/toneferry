@@ -124,16 +124,16 @@ public:
     bool                             manualDrain_{};
     bool                             estimatedTiming_{};
     mutable std::atomic<std::size_t> consume_{};
-    std::atomic<std::size_t> frames_{};
-    std::atomic<bool>        block_{};
-    std::atomic<unsigned>    stops_{};
-    std::atomic<unsigned>    pauses_{};
-    std::vector<std::byte>   lastPcm_;
-    std::atomic<unsigned>    writes_{};
-    std::atomic<bool>        failWrites_{};
-    std::atomic<bool>        failTiming_{};
-    std::atomic<bool>        failStop_{};
-    std::atomic<bool>        closed_{};
+    std::atomic<std::size_t>         frames_{};
+    std::atomic<bool>                block_{};
+    std::atomic<unsigned>            stops_{};
+    std::atomic<unsigned>            pauses_{};
+    std::vector<std::byte>           lastPcm_;
+    std::atomic<unsigned>            writes_{};
+    std::atomic<bool>                failWrites_{};
+    std::atomic<bool>                failTiming_{};
+    std::atomic<bool>                failStop_{};
+    std::atomic<bool>                closed_{};
 
 private:
     mutable audio::test::MockAudioOutput mock_{
