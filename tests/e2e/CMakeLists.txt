@@ -39,8 +39,12 @@ if(TARGET toneferry_desktop_local_playback_tests)
             COMMAND unshare --user --map-root-user --net -- ${stage_desktop}
                 "$<TARGET_FILE:toneferry_desktop_local_playback_tests>" "${signed_desktop}" --pipewire
                 "FIRST-01 installed sample and local file playback" --warn NoAssertions)
+        add_test(NAME toneferry.desktop.installed_local_source_toggle
+            COMMAND unshare --user --map-root-user --net -- ${stage_desktop}
+                "$<TARGET_FILE:toneferry_desktop_local_playback_tests>" "${signed_desktop}" --pipewire
+                "FIRST-01 installed local source toggle" --warn NoAssertions)
         set_tests_properties(toneferry.desktop.installed_sample_playback toneferry.desktop.installed_local_file_playback
-            PROPERTIES TIMEOUT 40 RESOURCE_LOCK desktop_install)
+            toneferry.desktop.installed_local_source_toggle PROPERTIES TIMEOUT 40 RESOURCE_LOCK desktop_install)
         set_tests_properties(toneferry.local_media.installed_playback PROPERTIES TIMEOUT 30 RESOURCE_LOCK desktop_install)
         set_tests_properties(toneferry.local_media.installed_missing_file PROPERTIES TIMEOUT 40 RESOURCE_LOCK desktop_install)
         list(APPEND local_runner --pipewire)
