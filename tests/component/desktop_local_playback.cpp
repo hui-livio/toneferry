@@ -13,6 +13,7 @@
 #include <QSlider>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QtMultimedia/private/qplatformmediaintegration_p.h>
 #include <catch2/catch_session.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cerrno>
@@ -1219,6 +1220,71 @@ TEST_CASE("opening pause retains unwritten PCM until resume, stop or shutdown")
         return;
     }
     CHECK(device.writes_ == 0);
+}
+
+TEST_CASE("LOCAL-01 installed missing file recovery", "[.][offline-acceptance]")
+{
+    const std::filesystem::path bin{qgetenv("TONEFERRY_TEST_INSTALL_BIN").toStdString()};
+    REQUIRE(bin.is_absolute());
+    const std::filesystem::path socket{qgetenv("TONEFERRY_TEST_PIPEWIRE_SOCKET").toStdString()};
+    REQUIRE(socket.is_absolute());
+    REQUIRE(std::filesystem::is_socket(socket));
+
+    const QTemporaryDir tracks;
+    REQUIRE(tracks.isValid());
+    const auto selected{tracks.filePath(QStringLiteral("Selected.flac"))};
+    const auto moved{tracks.filePath(QStringLiteral("Moved.flac"))};
+    REQUIRE(QFile::copy(QString::fromUtf8(TONE_FERRY_SAMPLE), selected));
+
+    const fixture::FixtureKey  key{1};
+    arch::LocalPlaybackSession session{bin / "toneferry_quickjs_startup_worker", signed_provider(key), key.publicKey_,
+                                       arch::make_qt_audio_output()};
+    desktop::LocalPlayback     shell{session, TONE_FERRY_SAMPLE};
+    const auto                 started{shell.start()};
+    INFO((started ? "Desktop playback started" : started.error().messageKey_));
+    REQUIRE(started);
+    REQUIRE(QPlatformMediaIntegration::audioBackendName() == QLatin1StringView{"PipeWire"});
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto*       open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
+    auto*       pause{window->findChild<QPushButton*>(QStringLiteral("pausePlayback"))};
+    auto*       progress{window->findChild<QSlider*>(QStringLiteral("playbackProgress"))};
+    const auto* status{window->findChild<QLabel*>(QStringLiteral("playbackStatus"))};
+    const auto* title{window->findChild<QLabel*>(QStringLiteral("playbackTitle"))};
+    REQUIRE(open);
+    REQUIRE(pause);
+    REQUIRE(progress);
+    REQUIRE(status);
+    REQUIRE(title);
+    const auto expect_status{[&](const QString& text) {
+        const auto matched{wait_for([&] { return status->text() == text; })};
+        CAPTURE(text.toStdString(), status->text().toStdString());
+        REQUIRE(matched);
+    }};
+
+    REQUIRE(select_file(*open, selected));
+    expect_status(QStringLiteral("Playing"));
+    REQUIRE(pause->isEnabled());
+    pause->click();
+    expect_status(QStringLiteral("Paused"));
+    /* en: The open descriptor can survive a rename; seek reopens the authorized path.
+     * zh_CN: 重命名不会使已打开的描述符失效；定位会按授权路径重新开流。
+     */
+    REQUIRE(QFile::rename(selected, moved));
+    REQUIRE(progress->isEnabled());
+    progress->setValue(progress->value() == 700 ? 701 : 700);
+    const auto missing{
+        QStringLiteral("The selected file was not found. Choose another file or select it in its new location.")};
+    expect_status(missing);
+    CHECK(status->isVisible());
+    REQUIRE(open->isEnabled());
+    REQUIRE(select_file(*open, {}));
+    CHECK(status->text() == missing);
+    REQUIRE(select_file(*open, moved));
+    expect_status(QStringLiteral("Playing"));
+    CHECK(title->text() == QFileInfo{moved}.fileName());
+    expect_status(QStringLiteral("Playback finished."));
+    REQUIRE(session.shutdown());
 }
 
 TEST_CASE("staged desktop starts and its sibling worker can play a signed local source", "[.][installed-runtime]")

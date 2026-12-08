@@ -4,6 +4,7 @@
 
 #if defined(TONE_FERRY_LOCAL_PROVIDER_SOURCE)
 #include <QCoreApplication>
+#include <QProcess>
 #include <QTemporaryDir>
 #include <QtMultimedia/private/qplatformmediaintegration_p.h>
 
@@ -309,6 +310,32 @@ void check_installed_reference(ReferenceCheck check)
 #endif
 }
 
+void check_installed_missing_file_recovery()
+{
+#if defined(TONE_FERRY_LOCAL_PROVIDER_SOURCE)
+    int                    argc{1};
+    char                   name[]{"local-acceptance"};
+    char*                  argv[]{name, nullptr};
+    const QCoreApplication app{argc, argv};
+    QProcess               desktop;
+    /* en: Reuse the desktop test executable so the scenario has its own QApplication and inherits the staged install.
+     * zh_CN: 复用桌面测试程序，使场景拥有自己的 QApplication，并继承同一临时安装环境。
+     */
+    desktop.setProcessChannelMode(QProcess::MergedChannels);
+    desktop.start(QString::fromUtf8(TONE_FERRY_DESKTOP_ACCEPTANCE_RUNNER),
+                  {QStringLiteral("LOCAL-01 installed missing file recovery"), QStringLiteral("--warn"),
+                   QStringLiteral("NoAssertions")});
+    const auto finished{desktop.waitForStarted(5000) && desktop.waitForFinished(30000)};
+    INFO(desktop.errorString().toStdString());
+    INFO(desktop.readAll().toStdString());
+    REQUIRE(finished);
+    REQUIRE(desktop.exitStatus() == QProcess::NormalExit);
+    REQUIRE(desktop.exitCode() == 0);
+#else
+    FAIL("LOCAL-01 missing file recovery requires a full desktop install including the QuickJS worker");
+#endif
+}
+
 #if defined(TONE_FERRY_LOCAL_PROVIDER_SOURCE)
 TEST_CASE("LOCAL-01 installed controlled playback", "[.][offline-acceptance]")
 {
@@ -365,7 +392,7 @@ TEST_CASE("LOCAL-01", "[.][offline-acceptance][offline][local-media]")
     }
     SECTION("A missing file produces a recoverable message and playback resumes after reselection")
     {
-        pending("Requires a missing-file fixture, user-visible error observation, and a fresh local grant");
+        check_installed_missing_file_recovery();
     }
 }
 

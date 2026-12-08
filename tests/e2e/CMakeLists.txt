@@ -8,8 +8,9 @@ if(TARGET toneferry_desktop_local_playback_tests)
         toneferry_platform_ffmpeg toneferry_arch_qt_audio_output Qt6::MultimediaPrivate)
     set_property(SOURCE offline_playback_acceptance.cpp TARGET_DIRECTORY toneferry_tests APPEND PROPERTY COMPILE_DEFINITIONS
         "TONE_FERRY_LOCAL_PROVIDER_SOURCE=\"${PROJECT_SOURCE_DIR}/plugins/local_file/index.js\""
-        "TONE_FERRY_LOCAL_REPLACEMENT_SAMPLE=\"${PROJECT_SOURCE_DIR}/tests/fixtures/last_sample.flac\"")
-    add_dependencies(toneferry_tests toneferry_desktop)
+        "TONE_FERRY_LOCAL_REPLACEMENT_SAMPLE=\"${PROJECT_SOURCE_DIR}/tests/fixtures/last_sample.flac\""
+        "TONE_FERRY_DESKTOP_ACCEPTANCE_RUNNER=\"$<TARGET_FILE:toneferry_desktop_local_playback_tests>\"")
+    add_dependencies(toneferry_tests toneferry_desktop_local_playback_tests)
     # Stage from the desktop subdirectory to leave the top-level install manifest alone.
     set(stage_desktop bash "${CMAKE_CURRENT_SOURCE_DIR}/installed_desktop_smoke.sh" "${CMAKE_COMMAND}"
         "$<TARGET_PROPERTY:toneferry_desktop,BINARY_DIR>" "$<CONFIG>" "${CMAKE_INSTALL_BINDIR}")
@@ -27,7 +28,12 @@ if(TARGET toneferry_desktop_local_playback_tests)
         list(PREPEND local_runner unshare --user --map-root-user --net --)
         add_test(NAME toneferry.local_media.installed_playback COMMAND ${local_runner} --pipewire
             "LOCAL-01 installed controlled playback" --warn NoAssertions)
+        add_test(NAME toneferry.local_media.installed_missing_file
+            COMMAND unshare --user --map-root-user --net -- ${stage_desktop}
+                "$<TARGET_FILE:toneferry_desktop_local_playback_tests>" "${signed_desktop}" --pipewire
+                "LOCAL-01 installed missing file recovery" --warn NoAssertions)
         set_tests_properties(toneferry.local_media.installed_playback PROPERTIES TIMEOUT 30 RESOURCE_LOCK desktop_install)
+        set_tests_properties(toneferry.local_media.installed_missing_file PROPERTIES TIMEOUT 40 RESOURCE_LOCK desktop_install)
         list(APPEND local_runner --pipewire)
     endif()
     set_tests_properties(toneferry.local_media.installed_revocation toneferry.local_media.installed_provider_isolation
@@ -48,6 +54,6 @@ if(TONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE)
         WORKING_DIRECTORY "${offline_acceptance_runner}")
     set_tests_properties(toneferry.offline-acceptance PROPERTIES RESOURCE_LOCK desktop_install)
 else()
-    # Enable each case in development once it is wired; do not reinterpret Catch2 failures as skips.
+    # Device-backed acceptance is opt-in; the strict preset never reinterprets failures as skips.
     set_tests_properties(toneferry.FIRST-01 toneferry.LOCAL-01 PROPERTIES DISABLED TRUE)
 endif()
