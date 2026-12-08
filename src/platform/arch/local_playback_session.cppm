@@ -62,12 +62,12 @@ public:
  * zh_CN: 启动已验签的音源并打开默认输出，然后才接受工作。
  */
     [[nodiscard]] core::application::Status start();
-    /** en: Accepts only an explicitly selected absolute path or trusted bundled sample; rejects overlap.
- * zh_CN: 只接受用户明确选择的绝对路径或可信随包样例；播放任务在途时拒绝新请求。
+    /** en: A selected absolute path or trusted sample replaces the current track. Only the latest choice starts after teardown; explicit stop teardown returns Busy.
+ * zh_CN: 仅接受用户选择的绝对路径或可信样例。换曲取消旧任务，收尾后只启动最后一次选择；显式停止收尾中返回 Busy。
  */
     [[nodiscard]] core::application::Status open_file(std::filesystem::path path, std::string displayName);
-    /** en: Requests retained pause after start. Poll for Paused before resuming.
- * zh_CN: 起播后请求保留管线的暂停；轮询至 Paused 后才能继续。
+    /** en: Requests retained pause while opening or playing. Preparation can still fail; poll for Paused before resuming.
+ * zh_CN: 打开中或播放中请求保留管线的暂停；准备仍可能失败，轮询至 Paused 后才能继续。
  */
     [[nodiscard]] core::application::Status pause();
     /** en: Seek a playing or retained paused local file in milliseconds, clamped to its known duration.

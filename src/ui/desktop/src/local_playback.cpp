@@ -186,17 +186,19 @@ public:
             {
                 stop_.setEnabled(false);
                 pause_.setEnabled(false);
+                set_enabled(false);
                 show_status(text("Stopping playback…"));
             }
         });
         connect(&pump_, &QTimer::timeout, this, [this] {
-            const auto snapshot{session_.poll()};
-            const bool canSeek{snapshot.durationMs_ > 0 && (snapshot.state_ == arch::LocalPlaybackState::Playing ||
-                                                            snapshot.state_ == arch::LocalPlaybackState::Paused)};
+            const auto  snapshot{session_.poll()};
+            const auto* focusBeforeUpdate{focusWidget()};
+            const bool  canSeek{snapshot.durationMs_ > 0 && (snapshot.state_ == arch::LocalPlaybackState::Playing ||
+                                                             snapshot.state_ == arch::LocalPlaybackState::Paused)};
             /* en: Change availability on poll, outside input handlers, so Qt can finish the gesture before focus moves.
              * zh_CN: 在轮询中而非输入回调内改变可用状态，让 Qt 在焦点移动前完成手势处理。
              */
-            const bool hadSeekFocus{!canSeek && progress_.isEnabled() && focusWidget() == &progress_};
+            const bool hadSeekFocus{!canSeek && progress_.isEnabled() && focusBeforeUpdate == &progress_};
             progress_.setEnabled(canSeek);
             if (hadSeekFocus)
             {
@@ -219,13 +221,18 @@ public:
                     static_cast<int>(std::min<std::uint32_t>(snapshot.positionMs_, progress_.maximum())));
                 show_time(progress_.value());
             }
-            if (snapshot.state_ == arch::LocalPlaybackState::Playing && (!playing_ || paused_))
+            /* en: Resume can return to preparation before PCM is accepted; offer Pause without announcing Playing.
+             * zh_CN: 继续后可能仍在等待首帧；此时恢复暂停按钮，不提前报告正在播放。
+             */
+            const bool playing{snapshot.state_ == arch::LocalPlaybackState::Playing};
+            if ((playing && (!playing_ || paused_)) ||
+                (snapshot.state_ == arch::LocalPlaybackState::Opening && paused_))
             {
-                playing_ = true;
+                playing_ = playing;
                 paused_  = false;
                 pause_.setText(text("Pause"));
                 pause_.setEnabled(true);
-                show_status(text("Playing"));
+                show_status(playing ? text("Playing") : text("Opening audio…"));
             }
             else if (snapshot.state_ == arch::LocalPlaybackState::Paused && !paused_)
             {
@@ -250,8 +257,13 @@ public:
                 pause_.setEnabled(false);
                 stop_.setEnabled(false);
                 const bool canOpen{snapshot.state_ != arch::LocalPlaybackState::OutputClosed};
+                /* en: Preserve a usable keyboard target; only restore the launch button if focus was lost.
+                 * zh_CN: 保留仍可操作的键盘焦点；仅在原焦点失效时恢复到启动按钮。
+                 */
+                const bool restoreFocus{!focusBeforeUpdate || !focusBeforeUpdate->isEnabled() ||
+                                        focusBeforeUpdate->focusPolicy() == Qt::NoFocus};
                 set_enabled(canOpen);
-                if (canOpen)
+                if (canOpen && restoreFocus)
                 {
                     returnFocus_->setFocus();
                 }
@@ -342,7 +354,7 @@ private:
 
     void begin(const std::filesystem::path& path, const QString& title, QPushButton& trigger)
     {
-        if (closing_ || pump_.isActive())
+        if (closing_)
         {
             return;
         }
@@ -355,15 +367,16 @@ private:
         playing_ = false;
         paused_  = false;
         pause_.setText(text("Pause"));
-        pause_.setEnabled(false);
+        pause_.setEnabled(true);
         {
             const QSignalBlocker blocker{progress_};
             progress_.setValue(0);
             time_.clear();
         }
+        seekFocus_ = nullptr;
+        progress_.setEnabled(false);
         title_.setText(title);
         returnFocus_ = &trigger;
-        set_enabled(false);
         stop_.setEnabled(true);
         stop_.setFocus();
         pump_.start(10);
