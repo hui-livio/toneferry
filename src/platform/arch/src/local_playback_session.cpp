@@ -622,7 +622,9 @@ public:
                               : finished_ ? LocalPlaybackState::Finished
                                           : LocalPlaybackState::Stopped};
         case app::PlaybackState::Failed:
-            return {.state_ = LocalPlaybackState::Failed, .error_ = snapshot.error_->code_};
+            return {.state_      = LocalPlaybackState::Failed,
+                    .error_      = snapshot.error_->code_,
+                    .messageKey_ = snapshot.error_->messageKey_};
         default:
             return {.state_ = LocalPlaybackState::Opening};
         }
