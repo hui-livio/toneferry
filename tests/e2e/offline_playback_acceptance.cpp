@@ -24,7 +24,8 @@ TEST_CASE("FIRST-01", "[.][offline-acceptance][offline][first-launch]")
     }
     SECTION("A disabled provider shows an enable prompt and can play only after being re-enabled")
     {
-        pending("Requires provider lifecycle controls, the home-page prompt, and playback observation");
+        pending("Requires observing disable, the home-page prompt, and re-enabled playback in the offline installed "
+                "desktop");
     }
 }
 

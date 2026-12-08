@@ -6,10 +6,14 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2] / "src"
 INTERFACES = {
+    "core/application/plugin_application_service.cppm": (
+        "enum class PluginViewState", "class PluginApplicationService", "PluginViewState local_source_state()",
+        "set_local_source_enabled(bool enabled)",
+    ),
     "platform/arch/local_playback_session.cppm": (
         "enum class LocalPlaybackState", "struct LocalPlaybackSnapshot", "class LocalPlaybackSession",
         "LocalPlaybackSession(std::filesystem", "~LocalPlaybackSession();", "Status start();",
-        "Status open_file(", "Status pause();", "Status seek(", "Status resume();", "Status stop();", "LocalPlaybackSnapshot poll();", "Status shutdown();",
+        "PluginApplicationService& plugins() noexcept;", "Status open_file(", "Status pause();", "Status seek(", "Status resume();", "Status stop();", "LocalPlaybackSnapshot poll();", "Status shutdown();",
     ),
     "platform/arch/qt_audio_output.cppm": ("make_qt_audio_output();",),
     "platform/ffmpeg/local_flac_decoder.cppm": ("using PcmSink", "struct FlacPosition", "decode_local_flac(", "submit_local_flac("),

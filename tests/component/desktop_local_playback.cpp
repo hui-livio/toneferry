@@ -17,6 +17,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 import std;
+import ToneFerry.Core.Application;
 import ToneFerry.Core.Audio;
 import ToneFerry.Core.Domain;
 import ToneFerry.Core.Plugin;
@@ -722,6 +723,128 @@ TEST_CASE("desktop controls remain usable across pre-PCM resume and natural comp
         CHECK(status->text() == QStringLiteral("Playback finished."));
         CHECK(device.starts_ == 1);
     }
+}
+
+TEST_CASE("home disables the local provider and requires fresh startup before playback")
+{
+    const fixture::FixtureKey key{1};
+    const QTemporaryDir       dir;
+    REQUIRE(dir.isValid());
+    const auto worker{dir.filePath(QStringLiteral("worker"))};
+    REQUIRE(QFile::copy(QString::fromUtf8(TONE_FERRY_WORKER), worker));
+    auto  output{std::make_unique<RecordingOutput>()};
+    auto& device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{QFile::encodeName(worker).constData(), signed_provider(key), key.publicKey_,
+                                       std::move(output)};
+    desktop::LocalPlayback     shell{session, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* toggle{window->findChild<QPushButton*>(QStringLiteral("toggleLocalProvider"))};
+    auto* sample{window->findChild<QPushButton*>(QStringLiteral("playSample"))};
+    auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
+    auto* status{window->findChild<QLabel*>(QStringLiteral("playbackStatus"))};
+    REQUIRE(toggle);
+    REQUIRE(sample);
+    REQUIRE(open);
+    REQUIRE(status);
+    sample->click();
+    REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
+    toggle->click();
+    CHECK_FALSE(sample->isEnabled());
+    CHECK_FALSE(open->isEnabled());
+    CHECK_FALSE(session.open_file(TONE_FERRY_SAMPLE, "Too soon"));
+    REQUIRE(wait_for([&] { return toggle->isEnabled() && toggle->text() == QStringLiteral("Enable local source"); }));
+    CHECK(device.stops_ == 1);
+    CHECK(status->text().contains(QStringLiteral("disabled")));
+    CHECK_FALSE(session.open_file(TONE_FERRY_SAMPLE, "Disabled"));
+    REQUIRE(QFile::rename(worker, worker + ".away"));
+    toggle->click();
+    REQUIRE(wait_for([&] { return toggle->isEnabled(); }));
+    CHECK_FALSE(sample->isEnabled());
+    CHECK_FALSE(open->isEnabled());
+    CHECK_FALSE(session.open_file(TONE_FERRY_SAMPLE, "Failed enable"));
+    CHECK(status->text().contains(QStringLiteral("unavailable")));
+    REQUIRE(QFile::rename(worker + ".away", worker));
+    toggle->click();
+    REQUIRE(wait_for([&] { return sample->isEnabled() && open->isEnabled(); }));
+    CHECK(device.starts_ == 1);
+    sample->click();
+    REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
+    CHECK(device.starts_ == 2);
+}
+
+TEST_CASE("disabling the local source cancels pending playback and denies overlapping lifecycle commands")
+{
+    using enum tone_ferry::core::application::PluginViewState;
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output)};
+    auto&                      plugins{session.plugins()};
+    REQUIRE(session.start());
+    REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "A"));
+    SECTION("opening before plugin completion is delivered")
+    {
+    }
+    SECTION("outgoing track waiting to hand over to B")
+    {
+        REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Playing; }));
+        REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "B"));
+    }
+    SECTION("seek from a retained pause")
+    {
+        REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Playing; }));
+        REQUIRE(session.pause());
+        REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Paused; }));
+        REQUIRE(session.seek(200));
+    }
+    const auto starts{device.starts_.load()};
+    REQUIRE(plugins.set_local_source_enabled(false));
+    CHECK(plugins.local_source_state() == Disabling);
+    const auto overlap{plugins.set_local_source_enabled(true)};
+    REQUIRE_FALSE(overlap);
+    CHECK(overlap.error().code_ == domain::ErrorCode::Busy);
+    REQUIRE(wait_for([&] {
+        static_cast<void>(session.poll());
+        return plugins.local_source_state() == Disabled;
+    }));
+    CHECK(session.poll().state_ == arch::LocalPlaybackState::Stopped);
+    CHECK(device.starts_ == starts);
+    REQUIRE(plugins.set_local_source_enabled(true));
+    CHECK(plugins.local_source_state() == Enabling);
+    REQUIRE(session.shutdown());
+    CHECK(plugins.local_source_state() == Unavailable);
+    CHECK_FALSE(plugins.set_local_source_enabled(true));
+}
+
+TEST_CASE("a failed provider dispose stays unavailable until a fresh lifecycle command")
+{
+    using enum tone_ferry::core::application::PluginViewState;
+    const fixture::FixtureKey key{1};
+    auto                      archive{
+        fixture::archive_bytes(
+            fixture::sign_files(key, {{"index.js", "export default { initialize() {}, importLocal() {}, "
+                                                   "resolvePlayback() {}, dispose() { throw Error(); } };"}}
+             ))
+    };
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, std::move(archive), key.publicKey_,
+                                       std::make_unique<RecordingOutput>()};
+    REQUIRE(session.start());
+    auto& plugins{session.plugins()};
+    REQUIRE(plugins.set_local_source_enabled(false));
+    REQUIRE(wait_for([&] {
+        static_cast<void>(session.poll());
+        return plugins.local_source_state() == Unavailable;
+    }));
+    CHECK_FALSE(session.open_file(TONE_FERRY_SAMPLE, "Unavailable"));
+    REQUIRE(plugins.set_local_source_enabled(false));
+    REQUIRE(wait_for([&] {
+        static_cast<void>(session.poll());
+        return plugins.local_source_state() == Disabled;
+    }));
 }
 
 TEST_CASE("tail progress follows consumed media but not silence")
