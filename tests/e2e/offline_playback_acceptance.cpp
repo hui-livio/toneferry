@@ -310,7 +310,7 @@ void check_installed_reference(ReferenceCheck check)
 #endif
 }
 
-void check_installed_missing_file_recovery()
+void check_installed_desktop(const char* scenario)
 {
 #if defined(TONE_FERRY_LOCAL_PROVIDER_SOURCE)
     int                    argc{1};
@@ -323,8 +323,7 @@ void check_installed_missing_file_recovery()
      */
     desktop.setProcessChannelMode(QProcess::MergedChannels);
     desktop.start(QString::fromUtf8(TONE_FERRY_DESKTOP_ACCEPTANCE_RUNNER),
-                  {QStringLiteral("LOCAL-01 installed missing file recovery"), QStringLiteral("--warn"),
-                   QStringLiteral("NoAssertions")});
+                  {QString::fromUtf8(scenario), QStringLiteral("--warn"), QStringLiteral("NoAssertions")});
     const auto finished{desktop.waitForStarted(5000) && desktop.waitForFinished(30000)};
     INFO(desktop.errorString().toStdString());
     INFO(desktop.readAll().toStdString());
@@ -332,7 +331,7 @@ void check_installed_missing_file_recovery()
     REQUIRE(desktop.exitStatus() == QProcess::NormalExit);
     REQUIRE(desktop.exitCode() == 0);
 #else
-    FAIL("LOCAL-01 missing file recovery requires a full desktop install including the QuickJS worker");
+    FAIL(std::string_view{scenario} << " requires a full desktop install including the QuickJS worker");
 #endif
 }
 
@@ -359,7 +358,7 @@ TEST_CASE("FIRST-01", "[.][offline-acceptance][offline][first-launch]")
 {
     SECTION("A clean offline profile with no account can play the bundled sample")
     {
-        pending("Requires a fresh installed profile, offline controls, and a signed bundled sample/provider");
+        check_installed_desktop("FIRST-01 installed sample playback");
     }
     SECTION("The same offline profile can pick and play a local file")
     {
@@ -392,7 +391,7 @@ TEST_CASE("LOCAL-01", "[.][offline-acceptance][offline][local-media]")
     }
     SECTION("A missing file produces a recoverable message and playback resumes after reselection")
     {
-        check_installed_missing_file_recovery();
+        check_installed_desktop("LOCAL-01 installed missing file recovery");
     }
 }
 

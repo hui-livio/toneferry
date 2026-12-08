@@ -1287,14 +1287,13 @@ TEST_CASE("LOCAL-01 installed missing file recovery", "[.][offline-acceptance]")
     REQUIRE(session.shutdown());
 }
 
-TEST_CASE("staged desktop starts and its sibling worker can play a signed local source", "[.][installed-runtime]")
+namespace
 {
-    const std::filesystem::path bin{qgetenv("TONEFERRY_TEST_INSTALL_BIN").toStdString()};
-    REQUIRE(bin.is_absolute());
+std::filesystem::path extract_installed_sample(QProcess& desktop, const std::filesystem::path& bin, bool requireAudio)
+{
     REQUIRE(!qEnvironmentVariableIsEmpty("TMPDIR"));
     const QDir scratch{QDir::tempPath()};
     REQUIRE(scratch.entryList(QDir::Files).isEmpty());
-    QProcess desktop;
     desktop.setProgram(QString::fromStdString((bin / "toneferry_desktop").string()));
     desktop.setProcessChannelMode(QProcess::MergedChannels);
     desktop.start();
@@ -1313,11 +1312,11 @@ TEST_CASE("staged desktop starts and its sibling worker can play a signed local 
         /* en: The isolated output may be unavailable, but signed startup must reach the audio step.
          * zh_CN: 隔离环境可能没有可用输出，但签名包必须成功启动并进入音频阶段。
          */
-        CHECK((log.contains(start + "AudioDeviceUnavailable\"") || log.contains(start + "Ok\"")));
+        REQUIRE((log.contains(start + "Ok\"") || (!requireAudio && log.contains(start + "AudioDeviceUnavailable\""))));
     }
     else
     {
-        CHECK(log.contains(start + "Forbidden\""));
+        REQUIRE(log.contains(start + "Forbidden\""));
     }
     /* en: The installed desktop extracts its embedded FLAC before reporting startup. Use the source asset
      * only as a byte-for-byte reference; the worker must play the file produced by the installed binary.
@@ -1334,13 +1333,75 @@ TEST_CASE("staged desktop starts and its sibling worker can play a signed local 
     })};
     REQUIRE(sample != files.end());
 
+    return QFile::encodeName(sample->absoluteFilePath()).constData();
+}
+} /* namespace */
+
+TEST_CASE("FIRST-01 installed sample playback", "[.][offline-acceptance]")
+{
+    const std::filesystem::path bin{qgetenv("TONEFERRY_TEST_INSTALL_BIN").toStdString()};
+    REQUIRE(bin.is_absolute());
+    const std::filesystem::path socket{qgetenv("TONEFERRY_TEST_PIPEWIRE_SOCKET").toStdString()};
+    REQUIRE(socket.is_absolute());
+    REQUIRE(std::filesystem::is_socket(socket));
+    const QDir home{QDir::homePath()};
+    REQUIRE(home.exists());
+    REQUIRE(home.entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot).isEmpty());
+
+    QProcess                   installed;
+    const auto                 sample{extract_installed_sample(installed, bin, true)};
+    const fixture::FixtureKey  key{1};
+    arch::LocalPlaybackSession session{bin / "toneferry_quickjs_startup_worker", signed_provider(key), key.publicKey_,
+                                       arch::make_qt_audio_output()};
+    desktop::LocalPlayback     shell{session, sample};
+    const auto                 started{shell.start()};
+    INFO((started ? "Desktop playback started" : started.error().messageKey_));
+    REQUIRE(started);
+    REQUIRE(QPlatformMediaIntegration::audioBackendName() == QLatin1StringView{"PipeWire"});
+
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto*       play{window->findChild<QPushButton*>(QStringLiteral("playSample"))};
+    const auto* status{window->findChild<QLabel*>(QStringLiteral("playbackStatus"))};
+    const auto* title{window->findChild<QLabel*>(QStringLiteral("playbackTitle"))};
+    const auto* progress{window->findChild<QSlider*>(QStringLiteral("playbackProgress"))};
+    REQUIRE(play);
+    REQUIRE(status);
+    REQUIRE(title);
+    REQUIRE(progress);
+    REQUIRE(play->isVisible());
+    REQUIRE(play->isEnabled());
+    CHECK(title->text() == QStringLiteral("No track playing"));
+    play->click();
+    CHECK(title->text() == QStringLiteral("Bundled sample"));
+    const auto expect_status{[&](const QString& text) {
+        const auto matched{wait_for([&] { return status->text() == text; })};
+        CAPTURE(text.toStdString(), status->text().toStdString());
+        REQUIRE(matched);
+    }};
+    expect_status(QStringLiteral("Playing"));
+    expect_status(QStringLiteral("Playback finished."));
+    CHECK(progress->maximum() == 1800);
+    CHECK(progress->value() == progress->maximum());
+    REQUIRE(shell.shutdown());
+    installed.terminate();
+    REQUIRE(installed.waitForFinished());
+}
+
+TEST_CASE("staged desktop starts and its sibling worker can play a signed local source", "[.][installed-runtime]")
+{
+    const std::filesystem::path bin{qgetenv("TONEFERRY_TEST_INSTALL_BIN").toStdString()};
+    REQUIRE(bin.is_absolute());
+    QProcess   desktop;
+    const auto sample{extract_installed_sample(desktop, bin, false)};
+
     const fixture::FixtureKey  key{1};
     auto                       output{std::make_unique<RecordingOutput>()};
     auto&                      device{*output};
     arch::LocalPlaybackSession session{bin / "toneferry_quickjs_startup_worker", signed_provider(key), key.publicKey_,
                                        std::move(output)};
     REQUIRE(session.start());
-    REQUIRE(session.open_file(QFile::encodeName(sample->absoluteFilePath()).constData(), "Installed worker sample"));
+    REQUIRE(session.open_file(sample, "Installed worker sample"));
     REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
     CHECK(device.frames_ == 86'400 + 48'000);
     REQUIRE(session.shutdown());
