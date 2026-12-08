@@ -20,4 +20,6 @@ cmake --build --preset quickjs --target toneferry_desktop
 QT_AUDIO_BACKEND=pipewire ./build/quickjs/toneferry_desktop
 ```
 
-其中公钥占位符须替换为真实值。包与样例作为资源随程序构建，Worker 由程序目录内的固定文件名定位。未提供两项配置时，窗口显示本地源不可用；签名错误亦拒绝启动播放。测试密钥只用于测试目标，不进入桌面生产目标。当前仅支持单个 FLAC，播放期间不接收第二次选择；授权随单次会话释放，无持久化曲库。
+其中公钥占位符须替换为真实值。包与样例作为资源随程序构建，Worker 由程序目录内的固定文件名定位。未提供两项配置时，窗口显示本地源不可用；签名错误亦拒绝启动播放。测试密钥只用于测试目标，不进入桌面生产目标。当前每次播放一首 FLAC；重新选择会取消旧曲，待旧输出收尾后再启动最后一次选择。授权随曲目释放，无持久化曲库。
+
+全栈配置可用 `cmake --install build/quickjs --prefix "$PWD/stage" --component ToneFerryDesktop` 暂存桌面程序和同目录的 Worker。Qt、FFmpeg、QuickJS-NG 等运行库由系统或受信任的部署前缀提供。开发机若将 QuickJS-NG 安装在非系统目录，配置时除 `CMAKE_PREFIX_PATH` 外还可显式设置 `-DCMAKE_INSTALL_RPATH=/absolute/trusted/prefix/lib`；Worker 使用空环境启动，不依赖 `LD_LIBRARY_PATH`。不要把开发机私有路径写入发布包。
