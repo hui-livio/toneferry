@@ -82,7 +82,7 @@ if(TARGET toneferry_desktop_local_playback)
     target_link_libraries(toneferry_desktop_local_playback_tests PRIVATE
         toneferry_desktop_local_playback toneferry_test_support toneferry_arch_qt_audio_output
         Qt6::Widgets Qt6::Test Catch2::Catch2)
-    add_dependencies(toneferry_desktop_local_playback_tests toneferry_quickjs_startup_worker)
+    add_dependencies(toneferry_desktop_local_playback_tests toneferry_desktop)
     target_compile_definitions(toneferry_desktop_local_playback_tests PRIVATE
         "TONE_FERRY_SAMPLE=\"${PROJECT_SOURCE_DIR}/assets/audio/sample.flac\""
         "TONE_FERRY_PROVIDER=\"${PROJECT_SOURCE_DIR}/plugins/local_file/index.js\""

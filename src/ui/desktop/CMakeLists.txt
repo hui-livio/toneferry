@@ -39,6 +39,9 @@ if(TONEFERRY_BUILD_DESKTOP)
         target_link_libraries(toneferry_desktop PRIVATE
             toneferry_desktop_local_playback toneferry_arch_qt_audio_output Qt6::Widgets)
         add_dependencies(toneferry_desktop toneferry_quickjs_startup_worker)
+        include(GNUInstallDirs)
+        install(TARGETS toneferry_desktop toneferry_quickjs_startup_worker
+            RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT ToneFerryDesktop)
         target_compile_definitions(toneferry_desktop PRIVATE
             "TONE_FERRY_PROVIDER_PUBLIC_KEY=\"${TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY}\"")
         set(sample_file "${PROJECT_SOURCE_DIR}/assets/audio/sample.flac")

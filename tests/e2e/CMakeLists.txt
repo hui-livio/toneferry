@@ -18,3 +18,13 @@ else()
     # Enable each case in development once it is wired; do not reinterpret Catch2 failures as skips.
     set_tests_properties(toneferry.FIRST-01 toneferry.LOCAL-01 PROPERTIES DISABLED TRUE)
 endif()
+
+if(TARGET toneferry_desktop_local_playback_tests)
+    # The desktop subdirectory owns both install rules; the top-level installer would rewrite the user's manifest.
+    add_test(NAME toneferry.desktop.installed_runtime COMMAND bash
+        "${CMAKE_CURRENT_SOURCE_DIR}/installed_desktop_smoke.sh" "${CMAKE_COMMAND}"
+        "$<TARGET_PROPERTY:toneferry_desktop,BINARY_DIR>"
+        "$<CONFIG>" "${CMAKE_INSTALL_BINDIR}" "$<TARGET_FILE:toneferry_desktop_local_playback_tests>"
+        "$<BOOL:${TONEFERRY_LOCAL_PROVIDER_ARCHIVE}>")
+    set_tests_properties(toneferry.desktop.installed_runtime PROPERTIES TIMEOUT 30)
+endif()

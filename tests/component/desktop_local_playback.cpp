@@ -1,11 +1,14 @@
 #include <QApplication>
 #include <QDialog>
+#include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QProcess>
 #include <QPushButton>
 #include <QSlider>
 #include <QTemporaryDir>
@@ -928,6 +931,67 @@ TEST_CASE("opening pause retains unwritten PCM until resume, stop or shutdown")
         return;
     }
     CHECK(device.writes_ == 0);
+}
+
+TEST_CASE("staged desktop starts and its sibling worker can play a signed local source", "[.][installed-runtime]")
+{
+    const std::filesystem::path bin{qgetenv("TONEFERRY_TEST_INSTALL_BIN").toStdString()};
+    REQUIRE(bin.is_absolute());
+    REQUIRE(!qEnvironmentVariableIsEmpty("TMPDIR"));
+    const QDir scratch{QDir::tempPath()};
+    REQUIRE(scratch.entryList(QDir::Files).isEmpty());
+    QProcess desktop;
+    desktop.setProgram(QString::fromStdString((bin / "toneferry_desktop").string()));
+    desktop.setProcessChannelMode(QProcess::MergedChannels);
+    desktop.start();
+    REQUIRE(desktop.waitForStarted());
+    QByteArray       log;
+    const QByteArray start{R"("operation":"host.start","resultCode":")"};
+    const auto       reported{wait_for([&] {
+        log += desktop.readAll();
+        const auto offset{log.indexOf(start)};
+        return offset >= 0 && log.indexOf('\n', offset) >= 0;
+    })};
+    INFO(log.toStdString());
+    REQUIRE(reported);
+    if (qgetenv("TONEFERRY_TEST_SIGNED_DESKTOP") == "1")
+    {
+        /* en: The isolated output may be unavailable, but signed startup must reach the audio step.
+         * zh_CN: 隔离环境可能没有可用输出，但签名包必须成功启动并进入音频阶段。
+         */
+        CHECK((log.contains(start + "AudioDeviceUnavailable\"") || log.contains(start + "Ok\"")));
+    }
+    else
+    {
+        CHECK(log.contains(start + "Forbidden\""));
+    }
+    /* en: The installed desktop extracts its embedded FLAC before reporting startup. Use the source asset
+     * only as a byte-for-byte reference; the worker must play the file produced by the installed binary.
+     * zh_CN: 安装版桌面在报告启动结果前解出内嵌 FLAC。源码样例只用于逐字节比对，Worker 播放的是安装产物解出的文件。
+     */
+    QFile reference{QString::fromUtf8(TONE_FERRY_SAMPLE)};
+    REQUIRE(reference.open(QIODevice::ReadOnly));
+    const auto expected{reference.readAll()};
+    REQUIRE(!expected.isEmpty());
+    const auto files{scratch.entryInfoList(QDir::Files | QDir::NoSymLinks)};
+    const auto sample{std::ranges::find_if(files, [&](const QFileInfo& info) {
+        QFile file{info.absoluteFilePath()};
+        return info.size() == expected.size() && file.open(QIODevice::ReadOnly) && file.readAll() == expected;
+    })};
+    REQUIRE(sample != files.end());
+
+    const fixture::FixtureKey  key{1};
+    auto                       output{std::make_unique<RecordingOutput>()};
+    auto&                      device{*output};
+    arch::LocalPlaybackSession session{bin / "toneferry_quickjs_startup_worker", signed_provider(key), key.publicKey_,
+                                       std::move(output)};
+    REQUIRE(session.start());
+    REQUIRE(session.open_file(QFile::encodeName(sample->absoluteFilePath()).constData(), "Installed worker sample"));
+    REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
+    CHECK(device.frames_ == 86'400 + 48'000);
+    REQUIRE(session.shutdown());
+    desktop.terminate();
+    REQUIRE(desktop.waitForFinished());
 }
 
 TEST_CASE("polling after shutdown of playing output returns a stable terminal snapshot")

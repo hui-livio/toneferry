@@ -119,12 +119,28 @@ jobs:
         run: |
           mkdir -p build/quickjs
           cmake --preset quickjs -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/quickjs-ng" \
+            -DCMAKE_INSTALL_RPATH="$RUNNER_TEMP/quickjs-ng/lib" \
             -DTONEFERRY_BUILD_FFMPEG_ADAPTER=ON -DTONEFERRY_BUILD_QT_AUDIO_OUTPUT=ON -DTONEFERRY_BUILD_DESKTOP=ON \
             -DTONEFERRY_EXPORT_DEPENDENCY_AUDIT=ON \
             --trace-expand --trace-format=json-v1 --trace-redirect=build/quickjs/core-audit-trace.jsonl
           python3 tools/check_core_dependencies.py build/quickjs
           cmake --build --preset quickjs --target toneferry_quickjs_tests toneferry_tests toneferry_qt_audio_tests toneferry_desktop toneferry_desktop_local_playback_tests --parallel
           ctest --preset quickjs -R '^toneferry\.(quickjs\.|qt_audio\.|local FLAC |desktop\.local_playback$)' --no-tests=error
+          cmake --install build/quickjs --prefix "$RUNNER_TEMP/desktop-prefix" --component ToneFerryDesktop
+          manifest=build/quickjs/install_manifest_ToneFerryDesktop.txt
+          cp "$manifest" "$RUNNER_TEMP/desktop-install-manifest.txt"
+          report=$(mktemp "$RUNNER_TEMP/installed-runtime.XXXXXX")
+          ctest --preset quickjs -R '^toneferry[.]desktop[.]installed_runtime$' --no-tests=error --output-junit "$report"
+          python3 - "$report" <<'PYTHON'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = list(ET.parse(sys.argv[1]).iter("testcase"))
+          name = "toneferry.desktop.installed_runtime"
+          if len(cases) != 1 or cases[0].get("name") != name or cases[0].get("status") != "run":
+              sys.exit(f"{name} did not run and pass; see {sys.argv[1]}")
+          PYTHON
+          cmp "$RUNNER_TEMP/desktop-install-manifest.txt" "$manifest"
 
       - name: Verify Qt refuses a live PulseAudio output
         if: matrix.preset == 'debug'
