@@ -7,7 +7,8 @@ if(TARGET toneferry_desktop_local_playback_tests)
     target_link_libraries(toneferry_tests PRIVATE toneferry::quickjs_adapter toneferry_arch_local_file_host
         toneferry_platform_ffmpeg toneferry_arch_qt_audio_output Qt6::MultimediaPrivate)
     set_property(SOURCE offline_playback_acceptance.cpp TARGET_DIRECTORY toneferry_tests APPEND PROPERTY COMPILE_DEFINITIONS
-        "TONE_FERRY_LOCAL_PROVIDER_SOURCE=\"${PROJECT_SOURCE_DIR}/plugins/local_file/index.js\"")
+        "TONE_FERRY_LOCAL_PROVIDER_SOURCE=\"${PROJECT_SOURCE_DIR}/plugins/local_file/index.js\""
+        "TONE_FERRY_LOCAL_REPLACEMENT_SAMPLE=\"${PROJECT_SOURCE_DIR}/tests/fixtures/last_sample.flac\"")
     add_dependencies(toneferry_tests toneferry_desktop)
     # Stage from the desktop subdirectory to leave the top-level install manifest alone.
     set(stage_desktop bash "${CMAKE_CURRENT_SOURCE_DIR}/installed_desktop_smoke.sh" "${CMAKE_COMMAND}"
@@ -18,6 +19,8 @@ if(TARGET toneferry_desktop_local_playback_tests)
         "LOCAL-01 revoked playback reference" --warn NoAssertions)
     add_test(NAME toneferry.local_media.installed_provider_isolation COMMAND ${local_runner}
         "LOCAL-01 provider isolation" --warn NoAssertions)
+    add_test(NAME toneferry.local_media.installed_file_replacement COMMAND ${local_runner}
+        "LOCAL-01 installed file replacement" --warn NoAssertions)
     add_test(NAME toneferry.desktop.installed_runtime COMMAND ${stage_desktop}
         "$<TARGET_FILE:toneferry_desktop_local_playback_tests>" "${signed_desktop}")
     if(TONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE)
@@ -28,7 +31,7 @@ if(TARGET toneferry_desktop_local_playback_tests)
         list(APPEND local_runner --pipewire)
     endif()
     set_tests_properties(toneferry.local_media.installed_revocation toneferry.local_media.installed_provider_isolation
-        toneferry.desktop.installed_runtime PROPERTIES TIMEOUT 30 RESOURCE_LOCK desktop_install)
+        toneferry.local_media.installed_file_replacement toneferry.desktop.installed_runtime PROPERTIES TIMEOUT 30 RESOURCE_LOCK desktop_install)
 endif()
 add_test(NAME toneferry.LOCAL-01 COMMAND ${local_runner} LOCAL-01 --warn NoAssertions)
 set_tests_properties(toneferry.LOCAL-01 PROPERTIES RESOURCE_LOCK desktop_install TIMEOUT 60)

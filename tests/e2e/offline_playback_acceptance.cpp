@@ -4,6 +4,7 @@
 
 #if defined(TONE_FERRY_LOCAL_PROVIDER_SOURCE)
 #include <QCoreApplication>
+#include <QTemporaryDir>
 #include <QtMultimedia/private/qplatformmediaintegration_p.h>
 
 import std;
@@ -32,7 +33,8 @@ enum class ReferenceCheck
 {
     Playback,
     Revocation,
-    ProviderIsolation
+    ProviderIsolation,
+    FileReplacement
 };
 
 #if defined(TONE_FERRY_LOCAL_PROVIDER_SOURCE)
@@ -81,23 +83,40 @@ void check_output_consumption(plugin::LocalMediaHost& host, const plugin::Playba
     INFO((submitted ? "FLAC submitted" : submitted.error().messageKey_));
     REQUIRE(submitted);
 
-    /* en: The known 1.8 s fixture must fully reach the Qt callback, not merely fit in the application buffer.
-     * zh_CN: 已知 1.8 秒的夹具须全部由 Qt 回调消费，不能只停留在应用缓冲区。
-     */
     const auto expected{audio::complete_pcm_frames(1800, format->sampleRate_)};
     CAPTURE(expected, format->sampleRate_);
     REQUIRE(expected > 0);
+    const auto media{output->query_timing()};
+    REQUIRE(media);
+    REQUIRE(media->renderedFrames_ + media->queuedFrames_ == expected);
+
+    /* en: Pad the tail before reset so the audible probe does not cut off the last note.
+     * Qt callback consumption still does not prove hardware drain.
+     * zh_CN: 重置前追加静音，避免听感验收截掉最后一个音符；Qt 回调消费仍不证明硬件排空。
+     */
+    const std::array<std::byte, 8192> silence{};
+    const auto                        stride{format->bytes_per_frame()};
+    REQUIRE(stride > 0);
+    std::size_t remaining{format->sampleRate_};
     for (;;)
     {
+        INFO("Qt did not consume the complete FLAC and silent tail before the deadline.");
+        REQUIRE(context.check_active(domain::SteadyTimePoint::clock::now()));
+        if (remaining != 0)
+        {
+            const auto chunk{std::min(remaining, silence.size() / stride)};
+            const auto written{output->submit_pcm({std::span{silence}.first(chunk * stride), chunk})};
+            REQUIRE((written.status_ == audio::WriteStatus::Ok || written.status_ == audio::WriteStatus::WouldBlock));
+            REQUIRE(written.acceptedFrames_ <= chunk);
+            remaining -= written.acceptedFrames_;
+        }
         const auto timing{output->query_timing()};
         REQUIRE(timing);
-        if (timing->queuedFrames_ == 0)
+        if (remaining == 0 && timing->queuedFrames_ == 0)
         {
-            REQUIRE(timing->renderedFrames_ == expected);
+            REQUIRE(timing->renderedFrames_ == expected + format->sampleRate_);
             break;
         }
-        INFO("Qt did not consume the full FLAC before the deadline.");
-        REQUIRE(context.check_active(domain::SteadyTimePoint::clock::now()));
         QCoreApplication::processEvents();
         std::this_thread::sleep_for(std::chrono::milliseconds{5});
     }
@@ -152,6 +171,61 @@ void check_provider_isolation(plugin::LocalMediaHost& host, const plugin::AssetR
     checkForbidden(host.open_stream(playback, other.context_));
     check_flac_header(host, playback, owner);
 }
+void check_file_replacement(plugin::LocalMediaHost& host, platform::quickjs::LocalProviderSession& provider,
+                            const plugin::LocalMediaGrant& original, const plugin::PlaybackRef& playback,
+                            const std::filesystem::path& path, const domain::OperationContext& context)
+{
+    check_flac_header(host, playback, context);
+    /* en: Keep the original inode alive and replace only its directory entry, so this is not a missing-file test.
+     * zh_CN: 保留原 inode，仅替换原路径的目录项；此处验证的是同路径替换，而非文件丢失。
+     */
+    const std::filesystem::path replacement{TONE_FERRY_LOCAL_REPLACEMENT_SAMPLE};
+    const auto                  incoming{path.parent_path() / "incoming.flac"};
+    REQUIRE(std::filesystem::copy_file(replacement, incoming));
+    std::filesystem::rename(path, path.parent_path() / "original.flac");
+    std::filesystem::rename(incoming, path);
+
+    auto reselection{context};
+    reselection.operationId_        = domain::OperationId{domain::Uuid::random_v4()};
+    reselection.playbackGeneration_ = 2;
+    const auto check_changed        = [](const auto& result) {
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code_ == domain::ErrorCode::IntegrityFailure);
+        CHECK(result.error().messageKey_ == "local_media.file_identity_changed");
+    };
+    check_changed(host.open_stream(playback, context));
+    check_changed(host.reissue_asset_ref(original.asset_, reselection));
+
+    const auto grant{host.authorize({path, "Selected replacement"}, reselection)};
+    REQUIRE(grant);
+    CHECK(grant->asset_ != original.asset_);
+    const auto imported{provider.import_local(host, grant->assetRef_, reselection)};
+    REQUIRE(imported);
+    CHECK(imported->asset_ == grant->asset_);
+    const auto ref{provider.resolve_playback(host, grant->assetRef_, reselection)};
+    REQUIRE(ref);
+    const auto stream{host.open_stream(*ref, reselection)};
+    REQUIRE(stream);
+
+    std::ifstream fixture{replacement, std::ios::binary};
+    REQUIRE(fixture.is_open());
+    const std::string bytes{std::istreambuf_iterator<char>{fixture}, {}};
+    REQUIRE_FALSE(bytes.empty());
+    REQUIRE((*stream)->capabilities().size_ == bytes.size());
+    std::vector<std::byte> received(bytes.size());
+    auto                   unread{std::span{received}};
+    while (!unread.empty())
+    {
+        const auto read{(*stream)->read(unread)};
+        REQUIRE(read);
+        REQUIRE(read->is_valid_for(unread.size()));
+        REQUIRE(read->status_ == audio::ReadStatus::Progress);
+        unread = unread.subspan(read->bytes_);
+    }
+    CHECK(std::ranges::equal(received, std::as_bytes(std::span{bytes})));
+    check_changed(host.open_stream(playback, context));
+}
+
 #endif
 
 void check_installed_reference(ReferenceCheck check)
@@ -181,8 +255,17 @@ void check_installed_reference(ReferenceCheck check)
     const auto provider{platform::quickjs::LocalProviderSession::start(bin / "toneferry_quickjs_startup_worker",
                                                                        archive, key.publicKey_, context)};
     REQUIRE(provider);
-    const auto host{platform::arch::make_local_file_host()};
-    const auto grant{host->authorize({TONE_FERRY_LOCAL_MEDIA_SAMPLE, "Selected FLAC"}, context)};
+    const auto                   host{platform::arch::make_local_file_host()};
+    std::optional<QTemporaryDir> files;
+    std::filesystem::path        selected{TONE_FERRY_LOCAL_MEDIA_SAMPLE};
+    if (check == ReferenceCheck::FileReplacement)
+    {
+        files.emplace();
+        REQUIRE(files->isValid());
+        selected = std::filesystem::path{files->path().toStdString()} / "selected.flac";
+        REQUIRE(std::filesystem::copy_file(TONE_FERRY_LOCAL_MEDIA_SAMPLE, selected));
+    }
+    const auto grant{host->authorize({selected, "Selected FLAC"}, context)};
     REQUIRE(grant);
     const auto imported{(*provider)->import_local(*host, grant->assetRef_, context)};
     REQUIRE(imported);
@@ -193,6 +276,9 @@ void check_installed_reference(ReferenceCheck check)
     {
     case ReferenceCheck::Playback:
         check_output_consumption(*host, *ref, context);
+        break;
+    case ReferenceCheck::FileReplacement:
+        check_file_replacement(*host, **provider, *grant, *ref, selected, context);
         break;
     case ReferenceCheck::ProviderIsolation:
         check_flac_header(*host, *ref, context);
@@ -231,6 +317,10 @@ TEST_CASE("LOCAL-01 installed controlled playback", "[.][offline-acceptance]")
 TEST_CASE("LOCAL-01 revoked playback reference", "[.][offline-acceptance]")
 {
     check_installed_reference(ReferenceCheck::Revocation);
+}
+TEST_CASE("LOCAL-01 installed file replacement", "[.][offline-acceptance]")
+{
+    check_installed_reference(ReferenceCheck::FileReplacement);
 }
 TEST_CASE("LOCAL-01 provider isolation", "[.][offline-acceptance]")
 {
@@ -271,7 +361,7 @@ TEST_CASE("LOCAL-01", "[.][offline-acceptance][offline][local-media]")
     }
     SECTION("A different file at the same path is rejected until explicitly reselected")
     {
-        pending("Requires a managed temporary file fixture, identity recheck, and a new grant after reselection");
+        check_installed_reference(ReferenceCheck::FileReplacement);
     }
     SECTION("A missing file produces a recoverable message and playback resumes after reselection")
     {
