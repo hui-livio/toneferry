@@ -1,8 +1,30 @@
 target_sources(toneferry_tests PRIVATE offline_playback_acceptance.cpp)
 
-# Keep both required IDs visible even while their scenarios are only placeholders.
+# Keep both required IDs visible, including builds without an installable desktop.
 add_test(NAME toneferry.FIRST-01 COMMAND toneferry_tests FIRST-01 --warn NoAssertions)
-add_test(NAME toneferry.LOCAL-01 COMMAND toneferry_tests LOCAL-01 --warn NoAssertions)
+set(local_runner toneferry_tests)
+if(TARGET toneferry_desktop_local_playback_tests)
+    target_link_libraries(toneferry_tests PRIVATE toneferry::quickjs_adapter toneferry_arch_local_file_host)
+    set_property(SOURCE offline_playback_acceptance.cpp TARGET_DIRECTORY toneferry_tests APPEND PROPERTY COMPILE_DEFINITIONS
+        "TONE_FERRY_LOCAL_PROVIDER_SOURCE=\"${PROJECT_SOURCE_DIR}/plugins/local_file/index.js\"")
+    add_dependencies(toneferry_tests toneferry_desktop)
+    # Stage from the desktop subdirectory to leave the top-level install manifest alone.
+    set(stage_desktop bash "${CMAKE_CURRENT_SOURCE_DIR}/installed_desktop_smoke.sh" "${CMAKE_COMMAND}"
+        "$<TARGET_PROPERTY:toneferry_desktop,BINARY_DIR>" "$<CONFIG>" "${CMAKE_INSTALL_BINDIR}")
+    set(signed_desktop "$<BOOL:${TONEFERRY_LOCAL_PROVIDER_ARCHIVE}>")
+    set(local_runner ${stage_desktop} "$<TARGET_FILE:toneferry_tests>" "${signed_desktop}")
+    add_test(NAME toneferry.local_media.installed_revocation COMMAND ${local_runner}
+        "LOCAL-01 revoked playback reference" --warn NoAssertions)
+    add_test(NAME toneferry.desktop.installed_runtime COMMAND ${stage_desktop}
+        "$<TARGET_FILE:toneferry_desktop_local_playback_tests>" "${signed_desktop}")
+    if(TONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE)
+        list(PREPEND local_runner unshare --user --map-root-user --net --)
+    endif()
+    set_tests_properties(toneferry.local_media.installed_revocation toneferry.desktop.installed_runtime
+        PROPERTIES TIMEOUT 30 RESOURCE_LOCK desktop_install)
+endif()
+add_test(NAME toneferry.LOCAL-01 COMMAND ${local_runner} LOCAL-01 --warn NoAssertions)
+set_tests_properties(toneferry.LOCAL-01 PROPERTIES RESOURCE_LOCK desktop_install TIMEOUT 60)
 if(TONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE)
     # The nested CTest run must not overwrite the outer run's test logs.
     set(offline_acceptance_runner "${PROJECT_BINARY_DIR}/offline-acceptance-runner")
@@ -14,17 +36,8 @@ if(TONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE)
             "-DTEST_CONFIG=$<CONFIG>"
             -P "${PROJECT_SOURCE_DIR}/cmake/run_offline_acceptance.cmake"
         WORKING_DIRECTORY "${offline_acceptance_runner}")
+    set_tests_properties(toneferry.offline-acceptance PROPERTIES RESOURCE_LOCK desktop_install)
 else()
     # Enable each case in development once it is wired; do not reinterpret Catch2 failures as skips.
     set_tests_properties(toneferry.FIRST-01 toneferry.LOCAL-01 PROPERTIES DISABLED TRUE)
-endif()
-
-if(TARGET toneferry_desktop_local_playback_tests)
-    # The desktop subdirectory owns both install rules; the top-level installer would rewrite the user's manifest.
-    add_test(NAME toneferry.desktop.installed_runtime COMMAND bash
-        "${CMAKE_CURRENT_SOURCE_DIR}/installed_desktop_smoke.sh" "${CMAKE_COMMAND}"
-        "$<TARGET_PROPERTY:toneferry_desktop,BINARY_DIR>"
-        "$<CONFIG>" "${CMAKE_INSTALL_BINDIR}" "$<TARGET_FILE:toneferry_desktop_local_playback_tests>"
-        "$<BOOL:${TONEFERRY_LOCAL_PROVIDER_ARCHIVE}>")
-    set_tests_properties(toneferry.desktop.installed_runtime PROPERTIES TIMEOUT 30)
 endif()
