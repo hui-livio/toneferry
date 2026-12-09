@@ -28,7 +28,8 @@ extern "C++"
 {
     /**
  * en: Decode from the current position on Audio, passing borrowed mono or stereo S16 at the source rate. Stop on sink or read failure, cancellation, or deadline; share cancellation with the stream.
- * zh_CN: 在 Audio 域从流当前位置解码。
+ * en: Only the FLAC audio stream is decoded; embedded cover pictures are ignored.
+ * zh_CN: 在 Audio 域从流当前位置解码；只解码 FLAC 音频流，忽略内嵌封面。
  * zh_CN: 交付原采样率的 S16 单声道或立体声 PCM 块，借用数据只在回调内有效。
  * zh_CN: 消费者拒绝、读取失败、取消或到期时结束解码。取消令牌应与宿主字节流共享取消范围。
  */

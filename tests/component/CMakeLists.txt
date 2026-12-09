@@ -47,7 +47,8 @@ endif()
 if(TONEFERRY_BUILD_FFMPEG_ADAPTER)
     target_sources(toneferry_tests PRIVATE local_flac_decoder.cpp)
     target_compile_definitions(toneferry_tests PRIVATE
-        "TONE_FERRY_LOCAL_MEDIA_SAMPLE=\"${PROJECT_SOURCE_DIR}/assets/audio/sample.flac\"")
+        "TONE_FERRY_LOCAL_MEDIA_SAMPLE=\"${PROJECT_SOURCE_DIR}/assets/audio/sample.flac\""
+        "TONE_FERRY_FLAC_FIXTURES=\"${PROJECT_SOURCE_DIR}/tests/fixtures\"")
     target_link_libraries(toneferry_tests PRIVATE toneferry_platform_ffmpeg)
 endif()
 

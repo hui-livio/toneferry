@@ -130,6 +130,44 @@ TEST_CASE("local FLAC seeks to the first sample at or after the requested millis
     CHECK(reject(bytes.first(bytes.size() / 2), true, 1800) == domain::ErrorCode::DecodeFailed);
 }
 
+TEST_CASE("local FLAC ignores attached cover art without changing PCM", "[audio][ffmpeg]")
+{
+    const auto decode = [](const char* name, std::uint32_t targetMs, bool seekable) {
+        std::ifstream file{std::filesystem::path{TONE_FERRY_FLAC_FIXTURES} / name, std::ios::binary};
+        REQUIRE(file.is_open());
+        const std::vector<char>     encoded{std::istreambuf_iterator<char>{file}, {}};
+        const auto                  bytes{std::as_bytes(std::span{encoded})};
+        audio::test::MockByteStream stream{
+            {bytes.begin(), bytes.end()},
+            {},
+            seekable
+        };
+        std::vector<std::byte> samples;
+        std::uint32_t          duration{};
+        const auto             result{decode_local_flac(stream, {},
+                                                        [&](audio::PcmFormat format, audio::PcmView pcm) {
+                                                REQUIRE(format.sampleRate_ == 44'100);
+                                                REQUIRE(format.bytes_per_frame() == 4);
+                                                samples.insert(samples.end(), pcm.bytes_.begin(), pcm.bytes_.end());
+                                                return audio::Status{};
+                                                        },
+                                                        domain::SteadyTimePoint::max(),
+                                                        {targetMs, [&](auto ms) { duration = ms; }})};
+        INFO((result ? "Decoded FLAC" : result.error().messageKey_));
+        REQUIRE(result);
+        CHECK(duration == (seekable ? 650 : 0));
+        return samples;
+    };
+    const auto reference{decode("offline_local.flac", 0, true)};
+    REQUIRE(reference.size() == 28'665 * 4);
+    CHECK(decode("offline_local_with_cover.flac", 0, false) == reference);
+    constexpr std::uint32_t kTargetMs{250};
+    constexpr auto          kOffset{11'025 * 4};
+    CHECK(std::ranges::equal(decode("offline_local_with_cover.flac", kTargetMs, true),
+                             std::span{reference}.subspan(kOffset)));
+    CHECK(decode("offline_local_with_cover.flac", 650, true).empty());
+}
+
 TEST_CASE("local FLAC preserves a short seek tail through a long downsampling filter", "[audio][ffmpeg]")
 {
     std::ifstream               file{TONE_FERRY_LOCAL_MEDIA_SAMPLE, std::ios::binary};

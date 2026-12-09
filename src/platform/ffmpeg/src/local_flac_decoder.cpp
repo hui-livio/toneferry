@@ -233,6 +233,10 @@ audio::Status decode_frames(AVFormatContext& format, const AVStream& stream, Loc
             return fail(DecodeFailed, "audio.flac_seek_failed");
         }
     }
+    /* en: Bound reads until the next audio packet, even when the demuxer returns cover packets first.
+     * zh_CN: 读取预算直到下一个音频包才重置，即使解复用器先返回封面包。
+     */
+    input.remaining_ = kReadBudget;
     std::optional<audio::PcmFormat> pcmFormat{};
     std::uint64_t                   decodedFrames{};
     for (;;)
@@ -256,8 +260,6 @@ audio::Status decode_frames(AVFormatContext& format, const AVStream& stream, Loc
         }
         if (received == AVERROR(EAGAIN))
         {
-            /* Header and packet reads can buffer input while searching for valid FLAC frames. */
-            input.remaining_ = kReadBudget;
             const auto read{av_read_frame(&format, packet.get())};
             if (auto status{input.status()}; !status)
             {
@@ -267,6 +269,12 @@ audio::Status decode_frames(AVFormatContext& format, const AVStream& stream, Loc
             {
                 return fail(DecodeFailed, "audio.flac_read_failed");
             }
+            if (read >= 0 && packet->stream_index != stream.index)
+            {
+                av_packet_unref(packet.get());
+                continue;
+            }
+            input.remaining_ = kReadBudget;
             const auto sent{avcodec_send_packet(codec.get(), read == AVERROR_EOF ? nullptr : packet.get())};
             av_packet_unref(packet.get());
             if (sent < 0)
@@ -380,11 +388,33 @@ core::audio::Status decode_local_flac(core::audio::IByteStream&              str
     {
         return status;
     }
-    if (opened < 0 || !format || format->nb_streams != 1 || format->streams[0]->codecpar->codec_id != AV_CODEC_ID_FLAC)
+    if (opened < 0 || !format)
     {
         return fail(DecodeFailed, "audio.flac_open_failed");
     }
-    return decode_frames(*format, *format->streams[0], input, sink, position);
+    /* en: Native FLAC has one audio stream. FFmpeg exposes embedded cover art as attached video streams.
+     * zh_CN: 原生 FLAC 只有一条音频流；FFmpeg 将内嵌封面表示为附带图片的视频流。
+     */
+    const AVStream* audioStream{};
+    for (const auto* candidate : std::span{format->streams, format->nb_streams})
+    {
+        if (candidate->codecpar->codec_type == AVMEDIA_TYPE_VIDEO &&
+            (candidate->disposition & AV_DISPOSITION_ATTACHED_PIC) != 0)
+        {
+            continue;
+        }
+        if (audioStream || candidate->codecpar->codec_type != AVMEDIA_TYPE_AUDIO ||
+            candidate->codecpar->codec_id != AV_CODEC_ID_FLAC)
+        {
+            return fail(DecodeFailed, "audio.flac_open_failed");
+        }
+        audioStream = candidate;
+    }
+    if (!audioStream)
+    {
+        return fail(DecodeFailed, "audio.flac_open_failed");
+    }
+    return decode_frames(*format, *audioStream, input, sink, position);
 }
 
 } /* namespace tone_ferry::platform::ffmpeg */
