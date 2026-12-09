@@ -39,6 +39,45 @@ public:
     {
     }
 
+    void attach_storage_reader(app::CompositionRoot& root)
+    {
+        if (dataDirectory_.empty())
+            return;
+        using ReadResult = domain::Result<std::optional<std::vector<std::byte>>>;
+        storageReader_   = [this, &root](const quickjs::StorageScope& scope, std::string_view key,
+                                         const domain::OperationContext& context) -> ReadResult {
+            /* en: Publish on Database, not in the UI completion. A cancelled caller can leave while
+             * the queued read drains; the task owns its key, scope and result channel.
+             * zh_CN: 在 Database 域交付结果，不等待 UI 终态。调用方可在取消后离开，排队的读取任务拥有键、作用域和结果通道。
+             */
+            auto reply{std::make_shared<std::promise<ReadResult>>()};
+            auto ready{reply->get_future()};
+            auto posted{root.post(
+                app::WorkerDomain::Database, context,
+                [this, reply, key = std::string{key},
+                 scope =
+                     core::data::PluginStorageScope{scope.plugin_, scope.version_, scope.quotaBytes_, scope.maxKeys_}](
+                    const domain::OperationContext&, std::stop_token) -> app::Status {
+                    reply->set_value(database_->get_plugin_storage(scope, key));
+                    return {};
+                },
+                [reply](domain::OperationId, app::Status status) noexcept {
+                    if (!status)
+                        reply->set_value(std::unexpected{std::move(status.error())});
+                })};
+            if (!posted)
+                return std::unexpected{std::move(posted.error())};
+            for (;;)
+            {
+                const auto now{domain::SteadyTimePoint::clock::now()};
+                if (auto active{context.check_active(now)}; !active)
+                    return std::unexpected{std::move(active.error())};
+                if (ready.wait_until(std::min(context.deadline_, now + 5ms)) == std::future_status::ready)
+                    return ready.get();
+            }
+        };
+    }
+
     app::Status start_plugin_worker() override
     {
         return ensure_provider(operation(domain::SteadyTimePoint::clock::now() + 5s));
@@ -53,7 +92,7 @@ public:
         {
             return failure(domain::ErrorCode::Forbidden, "local_playback.local_provider_unconfigured");
         }
-        auto session{quickjs::LocalProviderSession::start(worker_, archive_, key_, context)};
+        auto session{quickjs::LocalProviderSession::start(worker_, archive_, key_, context, {}, storageReader_)};
         if (!session)
         {
             return std::unexpected(std::move(session.error()));
@@ -142,6 +181,7 @@ public:
     }
 
 private:
+    quickjs::StorageHost                           storageReader_;
     std::filesystem::path                          dataDirectory_;
     std::unique_ptr<core::data::DatabaseService>   database_;
     std::optional<core::data::FontScaleSnapshot>   startupScale_;
@@ -390,6 +430,7 @@ public:
     Impl(std::unique_ptr<LocalServices> services, std::unique_ptr<audio::IAudioOutput> output)
         : services_{*services}, root_{std::move(services), std::move(output)}
     {
+        services_.attach_storage_reader(root_);
     }
     app::Status start()
     {

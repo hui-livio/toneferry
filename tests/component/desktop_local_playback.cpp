@@ -990,6 +990,76 @@ TEST_CASE("desktop font size reconciles pending saves with session state", "[fon
     }
 }
 
+TEST_CASE("desktop worker reads its active SQLite storage and observes disablement", "[desktop-storage]")
+{
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    const std::filesystem::path profile{directory.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(profile)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    std::string               manifest{fixture::kManifest};
+    manifest.insert(manifest.find("\"localMedia\""), "\"storage\":{\"maxKeys\":1,\"quotaBytes\":32},");
+    const auto canonical{fixture::plugin::canonical_manifest_json(manifest)};
+    REQUIRE(canonical);
+    constexpr auto kScript{R"(
+        let imports = 0;
+        export default {
+            initialize() {},
+            async importLocal(ctx, {assetRef}) {
+                const r = await ctx.storage.get('settings');
+                if (++imports === 1 ? (!r.ok || r.value.scale !== 175) : (r.ok || r.error.code !== 'forbidden'))
+                    throw Error('unexpected storage result');
+                const media = await ctx.localMedia.describe(assetRef);
+                return {ok:true, value:{stableId:media.value.asset, title:media.value.displayName}};
+            },
+            async resolvePlayback(ctx, {assetRef}) {
+                const r = await ctx.localMedia.createPlaybackRef(assetRef);
+                return {ok:true, value:{kind:'local', playbackRef:r.value}};
+            }
+        };)"};
+    auto           archive{
+        fixture::archive_bytes(fixture::sign_files(key, {{"index.js", kScript}},
+         {manifest, *canonical}
+         ))
+    };
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, std::move(archive), key.publicKey_,
+                                       std::make_unique<RecordingOutput>(), profile};
+    REQUIRE(session.start());
+    sqlite3*   raw{};
+    const auto code{sqlite3_open_v2((profile / "toneferry.db").c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr)};
+    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db{raw, sqlite3_close};
+    REQUIRE(code == SQLITE_OK);
+    /* en: Only the fixture stages an installed slot. Reading from JS must not grant or install it.
+       zh_CN: 仅夹具准备已安装槽，JS 读取不得自行安装或授权。 */
+    REQUIRE(
+        sqlite3_exec(
+            raw,
+            "PRAGMA foreign_keys=ON; BEGIN;"
+            "INSERT INTO "
+            "plugins(plugin_id,pinned_signer_public_key,active_version,state,manifest_json,installed_at,updated_at) "
+            "VALUES('toneferry.local-file',zeroblob(32),'1.0.0','enabled','{}',0,0);"
+            "INSERT INTO plugin_versions SELECT "
+            "plugin_id,active_version,'fixture','digest','signer','fingerprint','Trusted',NULL,'{}','healthy',0 FROM "
+            "plugins;"
+            "INSERT INTO plugin_storage SELECT plugin_id,active_version,'settings',CAST('{\"scale\":175}' AS "
+            "BLOB),13,0 FROM plugins; COMMIT",
+            nullptr, nullptr, nullptr) == SQLITE_OK);
+    for (const bool disabled : {false, true})
+    {
+        if (disabled)
+            REQUIRE(sqlite3_exec(raw, "UPDATE plugins SET state='disabled'", nullptr, nullptr, nullptr) == SQLITE_OK);
+        REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "Storage probe"));
+        arch::LocalPlaybackState state{};
+        REQUIRE(wait_for([&] {
+            state = session.poll().state_;
+            return state == arch::LocalPlaybackState::Finished || state == arch::LocalPlaybackState::Failed;
+        }));
+        REQUIRE(state == arch::LocalPlaybackState::Finished);
+    }
+    REQUIRE(session.shutdown());
+}
+
 TEST_CASE("desktop controls remain usable across pre-PCM resume and natural completion")
 {
     const fixture::FixtureKey  key{1};
