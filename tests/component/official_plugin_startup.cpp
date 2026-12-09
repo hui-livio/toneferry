@@ -1400,6 +1400,84 @@ TEST_CASE("the Linux local file host rechecks authorization and the opened file 
     }
 }
 
+TEST_CASE("signed storage reads are scoped to the current media call", "[plugin][quickjs][storage-get]")
+{
+    const fixture::FixtureKey key{1};
+    bool                      grant{true};
+    bool                      hostEnabled{true};
+    SECTION("signed read and missing key")
+    {
+    }
+    SECTION("unsigned permission cannot expose the reader")
+    {
+        grant = false;
+    }
+    SECTION("no reader cannot expose storage")
+    {
+        hostEnabled = false;
+    }
+    std::string manifest{fixture::kManifest};
+    if (grant)
+    {
+        manifest.insert(manifest.find("\"localMedia\""), "\"storage\":{\"quotaBytes\":2048,\"maxKeys\":3},");
+    }
+    const auto canonical{fixture::plugin::canonical_manifest_json(manifest)};
+    REQUIRE(canonical);
+    std::string entry{R"(export default { initialize() {}, async importLocal(ctx, { assetRef }) {)"};
+    entry += grant && hostEnabled ? R"(
+        const first = await ctx.storage.get('settings');
+        if (!first.ok || first.value.scale !== 125) throw Error('value');
+        const missing = await ctx.storage.get('missing');
+        if (!missing.ok || missing.value !== null) throw Error('missing');
+        const denied = await ctx.storage.get('denied');
+        if (denied.ok || denied.error.code !== 'forbidden') throw Error('denial');
+    )"
+                                  : R"(if ('storage' in ctx) throw Error('unexpected storage');)";
+    entry +=
+        R"(const r = await ctx.localMedia.describe(assetRef); return {ok:true, value:{stableId:r.value.asset,title:r.value.displayName}}; }, resolvePlayback() {} };)";
+    auto ctx{operation()};
+    ctx.provider_ = domain::ProviderId{std::string{fixture::plugin::kOfficialLocalPluginId}};
+    unsigned             calls{};
+    runtime::StorageHost storage;
+    if (hostEnabled)
+    {
+        storage = [&](const runtime::StorageScope& scope, std::string_view name,
+                      const domain::OperationContext& active) -> domain::Result<std::optional<std::vector<std::byte>>> {
+            ++calls;
+            CHECK(scope.plugin_.value() == fixture::plugin::kOfficialLocalPluginId);
+            CHECK(scope.version_ == "1.0.0");
+            CHECK(scope.quotaBytes_ == 2048);
+            CHECK(scope.maxKeys_ == 3);
+            CHECK(active.operationId_ == ctx.operationId_);
+            if (name == "denied")
+                return std::unexpected{
+                    domain::ServiceError{.code_        = domain::ErrorCode::Forbidden,
+                                         .messageKey_  = "plugin.storage_not_active",
+                                         .safeDetails_ = {}}
+                };
+            if (name != "settings")
+                return std::nullopt;
+            const std::string value{R"({"scale":125})"};
+            const auto        bytes{std::as_bytes(std::span{value})};
+            return std::vector<std::byte>{bytes.begin(), bytes.end()};
+        };
+    }
+    const auto archive{
+        fixture::archive_bytes(fixture::sign_files(key, {{"index.js", entry}},
+         {manifest, *canonical}
+         ))
+    };
+    auto session{runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive, key.publicKey_,
+                                                      operation(), {}, std::move(storage))};
+    REQUIRE(session);
+    SessionMediaHost host;
+    const auto       asset{host.authorize({.path_ = "test.flac", .displayName_ = "Local.flac"}, ctx)};
+    REQUIRE(asset);
+    REQUIRE((*session)->import_local(host, asset->assetRef_, ctx));
+    CHECK(calls == (grant && hostEnabled ? 3 : 0));
+    REQUIRE((*session)->shutdown(operation()));
+}
+
 TEST_CASE("local provider logger accepts only the current allowlisted event", "[plugin][quickjs]")
 {
     constexpr auto            kProvider{R"(

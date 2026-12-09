@@ -384,6 +384,8 @@ struct LocalProviderSession::State
     std::optional<detail::Fd>           channel_;
     std::optional<domain::Result<void>> shutdownResult_;
     ProviderLogger                      logger_;
+    StorageHost                         storage_;
+    std::optional<StorageScope>         scope_;
     bool                                calling_{};
 
     [[nodiscard]] detail::Cleanup close() noexcept
@@ -559,19 +561,51 @@ domain::Result<void> LocalProviderSession::State::call(detail::SessionCommand co
     bool                  complete{};
     bool                  dispatched{};
     detail::StartupReply  reply{};
-    if (send(command) && send(ticket) && receive(event))
+    const std::uint8_t    readable{scope_.has_value()};
+    if (send(command) && send(ticket) && send(readable))
     {
-        if (event == detail::ProviderEvent::HostCall && wait.active())
+        while (receive(event) && wait.active())
         {
-            dispatched = true;
-            const auto payload{hostCall()};
-            complete = wait.active() && send(payload) && receive(event);
+            if (event == detail::ProviderEvent::Complete)
+            {
+                complete = receive(reply);
+                break;
+            }
+            if (event == detail::ProviderEvent::HostCall && !dispatched)
+            {
+                dispatched = true;
+                if (!send(hostCall()))
+                    break;
+                continue;
+            }
+            if (event != detail::ProviderEvent::StorageGet || !scope_)
+                break;
+            std::uint32_t size{};
+            if (!receive(size) || size > detail::kStorageKeyMax)
+                break;
+            std::string key(size, '\0');
+            if (!transfer(channel, std::as_writable_bytes(std::span{key}), POLLIN, wait, kReceive) || !wait.active())
+                break;
+            auto operation{wait.operation_};
+            operation.deadline_ = wait.deadline_;
+            auto value{storage_(*scope_, key, operation)};
+            if (value && *value &&
+                ((*value)->size() > detail::kStorageValueMax || (*value)->size() > scope_->quotaBytes_))
+                value = wait.fail(domain::ErrorCode::StorageFailure, "plugin.storage_value_size");
+            if (!value)
+            {
+                if (!send(detail::kStorageError) || !send(media_error(value.error())))
+                    break;
+            }
+            else if (!*value)
+            {
+                if (!send(detail::kStorageMissing))
+                    break;
+            }
+            else if (!send(static_cast<std::uint32_t>((*value)->size())) ||
+                     !transfer(channel, std::span<const std::byte>{**value}, POLLOUT, wait, kSend))
+                break;
         }
-        else
-        {
-            complete = true;
-        }
-        complete = complete && event == detail::ProviderEvent::Complete && receive(reply);
     }
     auto status{wait.check()};
     if (status)
@@ -679,7 +713,7 @@ LocalProviderSession::~LocalProviderSession() = default;
 domain::Result<std::unique_ptr<LocalProviderSession>>
 LocalProviderSession::start(const std::filesystem::path& trustedWorker, std::span<const std::byte> archive,
                             const std::optional<plugin::Ed25519PublicKey>& officialKey,
-                            const domain::OperationContext& operation, ProviderLogSink logger)
+                            const domain::OperationContext& operation, ProviderLogSink logger, StorageHost storage)
 {
     const WorkerWait wait{.operation_   = operation,
                           .deadline_    = std::min(operation.deadline_, Clock::now() + kLifecycleLimit),
@@ -687,6 +721,27 @@ LocalProviderSession::start(const std::filesystem::path& trustedWorker, std::spa
     std::unique_ptr<LocalProviderSession> session{new LocalProviderSession};
     auto&                                 state{*session->state_};
     state.logger_.sink_ = std::move(logger);
+    if (storage)
+    {
+        /* en: Derive authority from the pinned archive, never from the worker or its reported version.
+           zh_CN: 只从固定公钥验证过的包提取授权，不使用 Worker 提供的版本或身份。 */
+        if (auto active{wait.check()}; !active)
+            return std::unexpected{std::move(active.error())};
+        auto verified{plugin::verify_official_local_plugin(archive, officialKey)};
+        if (!verified)
+            return std::unexpected{std::move(verified.error())};
+        auto plan{plugin::prepare_official_local_plugin(std::move(*verified), plugin::kOfficialLocalQuickJsVersion)};
+        if (!plan)
+            return std::unexpected{std::move(plan.error())};
+        if (auto permission{plan->host_grants().storage_};
+            permission && permission->maxKeys_ && permission->quotaBytes_)
+        {
+            auto manifest{plan->manifest()};
+            state.scope_.emplace(StorageScope{domain::PluginId{std::move(manifest.id_)}, std::move(manifest.version_),
+                                              permission->quotaBytes_, permission->maxKeys_});
+            state.storage_ = std::move(storage);
+        }
+    }
     if (auto status{start_worker(trustedWorker, archive, officialKey, detail::StartupMode::Session, wait, state.worker_,
                                  state.channel_, &state.logger_)};
         !status)
