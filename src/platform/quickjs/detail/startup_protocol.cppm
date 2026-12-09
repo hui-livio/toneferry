@@ -6,7 +6,7 @@ import ToneFerry.Core.Plugin;
 export namespace tone_ferry::platform::quickjs::detail
 {
 
-inline constexpr std::uint32_t kStartupProtocolVersion{5};
+inline constexpr std::uint32_t kStartupProtocolVersion{6};
 inline constexpr std::size_t   kProviderVersionMaxBytes{64 * 1024};
 
 enum class StartupMode : std::uint32_t
@@ -24,9 +24,19 @@ enum class ProviderEvent : std::uint8_t
 {
     HostCall = 1,
     Complete,
-    StorageGet
+    StorageGet,
+    StorageApply
 };
 
+/** en: Per-call storage capabilities; write is never advertised without read.
+ * zh_CN: 单次调用的存储授权位；不允许只写不读。 */
+inline constexpr std::uint8_t kStorageRead{1};
+inline constexpr std::uint8_t kStorageWrite{2};
+
+/** en: Bound the operation count and total key plus value bytes before allocating any payload.
+ * zh_CN: 在分配载荷前限制操作数量以及键和值的总字节数。 */
+inline constexpr std::uint32_t kStorageBatchMax{128};
+inline constexpr std::uint32_t kStorageBatchBytes{1024 * 1024};
 inline constexpr std::uint32_t kStorageKeyMax{4096};
 inline constexpr std::uint32_t kStorageValueMax{256 * 1024};
 inline constexpr std::uint32_t kStorageMissing{std::numeric_limits<std::uint32_t>::max()};

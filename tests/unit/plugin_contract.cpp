@@ -15,6 +15,24 @@ using plugin::ProviderCapability;
 using plugin::ProviderManifest;
 using plugin::ProviderMode;
 
+TEST_CASE("storage JSON is checked independently at the host boundary", "[plugin][storage-json]")
+{
+    for (const auto json : {"null", "false", "-2.5e+3", R"([1,{"kind":"ordinary","note":"Cookie"}])"})
+    {
+        CAPTURE(json);
+        CHECK(plugin::storage_json_allowed(json));
+    }
+    for (const auto json : {"", "00", "1.", "1 2", "[true,]", R"({"v":0,"v":1})",
+                            R"([{"nested":{"\u0074ype":"SecretHandle"}}])", R"({"$TYPE":"cOoKiE"})"})
+    {
+        CAPTURE(json);
+        CHECK_FALSE(plugin::storage_json_allowed(json));
+    }
+    const std::string atLimit{std::string(64, '[') + "0" + std::string(64, ']')};
+    CHECK(plugin::storage_json_allowed(atLimit));
+    CHECK_FALSE(plugin::storage_json_allowed("[" + atLimit + "]"));
+}
+
 TEST_CASE("byte stream read results enforce progress and buffer invariants", "[plugin][stream]")
 {
     CHECK(audio::ReadResult{.bytes_ = 1, .status_ = audio::ReadStatus::Progress}.is_valid_for(4));

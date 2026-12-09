@@ -1425,6 +1425,7 @@ TEST_CASE("signed storage reads are scoped to the current media call", "[plugin]
     REQUIRE(canonical);
     std::string entry{R"(export default { initialize() {}, async importLocal(ctx, { assetRef }) {)"};
     entry += grant && hostEnabled ? R"(
+        if ('set' in ctx.storage || 'remove' in ctx.storage || 'batch' in ctx.storage) throw Error('read only');
         const first = await ctx.storage.get('settings');
         if (!first.ok || first.value.scale !== 125) throw Error('value');
         const missing = await ctx.storage.get('missing');
@@ -1476,6 +1477,50 @@ TEST_CASE("signed storage reads are scoped to the current media call", "[plugin]
     REQUIRE((*session)->import_local(host, asset->assetRef_, ctx));
     CHECK(calls == (grant && hostEnabled ? 3 : 0));
     REQUIRE((*session)->shutdown(operation()));
+}
+
+TEST_CASE("losing a storage acknowledgement never retries a dispatched write", "[plugin][quickjs][storage-ack]")
+{
+    const fixture::FixtureKey key{1};
+    std::string               manifest{fixture::kManifest};
+    manifest.insert(manifest.find("\"localMedia\""), "\"storage\":{\"quotaBytes\":32,\"maxKeys\":1},");
+    const auto canonical{fixture::plugin::canonical_manifest_json(manifest)};
+    REQUIRE(canonical);
+    constexpr auto script{R"(export default { initialize(){}, resolvePlayback(){}, async importLocal(ctx) {
+        await ctx.storage.set('setting', null);
+    } };)"};
+    const auto     archive{
+        fixture::archive_bytes(fixture::sign_files(key, {{"index.js", script}},
+         {manifest, *canonical}
+         ))
+    };
+    auto ctx{operation()};
+    ctx.provider_ = domain::ProviderId{std::string{fixture::plugin::kOfficialLocalPluginId}};
+    unsigned             writes{};
+    runtime::StorageHost reader{
+        [](const auto&, auto, const auto&) -> domain::Result<std::optional<std::vector<std::byte>>> {
+            return std::nullopt;
+        }};
+    runtime::StorageWriter writer{[&](const auto&, auto changes, const auto&) -> domain::Result<void> {
+        ++writes;
+        REQUIRE(changes.size() == 1);
+        REQUIRE(changes.front().value_);
+        const auto& bytes{*changes.front().value_};
+        CHECK(std::string_view{reinterpret_cast<const char*>(bytes.data()), bytes.size()} == "null");
+        ctx.cancellation_.cancel();
+        return {};
+    }};
+    auto session{runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive, key.publicKey_,
+                                                      operation(), {}, std::move(reader), std::move(writer))};
+    REQUIRE(session);
+    SessionMediaHost host;
+    const auto       asset{host.authorize({.path_ = "test.flac", .displayName_ = "Local.flac"}, ctx)};
+    REQUIRE(asset);
+    const auto result{(*session)->import_local(host, asset->assetRef_, ctx)};
+    REQUIRE_FALSE(result);
+    CHECK(result.error().code_ == domain::ErrorCode::OutcomeUnknown);
+    CHECK_FALSE(result.error().retryable_);
+    CHECK(writes == 1);
 }
 
 TEST_CASE("local provider logger accepts only the current allowlisted event", "[plugin][quickjs]")

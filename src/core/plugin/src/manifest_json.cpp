@@ -403,7 +403,41 @@ domain::Result<ProviderManifest> parse_manifest_element(const jvalue& root)
     return manifest;
 }
 
+bool ascii_matches(std::string_view text, std::initializer_list<std::string_view> names)
+{
+    const auto lower{[](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c; }};
+    return std::ranges::any_of(
+        names, [&](auto name) { return std::ranges::equal(text, name, std::ranges::equal_to{}, lower); });
+}
+
+bool storage_tree_allowed(const jvalue& node)
+{
+    if (const auto* object{std::get_if<jobject>(&node)})
+    {
+        for (const auto& [key, child] : *object)
+        {
+            if (const auto* tag{std::get_if<std::string>(&child)};
+                tag && ascii_matches(key, {"type", "kind", "$type"}) &&
+                ascii_matches(*tag, {"token", "cookie", "secrethandle", "authresponse", "authenticationresponse"}))
+                return false;
+            if (!storage_tree_allowed(child))
+                return false;
+        }
+    }
+    else if (const auto* array{std::get_if<jarray>(&node)})
+        return std::ranges::all_of(*array, storage_tree_allowed);
+    /* en: A duplicate key is ambiguous even when its last spelling looks harmless.
+     * zh_CN: 重复键存在歧义，即使最后一个值看起来无害也应拒绝。 */
+    return !node.is_undefined();
+}
+
 }  // namespace
+
+bool storage_json_allowed(std::string_view json)
+{
+    const auto root{read_storage_document(json)};
+    return root && storage_tree_allowed(*root);
+}
 
 domain::Result<ProviderManifest> parse_manifest_json(std::string_view json)
 {

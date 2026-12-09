@@ -39,42 +39,25 @@ public:
     {
     }
 
-    void attach_storage_reader(app::CompositionRoot& root)
+    void attach_storage(app::CompositionRoot& root)
     {
         if (dataDirectory_.empty())
             return;
-        using ReadResult = domain::Result<std::optional<std::vector<std::byte>>>;
-        storageReader_   = [this, &root](const quickjs::StorageScope& scope, std::string_view key,
-                                         const domain::OperationContext& context) -> ReadResult {
-            /* en: Publish on Database, not in the UI completion. A cancelled caller can leave while
-             * the queued read drains; the task owns its key, scope and result channel.
-             * zh_CN: 在 Database 域交付结果，不等待 UI 终态。调用方可在取消后离开，排队的读取任务拥有键、作用域和结果通道。
-             */
-            auto reply{std::make_shared<std::promise<ReadResult>>()};
-            auto ready{reply->get_future()};
-            auto posted{root.post(
-                app::WorkerDomain::Database, context,
-                [this, reply, key = std::string{key},
-                 scope =
-                     core::data::PluginStorageScope{scope.plugin_, scope.version_, scope.quotaBytes_, scope.maxKeys_}](
-                    const domain::OperationContext&, std::stop_token) -> app::Status {
-                    reply->set_value(database_->get_plugin_storage(scope, key));
-                    return {};
-                },
-                [reply](domain::OperationId, app::Status status) noexcept {
-                    if (!status)
-                        reply->set_value(std::unexpected{std::move(status.error())});
-                })};
-            if (!posted)
-                return std::unexpected{std::move(posted.error())};
-            for (;;)
-            {
-                const auto now{domain::SteadyTimePoint::clock::now()};
-                if (auto active{context.check_active(now)}; !active)
-                    return std::unexpected{std::move(active.error())};
-                if (ready.wait_until(std::min(context.deadline_, now + 5ms)) == std::future_status::ready)
-                    return ready.get();
-            }
+        storageReader_ = [this, &root](const quickjs::StorageScope& scope, std::string_view key,
+                                       const domain::OperationContext& context) {
+            return on_database(root, context, [this, scope = storage_scope(scope), key = std::string{key}] {
+                return database_->get_plugin_storage(scope, key);
+            });
+        };
+        storageWriter_ = [this, &root](const quickjs::StorageScope& scope, std::vector<quickjs::StorageWrite> writes,
+                                       const domain::OperationContext& context) {
+            std::vector<core::data::PluginStorageChange> changes;
+            changes.reserve(writes.size());
+            for (auto& write : writes)
+                changes.push_back({std::move(write.key_), std::move(write.value_)});
+            return on_database(root, context, [this, scope = storage_scope(scope), changes = std::move(changes)] {
+                return database_->apply_plugin_storage(scope, changes);
+            });
         };
     }
 
@@ -92,7 +75,8 @@ public:
         {
             return failure(domain::ErrorCode::Forbidden, "local_playback.local_provider_unconfigured");
         }
-        auto session{quickjs::LocalProviderSession::start(worker_, archive_, key_, context, {}, storageReader_)};
+        auto session{
+            quickjs::LocalProviderSession::start(worker_, archive_, key_, context, {}, storageReader_, storageWriter_)};
         if (!session)
         {
             return std::unexpected(std::move(session.error()));
@@ -181,6 +165,50 @@ public:
     }
 
 private:
+    static core::data::PluginStorageScope storage_scope(const quickjs::StorageScope& scope)
+    {
+        return {scope.plugin_, scope.version_, scope.quotaBytes_, scope.maxKeys_};
+    }
+
+    template <typename Action>
+    static auto on_database(app::CompositionRoot& root, const domain::OperationContext& context, Action action)
+        -> std::invoke_result_t<Action>
+    {
+        using Result = std::invoke_result_t<Action>;
+        /* en: The task owns its arguments. Publish directly from Database so Plugin never waits for the UI to poll.
+           zh_CN: 任务拥有全部参数；由 Database 直接交付，使 Plugin 不必等待 UI 轮询。 */
+        auto reply{std::make_shared<std::promise<Result>>()};
+        auto ready{reply->get_future()};
+        auto posted{root.post(
+            app::WorkerDomain::Database, context,
+            [reply, action = std::move(action)](const domain::OperationContext&, std::stop_token) -> app::Status {
+                reply->set_value(action());
+                return {};
+            },
+            [reply](domain::OperationId, app::Status result) noexcept {
+                if (!result)
+                    reply->set_value(std::unexpected{std::move(result.error())});
+            })};
+        if (!posted)
+            return std::unexpected{std::move(posted.error())};
+        for (;;)
+        {
+            const auto now{domain::SteadyTimePoint::clock::now()};
+            if (ready.wait_until(std::min(context.deadline_, now + 5ms)) == std::future_status::ready)
+                return ready.get();
+            if (auto active{context.check_active(domain::SteadyTimePoint::clock::now())}; !active)
+            {
+                /* en: Cancellation cannot undo an already-running write. Do not promise rollback or retry.
+                   zh_CN: 取消不能撤销正在执行的写入；不得声称已回滚或自动重试。 */
+                if constexpr (std::same_as<Result, app::Status>)
+                    return failure(domain::ErrorCode::OutcomeUnknown, "plugin.storage_commit_unconfirmed",
+                                   context.operationId_);
+                return std::unexpected{std::move(active.error())};
+            }
+        }
+    }
+
+    quickjs::StorageWriter                         storageWriter_;
     quickjs::StorageHost                           storageReader_;
     std::filesystem::path                          dataDirectory_;
     std::unique_ptr<core::data::DatabaseService>   database_;
@@ -430,7 +458,7 @@ public:
     Impl(std::unique_ptr<LocalServices> services, std::unique_ptr<audio::IAudioOutput> output)
         : services_{*services}, root_{std::move(services), std::move(output)}
     {
-        services_.attach_storage_reader(root_);
+        services_.attach_storage(root_);
     }
     app::Status start()
     {

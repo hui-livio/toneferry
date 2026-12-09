@@ -162,13 +162,59 @@ std::optional<std::string_view> manifest_scalar(std::string_view token)
     return std::nullopt;
 }
 
-bool prepare_tokens(std::string_view input, InputBuffer& buffer)
+/* en: Storage validates number spelling only. Do not round or limit JSON numbers to machine types.
+ * zh_CN: 存储只校验数字的词法形式，不能按机器数值类型舍入或截断 JSON 数字。 */
+std::optional<std::string_view> storage_scalar(std::string_view token)
+{
+    if (token == "true" || token == "false" || token == "null")
+        return token;
+    const auto consumeIf{[&](std::string_view chars) {
+        if (token.empty() || !chars.contains(token.front()))
+            return false;
+        token.remove_prefix(1);
+        return true;
+    }};
+    const auto digits{[&] {
+        const auto length{token.find_first_not_of("0123456789")};
+        token.remove_prefix(std::min(length, token.size()));
+    }};
+    consumeIf("-");
+    if (!consumeIf("0"))
+    {
+        if (!consumeIf("123456789"))
+            return std::nullopt;
+        digits();
+    }
+    if (consumeIf("."))
+    {
+        if (!consumeIf("0123456789"))
+            return std::nullopt;
+        digits();
+    }
+    if (consumeIf("eE"))
+    {
+        consumeIf("+-");
+        if (!consumeIf("0123456789"))
+            return std::nullopt;
+        digits();
+    }
+    if (!token.empty())
+        return std::nullopt;
+    return "null";
+}
+
+enum class Document
+{
+    Manifest,
+    Storage
+};
+
+bool prepare_tokens(std::string_view input, InputBuffer& buffer, Document document)
 {
     constexpr std::string_view kWhitespace  = " \t\n\r";
     constexpr std::string_view kPunctuation = "{}[],:";
-    // The deepest v1 container is a permission's string array.
-    constexpr int kMaxDepth = 16;
-    int           depth     = 0;
+    const int                  maxDepth{document == Document::Manifest ? 16 : 64};
+    int                        depth = 0;
     while (!input.empty())
     {
         const char character = input.front();
@@ -193,7 +239,7 @@ bool prepare_tokens(std::string_view input, InputBuffer& buffer)
             {
                 --depth;
             }
-            if (depth < 0 || depth > kMaxDepth)
+            if (depth < 0 || depth > maxDepth)
             {
                 return false;
             }
@@ -203,7 +249,7 @@ bool prepare_tokens(std::string_view input, InputBuffer& buffer)
         else
         {
             const auto token  = input.substr(0, input.find_first_of(" \t\n\r{}[],:\""));
-            const auto scalar = manifest_scalar(token);
+            const auto scalar = document == Document::Manifest ? manifest_scalar(token) : storage_scalar(token);
             if (!scalar)
             {
                 return false;
@@ -294,19 +340,17 @@ bool read_value(TokenCursor& cursor, TokenCursor end, iguana::jvalue& value)
     return consume(cursor, end, close);
 }
 
-}  // namespace
-
-std::optional<iguana::jvalue> read_manifest_document(std::string_view input)
+std::optional<iguana::jvalue> read_document(std::string_view input, Document document)
 {
     constexpr std::string_view kUtf8Bom = "\xef\xbb\xbf";
-    if (input.starts_with(kUtf8Bom))
+    if (document == Document::Manifest && input.starts_with(kUtf8Bom))
     {
         input.remove_prefix(kUtf8Bom.size());
     }
     try
     {
         InputBuffer buffer;
-        if (!prepare_tokens(input, buffer))
+        if (!prepare_tokens(input, buffer, document))
         {
             return std::nullopt;
         }
@@ -328,4 +372,16 @@ std::optional<iguana::jvalue> read_manifest_document(std::string_view input)
     }
 }
 
-}  // namespace tone_ferry::core::plugin
+} /* namespace */
+
+std::optional<iguana::jvalue> read_manifest_document(std::string_view input)
+{
+    return read_document(input, Document::Manifest);
+}
+
+std::optional<iguana::jvalue> read_storage_document(std::string_view input)
+{
+    return read_document(input, Document::Storage);
+}
+
+} /* namespace tone_ferry::core::plugin */
