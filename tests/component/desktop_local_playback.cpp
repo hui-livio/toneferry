@@ -1440,7 +1440,7 @@ void check_offline_home_playback(OfflineHomeScenario scenario)
         const QTemporaryDir files;
         REQUIRE(files.isValid());
         const auto path{files.filePath(QStringLiteral("Offline choice.flac"))};
-        REQUIRE(QFile::copy(QString::fromUtf8(TONE_FERRY_SEEK_FIXTURES) + "/offline_local.flac", path));
+        REQUIRE(QFile::copy(QString::fromUtf8(TONE_FERRY_SEEK_FIXTURES) + "/offline_local_with_cover.flac", path));
         auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
         REQUIRE(open);
         REQUIRE(open->isVisible());
