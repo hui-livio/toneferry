@@ -95,3 +95,9 @@ if(TARGET toneferry_desktop_local_playback)
     set_tests_properties(toneferry.desktop.local_playback PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_STYLE_OVERRIDE=Fusion" TIMEOUT 20)
 endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(SQLite3 3.35 REQUIRED)
+    target_sources(toneferry_tests PRIVATE database_service.cpp)
+    target_link_libraries(toneferry_tests PRIVATE toneferry::core_data SQLite3::SQLite3)
+endif()

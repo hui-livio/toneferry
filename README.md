@@ -8,7 +8,7 @@ ToneFerry 是面向 Arch Linux 桌面的音乐播放器。第一个交付目标�
 
 ## 构建无 UI 宿主并运行测试
 
-准备 CMake 4.5+、Ninja 1.11+、支持 C++23 和 `import std` 的编译器／标准库组合、pkg-config、Linux 默认 UUID 后端 libuuid ≥ 2.41、libsodium、libzip 和 Catch2 v3。Iguana 可使用兼容的系统头文件；如使用仓库锁定版本，先显式执行 `git submodule update --init third_party/iguana`。普通配置与构建不会下载依赖，详细约束见[工程设计](docs/03-开发设计文档.md#5-依赖约束)。
+准备 CMake 4.5+、Ninja 1.11+、支持 C++23 和 `import std` 的编译器／标准库组合、pkg-config、Linux 默认 UUID 后端 libuuid ≥ 2.41、libsodium、libzip、SQLite ≥ 3.35 和 Catch2 v3。Iguana 可使用兼容的系统头文件；如使用仓库锁定版本，先显式执行 `git submodule update --init third_party/iguana`。普通配置与构建不会下载依赖，详细约束见[工程设计](docs/03-开发设计文档.md#5-依赖约束)。
 
 ```sh
 cmake --preset debug

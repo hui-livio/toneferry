@@ -1,4 +1,4 @@
-"""DB-15: run the proposed S3 checkpoint DDL itself, not a mock QueueRepository."""
+"""DB-15: exercise queue checkpoints in the initial and illustrative legacy migrations."""
 
 from contextlib import closing
 from pathlib import Path
@@ -8,8 +8,10 @@ import tempfile
 import unittest
 
 
-DOC = Path(__file__).resolve().parents[2] / 'docs/12-数据访问与持久化详细设计.md'
-BLOCKS = re.findall(r'^```sql\n(.*?)\n```$', DOC.read_text(encoding='utf-8'), re.M | re.S)
+ROOT = Path(__file__).resolve().parents[2]
+DOC = (ROOT / 'docs/12-数据访问与持久化详细设计.md').read_text(encoding='utf-8')
+DDL = (ROOT / 'src/core/data/migrations/0001_initial.sql').read_text(encoding='utf-8')
+BLOCKS = re.findall(r'^```sql\n(.*?)\n```$', DOC, re.M | re.S)
 
 
 def sql_starting_with(prefix):
@@ -33,8 +35,6 @@ def connect(path):
 
 
 def seed(db):
-    db.executescript(sql_starting_with('CREATE TABLE accounts ('))
-    db.executescript(sql_starting_with('CREATE TABLE tracks ('))
     db.execute("INSERT INTO tracks(track_id,title,version_json,created_at,updated_at) VALUES ('t','song','{}',0,0)")
     db.execute("INSERT INTO track_sources VALUES ('s','t','provider',NULL,'asset','{}','{}','{}','available',0,0)")
     db.execute("INSERT INTO queue_state(queue_id,repeat_mode,shuffle,volume,muted,updated_at) VALUES ('q','off',0,1,0,0)")
@@ -45,11 +45,52 @@ def seed(db):
 
 
 class ResumeSchemaTest(unittest.TestCase):
+    def test_initial_migration_matches_the_documented_schema(self):
+        model = DOC.split('### 数据模型', 1)[1].split('### Repository 接口', 1)[0]
+        definition = '\n'.join(re.findall(r'^```sql\n(.*?)\n```$', model, re.M | re.S))
+        query = 'SELECT name, sql FROM sqlite_schema ORDER BY name'
+        with closing(connect(':memory:')) as documented, closing(connect(':memory:')) as executable:
+            documented.executescript(definition)
+            executable.executescript(DDL)
+            self.assertEqual(executable.execute(query).fetchall(), documented.execute(query).fetchall())
+
+    def test_initial_migration_requires_keys_and_integer_state(self):
+        with closing(connect(':memory:')) as db:
+            db.executescript(DDL)
+            seed(db)
+            invalid = [
+                ('INSERT INTO settings VALUES (NULL, ?, 0, 0)', ('true',)),
+                ('INSERT INTO favorites VALUES (NULL, 0, 0)', ()),
+                ('UPDATE queue_state SET revision = ?', (-1,)),
+                ('UPDATE queue_state SET revision = ?', (0.5,)),
+                ("INSERT INTO lyrics_offsets VALUES ('t', ?, 0)", (0.5,)),
+            ]
+            for sql, params in invalid:
+                with self.subTest(sql=sql, params=params):
+                    with self.assertRaises(sqlite3.IntegrityError), db:
+                        db.execute(sql, params)
+            for offset in (-10000, 10000):
+                db.execute("REPLACE INTO lyrics_offsets VALUES ('t', ?, 0)", (offset,))
+            self.assertEqual(db.execute('SELECT revision FROM queue_state').fetchone(), (0,))
+
+    def test_private_source_requires_an_account_from_its_provider(self):
+        with closing(connect(':memory:')) as db:
+            db.executescript(DDL)
+            seed(db)
+            db.execute("INSERT INTO accounts VALUES ('a','provider',NULL,NULL,'{}','active',0,NULL,'{}',0,0,0)")
+            db.commit()
+            insert = "INSERT INTO track_sources VALUES ('private','t',?,'a','asset','{}','{}','{}','available',0,0)"
+            with self.assertRaises(sqlite3.IntegrityError), db:
+                db.execute(insert, ('other-provider',))
+            db.execute(insert, ('provider',))
+            db.execute("DELETE FROM accounts WHERE account_id = 'a'")
+            self.assertEqual(db.execute('SELECT source_id FROM track_sources').fetchall(), [('s',)])
+
     def test_round_trip_and_lifetime(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'queue.db'
             with closing(connect(path)) as db:
-                db.executescript(QUEUE)
+                db.executescript(DDL)
                 seed(db)
             for edition, version, end in [('full', 'recording', None), ('preview', 'clip', 30000)]:
                 with closing(connect(path)) as db, db:
@@ -79,6 +120,8 @@ class ResumeSchemaTest(unittest.TestCase):
         old = old.replace(',\n    UNIQUE (queue_id, current_item_id)',
                           ',\n    current_position_ms INTEGER NOT NULL DEFAULT 0 CHECK (current_position_ms >= 0)')
         with closing(connect(':memory:')) as db:
+            db.executescript(sql_starting_with('CREATE TABLE accounts ('))
+            db.executescript(sql_starting_with('CREATE TABLE tracks ('))
             db.executescript(old)
             seed(db)
             db.execute("UPDATE queue_state SET current_position_ms = 8000, volume = 0.75 WHERE queue_id = 'q'")

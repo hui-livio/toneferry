@@ -1,4 +1,4 @@
-"""Exercise the plugin storage DDL from the S3 design, not a Repository mock."""
+"""Exercise plugin storage constraints in the executable initial migration."""
 
 from contextlib import closing
 from pathlib import Path
@@ -6,10 +6,8 @@ import sqlite3
 import unittest
 
 
-DOC = Path(__file__).resolve().parents[2] / 'docs/12-数据访问与持久化详细设计.md'
-DDL = 'CREATE TABLE plugins (' + DOC.read_text(encoding='utf-8').split(
-    '```sql\nCREATE TABLE plugins (', 1
-)[1].split('\n```', 1)[0]
+MIGRATION = Path(__file__).resolve().parents[2] / 'src/core/data/migrations/0001_initial.sql'
+DDL = MIGRATION.read_text(encoding='utf-8')
 INSERT = 'INSERT INTO plugin_storage VALUES (?, ?, ?, ?, ?, 0)'
 SELECT = '''SELECT plugin_id, storage_version, key, value_blob FROM plugin_storage
             ORDER BY plugin_id, storage_version, key'''
@@ -38,6 +36,15 @@ def connect() -> sqlite3.Connection:
 
 
 class PluginStorageSchemaTest(unittest.TestCase):
+    def test_pinned_signer_key_requires_a_32_byte_blob(self) -> None:
+        with closing(connect()) as db:
+            for value in ('x' * 32, b'x' * 31, b'x' * 33):
+                with self.subTest(value=value):
+                    with self.assertRaises(sqlite3.IntegrityError), db:
+                        db.execute("UPDATE plugins SET pinned_signer_public_key = ? WHERE plugin_id = 'local'", (value,))
+            self.assertEqual(db.execute("SELECT pinned_signer_public_key FROM plugins WHERE plugin_id = 'local'")
+                             .fetchone(), (bytes(32),))
+
     def test_size_matches_the_blob_and_per_value_limit(self) -> None:
         with closing(connect()) as db:
             largest = bytes(VALUE_LIMIT)

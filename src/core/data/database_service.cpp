@@ -1,0 +1,463 @@
+module;
+
+#include <cerrno>
+#include <fcntl.h>
+#include <sqlite3.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+module ToneFerry.Core.Data;
+
+import std;
+import :InitialMigration;
+import ToneFerry.Core.Domain;
+
+namespace tone_ferry::core::data
+{
+namespace
+{
+using domain::ErrorCode;
+using domain::Result;
+using Database  = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
+using Statement = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
+
+constexpr auto kDataDirectoryMode{S_IRWXU};
+constexpr auto kDataFileMode{S_IRUSR | S_IWUSR};
+constexpr auto kPermissionBits{S_ISUID | S_ISGID | S_ISVTX | S_IRWXU | S_IRWXG | S_IRWXO};
+
+std::unexpected<domain::ServiceError> failure(ErrorCode code, const char* message)
+{
+    domain::ServiceError error{};
+    error.code_       = code;
+    error.messageKey_ = message;
+    error.retryable_  = code == ErrorCode::Busy;
+    return std::unexpected{std::move(error)};
+}
+
+std::unexpected<domain::ServiceError> sqlite_failure(int code, const char* message)
+{
+    switch (code & 0xff)
+    {
+    case SQLITE_CORRUPT:
+    case SQLITE_NOTADB:
+        return failure(ErrorCode::IntegrityFailure, message);
+    case SQLITE_BUSY:
+    case SQLITE_LOCKED:
+        return failure(ErrorCode::Busy, message);
+    default:
+        return failure(ErrorCode::StorageFailure, message);
+    }
+}
+
+Result<void> prepare_directory(const std::filesystem::path& directory)
+{
+    std::error_code error;
+    std::filesystem::create_directories(directory.parent_path(), error);
+    if (error)
+    {
+        return failure(ErrorCode::StorageFailure, "database.createDirectory");
+    }
+    if (::mkdir(directory.c_str(), kDataDirectoryMode) == 0)
+    {
+        /* en: Normalize the new private directory if umask or an inherited setgid bit changed its mode.
+           zh_CN: 若 umask 或继承的 setgid 位改变了新建私有目录的权限，则恢复约定权限。 */
+        if (::chmod(directory.c_str(), kDataDirectoryMode) != 0)
+        {
+            return failure(ErrorCode::StorageFailure, "database.setDirectoryPermissions");
+        }
+    }
+    else if (errno != EEXIST)
+    {
+        return failure(ErrorCode::StorageFailure, "database.createDirectory");
+    }
+    struct stat info{};
+    if (::lstat(directory.c_str(), &info) != 0)
+    {
+        return failure(ErrorCode::StorageFailure, "database.statDirectory");
+    }
+    if (!S_ISDIR(info.st_mode) || info.st_uid != ::geteuid() || (info.st_mode & kPermissionBits) != kDataDirectoryMode)
+    {
+        return failure(ErrorCode::Forbidden, "database.directoryPermissions");
+    }
+    return {};
+}
+
+Result<std::optional<off_t>> private_file_size(const std::filesystem::path& path)
+{
+    struct stat info{};
+    if (::lstat(path.c_str(), &info) != 0)
+    {
+        if (errno == ENOENT)
+        {
+            return std::nullopt;
+        }
+        return failure(ErrorCode::StorageFailure, "database.statFile");
+    }
+    if (!S_ISREG(info.st_mode) || info.st_uid != ::geteuid() || info.st_nlink != 1 ||
+        (info.st_mode & kPermissionBits) != kDataFileMode)
+    {
+        return failure(ErrorCode::Forbidden, "database.filePermissions");
+    }
+    return info.st_size;
+}
+
+Result<void> prepare_database_file(const std::filesystem::path& path)
+{
+    const auto mainFile{private_file_size(path)};
+    if (!mainFile)
+    {
+        return std::unexpected{mainFile.error()};
+    }
+    /* en: Without a valid main file, opening SQLite could overwrite sidecars still needed for recovery.
+       zh_CN: 主库缺失或为空时，打开 SQLite 可能覆盖恢复所需的辅助文件。 */
+    for (const auto* suffix : {"-wal", "-shm", "-journal"})
+    {
+        const auto sidecar{private_file_size(path.string() + suffix)};
+        if (!sidecar)
+        {
+            return std::unexpected{sidecar.error()};
+        }
+        if (*sidecar && mainFile->value_or(0) == 0)
+        {
+            return failure(ErrorCode::IntegrityFailure, "database.orphanedSidecar");
+        }
+    }
+    if (*mainFile)
+    {
+        return {};
+    }
+
+    /* en: Set private mode at creation, before SQLite opens the database or creates sidecars.
+       zh_CN: 在 SQLite 打开数据库或创建辅助文件之前，以私有权限创建文件。 */
+    const int fd{::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, kDataFileMode)};
+    if (fd < 0)
+    {
+        return failure(ErrorCode::StorageFailure, "database.createFile");
+    }
+    const auto permissionResult{::fchmod(fd, kDataFileMode)};
+    const auto closeResult{::close(fd)};
+    if (permissionResult != 0 || closeResult != 0)
+    {
+        return failure(ErrorCode::StorageFailure, "database.prepareNewFile");
+    }
+    return {};
+}
+
+Result<Database> connect(const char* name, int flags)
+{
+    sqlite3*   raw{};
+    const auto code{sqlite3_open_v2(name, &raw, flags, nullptr)};
+    Database   db{raw, sqlite3_close};
+    if (code != SQLITE_OK)
+    {
+        return sqlite_failure(code, "database.open");
+    }
+    return db;
+}
+
+Result<void> execute(sqlite3* db, const char* sql, const char* message)
+{
+    const auto code{sqlite3_exec(db, sql, nullptr, nullptr, nullptr)};
+    return code == SQLITE_OK ? Result<void>{} : sqlite_failure(code, message);
+}
+
+Result<Statement> prepare(sqlite3* db, const char* sql, const char* message)
+{
+    sqlite3_stmt* raw{};
+    const auto    code{sqlite3_prepare_v2(db, sql, -1, &raw, nullptr)};
+    Statement     statement{raw, sqlite3_finalize};
+    if (code != SQLITE_OK)
+    {
+        return sqlite_failure(code, message);
+    }
+    return statement;
+}
+
+std::string_view text_column(sqlite3_stmt* statement)
+{
+    const auto* text{sqlite3_column_text(statement, 0)};
+    if (!text)
+    {
+        return {};
+    }
+    return {reinterpret_cast<const char*>(text), static_cast<std::size_t>(sqlite3_column_bytes(statement, 0))};
+}
+
+Result<bool> matches(sqlite3* db, const char* sql, std::string_view expected, const char* message)
+{
+    auto prepared{prepare(db, sql, message)};
+    if (!prepared)
+    {
+        return std::unexpected{std::move(prepared.error())};
+    }
+    auto* statement{prepared->get()};
+    auto  code{sqlite3_step(statement)};
+    if (code == SQLITE_ROW)
+    {
+        if (text_column(statement) != expected)
+        {
+            return false;
+        }
+        code = sqlite3_step(statement);
+        if (code == SQLITE_DONE)
+        {
+            return true;
+        }
+    }
+    if (code == SQLITE_ROW || code == SQLITE_DONE)
+    {
+        return false;
+    }
+    return sqlite_failure(code, message);
+}
+
+Result<void> require_match(sqlite3* db, const char* sql, std::string_view expected, ErrorCode code, const char* message)
+{
+    auto matched{matches(db, sql, expected, message)};
+    if (!matched)
+    {
+        return std::unexpected{std::move(matched.error())};
+    }
+    return *matched ? Result<void>{} : failure(code, message);
+}
+
+Result<void> configure_connection(sqlite3* db)
+{
+    constexpr auto kPragmas{"PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; "
+                            "PRAGMA temp_store=MEMORY; PRAGMA trusted_schema=OFF;"};
+    if (auto configured{execute(db, kPragmas, "database.configureConnection")}; !configured)
+    {
+        return configured;
+    }
+    return require_match(
+        db,
+        "SELECT foreign_keys=1 AND synchronous=2 AND timeout=3000 AND temp_store=2 AND trusted_schema=0 "
+        "FROM pragma_foreign_keys(), pragma_synchronous(), pragma_busy_timeout(), "
+        "pragma_temp_store(), pragma_trusted_schema()",
+        "1", ErrorCode::StorageFailure, "database.configureConnection");
+}
+
+Result<void> check_health(sqlite3* db)
+{
+    if (auto quick{
+            require_match(db, "PRAGMA main.quick_check", "ok", ErrorCode::IntegrityFailure, "database.quickCheck")};
+        !quick)
+    {
+        return quick;
+    }
+    return require_match(db, "SELECT NOT EXISTS (SELECT 1 FROM pragma_foreign_key_check)", "1",
+                         ErrorCode::IntegrityFailure, "database.foreignKeyCheck");
+}
+
+Result<void> verify_schema(sqlite3* db)
+{
+    /* en: Compare the stored definitions to what this SQLite runtime creates from the embedded migration.
+       zh_CN: 将已有定义与当前 SQLite 运行时执行内嵌迁移后创建的定义比对。 */
+    auto reference{connect(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE)};
+    if (!reference)
+    {
+        return std::unexpected{std::move(reference.error())};
+    }
+    if (auto created{execute(reference->get(), kInitialSql, "database.referenceSchema")}; !created)
+    {
+        return created;
+    }
+    constexpr auto kDefinitions{"SELECT sql FROM main.sqlite_schema "
+                                "WHERE sql IS NOT NULL AND substr(name,1,7)<>'sqlite_' ORDER BY name"};
+    auto           expected{prepare(reference->get(), kDefinitions, "database.referenceSchema")};
+    auto           actual{prepare(db, kDefinitions, "database.schema")};
+    if (!expected)
+    {
+        return std::unexpected{std::move(expected.error())};
+    }
+    if (!actual)
+    {
+        return std::unexpected{std::move(actual.error())};
+    }
+    for (;;)
+    {
+        const auto expectedCode{sqlite3_step(expected->get())};
+        const auto actualCode{sqlite3_step(actual->get())};
+        if (expectedCode != SQLITE_ROW && expectedCode != SQLITE_DONE)
+        {
+            return sqlite_failure(expectedCode, "database.referenceSchema");
+        }
+        if (actualCode != SQLITE_ROW && actualCode != SQLITE_DONE)
+        {
+            return sqlite_failure(actualCode, "database.schema");
+        }
+        if (expectedCode != actualCode ||
+            (actualCode == SQLITE_ROW && text_column(expected->get()) != text_column(actual->get())))
+        {
+            return failure(ErrorCode::IntegrityFailure, "database.schema");
+        }
+        if (actualCode == SQLITE_DONE)
+        {
+            return {};
+        }
+    }
+}
+
+Result<void> verify_existing(sqlite3* db)
+{
+    if (auto schema{verify_schema(db)}; !schema)
+    {
+        return schema;
+    }
+    const auto historySql{std::format("SELECT count(*)=1 AND coalesce(min(version=1 AND name='0001_initial.sql' "
+                                      "AND checksum='{}'), 0) FROM schema_migrations",
+                                      kInitialChecksum)};
+    if (auto history{
+            require_match(db, historySql.c_str(), "1", ErrorCode::IntegrityFailure, "database.migrationHistory")};
+        !history)
+    {
+        return history;
+    }
+    return check_health(db);
+}
+
+Result<void> record_migration(sqlite3* db)
+{
+    auto statement{prepare(db, "INSERT INTO schema_migrations VALUES (1, '0001_initial.sql', ?1, ?2, ?3)",
+                           "database.recordMigration")};
+    if (!statement)
+    {
+        return std::unexpected{std::move(statement.error())};
+    }
+    const auto version{domain::project_version()};
+    const auto now{
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+            .count()};
+    auto* row{statement->get()};
+    for (const auto code :
+         {sqlite3_bind_text(row, 1, kInitialChecksum, -1, SQLITE_STATIC), sqlite3_bind_int64(row, 2, now),
+          sqlite3_bind_text64(row, 3, version.data(), version.size(), SQLITE_STATIC, SQLITE_UTF8)})
+    {
+        if (code != SQLITE_OK)
+        {
+            return sqlite_failure(code, "database.bindMigration");
+        }
+    }
+    const auto code{sqlite3_step(row)};
+    return code == SQLITE_DONE ? Result<void>{} : sqlite_failure(code, "database.recordMigration");
+}
+
+Result<void> initialize(sqlite3* db)
+{
+    /* en: SQLite can fall back to read-only even when the caller requests read-write access.
+       zh_CN: 即使请求读写访问，SQLite 也可能回退到只读。 */
+    if (sqlite3_db_readonly(db, "main") != 0)
+    {
+        return failure(ErrorCode::StorageFailure, "database.readOnly");
+    }
+    if (auto configured{configure_connection(db)}; !configured)
+    {
+        return configured;
+    }
+    constexpr auto kEmptySchema{
+        "SELECT application_id=0 AND user_version=0 AND NOT EXISTS (SELECT 1 FROM main.sqlite_schema) "
+        "FROM pragma_application_id(), pragma_user_version()"};
+    auto empty{matches(db, kEmptySchema, "1", "database.schema")};
+    if (!empty)
+    {
+        return std::unexpected{std::move(empty.error())};
+    }
+    /* en: Reject unrecognized databases before changing their persistent journal mode.
+       zh_CN: 在改变持久化日志模式之前拒绝无法识别的数据库。 */
+    if (!*empty)
+    {
+        if (auto verified{verify_existing(db)}; !verified)
+        {
+            return verified;
+        }
+    }
+    if (auto wal{require_match(db, "PRAGMA journal_mode=WAL", "wal", ErrorCode::StorageFailure, "database.enableWal")};
+        !wal || !*empty)
+    {
+        return wal;
+    }
+
+    /* en: The caller exclusively owns the connection until success. Closing it rolls back any unfinished
+       transaction, including DDL and the migration record. Recheck emptiness after the write lock.
+       zh_CN: 初始化成功前连接由调用方独占。关闭连接会回滚未完成的事务，包括 DDL 和迁移记录。取得写锁后复查是否空库。 */
+    if (auto begun{execute(db, "BEGIN IMMEDIATE", "database.beginMigration")}; !begun)
+    {
+        return begun;
+    }
+    empty = matches(db, kEmptySchema, "1", "database.schema");
+    if (!empty)
+    {
+        return std::unexpected{std::move(empty.error())};
+    }
+    if (*empty)
+    {
+        if (auto migrated{execute(db, kInitialSql, "database.initialMigration")}; !migrated)
+        {
+            return migrated;
+        }
+        if (auto recorded{record_migration(db)}; !recorded)
+        {
+            return recorded;
+        }
+    }
+    if (auto verified{verify_existing(db)}; !verified)
+    {
+        return verified;
+    }
+    return execute(db, "COMMIT", "database.commitMigration");
+}
+} /* namespace */
+
+struct DatabaseService::Impl
+{
+    Database db_;
+};
+
+DatabaseService::DatabaseService(std::unique_ptr<Impl> impl) : impl_{std::move(impl)}
+{
+}
+DatabaseService::~DatabaseService() = default;
+
+Result<std::unique_ptr<DatabaseService>> DatabaseService::open(const std::filesystem::path& dataDirectory)
+{
+    const auto directory{dataDirectory.has_filename() ? dataDirectory : dataDirectory.parent_path()};
+    if (!directory.is_absolute() || !directory.has_filename() || directory.filename() == "." ||
+        directory.filename() == ".." || directory.native().find('\0') != std::string::npos)
+    {
+        return failure(ErrorCode::InvalidArgument, "database.dataDirectory");
+    }
+    if (auto prepared{prepare_directory(directory)}; !prepared)
+    {
+        return std::unexpected{std::move(prepared.error())};
+    }
+    /* en: XDG ancestors may be symlinks. Keep the private directory and database checks on their own entries.
+       zh_CN: XDG 父目录可以是符号链接。专用目录与数据库仍须检查各自的目录项。 */
+    std::error_code error;
+    const auto      parent{std::filesystem::canonical(directory.parent_path(), error)};
+    if (error)
+    {
+        return failure(ErrorCode::StorageFailure, "database.resolveDirectory");
+    }
+    const auto path{parent / directory.filename() / "toneferry.db"};
+    if (auto prepared{prepare_database_file(path)}; !prepared)
+    {
+        return std::unexpected{std::move(prepared.error())};
+    }
+    auto db{connect(path.c_str(), SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW)};
+    if (!db)
+    {
+        return std::unexpected{std::move(db.error())};
+    }
+    if (auto initialized{initialize(db->get())}; !initialized)
+    {
+        return std::unexpected{std::move(initialized.error())};
+    }
+    return std::unique_ptr<DatabaseService>{new DatabaseService{std::make_unique<Impl>(std::move(*db))}};
+}
+
+Result<void> DatabaseService::health() const
+{
+    return check_health(impl_->db_.get());
+}
+
+} /* namespace tone_ferry::core::data */

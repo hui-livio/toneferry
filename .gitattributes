@@ -15,3 +15,5 @@ Gemfile.lock        linguist-generated=true
 **/*_pb2_grpc.py    linguist-generated=true
 
 vendor/**           linguist-vendored=true
+
+src/core/data/migrations/*.sql text eol=lf

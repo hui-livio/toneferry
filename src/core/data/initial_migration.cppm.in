@@ -1,0 +1,7 @@
+module ToneFerry.Core.Data:InitialMigration;
+
+namespace tone_ferry::core::data
+{
+inline constexpr char kInitialSql[]{R"migration(@initial_sql@)migration"};
+inline constexpr char kInitialChecksum[]{"@initial_checksum@"};
+} /* namespace tone_ferry::core::data */
