@@ -1,5 +1,6 @@
 module ToneFerry.Platform.Arch.LocalPlaybackSession;
 
+import ToneFerry.Core.Data;
 import ToneFerry.Platform.Arch.LocalFileHost;
 import ToneFerry.Platform.FFmpeg.LocalFlacDecoder;
 import ToneFerry.Platform.QuickJS;
@@ -33,8 +34,8 @@ class LocalServices final : public app::ICompositionServices
 {
 public:
     LocalServices(std::filesystem::path worker, std::vector<std::byte> archive,
-                  std::optional<plugin::Ed25519PublicKey> key)
-        : worker_{std::move(worker)}, archive_{std::move(archive)}, key_{key}
+                  std::optional<plugin::Ed25519PublicKey> key, std::filesystem::path dataDirectory)
+        : dataDirectory_{std::move(dataDirectory)}, worker_{std::move(worker)}, archive_{std::move(archive)}, key_{key}
     {
     }
 
@@ -71,8 +72,31 @@ public:
     }
     app::Status open_storage() override
     {
+        if (dataDirectory_.empty())
+            return {};
+        auto opened{core::data::DatabaseService::open(dataDirectory_)};
+        if (!opened)
+            return std::unexpected{std::move(opened.error())};
+        database_ = std::move(*opened);
+        auto loaded{database_->load_font_scale()};
+        if (!loaded)
+            return std::unexpected{std::move(loaded.error())};
+        startupScale_ = *loaded;
         return {};
     }
+    auto startup_scale() const
+    {
+        return startupScale_;
+    }
+    auto load_scale() const
+    {
+        return database_->load_font_scale();
+    }
+    auto save_scale(int percent, std::int64_t revision)
+    {
+        return database_->set_font_scale(percent, revision);
+    }
+
     void notify_closing() noexcept override
     {
     }
@@ -95,6 +119,7 @@ public:
     }
     void close_storage() noexcept override
     {
+        database_.reset();
     }
     void release_platform() noexcept override
     {
@@ -117,6 +142,9 @@ public:
     }
 
 private:
+    std::filesystem::path                          dataDirectory_;
+    std::unique_ptr<core::data::DatabaseService>   database_;
+    std::optional<core::data::FontScaleSnapshot>   startupScale_;
     std::filesystem::path                          worker_;
     std::vector<std::byte>                         archive_;
     std::optional<plugin::Ed25519PublicKey>        key_;
@@ -369,10 +397,57 @@ public:
         if (started)
         {
             workerState_ = app::PluginViewState::Enabled;
+            scale_       = services_.startup_scale();
         }
         return started;
     }
 
+    std::optional<int> font_scale() const
+    {
+        return !closing_ && scale_ ? std::optional{scale_->percent_} : std::nullopt;
+    }
+    app::Status set_font_scale(int percent, std::function<void(app::Status)> completion)
+    {
+        if (closing_ || !scale_ || !root_.accepts_commands())
+            return failure(domain::ErrorCode::InvalidState, "settings.unavailable");
+        if (!completion || percent < 100 || percent > 200 || percent % 25 != 0)
+            return failure(domain::ErrorCode::InvalidArgument, "settings.invalidScale");
+        if (savingScale_)
+            return failure(domain::ErrorCode::Busy, "settings.saving");
+        /* en: Hand the committed snapshot back through the completion queue; the UI never reads the connection.
+         * zh_CN: 通过终态队列交回已提交快照，UI 不访问连接。
+         */
+        auto saved{std::make_shared<std::optional<core::data::FontScaleSnapshot>>()};
+        auto posted{root_.post(
+            app::WorkerDomain::Database, operation(domain::SteadyTimePoint::clock::now() + 5s),
+            [this, saved, percent, revision = scale_->revision_](const domain::OperationContext&,
+                                                                 std::stop_token) -> app::Status {
+                auto result{services_.save_scale(percent, revision)};
+                if (!result)
+                {
+                    if (result.error().code_ == domain::ErrorCode::Conflict)
+                    {
+                        /* en: Refresh for the user's next decision, never retry a conflicting edit implicitly.
+                           zh_CN: 为用户下一次选择刷新快照，绝不自动重试有冲突的编辑。 */
+                        auto current{services_.load_scale()};
+                        if (!current)
+                            return std::unexpected{std::move(current.error())};
+                        *saved = *current;
+                    }
+                    return std::unexpected{std::move(result.error())};
+                }
+                *saved = *result;
+                return {};
+            },
+            [this, saved, completion = std::move(completion)](domain::OperationId, app::Status result) noexcept {
+                savingScale_ = false;
+                if (*saved)
+                    scale_ = **saved;
+                completion(std::move(result));
+            })};
+        savingScale_ = posted.has_value();
+        return posted;
+    }
     app::PluginViewState local_source_state() const noexcept override
     {
         using enum app::PluginViewState;
@@ -656,6 +731,10 @@ public:
     {
         closing_ = true;
         auto result{root_.shutdown()};
+        /* en: A reentrant shutdown is rejected before admission closes; keep the running session usable.
+           zh_CN: 重入关停会在关闭准入前被拒绝，仍在运行的会话必须保持可用。 */
+        if (root_.accepts_commands())
+            closing_ = false;
         return result && closingDisposeError_ ? std::unexpected(*closingDisposeError_) : result;
     }
 
@@ -863,24 +942,28 @@ private:
         }
     }
 
-    std::optional<domain::ServiceError>       closingDisposeError_{};
-    app::PluginViewState                      workerState_{app::PluginViewState::Unavailable};
-    LocalServices&                            services_;
-    app::CompositionRoot                      root_;
-    app::PlayerService                        player_;
-    std::shared_ptr<Track>                    track_;
-    std::optional<domain::ErrorCode>          stopError_{};
-    std::optional<std::uint32_t>              pendingSeek_{};
-    std::optional<plugin::LocalFileSelection> pendingFile_{};
-    bool                                      finished_{};
-    bool                                      closing_{};
+    std::optional<domain::ServiceError>          closingDisposeError_{};
+    app::PluginViewState                         workerState_{app::PluginViewState::Unavailable};
+    LocalServices&                               services_;
+    app::CompositionRoot                         root_;
+    app::PlayerService                           player_;
+    std::shared_ptr<Track>                       track_;
+    std::optional<domain::ErrorCode>             stopError_{};
+    std::optional<std::uint32_t>                 pendingSeek_{};
+    std::optional<plugin::LocalFileSelection>    pendingFile_{};
+    std::optional<core::data::FontScaleSnapshot> scale_;
+    bool                                         savingScale_{};
+    bool                                         finished_{};
+    bool                                         closing_{};
 };
 
 LocalPlaybackSession::LocalPlaybackSession(std::filesystem::path worker, std::vector<std::byte> archive,
                                            std::optional<plugin::Ed25519PublicKey> key,
-                                           std::unique_ptr<audio::IAudioOutput>    output)
-    : impl_{std::make_unique<Impl>(std::make_unique<LocalServices>(std::move(worker), std::move(archive), key),
-                                   std::move(output))}
+                                           std::unique_ptr<audio::IAudioOutput>    output,
+                                           std::filesystem::path                   dataDirectory)
+    : impl_{std::make_unique<Impl>(
+          std::make_unique<LocalServices>(std::move(worker), std::move(archive), key, std::move(dataDirectory)),
+          std::move(output))}
 {
 }
 LocalPlaybackSession::~LocalPlaybackSession()
@@ -899,6 +982,14 @@ LocalPlaybackSession::~LocalPlaybackSession()
 app::Status LocalPlaybackSession::start()
 {
     return impl_->start();
+}
+std::optional<int> LocalPlaybackSession::font_scale() const
+{
+    return impl_->font_scale();
+}
+app::Status LocalPlaybackSession::set_font_scale(int percent, std::function<void(app::Status)> completion)
+{
+    return impl_->set_font_scale(percent, std::move(completion));
 }
 app::PluginApplicationService& LocalPlaybackSession::plugins() noexcept
 {

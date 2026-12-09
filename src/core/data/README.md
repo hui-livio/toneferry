@@ -4,4 +4,6 @@
 
 [`0001_initial.sql`](migrations/0001_initial.sql) 及其 SHA-256 摘要在构建时嵌入模块。首次打开空库时，表、索引和 `schema_migrations` 记录一起提交。重开时核对结构、版本和摘要。启动检查包括 SQLite 连接 PRAGMA、`quick_check` 和外键完整性。详细约定见 [12 数据契约](../../../docs/12-数据访问与持久化详细设计.md)。
 
-此阶段的服务通过 SQLite3 C API 执行启动和迁移。ormpp Repository 接入尚未实现；目标是简单单表查询使用实体映射，复杂多表查询使用 `query_s`，见[查询与映射约定](../../../docs/12-数据访问与持久化详细设计.md#orm-和-dto-约束)。桌面组合根接入、续播恢复和 `ctx.storage` 由后续切片交付。已有库若需升级，须先实现已验证的一致性备份流程。
+启动和迁移使用 SQLite3 C API。字体比例 `appearance.fontScale` 是设置仓储的首个切片：通过 ormpp 类型化实体读取同一快照，写入前在事务内比较整个 settings 表的修订号，提交成功才向桌面返回新值。全栈桌面在持有 `instance.lock` 后启动 Database 执行域，关停时先关闭连接、最后释放锁。无持久化参数的测试会话不打开数据库。
+
+多表投影的契约见[查询与映射约定](../../../docs/12-数据访问与持久化详细设计.md#orm-和-dto-约束)。队列续播、`ctx.storage` 和迁移前一致性备份尚未接入。

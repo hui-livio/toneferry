@@ -7,6 +7,16 @@ export namespace tone_ferry::core::data
 {
 
 /**
+ * en: Font scale in percent and the maximum revision across all settings (zero for an empty table).
+ * zh_CN: 字体缩放百分比，以及所有设置的最大修订号（空表为零）。
+ */
+struct FontScaleSnapshot
+{
+    int          percent_{100};
+    std::int64_t revision_{};
+};
+
+/**
  * en: Owns one SQLite connection. Construct, use and destroy it on the serial Database execution domain.
  * zh_CN: 独占一个 SQLite 连接。须在串行 Database 执行域内创建、使用和销毁。
  */
@@ -29,6 +39,21 @@ public:
      * zh_CN: 检查数据库一致性与外键。数据库损坏或不可读时返回错误。
      */
     [[nodiscard]] domain::Result<void> health() const;
+
+    /**
+     * en: Reads one consistent snapshot on the Database domain; a missing key means 100%, not a write.
+     * Malformed stored data or a failed read returns an error instead of a default snapshot.
+     * zh_CN: 在 Database 执行域读取一致快照；缺键取 100%，不写回。数据格式错误或读取失败时返回错误而非默认快照。
+     */
+    [[nodiscard]] domain::Result<FontScaleSnapshot> load_font_scale() const;
+
+    /**
+     * en: On the Database domain, atomically stores 100..200 in steps of 25 and returns the committed snapshot.
+     * Invalid input returns InvalidArgument; a stale aggregate revision returns Conflict. Other keys are preserved.
+     * zh_CN: 在 Database 执行域原子保存 100 至 200、步长 25 的值并返回已提交快照。参数无效返回 InvalidArgument，
+     * 聚合修订号过期返回 Conflict，保留其他键。
+     */
+    [[nodiscard]] domain::Result<FontScaleSnapshot> set_font_scale(int percent, std::int64_t expectedRevision);
 
     /**
      * en: Releases the owned connection on the Database execution domain.

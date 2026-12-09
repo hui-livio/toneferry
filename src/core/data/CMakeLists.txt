@@ -1,4 +1,7 @@
 find_package(SQLite3 3.35 REQUIRED)
+if(NOT EXISTS "${PROJECT_SOURCE_DIR}/third_party/ormpp/ormpp/query.hpp")
+    message(FATAL_ERROR "Prepare the pinned query headers with git submodule update --init third_party/ormpp")
+endif()
 
 set(initial_migration "${CMAKE_CURRENT_SOURCE_DIR}/migrations/0001_initial.sql")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${initial_migration}")
@@ -10,7 +13,8 @@ add_library(toneferry_core_data STATIC database_service.cpp)
 add_library(toneferry::core_data ALIAS toneferry_core_data)
 target_sources(toneferry_core_data
     PUBLIC FILE_SET CXX_MODULES FILES data.cppm
-    PRIVATE FILE_SET internal_modules TYPE CXX_MODULES BASE_DIRS "${CMAKE_CURRENT_BINARY_DIR}"
-        FILES "${CMAKE_CURRENT_BINARY_DIR}/initial_migration.cppm")
+    PRIVATE FILE_SET internal_modules TYPE CXX_MODULES BASE_DIRS "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}"
+        FILES "${CMAKE_CURRENT_BINARY_DIR}/initial_migration.cppm" settings_rows.cppm)
+target_include_directories(toneferry_core_data SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party/ormpp")
 target_link_libraries(toneferry_core_data PUBLIC toneferry::core_domain PRIVATE SQLite3::SQLite3)
 toneferry_enable_warnings(toneferry_core_data)

@@ -2,12 +2,14 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QStandardPaths>
 #include <QTemporaryFile>
 
 import std;
 import ToneFerry.Core.Application;
 import ToneFerry.Core.Plugin;
 import ToneFerry.Platform.Arch.QtAudioOutput;
+import ToneFerry.Platform.Arch.InstanceLock;
 import ToneFerry.Platform.Arch.LocalPlaybackSession;
 import ToneFerry.UI.Desktop.LocalPlayback;
 
@@ -19,6 +21,22 @@ int main(int argc, char** argv)
     using tone_ferry::core::application::HostOperation;
     using tone_ferry::core::application::run_logged_host_operation;
 
+    const auto base{QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)};
+    if (!QDir::isAbsolutePath(base))
+    {
+        std::cerr << "ToneFerry: no absolute user data directory\n";
+        return EXIT_FAILURE;
+    }
+    const std::filesystem::path dataDirectory{
+        QFile::encodeName(QDir{base}.filePath(QStringLiteral("toneferry"))).constData()};
+    /* en: Keep the lock until after session destruction; a second desktop must never open the writer.
+       zh_CN: 保持实例锁直到会话销毁，第二个桌面进程不得打开写库。 */
+    const auto lock{tone_ferry::platform::arch::InstanceLock::acquire(dataDirectory)};
+    if (!lock)
+    {
+        std::cerr << "ToneFerry: " << lock.error().messageKey_ << '\n';
+        return EXIT_FAILURE;
+    }
     const auto                              publicKeyBytes{QByteArray::fromHex(TONE_FERRY_PROVIDER_PUBLIC_KEY)};
     std::optional<plugin::Ed25519PublicKey> publicKey;
     if (std::cmp_equal(publicKeyBytes.size(), plugin::Ed25519PublicKey{}.size()))
@@ -41,10 +59,10 @@ int main(int argc, char** argv)
  */
     const auto worker{
         QDir{QApplication::applicationDirPath()}.filePath(QStringLiteral("toneferry_quickjs_startup_worker"))};
-    tone_ferry::platform::arch::LocalPlaybackSession session{QFile::encodeName(worker).constData(), std::move(archive),
-                                                             publicKey,
-                                                             tone_ferry::platform::arch::make_qt_audio_output()};
-    tone_ferry::ui::desktop::LocalPlayback           shell{
+    tone_ferry::platform::arch::LocalPlaybackSession session{
+        QFile::encodeName(worker).constData(), std::move(archive), publicKey,
+        tone_ferry::platform::arch::make_qt_audio_output(), dataDirectory};
+    tone_ferry::ui::desktop::LocalPlayback shell{
         session,
         sample ? std::filesystem::path{QFile::encodeName(sample->fileName()).constData()} : std::filesystem::path{}};
     const bool started{run_logged_host_operation(std::clog, HostOperation::Start, [&] { return shell.start(); })};

@@ -1,4 +1,5 @@
 #include <QApplication>
+#include <QComboBox>
 #include <QDialog>
 #include <QDir>
 #include <QElapsedTimer>
@@ -18,6 +19,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cerrno>
 #include <csignal>
+#include <sqlite3.h>
 #include <sys/wait.h>
 
 import std;
@@ -27,6 +29,7 @@ import ToneFerry.Core.Domain;
 import ToneFerry.Core.Plugin;
 import ToneFerry.Platform.Arch.QtAudioOutput;
 import ToneFerry.Platform.Arch.LocalPlaybackSession;
+import ToneFerry.Platform.Arch.InstanceLock;
 import ToneFerry.Test.MockAudioOutput;
 import ToneFerry.Test.OfficialPluginFixture;
 import ToneFerry.UI.Desktop.LocalPlayback;
@@ -689,6 +692,277 @@ TEST_CASE("desktop disables playback after stop failure closes the output")
     REQUIRE(run(false, true));
 }
 
+TEST_CASE("settings completion cannot reenter shutdown or close admission")
+{
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const auto directory{std::filesystem::path{profile.path().toStdString()}};
+    const auto lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey  key{1};
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
+                                       std::make_unique<RecordingOutput>(), directory};
+    REQUIRE(session.start());
+    bool delivered{};
+    bool committed{};
+    bool busy{};
+    REQUIRE(session.set_font_scale(125, [&](auto result) {
+        delivered = true;
+        committed = result.has_value();
+        auto stopped{session.shutdown()};
+        busy = !stopped && stopped.error().code_ == domain::ErrorCode::Busy;
+    }));
+    REQUIRE(wait_for([&] {
+        static_cast<void>(session.poll());
+        return delivered;
+    }));
+    CHECK(committed);
+    CHECK(busy);
+    CHECK(session.font_scale() == 125);
+    REQUIRE(session.shutdown());
+}
+
+TEST_CASE("second desktop exits before creating a database")
+{
+    const QTemporaryDir home;
+    REQUIRE(home.isValid());
+    const auto profile{std::filesystem::path{home.path().toStdString()} / "toneferry"};
+    const auto primary{arch::InstanceLock::acquire(profile)};
+    REQUIRE(primary);
+    QProcess second;
+    auto     environment{QProcessEnvironment::systemEnvironment()};
+    environment.insert(QStringLiteral("XDG_DATA_HOME"), home.path());
+    second.setProcessEnvironment(environment);
+    second.start(QStringLiteral(TONE_FERRY_DESKTOP_BINARY), {});
+    REQUIRE(second.waitForFinished(5000));
+    REQUIRE(second.exitStatus() == QProcess::NormalExit);
+    REQUIRE(second.exitCode() != 0);
+    CHECK(second.readAllStandardError().contains("instanceLock.busy"));
+    CHECK_FALSE(std::filesystem::exists(profile / "toneferry.db"));
+}
+
+TEST_CASE("desktop font size survives a process restart")
+{
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    for (const auto& phase : {QStringLiteral("write"), QStringLiteral("reopen")})
+    {
+        QProcess child;
+        auto     env{QProcessEnvironment::systemEnvironment()};
+        env.insert(QStringLiteral("TONEFERRY_SCALE_PROFILE"), directory.path());
+        env.insert(QStringLiteral("TONEFERRY_SCALE_PHASE"), phase);
+        child.setProcessEnvironment(env);
+        child.setProcessChannelMode(QProcess::MergedChannels);
+        child.start(QCoreApplication::applicationFilePath(), {QStringLiteral("font scale persistence child")});
+        REQUIRE(child.waitForFinished(5000));
+        INFO(child.readAll().toStdString());
+        REQUIRE(child.exitStatus() == QProcess::NormalExit);
+        REQUIRE(child.exitCode() == 0);
+    }
+}
+
+TEST_CASE("font scale persistence child", "[.][settings-child]")
+{
+    const auto profile{std::filesystem::path{qgetenv("TONEFERRY_SCALE_PROFILE").toStdString()}};
+    const auto lock{arch::InstanceLock::acquire(profile)};
+    REQUIRE(lock);
+    const bool                restart{qgetenv("TONEFERRY_SCALE_PHASE") == "reopen"};
+    const fixture::FixtureKey key{1};
+    {
+        arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
+                                           std::make_unique<RecordingOutput>(), profile};
+        desktop::LocalPlayback     shell{session, TONE_FERRY_SAMPLE};
+        auto*                      window{playback_window()};
+        REQUIRE(window);
+        const auto original{window->font()};
+        REQUIRE(shell.start());
+        auto* combo{window->findChild<QComboBox*>(QStringLiteral("fontScale"))};
+        auto* sample{window->findChild<QPushButton*>(QStringLiteral("playSample"))};
+        REQUIRE(combo);
+        REQUIRE(sample);
+        REQUIRE(combo->isVisible());
+        REQUIRE(combo->isEnabled());
+        CHECK((combo->focusPolicy() & Qt::TabFocus) != 0);
+        CHECK_FALSE(combo->accessibleName().isEmpty());
+        REQUIRE(combo->count() == 5);
+        for (int index{}; index < combo->count(); ++index)
+        {
+            CHECK(combo->itemText(index) == QStringLiteral("%1%").arg(100 + 25 * index));
+        }
+        const auto check_size = [&](int percent) {
+            REQUIRE(combo->currentData().toInt() == percent);
+            if (original.pixelSize() > 0)
+            {
+                CHECK(sample->font().pixelSize() == qRound(original.pixelSize() * percent / 100.0));
+            }
+            else
+            {
+                CHECK(qFuzzyCompare(sample->font().pointSizeF(), original.pointSizeF() * percent / 100.0));
+            }
+        };
+        check_size(restart ? 200 : 100);
+        if (!restart)
+        {
+            auto* toggle{window->findChild<QPushButton*>(QStringLiteral("toggleLocalProvider"))};
+            REQUIRE(toggle);
+            window->activateWindow();
+            toggle->setFocus();
+            REQUIRE(wait_for([&] { return toggle->hasFocus(); }));
+            QTest::keyClick(toggle, Qt::Key_Tab);
+            REQUIRE(combo->hasFocus());
+            for (const auto& [keyCode, percent] : {
+                     std::pair{Qt::Key_Down, 125},
+                     std::pair{Qt::Key_End,  200}
+            })
+            {
+                QTest::keyClick(combo, keyCode);
+                REQUIRE(wait_for([&] { return session.font_scale() == percent && combo->isEnabled(); }));
+                check_size(percent);
+                REQUIRE(combo->hasFocus());
+            }
+        }
+        else
+        {
+            /* en: Close before the next event-loop turn; shutdown may deliver an accepted save inline.
+             * zh_CN: 在下一轮事件循环前关窗；关停期间可能同步交付已受理的保存回调。
+             */
+            QTest::keyClick(combo, Qt::Key_Up);
+            REQUIRE(window->close());
+            QApplication::processEvents();
+            CHECK_FALSE(combo->isEnabled());
+        }
+        REQUIRE(shell.shutdown());
+    }
+}
+
+TEST_CASE("desktop font size keeps the committed value when storage rejects the write")
+{
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    const fixture::FixtureKey  key{1};
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
+                                       std::make_unique<RecordingOutput>(), directory.path().toStdString()};
+    desktop::LocalPlayback     shell{session, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* combo{window->findChild<QComboBox*>(QStringLiteral("fontScale"))};
+    auto* feedback{window->findChild<QLabel*>(QStringLiteral("fontScaleStatus"))};
+    REQUIRE(combo);
+    REQUIRE(feedback);
+    QTest::keyClick(combo, Qt::Key_Down);
+    REQUIRE(wait_for([&] { return session.font_scale() == 125 && combo->isEnabled(); }));
+    const auto savedFont{window->font()};
+
+    /* en: Reject only settings writes in this disposable database, without waiting for a lock timeout.
+     * zh_CN: 仅拒绝此临时库的设置写入，无需等待锁超时。
+     */
+    sqlite3*   raw{};
+    const auto opened{sqlite3_open_v2(QFile::encodeName(directory.filePath(QStringLiteral("toneferry.db"))).constData(),
+                                      &raw, SQLITE_OPEN_READWRITE, nullptr)};
+    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db{raw, sqlite3_close};
+    REQUIRE(opened == SQLITE_OK);
+    REQUIRE(sqlite3_exec(db.get(),
+                         "CREATE TRIGGER reject_insert BEFORE INSERT ON settings "
+                         "BEGIN SELECT RAISE(ABORT, 'test'); END;"
+                         "CREATE TRIGGER reject_update BEFORE UPDATE ON settings "
+                         "BEGIN SELECT RAISE(ABORT, 'test'); END;",
+                         nullptr, nullptr, nullptr) == SQLITE_OK);
+    QTest::keyClick(combo, Qt::Key_Down);
+    REQUIRE(wait_for([&] { return feedback->isVisible() && feedback->text().contains(QStringLiteral("could not")); }));
+    CHECK(combo->isEnabled());
+    CHECK(combo->currentText() == QStringLiteral("125%"));
+    CHECK(window->font() == savedFont);
+    CHECK(session.font_scale() == 125);
+    REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("desktop font size reconciles pending saves with session state", "[font-scale]")
+{
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    const auto profile{std::filesystem::path{directory.path().toStdString()}};
+    const auto lock{arch::InstanceLock::acquire(profile)};
+    REQUIRE(lock);
+    const fixture::FixtureKey  key{1};
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
+                                       std::make_unique<RecordingOutput>(), profile};
+    desktop::LocalPlayback     shell{session, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* combo{window->findChild<QComboBox*>(QStringLiteral("fontScale"))};
+    auto* feedback{window->findChild<QLabel*>(QStringLiteral("fontScaleStatus"))};
+    REQUIRE(combo);
+    REQUIRE(feedback);
+    const auto original{window->font()};
+    const auto open_probe = [&](int flags) {
+        sqlite3*   raw{};
+        const auto code{sqlite3_open_v2((profile / "toneferry.db").c_str(), &raw, flags, nullptr)};
+        std::unique_ptr<sqlite3, decltype(&sqlite3_close)> connection{raw, sqlite3_close};
+        REQUIRE(code == SQLITE_OK);
+        return connection;
+    };
+    const auto stored_scale = [](sqlite3* db) -> std::optional<int> {
+        sqlite3_stmt* raw{};
+        const auto code{sqlite3_prepare_v2(db, "SELECT value_json FROM settings WHERE key='appearance.fontScale'", -1,
+                                           &raw, nullptr)};
+        const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> query{raw, sqlite3_finalize};
+        REQUIRE(code == SQLITE_OK);
+        const auto step{sqlite3_step(query.get())};
+        if (step == SQLITE_DONE)
+            return std::nullopt;
+        REQUIRE(step == SQLITE_ROW);
+        return sqlite3_column_int(query.get(), 0);
+    };
+    SECTION("external shutdown drains the successful callback without updating the window")
+    {
+        const auto reader{open_probe(SQLITE_OPEN_READONLY)};
+        QTest::keyClick(combo, Qt::Key_Down);
+        /* en: Observe a real commit via a separate snapshot, without polling the session or processing Qt events.
+         * zh_CN: 通过独立快照观察真实提交，等待期间既不轮询会话，也不处理 Qt 事件。
+         */
+        const auto deadline{std::chrono::steady_clock::now() + 5s};
+        while (stored_scale(reader.get()) != 125 && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(2ms);
+        REQUIRE(stored_scale(reader.get()) == 125);
+        REQUIRE(session.font_scale() == 100);
+        REQUIRE_FALSE(combo->isEnabled());
+        REQUIRE(session.shutdown());
+        CHECK_FALSE(session.font_scale().has_value());
+        CHECK_FALSE(combo->isEnabled());
+        CHECK(combo->currentData().toInt() == 100);
+        CHECK(window->font() == original);
+        CHECK_FALSE(feedback->isVisible());
+    }
+    SECTION("a conflict refreshes the displayed scale and an explicit second choice saves")
+    {
+        const auto writer{open_probe(SQLITE_OPEN_READWRITE)};
+        REQUIRE(sqlite3_exec(writer.get(),
+                             "INSERT INTO settings(key,value_json,revision,updated_at) "
+                             "VALUES ('appearance.fontScale','150',1,0)",
+                             nullptr, nullptr, nullptr) == SQLITE_OK);
+        REQUIRE(session.font_scale() == 100);
+        QTest::keyClick(combo, Qt::Key_Down);
+        REQUIRE(wait_for([&] { return combo->isEnabled(); }));
+        CHECK(session.font_scale() == 150);
+        CHECK(combo->currentData().toInt() == 150);
+        if (original.pixelSize() > 0)
+            CHECK(window->font().pixelSize() == qRound(original.pixelSize() * 1.5));
+        else
+            CHECK(qFuzzyCompare(window->font().pointSizeF(), original.pointSizeF() * 1.5));
+        REQUIRE(feedback->isVisible());
+        CHECK(feedback->text().contains(QStringLiteral("changed elsewhere")));
+        CHECK(stored_scale(writer.get()) == 150);
+        QTest::keyClick(combo, Qt::Key_Down);
+        REQUIRE(wait_for([&] { return combo->isEnabled(); }));
+        CHECK(session.font_scale() == 175);
+        CHECK(combo->currentData().toInt() == 175);
+        CHECK(feedback->text() == QStringLiteral("Font size saved."));
+        CHECK(stored_scale(writer.get()) == 175);
+    }
+}
+
 TEST_CASE("desktop controls remain usable across pre-PCM resume and natural completion")
 {
     const fixture::FixtureKey  key{1};
@@ -699,6 +973,10 @@ TEST_CASE("desktop controls remain usable across pre-PCM resume and natural comp
     REQUIRE(shell.start());
     auto* window{playback_window()};
     REQUIRE(window);
+    const auto* fontScale{window->findChild<QComboBox*>(QStringLiteral("fontScale"))};
+    REQUIRE(fontScale);
+    CHECK_FALSE(fontScale->isVisible());
+    CHECK_FALSE(fontScale->isEnabled());
     auto* sample{window->findChild<QPushButton*>(QStringLiteral("playSample"))};
     auto* status{window->findChild<QLabel*>(QStringLiteral("playbackStatus"))};
     REQUIRE(sample);

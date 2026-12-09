@@ -1,3 +1,6 @@
 [submodule "third_party/iguana"]
 	path = third_party/iguana
 	url = https://github.com/qicosmos/iguana.git
+[submodule "third_party/ormpp"]
+	path = third_party/ormpp
+	url = https://github.com/qicosmos/ormpp.git
