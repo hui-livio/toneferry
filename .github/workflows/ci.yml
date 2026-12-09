@@ -64,7 +64,7 @@ jobs:
 
       - name: Check formatting
         if: matrix.preset == 'debug'
-        run: ./tools/format.sh --check
+        run: ./scripts/format.sh --check
 
       - name: Check module navigation with the Debug database
         if: matrix.preset == 'debug'
