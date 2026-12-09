@@ -63,8 +63,10 @@ public:
  * zh_CN: 启动已验签的音源并打开默认输出，然后才接受工作。
  */
     [[nodiscard]] core::application::Status start();
-    /** en: Reads the last committed scale on the session owner; absent before startup, after shutdown or without storage.
-     * zh_CN: 在拥有者线程读取最近提交的字体比例；未启动、已关停或无存储时为空。
+    /** en: On the owner thread, reads the last committed scale even if startup failed after loading it.
+     * Absent until loaded or after shutdown. A readable scale does not imply edits are accepted.
+     * zh_CN: 在拥有者线程读取最近提交的字体比例，即使加载后的启动步骤失败也可读取。
+     * 加载前或关停后为空；可读取不表示可编辑。
      */
     [[nodiscard]] std::optional<int> font_scale() const;
     /** en: Posts one revision-checked change on the owner. Rejection is synchronous; after admission, poll or

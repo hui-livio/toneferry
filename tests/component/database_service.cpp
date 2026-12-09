@@ -114,6 +114,28 @@ private:
 };
 } /* namespace */
 
+TEST_CASE("shutdown WAL checkpoint reports pinned frames and honors its deadline", "[database][checkpoint]")
+{
+    using namespace std::chrono_literals;
+    using Clock = std::chrono::steady_clock;
+    DatabaseDirectory files;
+    auto              service{data::DatabaseService::open(files.data_directory())};
+    REQUIRE(service);
+    Probe reader{files.database_path()};
+    reader.execute("BEGIN");
+    REQUIRE(reader.scalar("SELECT count(*) FROM settings") == "0");
+    REQUIRE((*service)->set_font_scale(175, 0));
+    auto blocked{(*service)->checkpoint(Clock::now() + 1s)};
+    REQUIRE_FALSE(blocked);
+    CHECK(blocked.error().code_ == domain::ErrorCode::Busy);
+    reader.execute("COMMIT");
+    auto expired{(*service)->checkpoint(Clock::now() - 1ms)};
+    REQUIRE_FALSE(expired);
+    CHECK(expired.error().code_ == domain::ErrorCode::DeadlineExceeded);
+    REQUIRE((*service)->checkpoint(Clock::now() + 1s));
+    CHECK(reader.scalar("SELECT value_json FROM settings WHERE key='appearance.fontScale'") == "175");
+}
+
 TEST_CASE("DB-01 applies the initial SQLite migration once", "[database]")
 {
     const DatabaseDirectory files;

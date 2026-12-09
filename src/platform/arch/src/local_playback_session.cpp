@@ -113,9 +113,9 @@ public:
     {
         return {};
     }
-    app::Status checkpoint_storage(domain::SteadyTimePoint) override
+    app::Status checkpoint_storage(domain::SteadyTimePoint deadline) override
     {
-        return {};
+        return database_ ? database_->checkpoint(deadline) : app::Status{};
     }
     void close_storage() noexcept override
     {
@@ -404,7 +404,14 @@ public:
 
     std::optional<int> font_scale() const
     {
-        return !closing_ && scale_ ? std::optional{scale_->percent_} : std::nullopt;
+        if (closing_)
+            return std::nullopt;
+        /* en: Storage may have loaded the scale before a later startup step failed or threw.
+         * Keep that snapshot readable without opening command admission.
+         * zh_CN: 后续启动步骤失败或抛出异常时，存储可能已读到字号。此快照仍可读取，但不开放命令准入。
+         */
+        const auto snapshot{scale_ ? scale_ : services_.startup_scale()};
+        return snapshot ? std::optional{snapshot->percent_} : std::nullopt;
     }
     app::Status set_font_scale(int percent, std::function<void(app::Status)> completion)
     {

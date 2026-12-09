@@ -745,7 +745,7 @@ TEST_CASE("desktop font size survives a process restart")
 {
     const QTemporaryDir directory;
     REQUIRE(directory.isValid());
-    for (const auto& phase : {QStringLiteral("write"), QStringLiteral("reopen")})
+    for (const auto& phase : {QStringLiteral("write"), QStringLiteral("audio-open-failure"), QStringLiteral("reopen")})
     {
         QProcess child;
         auto     env{QProcessEnvironment::systemEnvironment()};
@@ -766,20 +766,47 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
     const auto profile{std::filesystem::path{qgetenv("TONEFERRY_SCALE_PROFILE").toStdString()}};
     const auto lock{arch::InstanceLock::acquire(profile)};
     REQUIRE(lock);
-    const bool                restart{qgetenv("TONEFERRY_SCALE_PHASE") == "reopen"};
+    const auto                phase{qgetenv("TONEFERRY_SCALE_PHASE")};
+    const bool                restart{phase == "reopen"};
     const fixture::FixtureKey key{1};
     {
-        arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
-                                           std::make_unique<RecordingOutput>(), profile};
+        auto output{std::make_unique<audio::test::MockAudioOutput>(1024, std::vector<std::size_t>{})};
+        if (phase == "audio-open-failure")
+            output->set_devices({});
+        arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                           profile};
         desktop::LocalPlayback     shell{session, TONE_FERRY_SAMPLE};
         auto*                      window{playback_window()};
         REQUIRE(window);
         const auto original{window->font()};
-        REQUIRE(shell.start());
+        REQUIRE_FALSE(session.font_scale().has_value());
+        const auto started{shell.start()};
         auto* combo{window->findChild<QComboBox*>(QStringLiteral("fontScale"))};
         auto* sample{window->findChild<QPushButton*>(QStringLiteral("playSample"))};
         REQUIRE(combo);
         REQUIRE(sample);
+        if (phase == "audio-open-failure")
+        {
+            REQUIRE_FALSE(started);
+            REQUIRE(started.error().code_ == domain::ErrorCode::AudioDeviceUnavailable);
+            const auto* status{window->findChild<QLabel*>(QStringLiteral("playbackStatus"))};
+            REQUIRE(status);
+            REQUIRE(status->isVisible());
+            CHECK(status->text().contains(QStringLiteral("Audio output is unavailable")));
+            if (original.pixelSize() > 0)
+                CHECK(status->font().pixelSize() == original.pixelSize() * 2);
+            else
+                CHECK(qFuzzyCompare(status->font().pointSizeF(), original.pointSizeF() * 2));
+            CHECK_FALSE(combo->isEnabled());
+            CHECK(session.font_scale() == 200);
+            const auto edit{session.set_font_scale(100, [](auto) {})};
+            REQUIRE_FALSE(edit);
+            CHECK(edit.error().code_ == domain::ErrorCode::InvalidState);
+            REQUIRE(shell.shutdown());
+            CHECK_FALSE(session.font_scale().has_value());
+            return;
+        }
+        REQUIRE(started);
         REQUIRE(combo->isVisible());
         REQUIRE(combo->isEnabled());
         CHECK((combo->focusPolicy() & Qt::TabFocus) != 0);
