@@ -5,7 +5,10 @@ module;
 #include <QThread>
 
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+#include <QSocketNotifier>
 #include <QtMultimedia/private/qplatformmediaintegration_p.h>
+#include <cerrno>
+#include <pipewire/pipewire.h>
 #endif
 
 module ToneFerry.Platform.Arch.QtAudioOutput;
@@ -80,6 +83,84 @@ template <typename Sample> auto device_callback(std::shared_ptr<detail::QtOutput
         buffer->fill(std::as_writable_bytes(std::span{samples.data(), static_cast<std::size_t>(samples.size())}));
     };
 }
+
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+/* en: Qt's sink does not always report daemon loss. Listen to the same default PipeWire remote on the Qt device thread.
+ * zh_CN: Qt 输出不一定报告服务断线；在 Qt 设备线程上监听同一默认 PipeWire 服务。
+ */
+class PipeWireConnectionWatch
+{
+public:
+    explicit PipeWireConnectionWatch(std::atomic_bool& lost) : lost_{lost}
+    {
+    }
+
+    [[nodiscard]] bool start()
+    {
+        if (!loop_ || !context_ || !core_ || pw_core_add_listener(core_.get(), &listener_, &kEvents, &lost_) < 0)
+        {
+            return false;
+        }
+        const auto fd{pw_loop_get_fd(loop_.get())};
+        if (fd < 0)
+        {
+            return false;
+        }
+        notifier_.emplace(fd, QSocketNotifier::Read);
+        QObject::connect(&*notifier_, &QSocketNotifier::activated, &*notifier_, [this] {
+            pw_loop_enter(loop_.get());
+            const auto result{pw_loop_iterate(loop_.get(), 0)};
+            pw_loop_leave(loop_.get());
+            if (result < 0 && result != -EINTR)
+            {
+                lost_.store(true);
+            }
+            if (lost_.load())
+            {
+                notifier_->setEnabled(false);
+            }
+        });
+        return true;
+    }
+
+private:
+    struct Library
+    {
+        Library()
+        {
+            pw_init(nullptr, nullptr);
+        }
+        ~Library()
+        {
+            pw_deinit();
+        }
+    } library_;
+
+    static constexpr auto kEvents{[] {
+        pw_core_events events{};
+        events.version = PW_VERSION_CORE_EVENTS;
+        events.error   = [](void* data, std::uint32_t id, int, int, const char*) noexcept {
+            if (id == PW_ID_CORE)
+            {
+                static_cast<std::atomic_bool*>(data)->store(true);
+            }
+        };
+        return events;
+    }()};
+
+    std::atomic_bool&                                          lost_;
+    std::unique_ptr<pw_loop, decltype(&pw_loop_destroy)>       loop_{pw_loop_new(nullptr), &pw_loop_destroy};
+    std::unique_ptr<pw_context, decltype(&pw_context_destroy)> context_{
+        loop_ ? pw_context_new(loop_.get(), nullptr, 0) : nullptr, &pw_context_destroy};
+    /* en: The listener stays alive until the core is destroyed; the notifier is removed before either.
+     * zh_CN: 监听对象存活到 core 销毁；通知器先于两者移除。
+     */
+    spa_hook                                                listener_{};
+    std::unique_ptr<pw_core, decltype(&pw_core_disconnect)> core_{
+        context_ ? pw_context_connect(context_.get(), nullptr, 0) : nullptr, &pw_core_disconnect};
+    std::optional<QSocketNotifier> notifier_;
+};
+#endif
 
 class QtAudioOutput final : public audio::IAudioOutput
 {
@@ -160,7 +241,8 @@ public:
             }
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
             /* shortcut: reject PulseAudio until Qt safely handles stream restart after a server disconnect. */
-            if (QPlatformMediaIntegration::audioBackendName() == QLatin1StringView{"PulseAudio"})
+            const auto backend{QPlatformMediaIntegration::audioBackendName()};
+            if (backend == QLatin1StringView{"PulseAudio"})
             {
                 return audio::detail::error(domain::ErrorCode::Unsupported, "audio.pulseaudio_output_unsupported");
             }
@@ -175,6 +257,17 @@ public:
             {
                 return unavailable();
             }
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+            std::unique_ptr<PipeWireConnectionWatch> watch;
+            if (backend == QLatin1StringView{"PipeWire"})
+            {
+                watch = std::make_unique<PipeWireConnectionWatch>(lost_);
+                if (!watch->start())
+                {
+                    return unavailable();
+                }
+            }
+#endif
             auto* devices{new QMediaDevices(sink.get())};
             QObject::connect(devices, &QMediaDevices::audioOutputsChanged, sink.get(),
                              [this, id = device.id(), stream = sink.get()] {
@@ -188,6 +281,9 @@ public:
                              [this](QtAudio::State state) { state_.store(state); });
             sink->setVolume(gain_);
             sink_ = std::move(sink);
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+            connectionWatch_ = std::move(watch);
+#endif
             return *pcm;
         })};
         if (opened)
@@ -303,6 +399,9 @@ public:
             on_device([this] {
                 sink_->reset();
                 sink_.reset();
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+                connectionWatch_.reset();
+#endif
             });
             buffer_.reset();
             format_.reset();
@@ -337,11 +436,14 @@ private:
         return lost_.load() || (buffer_ && state_.load() == QtAudio::StoppedState);
     }
 
-    QThread                                 thread_;
-    QObject*                                context_{};
-    std::unique_ptr<QAudioSink>             sink_;
-    std::atomic<QtAudio::State>             state_{QtAudio::StoppedState};
-    std::atomic_bool                        lost_{};
+    QThread                     thread_;
+    QObject*                    context_{};
+    std::unique_ptr<QAudioSink> sink_;
+    std::atomic<QtAudio::State> state_{QtAudio::StoppedState};
+    std::atomic_bool            lost_{};
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    std::unique_ptr<PipeWireConnectionWatch> connectionWatch_;
+#endif
     std::shared_ptr<detail::QtOutputBuffer> buffer_;
     std::optional<audio::PcmFormat>         format_;
     float                                   gain_{1.0F};
