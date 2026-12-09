@@ -51,6 +51,21 @@ struct StorageScope
 using StorageHost = std::function<core::domain::Result<std::optional<std::vector<std::byte>>>(
     const StorageScope&, std::string_view, const core::domain::OperationContext&)>;
 
+/** en: One ordered change: nullopt removes the key; otherwise the owned bytes contain one UTF-8 JSON value.
+ * zh_CN: 单个有序变更；nullopt 删除键，否则自有字节包含一个 UTF-8 JSON 值。 */
+struct StorageWrite
+{
+    std::string                           key_;
+    std::optional<std::vector<std::byte>> value_;
+};
+
+/** en: On Plugin, apply the entire owned batch atomically under the signed scope and deadline. Borrowed arguments
+ * expire on return. Enforce final occupancy in the transaction; return OutcomeUnknown for an unconfirmed commit.
+ * zh_CN: 在 Plugin 域按签名范围和截止时间原子应用自有批次；借用参数在返回时失效。
+ * 事务内检查最终占用；无法确认提交时返回 OutcomeUnknown。 */
+using StorageWriter = std::function<core::domain::Result<void>(const StorageScope&, std::vector<StorageWrite>,
+                                                               const core::domain::OperationContext&)>;
+
 /**
  * @brief 持有已验签且完成初始化的本地 Provider 进程。
  * start 使用宿主配置的 Worker 绝对路径和官方公钥。调用方在同一 Plugin 执行域串行调用。
@@ -59,12 +74,13 @@ using StorageHost = std::function<core::domain::Result<std::optional<std::vector
 class LocalProviderSession
 {
 public:
-    /** en: The session owns both callbacks; an empty storage host disables storage even with a signed grant.
-     * zh_CN: 会话持有两个回调；存储宿主为空时即使存在签名授权也不注入存储。 */
+    /** en: The session owns its callbacks. Storage requires a signed grant and reader; writes also require a writer.
+     * zh_CN: 会话持有回调；存储需要签名授权和读取回调，写入还需写入回调。 */
     [[nodiscard]] static core::domain::Result<std::unique_ptr<LocalProviderSession>>
     start(const std::filesystem::path& trustedWorker, std::span<const std::byte> archive,
           const std::optional<core::plugin::Ed25519PublicKey>& officialKey,
-          const core::domain::OperationContext& operation, ProviderLogSink logger = {}, StorageHost storage = {});
+          const core::domain::OperationContext& operation, ProviderLogSink logger = {}, StorageHost storage = {},
+          StorageWriter writer = {});
 
     LocalProviderSession(const LocalProviderSession&)            = delete;
     LocalProviderSession& operator=(const LocalProviderSession&) = delete;

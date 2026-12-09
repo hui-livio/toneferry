@@ -621,11 +621,196 @@ template <std::size_t Size> std::string_view wire_text(const std::array<char, Si
     return {text.data(), static_cast<std::size_t>(end - text.begin())};
 }
 
+enum class StorageMethod
+{
+    Get,
+    Set,
+    Remove,
+    Batch
+};
+
+enum class StorageFailure
+{
+    Invalid,
+    Limit,
+    JsException
+};
+
+struct StorageAtom
+{
+    JSContext* context_;
+    JSAtom     atom_;
+    StorageAtom(JSContext* context, JSAtom atom) : context_{context}, atom_{atom}
+    {
+        if (!atom_)
+            throw StorageFailure::JsException;
+    }
+    StorageAtom(const StorageAtom&)            = delete;
+    StorageAtom& operator=(const StorageAtom&) = delete;
+    ~StorageAtom()
+    {
+        JS_FreeAtom(context_, atom_);
+    }
+};
+
+struct OwnKeys
+{
+    JSContext*      context_;
+    JSPropertyEnum* keys_{};
+    std::uint32_t   size_{};
+
+    OwnKeys(JSContext* context, JSValue object) : context_{context}
+    {
+        if (JS_GetOwnPropertyNames(context, &keys_, &size_, object,
+                                   JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK | JS_GPN_PRIVATE_MASK) < 0)
+            throw StorageFailure::JsException;
+    }
+    OwnKeys(const OwnKeys&)            = delete;
+    OwnKeys& operator=(const OwnKeys&) = delete;
+    ~OwnKeys()
+    {
+        JS_FreePropertyEnum(context_, keys_, size_);
+    }
+};
+
+JSValue own_data(JSContext* context, JSValue object, JSAtom atom)
+{
+    JSPropertyDescriptor desc{};
+    const int            found{JS_GetOwnProperty(context, &desc, object, atom)};
+    if (found != 1)
+        throw found < 0 ? StorageFailure::JsException : StorageFailure::Invalid;
+    JS_FreeValue(context, desc.getter);
+    JS_FreeValue(context, desc.setter);
+    if ((desc.flags & (JS_PROP_ENUMERABLE | JS_PROP_GETSET)) != JS_PROP_ENUMERABLE)
+    {
+        JS_FreeValue(context, desc.value);
+        throw StorageFailure::Invalid;
+    }
+    return desc.value;
+}
+
+/* en: Accept null, booleans, finite numbers, strings, dense arrays and plain records up to 64 containers deep.
+ * Inspect every own key and reject accessors, hidden/symbol fields and exotic objects rather than dropping data.
+ * zh_CN: 支持 null、布尔值、有限数、字符串及最多 64 层的稠密数组和普通记录。检查全部自有键，拒绝访问器、隐藏或符号字段和特殊对象，绝不静默丢弃。 */
+struct StorageEncoder
+{
+    JSContext* context_;
+    JSClassID  recordClass_;
+    JSValue    ticket_;
+    JSValue    playbackAlias_;
+
+    void container(JSValue value, bool array) const
+    {
+        if (array ? !JS_IsArray(value) : JS_GetClassID(value) != recordClass_)
+            throw StorageFailure::Invalid;
+        const JsValue proto{context_, JS_GetPrototype(context_, value)};
+        const JsValue standard{context_, JS_GetClassProto(context_, JS_GetClassID(value))};
+        if (!JS_IsNull(proto.get()) && !JS_IsStrictEqual(context_, proto.get(), standard.get()))
+            throw StorageFailure::Invalid;
+    }
+
+    std::uint32_t length(JSValue array, std::uint32_t limit) const
+    {
+        container(array, true);
+        std::int64_t size{};
+        if (JS_GetLength(context_, array, &size) < 0)
+            throw StorageFailure::JsException;
+        if (size < 0 || size > limit)
+            throw StorageFailure::Limit;
+        return static_cast<std::uint32_t>(size);
+    }
+
+    void append_text(std::string& output, JSValue value, std::size_t limit, bool quote) const
+    {
+        if (!JS_IsString(value))
+            throw StorageFailure::Invalid;
+        if (JS_IsStrictEqual(context_, value, ticket_) || JS_IsStrictEqual(context_, value, playbackAlias_))
+            throw StorageFailure::Invalid;
+        std::int64_t units{};
+        if (JS_GetLength(context_, value, &units) < 0)
+            throw StorageFailure::JsException;
+        if (static_cast<std::size_t>(units) > limit - output.size())
+            throw StorageFailure::Limit;
+        const JsValue text{context_, quote ? JS_JSONStringify(context_, value, JS_UNDEFINED, JS_UNDEFINED)
+                                           : JS_DupValue(context_, value)};
+        if (JS_IsException(text.get()))
+            throw StorageFailure::JsException;
+        std::size_t                                       size{};
+        const auto                                        free{[this](const char* p) { JS_FreeCString(context_, p); }};
+        const std::unique_ptr<const char, decltype(free)> bytes{JS_ToCStringLen(context_, &size, text.get()), free};
+        if (!bytes)
+            throw StorageFailure::JsException;
+        if (size > limit - output.size())
+            throw StorageFailure::Limit;
+        output.append(bytes.get(), size);
+    }
+
+    /* en: Emit JSON syntax ourselves; only primitives go through engine formatting. No toJSON lookup on objects,
+     * no dropped values, and the depth/byte bounds also stop cycles and exponentially expanding shared subtrees.
+     * zh_CN: 直接输出 JSON 结构，仅由引擎格式化原始值。不查找对象 toJSON、不丢弃值；深度和字节限制也可阻断环和指数展开。 */
+    void json(std::string& out, JSValue value, std::uint32_t limit, unsigned depth = 0) const
+    {
+        const auto put{[&](char c) {
+            if (out.size() >= limit)
+                throw StorageFailure::Limit;
+            out.push_back(c);
+        }};
+        if (JS_IsString(value))
+            return append_text(out, value, limit, true);
+        if (!JS_IsObject(value))
+        {
+            double number{};
+            if (!JS_IsNull(value) && !JS_IsBool(value) &&
+                !(JS_IsNumber(value) && JS_ToFloat64(context_, &number, value) == 0 && std::isfinite(number)))
+                throw StorageFailure::Invalid;
+            const JsValue text{context_, JS_ToString(context_, value)};
+            if (JS_IsException(text.get()))
+                throw StorageFailure::JsException;
+            return append_text(out, text.get(), limit, false);
+        }
+        if (depth >= 64)
+            throw StorageFailure::Limit;
+        const bool array{JS_IsArray(value)};
+        if (!array)
+            container(value, false);
+        put(array ? '[' : '{');
+        const auto    arraySize{array ? length(value, limit) : 0};
+        const OwnKeys keys{context_, value};
+        const auto    size{array ? arraySize : keys.size_};
+        if (array && keys.size_ != size + 1)
+            throw StorageFailure::Invalid;
+        for (std::uint32_t i{}; i < size; ++i)
+        {
+            if (i)
+                put(',');
+            const auto atom{keys.keys_[i].atom};
+            if (array)
+            {
+                const StorageAtom expected{context_, JS_NewAtomUInt32(context_, i)};
+                if (atom != expected.atom_)
+                    throw StorageFailure::Invalid;
+            }
+            else
+            {
+                const JsValue name{context_, JS_AtomToValue(context_, atom)};
+                if (JS_IsException(name.get()))
+                    throw StorageFailure::JsException;
+                append_text(out, name.get(), limit, true);
+                put(':');
+            }
+            const JsValue child{context_, own_data(context_, value, atom)};
+            json(out, child.get(), limit, depth + 1);
+        }
+        put(array ? ']' : '}');
+    }
+};
+
 struct MediaCall
 {
     const SessionIo& io_;
     JSValue          ticket_;
     bool             importing_;
+    JSClassID        recordClass_{};
     bool             called_{};
     bool             failed_{};
     MediaReply       reply_{};
@@ -649,6 +834,106 @@ struct MediaCall
         }
         const JsValue result{context, call->make_reply(context)};
         return JS_IsException(result.get()) ? JS_EXCEPTION : JS_NewSettledPromise(context, false, result.get());
+    }
+
+    static JSValue storage_apply(JSContext* context, JSValueConst, int count, JSValueConst* args, int magic,
+                                 JSValueConst* data) noexcept
+    try
+    {
+        auto*      call{static_cast<MediaCall*>(JS_GetContextOpaque(context))};
+        const auto method{static_cast<StorageMethod>(magic)};
+        if (!call || !JS_IsStrictEqual(context, data[0], call->ticket_) ||
+            count != (method == StorageMethod::Set ? 2 : 1))
+            return JS_ThrowTypeError(context, "Invalid storage request");
+        const JsValue alias{context,
+                            !call->importing_ && call->reply_.ok_
+                                ? JS_NewStringLen(context, call->reply_.value_.data(), call->reply_.value_.size())
+                                : JS_UNDEFINED};
+        if (JS_IsException(alias.get()))
+            return JS_EXCEPTION;
+        const StorageEncoder encoder{context, call->recordClass_, call->ticket_, alias.get()};
+        struct Change
+        {
+            std::string key_;
+            std::string json_;
+        };
+        std::vector<Change> changes;
+        auto                remaining{detail::kStorageBatchBytes};
+        const auto          stage{[&](JSValue key, JSValue value, bool set) {
+            auto& change{changes.emplace_back()};
+            encoder.append_text(change.key_, key, std::min(remaining, detail::kStorageKeyMax), false);
+            remaining -= static_cast<std::uint32_t>(change.key_.size());
+            if (set)
+            {
+                encoder.json(change.json_, value, std::min(remaining, detail::kStorageValueMax));
+                remaining -= static_cast<std::uint32_t>(change.json_.size());
+            }
+        }};
+        if (method == StorageMethod::Batch)
+        {
+            const auto    size{encoder.length(args[0], detail::kStorageBatchMax)};
+            const OwnKeys indices{context, args[0]};
+            if (indices.size_ != size + 1)
+                throw StorageFailure::Invalid;
+            changes.reserve(size);
+            for (std::uint32_t i{}; i < size; ++i)
+            {
+                const StorageAtom atom{context, JS_NewAtomUInt32(context, i)};
+                if (indices.keys_[i].atom != atom.atom_)
+                    throw StorageFailure::Invalid;
+                const JsValue op{context, own_data(context, args[0], atom.atom_)};
+                encoder.container(op.get(), false);
+                const auto    field{[&](const char* name) {
+                    const StorageAtom prop{context, JS_NewAtom(context, name)};
+                    return own_data(context, op.get(), prop.atom_);
+                }};
+                const JsValue kind{context, field("op")};
+                const bool    set{matches(context, kind.get(), "set")};
+                if (!set && !matches(context, kind.get(), "remove"))
+                    throw StorageFailure::Invalid;
+                if (OwnKeys{context, op.get()}.size_ != (set ? 3u : 2u))
+                    throw StorageFailure::Invalid;
+                const JsValue key{context, field("key")};
+                const JsValue value{context, set ? field("value") : JS_UNDEFINED};
+                stage(key.get(), value.get(), set);
+            }
+        }
+        else
+            stage(args[0], method == StorageMethod::Set ? args[1] : JS_UNDEFINED, method == StorageMethod::Set);
+
+        /* en: The complete bounded batch is now independent of JS. No plugin callback runs during framing.
+         * zh_CN: 整批数据已完成限额检查并脱离 JS；传输帧期间不调用插件。 */
+        const auto& io{call->io_};
+        if (!write_message(io, ProviderEvent::StorageApply) ||
+            !write_message(io, static_cast<std::uint32_t>(changes.size())))
+            return JS_ThrowInternalError(context, "Storage unavailable");
+        for (const auto& [key, json] : changes)
+        {
+            if (!write_message(io, static_cast<std::uint32_t>(key.size())) ||
+                !write_message(io, json.empty() ? detail::kStorageMissing : static_cast<std::uint32_t>(json.size())) ||
+                !io.write_(std::as_bytes(std::span{key})) ||
+                (!json.empty() && !io.write_(std::as_bytes(std::span{json}))))
+                return JS_ThrowInternalError(context, "Storage unavailable");
+        }
+        MediaReply reply{};
+        if (!read_message(io, reply) || reply.ok_ > 1)
+            return JS_ThrowInternalError(context, "Invalid storage reply");
+        return call->storage_reply(context, reply, JS_NULL);
+    }
+    catch (StorageFailure failure)
+    {
+        if (failure == StorageFailure::JsException)
+            return JS_EXCEPTION;
+        return failure == StorageFailure::Limit ? JS_ThrowRangeError(context, "Storage request too large")
+                                                : JS_ThrowTypeError(context, "Invalid storage request");
+    }
+    catch (const std::bad_alloc&)
+    {
+        return JS_ThrowOutOfMemory(context);
+    }
+    catch (...)
+    {
+        return JS_ThrowInternalError(context, "Storage unavailable");
     }
 
     static JSValue storage_get(JSContext* context, JSValueConst, int count, JSValueConst* args, int,
@@ -677,12 +962,9 @@ struct MediaCall
             MediaReply error{};
             if (!read_message(call->io_, error))
                 return JS_ThrowInternalError(context, "Storage unavailable");
-            /* en: Reuse the stable host error envelope, without altering the media operation's own reply.
-               zh_CN: 复用稳定的宿主错误格式，不改变媒体操作自身的回包。 */
-            MediaCall     response{.io_ = call->io_, .ticket_ = JS_UNDEFINED, .importing_ = false, .reply_ = error};
-            const JsValue result{context, response.make_reply(context)};
-            JS_FreeValue(context, response.denied_);
-            return JS_IsException(result.get()) ? JS_EXCEPTION : JS_NewSettledPromise(context, false, result.get());
+            if (error.ok_ != 0)
+                return JS_ThrowInternalError(context, "Invalid storage reply");
+            return call->storage_reply(context, error, JS_NULL);
         }
         if (size != detail::kStorageMissing)
         {
@@ -700,13 +982,17 @@ struct MediaCall
                 return JS_EXCEPTION;
         }
         const JsValue owned{context, payload};
-        const JsValue result{context, JS_NewObjectProto(context, JS_NULL)};
-        if (JS_IsException(result.get()) ||
-            JS_DefinePropertyValueStr(context, result.get(), "value", JS_DupValue(context, owned.get()),
-                                      JS_PROP_ENUMERABLE) < 0 ||
-            JS_DefinePropertyValueStr(context, result.get(), "ok", JS_TRUE, JS_PROP_ENUMERABLE) < 0)
-            return JS_EXCEPTION;
-        return JS_NewSettledPromise(context, false, result.get());
+        return call->storage_reply(context, MediaReply{.ok_ = 1}, owned.get());
+    }
+
+    JSValue storage_reply(JSContext* context, const MediaReply& reply, JSValue payload) const noexcept
+    {
+        /* en: Storage replies never alter the media result or its denial identity.
+         * zh_CN: 存储回包不改变媒体结果或其拒绝对象身份。 */
+        MediaCall     response{.io_ = io_, .ticket_ = JS_UNDEFINED, .importing_ = false, .reply_ = reply};
+        const JsValue result{context, response.make_reply(context, payload)};
+        JS_FreeValue(context, response.denied_);
+        return JS_IsException(result.get()) ? JS_EXCEPTION : JS_NewSettledPromise(context, false, result.get());
     }
 
     static bool matches(JSContext* context, JSValue value, std::string_view expected) noexcept
@@ -719,7 +1005,7 @@ struct MediaCall
         return !JS_IsException(text.get()) && JS_IsStrictEqual(context, value, text.get());
     }
 
-    JSValue make_reply(JSContext* context) noexcept
+    JSValue make_reply(JSContext* context, JSValue storagePayload = JS_UNDEFINED) noexcept
     {
         const bool ok{reply_.ok_ == 1};
         JSValue    result{JS_NewObjectProto(context, JS_NULL)};
@@ -732,7 +1018,9 @@ struct MediaCall
                    JS_DefinePropertyValueStr(context, obj, name, value, JS_PROP_ENUMERABLE) >= 0;
         }};
         JSValue    value{JS_UNDEFINED};
-        if (ok && !importing_)
+        if (ok && !JS_IsUndefined(storagePayload))
+            value = JS_DupValue(context, storagePayload);
+        else if (ok && !importing_)
         {
             value = JS_NewStringLen(context, reply_.value_.data(), reply_.value_.size());
         }
@@ -744,13 +1032,21 @@ struct MediaCall
                 const auto str{[context, value, &set](const char* name, std::string_view text) {
                     return set(value, name, JS_NewStringLen(context, text.data(), text.size()));
                 }};
+                const auto safeDetails{[&]() {
+                    const JsValue details{context, JS_NewObjectProto(context, JS_NULL)};
+                    if (JS_IsException(details.get()) ||
+                        (wire_text(reply_.messageKey_) == "plugin.storage_quota_exceeded" &&
+                         !set(details.get(), "reason", JS_NewString(context, "StorageQuotaExceeded"))))
+                        return false;
+                    return set(value, "safeDetails", JS_DupValue(context, details.get()));
+                }};
                 const bool ready{
                     ok ? str("asset", {reply_.value_.data(), reply_.value_.size()}) &&
                              str("displayName", {reply_.title_.data(), reply_.titleSize_})
                        : str("code", wire_text(reply_.code_)) && str("messageKey", wire_text(reply_.messageKey_)) &&
                              set(value, "retryable", JS_NewBool(context, reply_.retryable_ != 0)) &&
                              set(value, "userActionRequired", JS_NewBool(context, reply_.userActionRequired_ != 0)) &&
-                             set(value, "safeDetails", JS_NewObjectProto(context, JS_NULL))};
+                             safeDetails()};
                 if (!ready)
                 {
                     JS_FreeValue(context, value);
@@ -772,7 +1068,7 @@ struct MediaCall
 };
 
 [[nodiscard]] domain::Result<void> call_media(JSContext* context, JSValue provider, SessionCommand command,
-                                              const MediaTicket& ticket, const SessionIo& io, bool readable,
+                                              const MediaTicket& ticket, const SessionIo& io, std::uint8_t storageFlags,
                                               Startup& startup, const RejectionTracker& rejections, LogEvent& event)
 {
     constexpr auto kFailure{"plugin.runtime_provider_call_failed"};
@@ -797,13 +1093,19 @@ struct MediaCall
     const JsValue callback{context, JS_IsException(data)
                                         ? JS_EXCEPTION
                                         : JS_NewCFunctionData(context, &MediaCall::invoke, 1, 0, 1, &data)};
-    if (readable && !JS_IsException(argument.get()) && !JS_IsException(data))
+    if ((storageFlags & detail::kStorageRead) && !JS_IsException(argument.get()) && !JS_IsException(data))
     {
         const JsValue storage{context, JS_NewObjectProto(context, JS_NULL)};
-        const JsValue get{context, JS_NewCFunctionData(context, &MediaCall::storage_get, 1, 0, 1, &data)};
-        if (JS_IsException(storage.get()) || JS_IsException(get.get()) ||
-            JS_DefinePropertyValueStr(context, storage.get(), "get", JS_DupValue(context, get.get()),
-                                      JS_PROP_ENUMERABLE) < 0 ||
+        const auto    bind{[&](const char* methodName, int arity, JSCFunctionData* function, StorageMethod kind) {
+            const auto callbackValue{JS_NewCFunctionData(context, function, arity, static_cast<int>(kind), 1, &data)};
+            return !JS_IsException(callbackValue) && JS_DefinePropertyValueStr(context, storage.get(), methodName,
+                                                                               callbackValue, JS_PROP_ENUMERABLE) >= 0;
+        }};
+        if (JS_IsException(storage.get()) || !bind("get", 1, &MediaCall::storage_get, StorageMethod::Get) ||
+            ((storageFlags & detail::kStorageWrite) &&
+             (!bind("set", 2, &MediaCall::storage_apply, StorageMethod::Set) ||
+              !bind("remove", 1, &MediaCall::storage_apply, StorageMethod::Remove) ||
+              !bind("batch", 1, &MediaCall::storage_apply, StorageMethod::Batch))) ||
             JS_PreventExtensions(context, storage.get()) < 0 ||
             JS_DefinePropertyValueStr(context, argument.get(), "storage", JS_DupValue(context, storage.get()),
                                       JS_PROP_ENUMERABLE) < 0)
@@ -822,7 +1124,8 @@ struct MediaCall
     {
         return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_context_failed");
     }
-    MediaCall call{.io_ = io, .ticket_ = handle.get(), .importing_ = importing};
+    MediaCall call{
+        .io_ = io, .ticket_ = handle.get(), .importing_ = importing, .recordClass_ = JS_GetClassID(argument.get())};
     /* 旧调用保存的函数仍带旧别名，且仅在当前调用的同步栈和微任务队列中启用 Host 连接。 */
     JS_SetContextOpaque(context, &call);
     struct ClearCall
@@ -983,8 +1286,10 @@ struct MediaCall
             return startup.fail(domain::ErrorCode::PluginFailure, kInterrupted);
         }
         MediaTicket  ticket{};
-        std::uint8_t readable{};
-        if (!read_message(*session, ticket) || !read_message(*session, readable) || readable > 1)
+        std::uint8_t storageFlags{};
+        if (!read_message(*session, ticket) || !read_message(*session, storageFlags) ||
+            (storageFlags != 0 && storageFlags != detail::kStorageRead &&
+             storageFlags != (detail::kStorageRead | detail::kStorageWrite)))
         {
             return startup.fail(domain::ErrorCode::PluginFailure, kInterrupted);
         }
@@ -996,8 +1301,8 @@ struct MediaCall
                            std::ranges::find(manifest.capabilities_, capability) != manifest.capabilities_.end()};
         LogEvent   event{};
         auto result{allowed ? call_media(context, provider.get(), command, ticket, *session,
-                                         readable && startup.plan_.host_grants().storage_.has_value(), startup,
-                                         rejections, event)
+                                         startup.plan_.host_grants().storage_ ? storageFlags : 0, startup, rejections,
+                                         event)
                             : domain::Result<void>{startup.fail(domain::ErrorCode::Unsupported,
                                                                 "plugin.runtime_provider_capability_unsupported")}};
         if (!write_message(*session, ProviderEvent::Complete))

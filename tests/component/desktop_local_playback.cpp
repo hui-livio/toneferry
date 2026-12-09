@@ -990,7 +990,7 @@ TEST_CASE("desktop font size reconciles pending saves with session state", "[fon
     }
 }
 
-TEST_CASE("desktop worker reads its active SQLite storage and observes disablement", "[desktop-storage]")
+TEST_CASE("desktop worker applies atomic SQLite storage batches and observes disablement", "[desktop-storage]")
 {
     const QTemporaryDir directory;
     REQUIRE(directory.isValid());
@@ -1010,6 +1010,30 @@ TEST_CASE("desktop worker reads its active SQLite storage and observes disableme
                 const r = await ctx.storage.get('settings');
                 if (++imports === 1 ? (!r.ok || r.value.scale !== 175) : (r.ok || r.error.code !== 'forbidden'))
                     throw Error('unexpected storage result');
+                const store = ctx.storage;
+                if (imports === 1) {
+                    if (!(await store.set('settings', {scale: 125})).ok) throw Error('set');
+                    const over = await store.batch([{op:'set', key:'settings', value:0}, {op:'set', key:'extra', value:1}]);
+                    if (over.ok || over.error.safeDetails.reason !== 'StorageQuotaExceeded') throw Error('key limit');
+                    if ((await store.get('settings')).value.scale !== 125) throw Error('partial write');
+                    const extra = await store.set('extra', 1);
+                    if (extra.ok || extra.error.safeDetails.reason !== 'StorageQuotaExceeded' ||
+                        (await store.get('extra')).value !== null) throw Error('existing occupancy');
+                    const large = await store.set('settings', 'x'.repeat(32));
+                    if (large.ok || large.error.safeDetails.reason !== 'StorageQuotaExceeded') throw Error('byte limit');
+                    let touched = false, rejected = false;
+                    const invalid = {get scale() { touched = true; return 42; }};
+                    try { await store.batch([{op:'remove',key:'settings'},{op:'set',key:'settings',value:invalid}]); }
+                    catch { rejected = true; }
+                    if (!rejected || touched || (await store.get('settings')).value.scale !== 125) throw Error('accessor');
+                    const secret = await store.set('settings', {nested:[{type:'SecretHandle'}]});
+                    if (secret.ok) throw Error('secret');
+                    if (!(await store.remove('settings')).ok || (await store.get('settings')).value !== null) throw Error('remove');
+                    if (!(await store.batch([{op:'set',key:'temp',value:0},{op:'remove',key:'temp'},
+                                             {op:'set',key:'settings',value:{scale:150}}])).ok) throw Error('batch');
+                } else {
+                    if ((await store.remove('settings')).ok) throw Error('disabled write');
+                }
                 const media = await ctx.localMedia.describe(assetRef);
                 return {ok:true, value:{stableId:media.value.asset, title:media.value.displayName}};
             },
@@ -1038,17 +1062,23 @@ TEST_CASE("desktop worker reads its active SQLite storage and observes disableme
             "PRAGMA foreign_keys=ON; BEGIN;"
             "INSERT INTO "
             "plugins(plugin_id,pinned_signer_public_key,active_version,state,manifest_json,installed_at,updated_at) "
-            "VALUES('toneferry.local-file',zeroblob(32),'1.0.0','enabled','{}',0,0);"
+            "VALUES('toneferry.local-file',zeroblob(32),'1.0.0','enabled','{}',0,0),"
+            "('fixture.other',zeroblob(32),'1.0.0','enabled','{}',0,0);"
             "INSERT INTO plugin_versions SELECT "
             "plugin_id,active_version,'fixture','digest','signer','fingerprint','Trusted',NULL,'{}','healthy',0 FROM "
             "plugins;"
             "INSERT INTO plugin_storage SELECT plugin_id,active_version,'settings',CAST('{\"scale\":175}' AS "
-            "BLOB),13,0 FROM plugins; COMMIT",
+            "BLOB),13,0 FROM plugins;"
+            "INSERT INTO plugin_versions SELECT plugin_id,'0.9.0','fixture','digest','signer','fingerprint',"
+            "'Trusted',NULL,'{}','healthy',0 FROM plugins WHERE plugin_id='toneferry.local-file';"
+            "INSERT INTO plugin_storage VALUES('toneferry.local-file','0.9.0','settings',CAST('123' AS BLOB),3,0); "
+            "COMMIT",
             nullptr, nullptr, nullptr) == SQLITE_OK);
     for (const bool disabled : {false, true})
     {
         if (disabled)
-            REQUIRE(sqlite3_exec(raw, "UPDATE plugins SET state='disabled'", nullptr, nullptr, nullptr) == SQLITE_OK);
+            REQUIRE(sqlite3_exec(raw, "UPDATE plugins SET state='disabled' WHERE plugin_id='toneferry.local-file'",
+                                 nullptr, nullptr, nullptr) == SQLITE_OK);
         REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "Storage probe"));
         arch::LocalPlaybackState state{};
         REQUIRE(wait_for([&] {
@@ -1058,6 +1088,18 @@ TEST_CASE("desktop worker reads its active SQLite storage and observes disableme
         REQUIRE(state == arch::LocalPlaybackState::Finished);
     }
     REQUIRE(session.shutdown());
+    sqlite3_stmt*                                                    statement{};
+    const auto                                                       prepared{sqlite3_prepare_v2(
+        raw, "SELECT value_blob FROM plugin_storage WHERE key='settings' ORDER BY plugin_id,storage_version", -1,
+        &statement, nullptr)};
+    const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> result{statement, sqlite3_finalize};
+    REQUIRE(prepared == SQLITE_OK);
+    for (const auto expected : {R"({"scale":175})", "123", R"({"scale":150})"})
+    {
+        REQUIRE(sqlite3_step(statement) == SQLITE_ROW);
+        CHECK(std::string_view{reinterpret_cast<const char*>(sqlite3_column_text(statement, 0))} == expected);
+    }
+    CHECK(sqlite3_step(statement) == SQLITE_DONE);
 }
 
 TEST_CASE("desktop controls remain usable across pre-PCM resume and natural completion")
