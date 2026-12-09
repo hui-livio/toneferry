@@ -15,6 +15,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QtMultimedia/private/qplatformmediaintegration_p.h>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/catch_session.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cerrno>
@@ -27,6 +28,7 @@ import ToneFerry.Core.Application;
 import ToneFerry.Core.Audio;
 import ToneFerry.Core.Domain;
 import ToneFerry.Core.Plugin;
+import ToneFerry.Platform.Arch.Detail.DatabaseCall;
 import ToneFerry.Platform.Arch.QtAudioOutput;
 import ToneFerry.Platform.Arch.LocalPlaybackSession;
 import ToneFerry.Platform.Arch.InstanceLock;
@@ -988,6 +990,96 @@ TEST_CASE("desktop font size reconciles pending saves with session state", "[fon
         CHECK(feedback->text() == QStringLiteral("Font size saved."));
         CHECK(stored_scale(writer.get()) == 175);
     }
+}
+
+TEST_CASE("a cancelled storage call distinguishes queued and running database writes", "[desktop-storage-cancellation]")
+{
+    namespace app = tone_ferry::core::application;
+    const bool running{GENERATE(false, true)};
+    CAPTURE(running);
+    const domain::OperationContext context{.operationId_ = domain::OperationId{domain::Uuid::random_v4()},
+                                           .deadline_    = std::chrono::steady_clock::now() + 3s,
+                                           .cancellation_{},
+                                           .retryBudget_{},
+                                           .provider_ = std::nullopt};
+    std::promise<app::DomainWork>  queued;
+    auto                           workReady{queued.get_future()};
+    std::promise<void>             entered, release;
+    auto                           started{entered.get_future()};
+    auto                           released{release.get_future()};
+    int                            value{125};
+    auto                           result{std::async(std::launch::async, [&] {
+        return arch::detail::on_database(
+            [&](const auto&, app::DomainWork work, app::DomainCompletion) -> app::Status {
+                queued.set_value(std::move(work));
+                return {};
+            },
+            context,
+            [&] -> app::Status {
+                entered.set_value();
+                if (released.wait_for(3s) == std::future_status::ready)
+                    value = 150;
+                return {};
+            });
+    })};
+    REQUIRE(workReady.wait_for(1s) == std::future_status::ready);
+    auto         work{workReady.get()};
+    std::jthread database;
+    if (running)
+    {
+        database = std::jthread{[&] { static_cast<void>(work(context, {})); }};
+        REQUIRE(started.wait_for(1s) == std::future_status::ready);
+    }
+    context.cancellation_.cancel();
+    REQUIRE(result.wait_for(1s) == std::future_status::ready);
+    const auto stopped{result.get()};
+    release.set_value();
+    if (running)
+        database.join();
+    else
+    {
+        /* en: Also exercise a lane whose preflight ran just before cancellation but whose action did not start.
+         * zh_CN: 同时覆盖执行域在取消前刚完成预检、但尚未启动任务的情况。 */
+        REQUIRE(work(context, {}));
+        CHECK(started.wait_for(0s) == std::future_status::timeout);
+    }
+    REQUIRE_FALSE(stopped);
+    CHECK(stopped.error().code_ == (running ? domain::ErrorCode::OutcomeUnknown : domain::ErrorCode::Cancelled));
+    CHECK(stopped.error().operation_ == context.operationId_);
+    CHECK_FALSE(stopped.error().retryable_);
+    CHECK(value == (running ? 150 : 125));
+}
+
+TEST_CASE("database writes recheck cancellation after lane preflight", "[desktop-storage-cancellation]")
+{
+    namespace app = tone_ferry::core::application;
+    const domain::OperationContext context{.operationId_ = domain::OperationId{domain::Uuid::random_v4()},
+                                           .deadline_    = std::chrono::steady_clock::now() + 3s,
+                                           .cancellation_{},
+                                           .retryBudget_{},
+                                           .provider_ = std::nullopt};
+    bool                           wrote{};
+    const auto                     result{arch::detail::on_database(
+        [](const domain::OperationContext& admitted, app::DomainWork work,
+           app::DomainCompletion completion) -> app::Status {
+            /* en: Deliver on a distinct lane before post returns, so the caller cannot claim cancellation first.
+             * zh_CN: 在投递返回前由独立执行域运行，确保调用方不能先取得取消权。 */
+            std::jthread database{[&] {
+                const auto preflight{admitted.check_active(std::chrono::steady_clock::now())};
+                admitted.cancellation_.cancel();
+                completion(admitted.operationId_, preflight ? work(admitted, {}) : preflight);
+            }};
+            return {};
+        },
+        context,
+        [&] -> app::Status {
+            wrote = true;
+            return {};
+        })};
+    CHECK_FALSE(wrote);
+    REQUIRE_FALSE(result);
+    CHECK(result.error().code_ == domain::ErrorCode::Cancelled);
+    CHECK(result.error().operation_ == context.operationId_);
 }
 
 TEST_CASE("desktop worker applies atomic SQLite storage batches and observes disablement", "[desktop-storage]")

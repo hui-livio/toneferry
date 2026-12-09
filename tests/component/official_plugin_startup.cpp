@@ -1523,6 +1523,74 @@ TEST_CASE("losing a storage acknowledgement never retries a dispatched write", "
     CHECK(writes == 1);
 }
 
+TEST_CASE("a possible storage commit stays outcome unknown until the worker completes",
+          "[plugin][quickjs][storage-ack]")
+{
+    const bool cancelled{GENERATE(true, false)};
+    const bool writerUncertain{GENERATE(true, false)};
+    CAPTURE(cancelled, writerUncertain);
+    const BlockingWorkerFixture worker;
+    const fixture::FixtureKey   key{1};
+    std::string                 manifest{fixture::kManifest};
+    manifest.insert(manifest.find("\"localMedia\""), "\"storage\":{\"quotaBytes\":32,\"maxKeys\":1},");
+    const auto canonical{fixture::plugin::canonical_manifest_json(manifest)};
+    REQUIRE(canonical);
+    constexpr auto script{R"(export default { initialize(){}, resolvePlayback(){}, async importLocal(ctx) {
+        const result = await ctx.storage.set('setting', null);
+        if (!result.ok && (result.error.code !== 'outcome_unknown' || result.error.retryable))
+            throw Error('unexpected storage reply');
+        blockInNative();
+    } };)"};
+    const auto     archive{
+        fixture::archive_bytes(fixture::sign_files(key, {{"index.js", script}},
+         {manifest, *canonical}
+         ))
+    };
+    auto context{operation()};
+    context.provider_ = domain::ProviderId{std::string{fixture::plugin::kOfficialLocalPluginId}};
+    runtime::StorageHost reader{
+        [](const auto&, auto, const auto&) -> domain::Result<std::optional<std::vector<std::byte>>> {
+            return std::nullopt;
+        }};
+    unsigned               writes{};
+    runtime::StorageWriter writer{[&](const auto&, auto changes, const auto&) -> domain::Result<void> {
+        ++writes;
+        CHECK(changes.size() == 1);
+        if (writerUncertain)
+            return std::unexpected{
+                domain::ServiceError{.code_        = domain::ErrorCode::OutcomeUnknown,
+                                     .messageKey_  = "plugin.storage_commit_unconfirmed",
+                                     .retryable_   = true,
+                                     .safeDetails_ = {}}
+            };
+        return {};
+    }};
+    auto session{runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_BLOCKING_WORKER_FIXTURE, archive,
+                                                      key.publicKey_, operation(), {}, std::move(reader),
+                                                      std::move(writer))};
+    REQUIRE(session);
+    SessionMediaHost host;
+    const auto       asset{host.authorize({.path_ = "test.flac", .displayName_ = "Local.flac"}, context)};
+    REQUIRE(asset);
+    std::promise<domain::Result<fixture::plugin::LocalMediaDescription>> delivered;
+    auto                                                                 result{delivered.get_future()};
+    std::jthread caller{[&] { delivered.set_value((*session)->import_local(host, asset->assetRef_, context)); }};
+    const auto   pid{worker.await_entry(domain::SteadyTimePoint::clock::now() + 3s)};
+    REQUIRE(pid > 0);
+    if (cancelled)
+        context.cancellation_.cancel();
+    else
+        REQUIRE(::kill(pid, SIGKILL) == 0);
+    REQUIRE(result.wait_for(1s) == std::future_status::ready);
+    const auto stopped{result.get()};
+    caller.join();
+    REQUIRE_FALSE(stopped);
+    CHECK(stopped.error().code_ == domain::ErrorCode::OutcomeUnknown);
+    CHECK_FALSE(stopped.error().retryable_);
+    CHECK(writes == 1);
+    CHECK(await_reap(pid));
+}
+
 TEST_CASE("local provider logger accepts only the current allowlisted event", "[plugin][quickjs]")
 {
     constexpr auto            kProvider{R"(
