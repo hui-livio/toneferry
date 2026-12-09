@@ -12,6 +12,7 @@ import std;
 import :InitialMigration;
 import :SettingsRows;
 import :PluginStorageRows;
+import :LocalQueueRows;
 import ToneFerry.Core.Domain;
 
 namespace tone_ferry::core::data
@@ -596,6 +597,73 @@ Result<void> change_storage(sqlite3* db, const PluginStorageScope& scope, const 
     return {};
 }
 
+struct QueueRead
+{
+    LocalQueueSnapshot snapshot_;
+    bool               protectedState_{};
+};
+
+Result<QueueRead> read_local_queue(sqlite3* db)
+{
+    const auto rows{read_local_queue_rows(db)};
+    if (!rows)
+        return sqlite_failure(rows.error(), "queue.read");
+    QueueRead queue;
+    if (rows->empty())
+        return queue;
+    auto& snapshot{queue.snapshot_};
+    const auto& [revision, current, firstItem, firstTrack, firstPosition, protectedState]{rows->front()};
+    if (revision < 0)
+        return failure(ErrorCode::StorageFailure, "queue.invalidSnapshot");
+    snapshot.revision_    = static_cast<domain::AggregateRevision>(revision);
+    queue.protectedState_ = protectedState;
+    if (current)
+    {
+        const auto id{domain::Uuid::parse(*current)};
+        if (!id || id->to_string() != *current)
+            return failure(ErrorCode::StorageFailure, "queue.invalidSnapshot");
+        snapshot.current_.emplace(*id);
+    }
+    if (!firstItem && !firstTrack && !firstPosition && rows->size() == 1 && !current)
+        return queue;
+    snapshot.items_.reserve(rows->size());
+    std::set<std::string_view> ids;
+    for (const auto& [rowRevision, rowCurrent, item, track, position, rowProtected] : *rows)
+    {
+        const auto itemId{item ? domain::Uuid::parse(*item) : std::nullopt};
+        const auto trackId{track ? domain::Uuid::parse(*track) : std::nullopt};
+        if (!itemId || itemId->to_string() != *item || !trackId || trackId->to_string() != *track || !position ||
+            !std::cmp_equal(*position, snapshot.items_.size()) || !ids.insert(*item).second)
+            return failure(ErrorCode::StorageFailure, "queue.invalidSnapshot");
+        snapshot.items_.push_back({domain::QueueItemId{*itemId}, domain::TrackId{*trackId}});
+    }
+    if (snapshot.current_ &&
+        std::ranges::find(snapshot.items_, *snapshot.current_, &LocalQueueItem::id_) == snapshot.items_.end())
+        return failure(ErrorCode::StorageFailure, "queue.invalidSnapshot");
+    return queue;
+}
+
+Result<void> edit_local_queue(sqlite3* db, const char* sql, const auto&... bind)
+{
+    auto statement{prepare(db, sql, "queue.write")};
+    if (!statement)
+        return std::unexpected{std::move(statement.error())};
+    auto*                       row{statement->get()};
+    int                         index{1};
+    [[maybe_unused]] const auto bindField{[&](const auto& value) {
+        ++index;
+        if constexpr (std::same_as<std::decay_t<decltype(value)>, std::string>)
+            return sqlite3_bind_text(row, index, value.c_str(), -1, SQLITE_TRANSIENT);
+        else
+            return sqlite3_bind_int64(row, index, value);
+    }};
+    for (const auto code : {sqlite3_bind_text(row, 1, kLocalQueueId, -1, SQLITE_STATIC), bindField(bind)...})
+        if (code != SQLITE_OK)
+            return sqlite_failure(code, "queue.bind");
+    const auto code{sqlite3_step(row)};
+    return code == SQLITE_DONE ? Result<void>{} : sqlite_failure(code, "queue.write");
+}
+
 enum class TransactionMode
 {
     Read,
@@ -736,6 +804,94 @@ Result<FontScaleSnapshot> DatabaseService::set_font_scale(int percent, std::int6
     }
     return transact(impl_->db_, TransactionMode::Write,
                     [=](sqlite3* db) { return write_font_scale(db, percent, expectedRevision); });
+}
+
+Result<LocalQueueSnapshot> DatabaseService::load_local_queue() const
+{
+    return transact(impl_->db_, TransactionMode::Read, [](sqlite3* db) -> Result<LocalQueueSnapshot> {
+        auto queue{read_local_queue(db)};
+        if (!queue)
+            return std::unexpected{std::move(queue.error())};
+        return std::move(queue->snapshot_);
+    });
+}
+
+Result<domain::AggregateRevision> DatabaseService::replace_local_queue(std::span<const LocalQueueItem>    items,
+                                                                       std::optional<domain::QueueItemId> current,
+                                                                       domain::AggregateRevision expectedRevision)
+{
+    std::set<std::string> ids;
+    for (const auto& item : items)
+        if (!ids.insert(item.id_.value().to_string()).second)
+            return failure(ErrorCode::InvalidArgument, "queue.duplicateItem");
+    if (current && !ids.contains(current->value().to_string()))
+        return failure(ErrorCode::InvalidArgument, "queue.currentNotInQueue");
+    return transact(impl_->db_, TransactionMode::Write, [&](sqlite3* db) -> Result<domain::AggregateRevision> {
+        const auto previous{read_local_queue(db)};
+        if (!previous)
+            return std::unexpected{previous.error()};
+        if (previous->snapshot_.revision_ != expectedRevision)
+            return failure(ErrorCode::Conflict, "queue.conflict");
+        if (previous->protectedState_)
+            return failure(ErrorCode::InvalidState, "queue.protectedState");
+        if (expectedRevision == std::numeric_limits<std::int64_t>::max())
+            return failure(ErrorCode::StorageFailure, "queue.revisionOverflow");
+        const auto next{static_cast<std::int64_t>(expectedRevision + 1)};
+        const auto now{
+            std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now()).time_since_epoch().count()};
+        std::map<std::string, domain::TrackId> existing;
+        for (const auto& item : previous->snapshot_.items_)
+            existing.emplace(item.id_.value().to_string(), item.track_);
+        const auto state{edit_local_queue(
+            db,
+            "INSERT INTO queue_state(queue_id,revision,current_item_id,repeat_mode,shuffle,volume,muted,updated_at) "
+            "VALUES(?1,?2,NULL,'off',0,1.0,0,?3) ON CONFLICT(queue_id) DO UPDATE SET "
+            "current_item_id=NULL,revision=excluded.revision,updated_at=excluded.updated_at",
+            next, now)};
+        if (!state)
+            return std::unexpected{state.error()};
+        /* en: Move old positions aside to satisfy SQLite's row-by-row uniqueness check. Retained item IDs
+         * keep their original source and metadata; only the order changes.
+         * zh_CN: 将原位置移到负数以满足 SQLite 逐行唯一性检查。保留项只改变顺序，来源和元数据不变。 */
+        if (auto moved{edit_local_queue(db, "UPDATE queue_items SET position=-position-1 WHERE queue_id=?1")}; !moved)
+            return std::unexpected{std::move(moved.error())};
+        std::int64_t position{};
+        for (const auto& item : items)
+        {
+            const auto id{item.id_.value().to_string()};
+            const auto old{existing.find(id)};
+            if (old != existing.end() && old->second != item.track_)
+                return failure(ErrorCode::InvalidArgument, "queue.itemTrackChanged");
+            const auto written{
+                old != existing.end()
+                    ? edit_local_queue(db, "UPDATE queue_items SET position=?3 WHERE queue_id=?1 AND item_id=?2", id,
+                                       position)
+                    : edit_local_queue(db,
+                                       "INSERT INTO queue_items(queue_id,item_id,track_id,origin,position,added_at) "
+                                       "VALUES(?1,?2,?3,'local',?4,?5)",
+                                       id, item.track_.value().to_string(), position, now)};
+            if (!written)
+                return std::unexpected{written.error()};
+            ++position;
+        }
+        if (auto removed{edit_local_queue(db, "DELETE FROM queue_items WHERE queue_id=?1 AND position<0")}; !removed)
+            return std::unexpected{std::move(removed.error())};
+        if (current)
+        {
+            if (auto selected{edit_local_queue(db, "UPDATE queue_state SET current_item_id=?2 WHERE queue_id=?1",
+                                               current->value().to_string())};
+                !selected)
+                return std::unexpected{std::move(selected.error())};
+        }
+        const auto saved{read_local_queue(db)};
+        if (!saved)
+            return std::unexpected{saved.error()};
+        if (const auto& snapshot{saved->snapshot_}; !std::cmp_equal(snapshot.revision_, next) ||
+                                                    snapshot.current_ != current ||
+                                                    !std::ranges::equal(snapshot.items_, items))
+            return failure(ErrorCode::StorageFailure, "queue.write");
+        return static_cast<domain::AggregateRevision>(next);
+    });
 }
 
 Result<StorageValue> DatabaseService::get_plugin_storage(const PluginStorageScope& scope, std::string_view key) const

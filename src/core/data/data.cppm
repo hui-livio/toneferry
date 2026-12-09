@@ -41,6 +41,24 @@ struct PluginStorageChange
     std::optional<std::vector<std::byte>> value_;
 };
 
+/** en: One local queue entry; multiple entries may reference the same saved track.
+ * zh_CN: 一个本地队列项；多个队列项可引用同一已保存曲目。 */
+struct LocalQueueItem
+{
+    domain::QueueItemId id_;
+    domain::TrackId     track_;
+    bool operator==(const LocalQueueItem&) const = default;
+};
+
+/** en: Owned fixed-queue snapshot. Vector order is the stored list order; revision zero denotes the initial empty queue.
+ * zh_CN: 固定队列的自有快照。向量顺序为已保存的列表顺序；初始空队列的修订号为零。 */
+struct LocalQueueSnapshot
+{
+    domain::AggregateRevision          revision_{};
+    std::vector<LocalQueueItem>        items_;
+    std::optional<domain::QueueItemId> current_;
+};
+
 /**
  * en: Owns one SQLite connection. Construct, use and destroy it on the serial Database execution domain.
  * zh_CN: 独占一个 SQLite 连接。须在串行 Database 执行域内创建、使用和销毁。
@@ -111,6 +129,20 @@ public:
      */
     [[nodiscard]] domain::Result<void> apply_plugin_storage(const PluginStorageScope&            scope,
                                                             std::span<const PluginStorageChange> changes);
+
+    /** en: On Database, reads the fixed local queue in one snapshot; malformed rows return StorageFailure.
+     * zh_CN: 在 Database 域一致读取固定本地队列；坏数据返回 StorageFailure。 */
+    [[nodiscard]] domain::Result<LocalQueueSnapshot> load_local_queue() const;
+
+    /** en: On Database, replaces the fixed queue and current item in one transaction. Items borrow existing track
+     * IDs for the duration of the call and must have distinct item IDs; current must belong to items.
+     * Retained IDs must keep their track. Stale revision returns Conflict.
+     * This slice rejects replacement while shuffle is enabled or a playback checkpoint exists (InvalidState).
+     * zh_CN: 在 Database 域一次事务替换固定队列与当前项。调用期间借用已有曲目 ID，自身 ID 不可重复；当前项须在队列内，保留项不可换曲目。
+     * 旧修订号返回 Conflict。本切片不替换启用随机播放或已有播放检查点的队列（InvalidState）。 */
+    [[nodiscard]] domain::Result<domain::AggregateRevision>
+    replace_local_queue(std::span<const LocalQueueItem> items, std::optional<domain::QueueItemId> current,
+                        domain::AggregateRevision expectedRevision);
 
     /**
      * en: Releases the owned connection on the Database execution domain.
