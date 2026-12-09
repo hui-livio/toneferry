@@ -408,10 +408,11 @@ public:
         set_enabled(started.has_value());
         toggle_.setEnabled(started.has_value());
         toggle_.setVisible(started.has_value());
-        const auto percent{started ? session_.font_scale() : std::nullopt};
-        fontScaleLabel_.setVisible(percent.has_value());
-        fontScale_.setVisible(percent.has_value());
-        fontScale_.setEnabled(percent.has_value());
+        const auto percent{session_.font_scale()};
+        const bool canEditScale{started && percent};
+        fontScaleLabel_.setVisible(canEditScale);
+        fontScale_.setVisible(canEditScale);
+        fontScale_.setEnabled(canEditScale);
         if (percent)
         {
             apply_font_scale(*percent);

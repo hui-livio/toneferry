@@ -608,6 +608,28 @@ Result<void> DatabaseService::health() const
     return check_health(impl_->db_.get());
 }
 
+Result<void> DatabaseService::checkpoint(domain::SteadyTimePoint deadline)
+{
+    if (domain::SteadyTimePoint::clock::now() >= deadline)
+        return failure(ErrorCode::DeadlineExceeded, "database.checkpointDeadline");
+    if (!impl_->db_)
+        return failure(ErrorCode::StorageFailure, "database.unusable");
+    /* en: PASSIVE never waits for readers, but SQLITE_OK alone does not mean that all frames were copied.
+       zh_CN: PASSIVE 不等待读者；即使返回 SQLITE_OK，也要比较帧数才能确认全部写回。 */
+    int        frames{-1};
+    int        copied{-1};
+    const auto code{sqlite3_wal_checkpoint_v2(impl_->db_.get(), "main", SQLITE_CHECKPOINT_PASSIVE, &frames, &copied)};
+    if (code != SQLITE_OK)
+        return sqlite_failure(code, "database.checkpoint");
+    if (domain::SteadyTimePoint::clock::now() >= deadline)
+        return failure(ErrorCode::DeadlineExceeded, "database.checkpointDeadline");
+    if (frames < 0 || copied < 0)
+        return failure(ErrorCode::StorageFailure, "database.checkpointUnavailable");
+    if (copied < frames)
+        return failure(ErrorCode::Busy, "database.checkpointIncomplete");
+    return {};
+}
+
 Result<FontScaleSnapshot> DatabaseService::load_font_scale() const
 {
     return transact(impl_->db_, TransactionMode::Read, read_font_scale);

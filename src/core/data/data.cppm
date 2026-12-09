@@ -41,6 +41,13 @@ public:
     [[nodiscard]] domain::Result<void> health() const;
 
     /**
+     * en: On the Database domain, copy committed WAL frames to the main file without waiting on readers.
+     * A pinned reader or competing checkpointer returns Busy; an exhausted shutdown budget returns DeadlineExceeded.
+     * zh_CN: 在 Database 域将已提交 WAL 帧写回主库，不等待读者。旧快照或并发检查点返回 Busy，关停预算用尽返回 DeadlineExceeded。
+     */
+    [[nodiscard]] domain::Result<void> checkpoint(domain::SteadyTimePoint deadline);
+
+    /**
      * en: Reads one consistent snapshot on the Database domain; a missing key means 100%, not a write.
      * Malformed stored data or a failed read returns an error instead of a default snapshot.
      * zh_CN: 在 Database 执行域读取一致快照；缺键取 100%，不写回。数据格式错误或读取失败时返回错误而非默认快照。
