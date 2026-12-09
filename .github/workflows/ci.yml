@@ -87,7 +87,7 @@ jobs:
       - name: Test Qt and FFmpeg module consumers without a device
         if: matrix.preset == 'debug'
         run: |
-          pacman -S --needed --noconfirm qt6-base qt6-multimedia qt6-multimedia-ffmpeg ffmpeg
+          pacman -S --needed --noconfirm qt6-base qt6-multimedia qt6-multimedia-ffmpeg ffmpeg libpipewire
           cmake --preset sample-preview
           cmake --build --preset sample-preview --parallel
           ctest --preset sample-preview -R '^toneferry[.]sample[.]' --no-tests=error

@@ -159,11 +159,11 @@ TEST_CASE("Qt device pauses, discards and restarts without replaying old PCM", "
         CHECK(has_error(output->query_timing(), ErrorCode::InvalidState));
     }
 }
-TEST_CASE("Qt reports loss of the opened default route while submitting PCM", "[.][qt-device-removal]")
+void check_output_loss(const char* trigger, bool serverDisconnect)
 {
     using namespace std::chrono_literals;
     int                    argc{1};
-    char                   name[]{"qt-device-removal"};
+    char                   name[]{"qt-output-loss"};
     char*                  argv[]{name, nullptr};
     const QCoreApplication app{argc, argv};
     auto                   output{arch::make_qt_audio_output()};
@@ -173,8 +173,21 @@ TEST_CASE("Qt reports loss of the opened default route while submitting PCM", "[
     const std::array<std::byte, 8> silence{};
     const audio::PcmView           pcm{std::span{silence}.first(format->bytes_per_frame()), 1};
     REQUIRE(output->submit_pcm(pcm).acceptedFrames_ == 1);
-    std::cout << "Change the default test sink or remove the active sink now" << std::endl;
-    const auto deadline{std::chrono::steady_clock::now() + 10s};
+    if (serverDisconnect)
+    {
+        const auto deadline{std::chrono::steady_clock::now() + 5s};
+        while (output->query_timing().value_or(audio::OutputTiming{}).renderedFrames_ == 0 &&
+               std::chrono::steady_clock::now() < deadline)
+        {
+            QCoreApplication::processEvents();
+            std::this_thread::sleep_for(5ms);
+        }
+        const auto timing{output->query_timing()};
+        REQUIRE(timing);
+        REQUIRE(timing->renderedFrames_ == 1);
+    }
+    std::cout << trigger << std::endl;
+    const auto deadline{std::chrono::steady_clock::now() + (serverDisconnect ? 2s : 10s)};
     auto       status{audio::WriteStatus::Ok};
     do
     {
@@ -190,7 +203,25 @@ TEST_CASE("Qt reports loss of the opened default route while submitting PCM", "[
     CHECK(status == audio::WriteStatus::DeviceUnavailable);
     CHECK(has_error(output->query_timing(), ErrorCode::AudioDeviceUnavailable));
     REQUIRE(output->stop());
+    if (serverDisconnect)
+    {
+        CHECK(has_error(output->query_timing(), ErrorCode::AudioDeviceUnavailable));
+    }
     CHECK(has_error(output->start(), ErrorCode::AudioDeviceUnavailable));
     output->close();
+    CHECK(has_error(output->query_timing(), ErrorCode::InvalidState));
 }
+
+TEST_CASE("Qt reports loss of the opened default route while submitting PCM", "[.][qt-device-removal]")
+{
+    check_output_loss("Change the default test sink or remove the active sink now", false);
+}
+
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+TEST_CASE("Qt reports PipeWire server disconnect without attempting to restart the dead output",
+          "[.][qt-server-disconnect]")
+{
+    check_output_loss("Stop the isolated PipeWire server now", true);
+}
+#endif
 } /* namespace */
