@@ -671,13 +671,14 @@ domain::Result<void> LocalProviderSession::State::call(detail::SessionCommand co
                         result = wait.fail(domain::ErrorCode::OutcomeUnknown, "plugin.storage_commit_unconfirmed");
                     }
                 }
-                if (!result && result.error().code_ == domain::ErrorCode::OutcomeUnknown)
+                const bool outcomeUnknown{!result && result.error().code_ == domain::ErrorCode::OutcomeUnknown};
+                if (outcomeUnknown)
                     result.error().retryable_ = false;
+                /* en: A socket send does not acknowledge the write. Keep possible commits until the call completes.
+                 * zh_CN: 写入套接字不代表写回执已确认；可能已提交的写入须跟踪到调用完成。 */
+                commitUnconfirmed |= result.has_value() || outcomeUnknown;
                 if (!send(result ? detail::MediaReply{.ok_ = 1} : media_error(result.error())))
-                {
-                    commitUnconfirmed = result || result.error().code_ == domain::ErrorCode::OutcomeUnknown;
                     break;
-                }
                 continue;
             }
             if (event != detail::ProviderEvent::StorageGet || !scope_)
@@ -736,7 +737,7 @@ domain::Result<void> LocalProviderSession::State::call(detail::SessionCommand co
     }
     /* en: A lost reply or expired call cannot turn an uncertain commit into a retryable transport error.
      * zh_CN: 回包丢失或调用超时不能将未知提交结果变成可重试的传输错误。 */
-    if (commitUnconfirmed)
+    if (commitUnconfirmed && !complete)
         status = wait.fail(domain::ErrorCode::OutcomeUnknown, "plugin.storage_commit_unconfirmed");
     const auto cleanup{close()};
     end.keep_ = true;

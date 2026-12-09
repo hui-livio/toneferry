@@ -42,7 +42,8 @@ endif()
 if(TONEFERRY_BUILD_DESKTOP AND TARGET toneferry_quickjs_adapter AND TARGET toneferry_platform_ffmpeg
    AND TARGET toneferry_arch_qt_audio_output)
     add_library(toneferry_arch_local_playback_session STATIC src/local_playback_session.cpp)
-    target_sources(toneferry_arch_local_playback_session PUBLIC FILE_SET CXX_MODULES FILES local_playback_session.cppm)
+    target_sources(toneferry_arch_local_playback_session PUBLIC FILE_SET CXX_MODULES FILES
+        local_playback_session.cppm detail/database_call.cppm)
     target_link_libraries(toneferry_arch_local_playback_session PUBLIC toneferry::core_application toneferry::core_plugin
         PRIVATE toneferry::core_data toneferry::quickjs_adapter toneferry_platform_ffmpeg toneferry_arch_local_file_host)
     toneferry_enable_warnings(toneferry_arch_local_playback_session)
