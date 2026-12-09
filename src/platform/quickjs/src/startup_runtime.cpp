@@ -651,6 +651,64 @@ struct MediaCall
         return JS_IsException(result.get()) ? JS_EXCEPTION : JS_NewSettledPromise(context, false, result.get());
     }
 
+    static JSValue storage_get(JSContext* context, JSValueConst, int count, JSValueConst* args, int,
+                               JSValueConst* data) noexcept
+    {
+        auto* call{static_cast<MediaCall*>(JS_GetContextOpaque(context))};
+        if (!call || !JS_IsStrictEqual(context, data[0], call->ticket_) || count != 1 || !JS_IsString(args[0]))
+            return JS_ThrowTypeError(context, "Invalid storage request");
+        std::size_t length{};
+        const auto* key{JS_ToCStringLen(context, &length, args[0])};
+        if (!key)
+            return JS_EXCEPTION;
+        const bool allowed{length <= detail::kStorageKeyMax};
+        const bool sent{allowed && write_message(call->io_, ProviderEvent::StorageGet) &&
+                        write_message(call->io_, static_cast<std::uint32_t>(length)) &&
+                        call->io_.write_(std::as_bytes(std::span{key, length}))};
+        JS_FreeCString(context, key);
+        if (!allowed)
+            return JS_ThrowRangeError(context, "Storage key too long");
+        std::uint32_t size{};
+        if (!sent || !read_message(call->io_, size))
+            return JS_ThrowInternalError(context, "Storage unavailable");
+        JSValue payload{JS_NULL};
+        if (size == detail::kStorageError)
+        {
+            MediaReply error{};
+            if (!read_message(call->io_, error))
+                return JS_ThrowInternalError(context, "Storage unavailable");
+            /* en: Reuse the stable host error envelope, without altering the media operation's own reply.
+               zh_CN: 复用稳定的宿主错误格式，不改变媒体操作自身的回包。 */
+            MediaCall     response{.io_ = call->io_, .ticket_ = JS_UNDEFINED, .importing_ = false, .reply_ = error};
+            const JsValue result{context, response.make_reply(context)};
+            JS_FreeValue(context, response.denied_);
+            return JS_IsException(result.get()) ? JS_EXCEPTION : JS_NewSettledPromise(context, false, result.get());
+        }
+        if (size != detail::kStorageMissing)
+        {
+            if (size > detail::kStorageValueMax)
+                return JS_ThrowInternalError(context, "Invalid storage reply");
+            auto* buffer{static_cast<char*>(js_malloc(context, static_cast<std::size_t>(size) + 1))};
+            if (!buffer)
+                return JS_EXCEPTION;
+            const bool received{call->io_.read_(std::as_writable_bytes(std::span{buffer, size}))};
+            buffer[size] = '\0';
+            payload      = received ? JS_ParseJSON(context, buffer, size, "storage")
+                                    : JS_ThrowInternalError(context, "Storage unavailable");
+            js_free(context, buffer);
+            if (JS_IsException(payload))
+                return JS_EXCEPTION;
+        }
+        const JsValue owned{context, payload};
+        const JsValue result{context, JS_NewObjectProto(context, JS_NULL)};
+        if (JS_IsException(result.get()) ||
+            JS_DefinePropertyValueStr(context, result.get(), "value", JS_DupValue(context, owned.get()),
+                                      JS_PROP_ENUMERABLE) < 0 ||
+            JS_DefinePropertyValueStr(context, result.get(), "ok", JS_TRUE, JS_PROP_ENUMERABLE) < 0)
+            return JS_EXCEPTION;
+        return JS_NewSettledPromise(context, false, result.get());
+    }
+
     static bool matches(JSContext* context, JSValue value, std::string_view expected) noexcept
     {
         if (!JS_IsString(value))
@@ -714,8 +772,8 @@ struct MediaCall
 };
 
 [[nodiscard]] domain::Result<void> call_media(JSContext* context, JSValue provider, SessionCommand command,
-                                              const MediaTicket& ticket, const SessionIo& io, Startup& startup,
-                                              const RejectionTracker& rejections, LogEvent& event)
+                                              const MediaTicket& ticket, const SessionIo& io, bool readable,
+                                              Startup& startup, const RejectionTracker& rejections, LogEvent& event)
 {
     constexpr auto kFailure{"plugin.runtime_provider_call_failed"};
     const bool     importing{command == SessionCommand::ImportLocal};
@@ -739,6 +797,18 @@ struct MediaCall
     const JsValue callback{context, JS_IsException(data)
                                         ? JS_EXCEPTION
                                         : JS_NewCFunctionData(context, &MediaCall::invoke, 1, 0, 1, &data)};
+    if (readable && !JS_IsException(argument.get()) && !JS_IsException(data))
+    {
+        const JsValue storage{context, JS_NewObjectProto(context, JS_NULL)};
+        const JsValue get{context, JS_NewCFunctionData(context, &MediaCall::storage_get, 1, 0, 1, &data)};
+        if (JS_IsException(storage.get()) || JS_IsException(get.get()) ||
+            JS_DefinePropertyValueStr(context, storage.get(), "get", JS_DupValue(context, get.get()),
+                                      JS_PROP_ENUMERABLE) < 0 ||
+            JS_PreventExtensions(context, storage.get()) < 0 ||
+            JS_DefinePropertyValueStr(context, argument.get(), "storage", JS_DupValue(context, storage.get()),
+                                      JS_PROP_ENUMERABLE) < 0)
+            return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_context_failed");
+    }
     if (JS_IsException(callback.get()) || JS_IsException(request.get()) || JS_IsException(argument.get()) ||
         JS_IsException(media.get()) || !log.attach(context, argument.get()) ||
         JS_DefinePropertyValueStr(context, request.get(), "assetRef", JS_DupValue(context, data), JS_PROP_ENUMERABLE) <
@@ -912,8 +982,9 @@ struct MediaCall
         {
             return startup.fail(domain::ErrorCode::PluginFailure, kInterrupted);
         }
-        MediaTicket ticket{};
-        if (!read_message(*session, ticket))
+        MediaTicket  ticket{};
+        std::uint8_t readable{};
+        if (!read_message(*session, ticket) || !read_message(*session, readable) || readable > 1)
         {
             return startup.fail(domain::ErrorCode::PluginFailure, kInterrupted);
         }
@@ -924,7 +995,9 @@ struct MediaCall
         const bool allowed{startup.plan_.host_grants().localMedia_ &&
                            std::ranges::find(manifest.capabilities_, capability) != manifest.capabilities_.end()};
         LogEvent   event{};
-        auto result{allowed ? call_media(context, provider.get(), command, ticket, *session, startup, rejections, event)
+        auto result{allowed ? call_media(context, provider.get(), command, ticket, *session,
+                                         readable && startup.plan_.host_grants().storage_.has_value(), startup,
+                                         rejections, event)
                             : domain::Result<void>{startup.fail(domain::ErrorCode::Unsupported,
                                                                 "plugin.runtime_provider_capability_unsupported")}};
         if (!write_message(*session, ProviderEvent::Complete))

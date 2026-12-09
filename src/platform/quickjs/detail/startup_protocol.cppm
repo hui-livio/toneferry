@@ -6,7 +6,7 @@ import ToneFerry.Core.Plugin;
 export namespace tone_ferry::platform::quickjs::detail
 {
 
-inline constexpr std::uint32_t kStartupProtocolVersion{4};
+inline constexpr std::uint32_t kStartupProtocolVersion{5};
 inline constexpr std::size_t   kProviderVersionMaxBytes{64 * 1024};
 
 enum class StartupMode : std::uint32_t
@@ -23,8 +23,14 @@ enum class SessionCommand : std::uint8_t
 enum class ProviderEvent : std::uint8_t
 {
     HostCall = 1,
-    Complete
+    Complete,
+    StorageGet
 };
+
+inline constexpr std::uint32_t kStorageKeyMax{4096};
+inline constexpr std::uint32_t kStorageValueMax{256 * 1024};
+inline constexpr std::uint32_t kStorageMissing{std::numeric_limits<std::uint32_t>::max()};
+inline constexpr std::uint32_t kStorageError{std::numeric_limits<std::uint32_t>::max() - 1};
 
 enum class LogEvent : std::uint8_t
 {

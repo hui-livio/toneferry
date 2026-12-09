@@ -34,6 +34,24 @@ struct ProviderLogEvent
 using ProviderLogSink = std::move_only_function<void(const ProviderLogEvent&) noexcept>;
 
 /**
+ * en: Parent-owned authority from the verified load plan, never supplied by the worker.
+ * zh_CN: 父进程从已验签加载计划取得的授权，不接受 Worker 指定。
+ */
+struct StorageScope
+{
+    core::domain::PluginId plugin_;
+    std::string            version_;
+    std::uint64_t          quotaBytes_{};
+    std::uint32_t          maxKeys_{};
+};
+
+/** en: On Plugin, read one key from this signed scope before the deadline. Missing values are nullopt;
+ * present values are owned UTF-8 JSON bytes. Borrowed arguments expire when the callback returns.
+ * zh_CN: 在 Plugin 域按签名授权及截止时间读取一键；缺键返回 nullopt，有值返回自有 UTF-8 JSON 字节。借用参数仅本次回调有效。 */
+using StorageHost = std::function<core::domain::Result<std::optional<std::vector<std::byte>>>(
+    const StorageScope&, std::string_view, const core::domain::OperationContext&)>;
+
+/**
  * @brief 持有已验签且完成初始化的本地 Provider 进程。
  * start 使用宿主配置的 Worker 绝对路径和官方公钥。调用方在同一 Plugin 执行域串行调用。
  * 显式关停会在原实例上运行可选的 dispose。析构仅触发进程清理兜底。
@@ -41,10 +59,12 @@ using ProviderLogSink = std::move_only_function<void(const ProviderLogEvent&) no
 class LocalProviderSession
 {
 public:
+    /** en: The session owns both callbacks; an empty storage host disables storage even with a signed grant.
+     * zh_CN: 会话持有两个回调；存储宿主为空时即使存在签名授权也不注入存储。 */
     [[nodiscard]] static core::domain::Result<std::unique_ptr<LocalProviderSession>>
     start(const std::filesystem::path& trustedWorker, std::span<const std::byte> archive,
           const std::optional<core::plugin::Ed25519PublicKey>& officialKey,
-          const core::domain::OperationContext& operation, ProviderLogSink logger = {});
+          const core::domain::OperationContext& operation, ProviderLogSink logger = {}, StorageHost storage = {});
 
     LocalProviderSession(const LocalProviderSession&)            = delete;
     LocalProviderSession& operator=(const LocalProviderSession&) = delete;
