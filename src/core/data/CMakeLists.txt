@@ -14,7 +14,7 @@ add_library(toneferry::core_data ALIAS toneferry_core_data)
 target_sources(toneferry_core_data
     PUBLIC FILE_SET CXX_MODULES FILES data.cppm
     PRIVATE FILE_SET internal_modules TYPE CXX_MODULES BASE_DIRS "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}"
-        FILES "${CMAKE_CURRENT_BINARY_DIR}/initial_migration.cppm" settings_rows.cppm plugin_storage_rows.cppm)
+        FILES "${CMAKE_CURRENT_BINARY_DIR}/initial_migration.cppm" settings_rows.cppm plugin_storage_rows.cppm local_queue_rows.cppm)
 target_include_directories(toneferry_core_data SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party/ormpp")
 target_link_libraries(toneferry_core_data PUBLIC toneferry::core_domain PRIVATE SQLite3::SQLite3)
 toneferry_enable_warnings(toneferry_core_data)

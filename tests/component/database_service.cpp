@@ -1,9 +1,13 @@
 #include <catch2/catch_test_macros.hpp>
+#include <cerrno>
 #include <sqlite3.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 import std;
 import ToneFerry.Core.Data;
 import ToneFerry.Core.Domain;
+import ToneFerry.Platform.Arch.InstanceLock;
 
 namespace
 {
@@ -637,4 +641,137 @@ TEST_CASE("DB-06 corrupt scoped storage cannot become an empty read or successfu
                                                             {"wrong", std::nullopt}
     }));
     CHECK(db.scalar("SELECT count(*) FROM plugin_storage") == "2");
+}
+
+TEST_CASE("DB-02 and DB-08 persist queue order across processes and reject stale writes", "[database][local-queue]")
+{
+    using tone_ferry::platform::arch::InstanceLock;
+    const DatabaseDirectory directory;
+    const auto              track{domain::TrackId{domain::Uuid::random_v4()}};
+    const std::array        items{
+        data::LocalQueueItem{domain::QueueItemId{domain::Uuid::random_v4()}, track},
+        data::LocalQueueItem{domain::QueueItemId{domain::Uuid::random_v4()}, track}
+    };
+    {
+        const auto lock{InstanceLock::acquire(directory.data_directory())};
+        REQUIRE(lock);
+        REQUIRE(data::DatabaseService::open(directory.data_directory()));
+        Probe db{directory.database_path()};
+        db.execute(("INSERT INTO tracks(track_id,title,version_json,created_at,updated_at) VALUES ('" +
+                    track.value().to_string() + "','Fixture','{}',0,0)")
+                       .c_str());
+    }
+    const auto run{[&](auto action) {
+        const auto child{::fork()};
+        if (child == 0)
+        {
+            const bool ok{[&] {
+                const auto lock{InstanceLock::acquire(directory.data_directory())};
+                if (!lock)
+                    return false;
+                const auto db{data::DatabaseService::open(directory.data_directory())};
+                return db && action(**db);
+            }()};
+            ::_exit(ok ? 0 : 1);
+        }
+        REQUIRE(child > 0);
+        int   status{};
+        pid_t waited{};
+        do
+        {
+            waited = ::waitpid(child, &status, 0);
+        }
+        while (waited < 0 && errno == EINTR);
+        REQUIRE(waited == child);
+        REQUIRE(WIFEXITED(status));
+        REQUIRE(WEXITSTATUS(status) == 0);
+    }};
+    run([&](data::DatabaseService& db) {
+        const auto before{db.load_local_queue()};
+        if (!before || before->revision_ != 0 || !before->items_.empty() || before->current_)
+            return false;
+        const auto saved{db.replace_local_queue(items, items[1].id_, 0)};
+        return saved && *saved == 1;
+    });
+    run([&](data::DatabaseService& db) {
+        const auto stale{db.replace_local_queue({}, std::nullopt, 0)};
+        const auto saved{db.load_local_queue()};
+        return !stale && stale.error().code_ == domain::ErrorCode::Conflict && saved && saved->revision_ == 1 &&
+               std::ranges::equal(saved->items_, items) && saved->current_ == items[1].id_;
+    });
+}
+
+TEST_CASE("local queue replacement preserves retained metadata and rolls back on failure", "[database][local-queue]")
+{
+    const DatabaseDirectory directory;
+    const auto              opened{data::DatabaseService::open(directory.data_directory())};
+    REQUIRE(opened);
+    auto&      db{**opened};
+    Probe      sql{directory.database_path()};
+    const auto track{domain::TrackId{domain::Uuid::random_v4()}};
+    sql.execute(("INSERT INTO tracks(track_id,title,version_json,created_at,updated_at) VALUES ('" +
+                 track.value().to_string() + "','Fixture','{}',0,0)")
+                    .c_str());
+    std::array items{
+        data::LocalQueueItem{domain::QueueItemId{domain::Uuid::random_v4()}, track},
+        data::LocalQueueItem{domain::QueueItemId{domain::Uuid::random_v4()}, track}
+    };
+    const auto saved{db.replace_local_queue(items, items[0].id_, 0)};
+    REQUIRE(saved == 1);
+    CHECK(sql.scalar("SELECT volume=1.0 AND last_nonzero_volume=0.5 AND muted=0 FROM queue_state") == "1");
+    sql.execute("UPDATE queue_state SET volume=0.75, last_nonzero_volume=0.75, muted=1");
+    sql.execute("UPDATE queue_items SET unavailable=1, origin='search', added_at=17 WHERE position=0");
+    std::ranges::reverse(items);
+    REQUIRE(db.replace_local_queue(items, items[1].id_, *saved) == 2);
+    CHECK(sql.scalar("SELECT volume=0.75 AND last_nonzero_volume=0.75 AND muted=1 FROM queue_state") == "1");
+    CHECK(sql.scalar("SELECT unavailable || ':' || origin || ':' || added_at FROM queue_items WHERE position=1") ==
+          "1:search:17");
+
+    const std::array duplicate{items[0], items[0]};
+    const auto       repeated{db.replace_local_queue(duplicate, std::nullopt, 2)};
+    REQUIRE_FALSE(repeated);
+    CHECK(repeated.error().code_ == domain::ErrorCode::InvalidArgument);
+    const auto missingCurrent{db.replace_local_queue({}, items[1].id_, 2)};
+    REQUIRE_FALSE(missingCurrent);
+    CHECK(missingCurrent.error().code_ == domain::ErrorCode::InvalidArgument);
+
+    sql.execute("UPDATE queue_state SET shuffle=1");
+    const auto protectedQueue{db.replace_local_queue({}, std::nullopt, 2)};
+    REQUIRE_FALSE(protectedQueue);
+    CHECK(protectedQueue.error().code_ == domain::ErrorCode::InvalidState);
+    sql.execute("UPDATE queue_state SET shuffle=0");
+    sql.execute(
+        "INSERT INTO track_sources(source_id,track_id,provider_id,stable_id,quality_json,match_json,"
+        "capabilities_json,availability,revision,updated_at) SELECT 'fixture-source',track_id,"
+        "'toneferry.local-file','fixture','{}','{}','{}','available',0,0 FROM tracks;"
+        "INSERT INTO queue_resume_checkpoint(queue_id,item_id,track_id,source_id,media_version_id,extent,position_ms) "
+        "SELECT q.queue_id,q.current_item_id,i.track_id,'fixture-source','v1','full',125 "
+        "FROM queue_state q JOIN queue_items i ON i.item_id=q.current_item_id");
+    const auto checkpointQueue{db.replace_local_queue({}, std::nullopt, 2)};
+    REQUIRE_FALSE(checkpointQueue);
+    CHECK(checkpointQueue.error().code_ == domain::ErrorCode::InvalidState);
+    CHECK(sql.scalar("SELECT position_ms FROM queue_resume_checkpoint") == "125");
+    sql.execute("DELETE FROM queue_resume_checkpoint");
+
+    const std::array invalid{
+        items[0], data::LocalQueueItem{domain::QueueItemId{domain::Uuid::random_v4()},
+                                       domain::TrackId{domain::Uuid::random_v4()}}
+    };
+    const auto failed{db.replace_local_queue(invalid, invalid[0].id_, 2)};
+    REQUIRE_FALSE(failed);
+    CHECK(failed.error().code_ == domain::ErrorCode::StorageFailure);
+    const auto unchanged{db.load_local_queue()};
+    REQUIRE(unchanged);
+    CHECK(unchanged->revision_ == 2);
+    CHECK(unchanged->current_ == items[1].id_);
+    CHECK(std::ranges::equal(unchanged->items_, items));
+    CHECK(sql.scalar("SELECT unavailable || ':' || origin || ':' || added_at FROM queue_items WHERE position=1") ==
+          "1:search:17");
+
+    REQUIRE(db.replace_local_queue({}, std::nullopt, 2) == 3);
+    const auto empty{db.load_local_queue()};
+    REQUIRE(empty);
+    CHECK(empty->revision_ == 3);
+    CHECK(empty->items_.empty());
+    CHECK_FALSE(empty->current_);
 }
