@@ -46,12 +46,12 @@ struct LocalPlaybackSnapshot
 class LocalPlaybackSession
 {
 public:
-    /** en: Takes a trusted worker path, signed archive, pinned public key, and owned output.
- * zh_CN: 接收可信 Worker 路径、签名包和固定公钥，并接管音频输出。
+    /** en: Takes a trusted worker path, signed archive, pinned public key, and owned output. An empty data directory disables persistence; otherwise the caller must hold its instance lock until shutdown.
+ * zh_CN: 接收可信 Worker 路径、签名包和固定公钥，并接管音频输出。数据目录为空时禁用持久化，否则调用者必须持有该目录的实例锁直至关停。
  */
     LocalPlaybackSession(std::filesystem::path worker, std::vector<std::byte> archive,
                          std::optional<core::plugin::Ed25519PublicKey> key,
-                         std::unique_ptr<core::audio::IAudioOutput>    output);
+                         std::unique_ptr<core::audio::IAudioOutput> output, std::filesystem::path dataDirectory = {});
     /** en: Releases the session if explicit shutdown was omitted.
  * zh_CN: 未显式关停时兜底释放会话。
  */
@@ -63,6 +63,17 @@ public:
  * zh_CN: 启动已验签的音源并打开默认输出，然后才接受工作。
  */
     [[nodiscard]] core::application::Status start();
+    /** en: Reads the last committed scale on the session owner; absent before startup, after shutdown or without storage.
+     * zh_CN: 在拥有者线程读取最近提交的字体比例；未启动、已关停或无存储时为空。
+     */
+    [[nodiscard]] std::optional<int> font_scale() const;
+    /** en: Posts one revision-checked change on the owner. Rejection is synchronous; after admission, poll or
+     * shutdown delivers the non-throwing callback once on the owner. A conflict refreshes the committed snapshot without retrying.
+     * zh_CN: 拥有者投递一次带版本检查的变更。拒绝同步返回；准入后由轮询或关停在拥有者线程交付一次不可抛异常的回调。
+     * 发生冲突时刷新已提交快照，不自动重试。
+     */
+    [[nodiscard]] core::application::Status set_font_scale(int                                            percent,
+                                                           std::function<void(core::application::Status)> completion);
     /** en: Borrows the local provider controls for the lifetime of this owner-thread session.
      * zh_CN: 在本会话存活期间借用本地源控制接口，仅供拥有者线程调用。
      */

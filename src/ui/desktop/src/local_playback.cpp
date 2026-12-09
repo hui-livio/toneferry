@@ -2,12 +2,15 @@ module;
 
 #include <QAccessible>
 #include <QCloseEvent>
+#include <QComboBox>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFont>
 #include <QFrame>
 #include <QKeySequence>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QPointer>
 #include <QPushButton>
 #include <QShortcut>
 #include <QSignalBlocker>
@@ -140,6 +143,32 @@ public:
             show_status(enable ? text("Verifying and enabling the local source…")
                                : text("Disabling the local source…"));
             pump_.start(10);
+        });
+        fontScaleLabel_.setBuddy(&fontScale_);
+        fontScale_.setObjectName(QStringLiteral("fontScale"));
+        fontScale_.setAccessibleName(text("Font size"));
+        fontScale_.setFocusPolicy(Qt::StrongFocus);
+        for (int percent{100}; percent <= 200; percent += 25)
+        {
+            fontScale_.addItem(text("%1%").arg(percent), percent);
+        }
+        home->addWidget(&fontScaleLabel_);
+        home->addWidget(&fontScale_);
+        home->addWidget(&fontScaleStatus_);
+        fontScaleStatus_.setObjectName(QStringLiteral("fontScaleStatus"));
+        fontScaleStatus_.setWordWrap(true);
+        fontScaleStatus_.setFocusPolicy(Qt::ClickFocus);
+        fontScaleStatus_.hide();
+        connect(&fontScale_, &QComboBox::activated, this,
+                [this](int index) { save_font_scale(fontScale_.itemData(index).toInt()); });
+        connect(&fontPump_, &QTimer::timeout, this, [this] {
+            /* en: Deliver settings completions while idle without running the transport's UI transitions.
+             * zh_CN: 空闲时也交付设置回调，但不触发播放控件的状态转换。
+             */
+            if (!pump_.isActive())
+            {
+                static_cast<void>(session_.poll());
+            }
         });
         home->addStretch();
         auto* player{new QFrame{this}};
@@ -379,12 +408,23 @@ public:
         set_enabled(started.has_value());
         toggle_.setEnabled(started.has_value());
         toggle_.setVisible(started.has_value());
+        const auto percent{started ? session_.font_scale() : std::nullopt};
+        fontScaleLabel_.setVisible(percent.has_value());
+        fontScale_.setVisible(percent.has_value());
+        fontScale_.setEnabled(percent.has_value());
+        if (percent)
+        {
+            apply_font_scale(*percent);
+        }
         if (!started)
         {
             status_.setText(
                 (started.error().code_ == domain::ErrorCode::AudioDeviceUnavailable ||
                  started.error().messageKey_.starts_with("audio."))
                     ? playback_error(domain::ErrorCode::AudioDeviceUnavailable)
+                : started.error().messageKey_.starts_with("database.") ||
+                        started.error().messageKey_.starts_with("settings.")
+                    ? text("Local settings could not be opened. Check the data directory and restart ToneFerry.")
                 : started.error().code_ == domain::ErrorCode::Internal
                     ? text("Local playback could not start. Restart ToneFerry.")
                     : text("The signed local source is unavailable. Check the installed provider package."));
@@ -400,6 +440,8 @@ public:
     app::Status shutdown()
     {
         closing_ = true;
+        fontPump_.stop();
+        fontScale_.setEnabled(false);
         toggle_.setEnabled(false);
         progress_.setEnabled(false);
         pump_.stop();
@@ -431,6 +473,82 @@ private:
         open_.setEnabled(enabled);
         openShortcut_.setEnabled(enabled);
         playSample_.setEnabled(enabled && !sample_.empty());
+    }
+
+    void apply_font_scale(int percent)
+    {
+        /* en: Always scale the original point or pixel size, not the previous selection.
+         * zh_CN: 始终按初始点数或像素字号换算，不在上次选择的字号上叠加。
+         */
+        auto scaled{originalFont_};
+        if (originalFont_.pixelSize() > 0)
+        {
+            scaled.setPixelSize(qRound(originalFont_.pixelSize() * (percent / 100.0)));
+        }
+        else
+        {
+            scaled.setPointSizeF(originalFont_.pointSizeF() * percent / 100.0);
+        }
+        setFont(scaled);
+        fontScale_.setCurrentIndex(fontScale_.findData(percent));
+    }
+
+    void save_font_scale(int percent)
+    {
+        const auto saved{session_.font_scale()};
+        if (closing_ || !saved || *saved == percent)
+        {
+            return;
+        }
+        /* en: Activation already moved the combo. Keep the committed value visible until storage confirms.
+         * zh_CN: 激活动作已改变下拉框选项；存储确认前仍显示已提交值。
+         */
+        fontScale_.setCurrentIndex(fontScale_.findData(*saved));
+        fontScaleStatus_.setText(text("Saving font size…"));
+        fontScaleStatus_.show();
+        if (fontScale_.hasFocus())
+        {
+            fontScaleStatus_.setFocus();
+        }
+        fontScale_.setEnabled(false);
+        fontPump_.start(10);
+        const auto complete = [window = QPointer<Impl>{this}](app::Status result) {
+            if (!window || window->closing_)
+            {
+                return;
+            }
+            window->fontPump_.stop();
+            /* en: External shutdown drains admitted saves after the session snapshot becomes unavailable.
+             * zh_CN: 从外部关停会话时，快照会先失效，再交付已受理保存的回调。
+             */
+            const auto current{window->session_.font_scale()};
+            if (!current)
+            {
+                window->fontScale_.setEnabled(false);
+                window->fontScaleStatus_.hide();
+                return;
+            }
+            const bool conflict{!result && result.error().code_ == domain::ErrorCode::Conflict};
+            if (result || conflict)
+            {
+                window->apply_font_scale(*current);
+            }
+            const auto message{result     ? text("Font size saved.")
+                               : conflict ? text("Font size changed elsewhere. Choose a size again to change it.")
+                                          : text("Font size could not be saved. Try again.")};
+            window->fontScaleStatus_.setText(message);
+            window->fontScale_.setEnabled(true);
+            if (window->fontScaleStatus_.hasFocus())
+            {
+                window->fontScale_.setFocus();
+            }
+            QAccessibleAnnouncementEvent announcement{&window->fontScaleStatus_, message};
+            QAccessible::updateAccessibility(&announcement);
+        };
+        if (auto submitted{session_.set_font_scale(percent, complete)}; !submitted)
+        {
+            complete(std::move(submitted));
+        }
     }
 
     void show_time(int positionMs)
@@ -491,6 +609,11 @@ private:
     QPushButton                 playSample_{text("Play sample"), this};
     QPushButton                 open_{text("Open file…"), this};
     QPushButton                 toggle_{text("Disable local source"), this};
+    const QFont                 originalFont_{font()};
+    QLabel                      fontScaleLabel_{text("&Font size"), this};
+    QComboBox                   fontScale_{this};
+    QLabel                      fontScaleStatus_{this};
+    QTimer                      fontPump_;
     QPushButton                 pause_{text("Pause"), this};
     QPushButton                 stop_{text("Stop playback"), this};
     QPushButton*                returnFocus_{};

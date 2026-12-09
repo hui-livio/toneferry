@@ -10,6 +10,7 @@ module ToneFerry.Core.Data;
 
 import std;
 import :InitialMigration;
+import :SettingsRows;
 import ToneFerry.Core.Domain;
 
 namespace tone_ferry::core::data
@@ -406,6 +407,149 @@ Result<void> initialize(sqlite3* db)
     }
     return execute(db, "COMMIT", "database.commitMigration");
 }
+constexpr char kFontScaleKey[]{"appearance.fontScale"};
+
+bool valid_font_scale(int percent)
+{
+    return percent >= 100 && percent <= 200 && percent % 25 == 0;
+}
+
+Result<FontScaleSnapshot> read_font_scale(sqlite3* db)
+{
+    const auto rows{read_settings(db)};
+    if (!rows)
+    {
+        return sqlite_failure(rows.error(), "settings.read");
+    }
+    FontScaleSnapshot snapshot{};
+    for (const auto& row : *rows)
+    {
+        if (row.revision < 0)
+        {
+            return failure(ErrorCode::StorageFailure, "settings.revision");
+        }
+        snapshot.revision_ = std::max(snapshot.revision_, row.revision);
+        if (row.key != kFontScaleKey)
+        {
+            continue;
+        }
+        /* en: Only the five integer tokens are valid, optionally surrounded by JSON whitespace. Do not coerce
+           strings, decimals, embedded NULs or noncanonical leading zeros to a supported percentage.
+           zh_CN: 仅接受五个整数字面量，前后可有 JSON 空白。禁止将字符串、小数、内嵌 NUL 或前导零转为有效百分比。 */
+        const std::string_view     json{row.value_json};
+        constexpr std::string_view kWhitespace{" \t\r\n"};
+        const auto                 first{json.find_first_not_of(kWhitespace)};
+        if (first == json.npos || json.find_last_not_of(kWhitespace) - first != 2)
+        {
+            return failure(ErrorCode::StorageFailure, "settings.fontScale");
+        }
+        const auto token{json.substr(first, 3)};
+        const auto end{token.data() + token.size()};
+        const auto parsed{std::from_chars(token.data(), end, snapshot.percent_)};
+        if (parsed.ec != std::errc{} || parsed.ptr != end || !valid_font_scale(snapshot.percent_))
+        {
+            return failure(ErrorCode::StorageFailure, "settings.fontScale");
+        }
+    }
+    return snapshot;
+}
+
+Result<FontScaleSnapshot> write_font_scale(sqlite3* db, int percent, std::int64_t expectedRevision)
+{
+    auto previous{read_font_scale(db)};
+    if (!previous)
+    {
+        return previous;
+    }
+    if (previous->revision_ != expectedRevision)
+    {
+        return failure(ErrorCode::Conflict, "settings.conflict");
+    }
+    if (expectedRevision == std::numeric_limits<std::int64_t>::max())
+    {
+        return failure(ErrorCode::StorageFailure, "settings.revisionOverflow");
+    }
+    auto statement{prepare(db,
+                           "INSERT INTO settings(key,value_json,revision,updated_at) VALUES (?1,?2,?3,?4) "
+                           "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, "
+                           "revision=excluded.revision, updated_at=excluded.updated_at",
+                           "settings.write")};
+    if (!statement)
+    {
+        return std::unexpected{std::move(statement.error())};
+    }
+    const auto next{expectedRevision + 1};
+    const auto json{std::to_string(percent)};
+    const auto now{
+        std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now()).time_since_epoch().count()};
+    auto* row{statement->get()};
+    for (const auto code : {sqlite3_bind_text(row, 1, kFontScaleKey, -1, SQLITE_STATIC),
+                            sqlite3_bind_text64(row, 2, json.data(), json.size(), SQLITE_TRANSIENT, SQLITE_UTF8),
+                            sqlite3_bind_int64(row, 3, next), sqlite3_bind_int64(row, 4, now)})
+    {
+        if (code != SQLITE_OK)
+        {
+            return sqlite_failure(code, "settings.bind");
+        }
+    }
+    if (const auto code{sqlite3_step(row)}; code != SQLITE_DONE)
+    {
+        return sqlite_failure(code, "settings.write");
+    }
+    if (sqlite3_changes(db) != 1)
+    {
+        return failure(ErrorCode::StorageFailure, "settings.write");
+    }
+    return FontScaleSnapshot{percent, next};
+}
+
+enum class TransactionMode
+{
+    Read,
+    Write
+};
+
+template <typename Operation>
+auto transact(Database& db, TransactionMode mode, Operation operation) -> std::invoke_result_t<Operation, sqlite3*>
+{
+    if (!db)
+    {
+        return failure(ErrorCode::StorageFailure, "database.unusable");
+    }
+    /* en: The write lock precedes the aggregate read, so two writers cannot both pass the same CAS.
+       zh_CN: 先取得写锁再读取聚合，两个写者不可能同时通过同一次修订号比较。 */
+    if (auto begun{execute(db.get(), mode == TransactionMode::Write ? "BEGIN IMMEDIATE" : "BEGIN", "settings.begin")};
+        !begun)
+    {
+        return std::unexpected{std::move(begun.error())};
+    }
+    struct RollbackIfActive
+    {
+        Database& db_;
+        ~RollbackIfActive()
+        {
+            /* en: COMMIT failure may leave the transaction open. If rollback cannot end it, retire the connection.
+               zh_CN: 提交失败后事务可能仍活动。若回滚也无法结束事务，停用该连接。 */
+            if (!sqlite3_get_autocommit(db_.get()))
+            {
+                sqlite3_exec(db_.get(), "ROLLBACK", nullptr, nullptr, nullptr);
+                if (!sqlite3_get_autocommit(db_.get()))
+                {
+                    db_.reset();
+                }
+            }
+        }
+    } guard{db};
+    auto result{operation(db.get())};
+    if (result)
+    {
+        if (auto committed{execute(db.get(), "COMMIT", "settings.commit")}; !committed)
+        {
+            return std::unexpected{std::move(committed.error())};
+        }
+    }
+    return result;
+}
 } /* namespace */
 
 struct DatabaseService::Impl
@@ -457,7 +601,26 @@ Result<std::unique_ptr<DatabaseService>> DatabaseService::open(const std::filesy
 
 Result<void> DatabaseService::health() const
 {
+    if (!impl_->db_)
+    {
+        return failure(ErrorCode::StorageFailure, "database.unusable");
+    }
     return check_health(impl_->db_.get());
+}
+
+Result<FontScaleSnapshot> DatabaseService::load_font_scale() const
+{
+    return transact(impl_->db_, TransactionMode::Read, read_font_scale);
+}
+
+Result<FontScaleSnapshot> DatabaseService::set_font_scale(int percent, std::int64_t expectedRevision)
+{
+    if (!valid_font_scale(percent) || expectedRevision < 0)
+    {
+        return failure(ErrorCode::InvalidArgument, "settings.argument");
+    }
+    return transact(impl_->db_, TransactionMode::Write,
+                    [=](sqlite3* db) { return write_font_scale(db, percent, expectedRevision); });
 }
 
 } /* namespace tone_ferry::core::data */

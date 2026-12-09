@@ -291,3 +291,136 @@ TEST_CASE("DB-01 rejects database paths with unsafe ownership boundaries", "[dat
     REQUIRE_FALSE(opened);
     CHECK(opened.error().code_ == domain::ErrorCode::Forbidden);
 }
+
+TEST_CASE("Settings font scale uses the aggregate revision and preserves other keys", "[database][settings]")
+{
+    const DatabaseDirectory files;
+    auto                    opened{data::DatabaseService::open(files.data_directory())};
+    REQUIRE(opened);
+    auto&      service{**opened};
+    const auto initial{service.load_font_scale()};
+    REQUIRE(initial);
+    CHECK(initial->percent_ == 100);
+    CHECK(initial->revision_ == 0);
+    Probe db{files.database_path()};
+    CHECK(db.scalar("SELECT count(*) FROM settings") == "0");
+    db.execute("INSERT INTO settings VALUES ('future''s ? key','{\"x\":7}',4294967296,17)");
+    const auto missing{service.load_font_scale()};
+    REQUIRE(missing);
+    CHECK(missing->percent_ == 100);
+    REQUIRE(missing->revision_ == 4294967296LL);
+    auto revision{missing->revision_};
+    for (const int percent : {100, 125, 150, 175, 200})
+    {
+        const auto saved{service.set_font_scale(percent, revision)};
+        REQUIRE(saved);
+        CHECK(saved->percent_ == percent);
+        CHECK(saved->revision_ == ++revision);
+    }
+    db.execute("UPDATE settings SET revision=5000000000 WHERE key!='appearance.fontScale'");
+    const auto stale{service.set_font_scale(125, revision)};
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code_ == domain::ErrorCode::Conflict);
+    auto reopened{data::DatabaseService::open(files.data_directory())};
+    REQUIRE(reopened);
+    const auto current{(*reopened)->load_font_scale()};
+    REQUIRE(current);
+    CHECK(current->percent_ == 200);
+    CHECK(current->revision_ == 5000000000LL);
+    CHECK(db.scalar("SELECT value_json || ':' || updated_at FROM settings WHERE key!='appearance.fontScale'") ==
+          "{\"x\":7}:17");
+}
+
+TEST_CASE("Settings rejects invalid changes and rolls back a failed commit", "[database][settings]")
+{
+    const DatabaseDirectory files;
+    auto                    opened{data::DatabaseService::open(files.data_directory())};
+    REQUIRE(opened);
+    auto& service{**opened};
+    Probe db{files.database_path()};
+    for (const int percent : {75, 101, 225})
+    {
+        const auto invalid{service.set_font_scale(percent, 0)};
+        REQUIRE_FALSE(invalid);
+        CHECK(invalid.error().code_ == domain::ErrorCode::InvalidArgument);
+    }
+    db.execute("CREATE TABLE deferred_failure (parent TEXT REFERENCES settings(key) DEFERRABLE INITIALLY DEFERRED);"
+               "CREATE TRIGGER fail_commit AFTER INSERT ON settings BEGIN "
+               "INSERT INTO deferred_failure VALUES ('missing'); END");
+    const auto failed{service.set_font_scale(125, 0)};
+    REQUIRE_FALSE(failed);
+    CHECK(failed.error().code_ == domain::ErrorCode::StorageFailure);
+    CHECK(db.scalar("SELECT count(*) FROM settings") == "0");
+    db.execute("DROP TRIGGER fail_commit");
+    REQUIRE(service.set_font_scale(125, 0));
+}
+
+TEST_CASE("Settings rejects corrupt rows without overwriting them", "[database][settings]")
+{
+    const DatabaseDirectory files;
+    auto                    opened{data::DatabaseService::open(files.data_directory())};
+    REQUIRE(opened);
+    auto& service{**opened};
+    Probe db{files.database_path()};
+    db.execute("INSERT INTO settings VALUES ('appearance.fontScale',char(9)||'125'||char(13),4,0)");
+    const auto valid{service.load_font_scale()};
+    REQUIRE(valid);
+    CHECK(valid->percent_ == 125);
+    SECTION("non-integer JSON")
+    {
+        db.execute("UPDATE settings SET value_json='125.0'");
+    }
+    SECTION("invalid JSON integer")
+    {
+        db.execute("UPDATE settings SET value_json='0125'");
+    }
+    SECTION("embedded NUL")
+    {
+        db.execute("UPDATE settings SET value_json='125'||char(0)||'0'");
+    }
+    SECTION("out of range")
+    {
+        db.execute("UPDATE settings SET value_json='225'");
+    }
+    SECTION("wrong step")
+    {
+        db.execute("UPDATE settings SET value_json='126'");
+    }
+    SECTION("BLOB with valid digits")
+    {
+        db.execute("UPDATE settings SET value_json=x'313235'");
+    }
+    SECTION("non-integer revision on another key")
+    {
+        db.execute("INSERT INTO settings VALUES ('other','true',4.5,0)");
+    }
+    SECTION("negative revision on another key")
+    {
+        db.execute("INSERT INTO settings VALUES ('other','true',-1,0)");
+    }
+    SECTION("failure after the first row")
+    {
+        db.execute("ALTER TABLE settings RENAME TO backing; CREATE VIEW settings AS SELECT * FROM backing UNION ALL "
+                   "SELECT 'other', 'true', abs(-9223372036854775808), 0");
+    }
+    const auto loaded{service.load_font_scale()};
+    REQUIRE_FALSE(loaded);
+    CHECK(loaded.error().code_ == domain::ErrorCode::StorageFailure);
+    const auto saved{service.set_font_scale(150, 4)};
+    REQUIRE_FALSE(saved);
+    CHECK(saved.error().code_ == domain::ErrorCode::StorageFailure);
+    CHECK_FALSE(service.load_font_scale());
+}
+
+TEST_CASE("Settings rejects aggregate revision overflow", "[database][settings]")
+{
+    const DatabaseDirectory files;
+    auto                    opened{data::DatabaseService::open(files.data_directory())};
+    REQUIRE(opened);
+    Probe db{files.database_path()};
+    db.execute("INSERT INTO settings VALUES ('other','true',9223372036854775807,0)");
+    const auto saved{(*opened)->set_font_scale(150, std::numeric_limits<std::int64_t>::max())};
+    REQUIRE_FALSE(saved);
+    CHECK(saved.error().code_ == domain::ErrorCode::StorageFailure);
+    CHECK(db.scalar("SELECT count(*) FROM settings") == "1");
+}

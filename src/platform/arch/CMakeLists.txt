@@ -1,4 +1,9 @@
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_library(toneferry_arch_instance_lock STATIC src/instance_lock.cpp)
+    target_sources(toneferry_arch_instance_lock PUBLIC FILE_SET CXX_MODULES FILES instance_lock.cppm)
+    target_link_libraries(toneferry_arch_instance_lock PUBLIC toneferry::core_domain)
+    toneferry_enable_warnings(toneferry_arch_instance_lock)
+
     add_library(toneferry_arch_local_file_host STATIC src/local_file_host.cpp)
     target_sources(toneferry_arch_local_file_host PUBLIC FILE_SET CXX_MODULES FILES local_file_host.cppm)
     target_link_libraries(toneferry_arch_local_file_host PUBLIC toneferry::core_plugin PRIVATE Threads::Threads)
@@ -39,6 +44,6 @@ if(TONEFERRY_BUILD_DESKTOP AND TARGET toneferry_quickjs_adapter AND TARGET tonef
     add_library(toneferry_arch_local_playback_session STATIC src/local_playback_session.cpp)
     target_sources(toneferry_arch_local_playback_session PUBLIC FILE_SET CXX_MODULES FILES local_playback_session.cppm)
     target_link_libraries(toneferry_arch_local_playback_session PUBLIC toneferry::core_application toneferry::core_plugin
-        PRIVATE toneferry::quickjs_adapter toneferry_platform_ffmpeg toneferry_arch_local_file_host)
+        PRIVATE toneferry::core_data toneferry::quickjs_adapter toneferry_platform_ffmpeg toneferry_arch_local_file_host)
     toneferry_enable_warnings(toneferry_arch_local_playback_session)
 endif()

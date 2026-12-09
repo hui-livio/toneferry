@@ -37,7 +37,7 @@ if(TONEFERRY_BUILD_DESKTOP)
         endif()
         qt_add_executable(toneferry_desktop src/local_playback_main.cpp)
         target_link_libraries(toneferry_desktop PRIVATE
-            toneferry_desktop_local_playback toneferry_arch_qt_audio_output Qt6::Widgets)
+            toneferry_desktop_local_playback toneferry_arch_qt_audio_output toneferry_arch_instance_lock Qt6::Widgets)
         add_dependencies(toneferry_desktop toneferry_quickjs_startup_worker)
         include(GNUInstallDirs)
         install(TARGETS toneferry_desktop toneferry_quickjs_startup_worker
