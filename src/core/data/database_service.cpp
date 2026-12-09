@@ -11,6 +11,7 @@ module ToneFerry.Core.Data;
 import std;
 import :InitialMigration;
 import :SettingsRows;
+import :PluginStorageRows;
 import ToneFerry.Core.Domain;
 
 namespace tone_ferry::core::data
@@ -503,6 +504,98 @@ Result<FontScaleSnapshot> write_font_scale(sqlite3* db, int percent, std::int64_
     return FontScaleSnapshot{percent, next};
 }
 
+std::unexpected<domain::ServiceError> storage_quota_exceeded()
+{
+    auto error{failure(ErrorCode::StorageFailure, "plugin.storage_quota_exceeded")};
+    error.error().safeDetails_.emplace("reason", "StorageQuotaExceeded");
+    return error;
+}
+
+Result<std::vector<StorageProjection>> checked_storage(sqlite3* db, const PluginStorageScope& scope,
+                                                       std::optional<std::string_view> key = std::nullopt)
+{
+    if (!scope.quotaBytes_ || !scope.maxKeys_)
+    {
+        return failure(ErrorCode::Forbidden, "plugin.storage_permission_missing");
+    }
+    if (scope.plugin_.value().empty() || scope.version_.empty())
+    {
+        return failure(ErrorCode::InvalidArgument, "plugin.storage_scope");
+    }
+    auto rows{read_plugin_storage_rows(db, scope.plugin_.value(), scope.version_, key, scope.maxKeys_)};
+    if (!rows)
+    {
+        return sqlite_failure(rows.error(), "plugin.storage_read");
+    }
+    if (rows->empty())
+    {
+        return failure(ErrorCode::Forbidden, "plugin.storage_not_active");
+    }
+    if (rows->size() > scope.maxKeys_)
+    {
+        return storage_quota_exceeded();
+    }
+    std::uint64_t remaining{scope.quotaBytes_};
+    for (const auto& row : *rows)
+    {
+        const auto size{static_cast<std::uint64_t>(std::get<1>(row))};
+        if (size > remaining)
+        {
+            return storage_quota_exceeded();
+        }
+        remaining -= size;
+    }
+    return std::move(*rows);
+}
+
+Result<void> change_storage(sqlite3* db, const PluginStorageScope& scope, const PluginStorageChange& change,
+                            bool existed)
+{
+    const auto& value{change.value_};
+    if (value && value->size() > kPluginValueLimit)
+    {
+        return storage_quota_exceeded();
+    }
+    constexpr auto kSet{"INSERT INTO plugin_storage(plugin_id,storage_version,key,value_blob,value_size,updated_at) "
+                        "VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(plugin_id,storage_version,key) DO UPDATE SET "
+                        "value_blob=excluded.value_blob,value_size=excluded.value_size,updated_at=excluded.updated_at"};
+    constexpr auto kRemove{"DELETE FROM plugin_storage WHERE plugin_id=?1 AND storage_version=?2 AND key=?3"};
+    auto           statement{prepare(db, value ? kSet : kRemove, "plugin.storage_write")};
+    if (!statement)
+    {
+        return std::unexpected{std::move(statement.error())};
+    }
+    auto* row{statement->get()};
+    int   index{};
+    for (const auto* field : {&scope.plugin_.value(), &scope.version_, &change.key_})
+    {
+        const auto code{sqlite3_bind_text64(row, ++index, field->data(), field->size(), SQLITE_TRANSIENT, SQLITE_UTF8)};
+        if (code != SQLITE_OK)
+            return sqlite_failure(code, "plugin.storage_bind");
+    }
+    if (value)
+    {
+        /* en: A null pointer binds SQL NULL rather than a zero-length BLOB. Empty values are not deletes.
+           zh_CN: 空指针会绑定 SQL NULL 而不是零长 BLOB；空值不表示删除。 */
+        const auto now{
+            std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now()).time_since_epoch().count()};
+        for (const auto code :
+             {value->empty() ? sqlite3_bind_zeroblob(row, 4, 0)
+                             : sqlite3_bind_blob64(row, 4, value->data(), value->size(), SQLITE_TRANSIENT),
+              sqlite3_bind_int64(row, 5, static_cast<std::int64_t>(value->size())), sqlite3_bind_int64(row, 6, now)})
+        {
+            if (code != SQLITE_OK)
+                return sqlite_failure(code, "plugin.storage_bind");
+        }
+    }
+    const auto code{sqlite3_step(row)};
+    if (code != SQLITE_DONE)
+        return sqlite_failure(code, "plugin.storage_write");
+    if (sqlite3_changes(db) != (value || existed ? 1 : 0))
+        return failure(ErrorCode::StorageFailure, "plugin.storage_write");
+    return {};
+}
+
 enum class TransactionMode
 {
     Read,
@@ -518,7 +611,7 @@ auto transact(Database& db, TransactionMode mode, Operation operation) -> std::i
     }
     /* en: The write lock precedes the aggregate read, so two writers cannot both pass the same CAS.
        zh_CN: 先取得写锁再读取聚合，两个写者不可能同时通过同一次修订号比较。 */
-    if (auto begun{execute(db.get(), mode == TransactionMode::Write ? "BEGIN IMMEDIATE" : "BEGIN", "settings.begin")};
+    if (auto begun{execute(db.get(), mode == TransactionMode::Write ? "BEGIN IMMEDIATE" : "BEGIN", "database.begin")};
         !begun)
     {
         return std::unexpected{std::move(begun.error())};
@@ -543,7 +636,7 @@ auto transact(Database& db, TransactionMode mode, Operation operation) -> std::i
     auto result{operation(db.get())};
     if (result)
     {
-        if (auto committed{execute(db.get(), "COMMIT", "settings.commit")}; !committed)
+        if (auto committed{execute(db.get(), "COMMIT", "database.commit")}; !committed)
         {
             return std::unexpected{std::move(committed.error())};
         }
@@ -643,6 +736,70 @@ Result<FontScaleSnapshot> DatabaseService::set_font_scale(int percent, std::int6
     }
     return transact(impl_->db_, TransactionMode::Write,
                     [=](sqlite3* db) { return write_font_scale(db, percent, expectedRevision); });
+}
+
+Result<StorageValue> DatabaseService::get_plugin_storage(const PluginStorageScope& scope, std::string_view key) const
+{
+    return transact(impl_->db_, TransactionMode::Read, [&](sqlite3* db) -> Result<StorageValue> {
+        auto rows{checked_storage(db, scope, key)};
+        if (!rows)
+            return std::unexpected{std::move(rows.error())};
+        for (auto& row : *rows)
+        {
+            if (auto& value{std::get<2>(row)}; value)
+                return std::move(value);
+        }
+        return StorageValue{};
+    });
+}
+
+Result<std::vector<std::string>> DatabaseService::list_plugin_storage(const PluginStorageScope& scope,
+                                                                      std::string_view          prefix) const
+{
+    return transact(impl_->db_, TransactionMode::Read, [&](sqlite3* db) -> Result<std::vector<std::string>> {
+        auto rows{checked_storage(db, scope)};
+        if (!rows)
+            return std::unexpected{std::move(rows.error())};
+        std::vector<std::string> keys;
+        for (auto& row : *rows)
+        {
+            if (auto& key{std::get<0>(row)}; key && key->starts_with(prefix))
+                keys.push_back(std::move(*key));
+        }
+        return keys;
+    });
+}
+
+Result<void> DatabaseService::apply_plugin_storage(const PluginStorageScope&            scope,
+                                                   std::span<const PluginStorageChange> changes)
+{
+    return transact(impl_->db_, TransactionMode::Write, [&](sqlite3* db) -> Result<void> {
+        const auto initial{checked_storage(db, scope)};
+        if (!initial)
+            return std::unexpected{initial.error()};
+        /* en: Views borrow the initial snapshot or input batch for this transaction. A missing key permits a
+           zero-row delete; a silently ignored delete of an existing key must abort the batch.
+           zh_CN: 视图在事务内借用初始快照或输入批次。缺键允许删除零行，已有键的删除若被静默忽略则须回滚整批。 */
+        std::set<std::string_view> keys;
+        for (const auto& row : *initial)
+            if (const auto& key{std::get<0>(row)}; key)
+                keys.insert(*key);
+        for (const auto& change : changes)
+        {
+            const bool existed{keys.contains(change.key_)};
+            if (auto written{change_storage(db, scope, change, existed)}; !written)
+                return written;
+            if (change.value_)
+                keys.insert(change.key_);
+            else
+                keys.erase(change.key_);
+        }
+        /* en: Check actual final occupancy, not the sum of requests: overwrites, deletes and repeated keys count once.
+           zh_CN: 核对最终实际占用而非请求大小之和，使覆盖、删除和重复键按最终结果计费。 */
+        if (auto rows{checked_storage(db, scope)}; !rows)
+            return std::unexpected{std::move(rows.error())};
+        return {};
+    });
 }
 
 } /* namespace tone_ferry::core::data */

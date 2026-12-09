@@ -446,3 +446,195 @@ TEST_CASE("Settings rejects aggregate revision overflow", "[database][settings]"
     CHECK(saved.error().code_ == domain::ErrorCode::StorageFailure);
     CHECK(db.scalar("SELECT count(*) FROM settings") == "1");
 }
+
+namespace
+{
+using Bytes   = std::vector<std::byte>;
+using Changes = std::vector<data::PluginStorageChange>;
+
+/* en: Independent installer fixture, never part of repository startup or storage authorization.
+   zh_CN: 独立模拟安装完成的测试夹具，不参与仓储启动或存储授权。 */
+void seed_installed_versions(Probe& db)
+{
+    db.execute(
+        "PRAGMA foreign_keys=ON; BEGIN;"
+        "INSERT INTO plugins(plugin_id,pinned_signer_public_key,active_version,previous_version,state,"
+        "manifest_json,installed_at,updated_at) VALUES ('local',zeroblob(32),'v2','v1','enabled','{}',0,0),"
+        "('other',zeroblob(32),'v2',NULL,'enabled','{}',0,0);"
+        "INSERT INTO plugin_versions SELECT plugin_id,active_version,'fixture','digest','signer','fingerprint',"
+        "'Trusted',NULL,'{}','healthy',0 FROM plugins;"
+        "INSERT INTO plugin_versions SELECT plugin_id,previous_version,'fixture','digest','signer','fingerprint',"
+        "'Trusted',NULL,'{}','healthy',0 FROM plugins WHERE previous_version IS NOT NULL; COMMIT");
+}
+} /* namespace */
+
+TEST_CASE("DB-06 storage requires a trusted active installation for reads and writes", "[database][plugin-storage]")
+{
+    const DatabaseDirectory files;
+    auto                    service{data::DatabaseService::open(files.data_directory())};
+    REQUIRE(service);
+    Probe                    db{files.database_path()};
+    data::PluginStorageScope scope{domain::PluginId{"local"}, "v2", 10, 2};
+    SECTION("not installed")
+    {
+    }
+    SECTION("not active")
+    {
+        seed_installed_versions(db);
+        scope.version_ = "v1";
+    }
+    SECTION("not trusted")
+    {
+        seed_installed_versions(db);
+        db.execute("UPDATE plugin_versions SET trust_state='UntrustedSigner'");
+    }
+    SECTION("disabled")
+    {
+        seed_installed_versions(db);
+        db.execute("UPDATE plugins SET state='disabled'");
+    }
+    SECTION("zero permission")
+    {
+        seed_installed_versions(db);
+        scope.maxKeys_ = 0;
+    }
+    const auto before{db.scalar("SELECT count(*) FROM plugins")};
+    const auto read{(*service)->get_plugin_storage(scope, "x")};
+    REQUIRE_FALSE(read);
+    CHECK(read.error().code_ == domain::ErrorCode::Forbidden);
+    CHECK_FALSE((*service)->list_plugin_storage(scope, ""));
+    CHECK_FALSE((*service)->apply_plugin_storage(scope, Changes{
+                                                            {"x", Bytes{}}
+    }));
+    CHECK(db.scalar("SELECT count(*) FROM plugins") == before);
+    CHECK(db.scalar("SELECT count(*) FROM plugin_storage") == "0");
+}
+
+TEST_CASE("DB-06 storage isolates versions and plugins and persists binary values", "[database][plugin-storage]")
+{
+    const DatabaseDirectory files;
+    auto                    service{data::DatabaseService::open(files.data_directory())};
+    REQUIRE(service);
+    Probe db{files.database_path()};
+    seed_installed_versions(db);
+    const data::PluginStorageScope local{domain::PluginId{"local"}, "v2", 3, 2};
+    const data::PluginStorageScope other{domain::PluginId{"other"}, "v2", 3, 2};
+    const Bytes                    payload{std::byte{0}, std::byte{0xff}, std::byte{7}};
+    const std::string              key{"%_?'\0x", 6};
+    REQUIRE((*service)->apply_plugin_storage(local, Changes{
+                                                        {key,      payload},
+                                                        {"unused", Bytes{}}
+    }));
+    REQUIRE((*service)->apply_plugin_storage(other, Changes{
+                                                        {key, Bytes{}}
+    }));
+    service->reset();
+    service = data::DatabaseService::open(files.data_directory());
+    REQUIRE(service);
+    const auto read{(*service)->get_plugin_storage(local, key)};
+    REQUIRE(read);
+    CHECK(*read == payload);
+    const auto empty{(*service)->get_plugin_storage(other, key)};
+    REQUIRE(empty);
+    CHECK(*empty == Bytes{});
+    const auto listed{(*service)->list_plugin_storage(local, "%_")};
+    REQUIRE(listed);
+    CHECK(*listed == std::vector{key});
+    REQUIRE((*service)->apply_plugin_storage(local,
+                                             Changes{
+                                                 {"first",  payload     },
+                                                 {key,      std::nullopt},
+                                                 {"absent", std::nullopt}
+    }));
+    const auto missing{(*service)->get_plugin_storage(local, key)};
+    REQUIRE(missing);
+    CHECK_FALSE(missing->has_value());
+    db.execute("UPDATE plugins SET active_version='v1',previous_version='v2' WHERE plugin_id='local'");
+    CHECK_FALSE((*service)->get_plugin_storage(local, "first"));
+    auto previous{local};
+    previous.version_ = "v1";
+    const auto old{(*service)->list_plugin_storage(previous, "")};
+    REQUIRE(old);
+    CHECK(old->empty());
+    db.execute("UPDATE plugins SET active_version='v2',previous_version='v1' WHERE plugin_id='local'");
+    const auto restored{(*service)->get_plugin_storage(local, "first")};
+    REQUIRE(restored);
+    CHECK(*restored == payload);
+}
+
+TEST_CASE("DB-06 storage rolls back an entire batch on quotas or SQL failure", "[database][plugin-storage]")
+{
+    const DatabaseDirectory files;
+    auto                    service{data::DatabaseService::open(files.data_directory())};
+    REQUIRE(service);
+    Probe db{files.database_path()};
+    seed_installed_versions(db);
+    constexpr std::size_t          kLimit{256 * 1024};
+    const data::PluginStorageScope scope{domain::PluginId{"local"}, "v2", kLimit, 2};
+    REQUIRE((*service)->apply_plugin_storage(scope, Changes{
+                                                        {"keep", Bytes(kLimit)}
+    }));
+    Changes changes{
+        {"keep", std::nullopt},
+        {"a",    Bytes{}     }
+    };
+    bool quota{true};
+    SECTION("key count")
+    {
+        changes.push_back({"b", Bytes{}});
+        changes.push_back({"c", Bytes{}});
+    }
+    SECTION("total bytes")
+    {
+        changes[1].value_ = Bytes(1);
+        changes.push_back({"b", Bytes(kLimit)});
+    }
+    SECTION("one oversized value even if overwritten")
+    {
+        changes.push_back({"b", Bytes(kLimit + 1)});
+        changes.push_back({"b", Bytes{}});
+    }
+    SECTION("statement failure")
+    {
+        quota = false;
+        db.execute("CREATE TRIGGER reject_a BEFORE INSERT ON plugin_storage BEGIN SELECT RAISE(ABORT,'reject'); END");
+    }
+    SECTION("ignored delete of an existing key")
+    {
+        quota = false;
+        db.execute("CREATE TRIGGER ignore_delete BEFORE DELETE ON plugin_storage BEGIN SELECT RAISE(IGNORE); END");
+    }
+    const auto failed{(*service)->apply_plugin_storage(scope, changes)};
+    REQUIRE_FALSE(failed);
+    if (quota)
+    {
+        CHECK(failed.error().safeDetails_.at("reason") == "StorageQuotaExceeded");
+    }
+    CHECK(db.scalar("SELECT key || ':' || value_size FROM plugin_storage") == "keep:262144");
+    CHECK(db.scalar("SELECT active_version || ':' || previous_version FROM plugins WHERE plugin_id='local'") ==
+          "v2:v1");
+    db.execute("DROP TRIGGER IF EXISTS ignore_delete");
+    REQUIRE((*service)->apply_plugin_storage(scope, Changes{
+                                                        {"keep", std::nullopt}
+    }));
+}
+
+TEST_CASE("DB-06 corrupt scoped storage cannot become an empty read or successful batch", "[database][plugin-storage]")
+{
+    const DatabaseDirectory files;
+    auto                    service{data::DatabaseService::open(files.data_directory())};
+    REQUIRE(service);
+    Probe db{files.database_path()};
+    seed_installed_versions(db);
+    const data::PluginStorageScope scope{domain::PluginId{"local"}, "v2", 10, 3};
+    db.execute("PRAGMA ignore_check_constraints=ON; INSERT INTO plugin_storage VALUES ('local','v2','ok',x'01',1,0),"
+               "('local','v2','wrong',x'1234',1,0)");
+    const auto read{(*service)->get_plugin_storage(scope, "ok")};
+    REQUIRE_FALSE(read);
+    CHECK(read.error().code_ == domain::ErrorCode::StorageFailure);
+    CHECK_FALSE((*service)->list_plugin_storage(scope, "no match"));
+    CHECK_FALSE((*service)->apply_plugin_storage(scope, Changes{
+                                                            {"wrong", std::nullopt}
+    }));
+    CHECK(db.scalar("SELECT count(*) FROM plugin_storage") == "2");
+}
