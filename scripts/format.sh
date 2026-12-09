@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
     cat <<'USAGE'
-Usage: tools/format.sh [--check]
+Usage: scripts/format.sh [--check]
 
 Format project headers, sources and module interfaces under src/, tests/, and tools/.
 Without options, files are updated in place. --check reports differences without editing.
