@@ -17,6 +17,31 @@ struct FontScaleSnapshot
 };
 
 /**
+ * en: Supplied only by the trusted Host from the verified package and its signed storage permission, never by JS.
+ * The repository additionally checks the current enabled installation and trusted active version on each call.
+ * zh_CN: 仅由可信 Host 从已验签包和签名存储权限构造，不接受 JS 指定。仓储每次还核对安装、启用和受信活动版本。
+ */
+struct PluginStorageScope
+{
+    domain::PluginId plugin_;
+    std::string      version_;
+    std::uint64_t    quotaBytes_{};
+    std::uint32_t    maxKeys_{};
+};
+
+/**
+ * en: An owned byte value (including an empty one) means set; nullopt means idempotent removal. The Host must
+ * reject secret-bearing types before serialization; opaque bytes do not retain JS type or credential provenance.
+ * zh_CN: 自有字节值（含空值）表示写入，nullopt 表示幂等删除。Host 须在序列化前拒绝敏感类型，
+ * 不透明字节不保留 JS 类型或凭证来源信息。
+ */
+struct PluginStorageChange
+{
+    std::string                           key_;
+    std::optional<std::vector<std::byte>> value_;
+};
+
+/**
  * en: Owns one SQLite connection. Construct, use and destroy it on the serial Database execution domain.
  * zh_CN: 独占一个 SQLite 连接。须在串行 Database 执行域内创建、使用和销毁。
  */
@@ -61,6 +86,31 @@ public:
      * 聚合修订号过期返回 Conflict，保留其他键。
      */
     [[nodiscard]] domain::Result<FontScaleSnapshot> set_font_scale(int percent, std::int64_t expectedRevision);
+
+    /**
+     * en: On the Database domain reads owned bytes, or nullopt for a missing key in an authorized scope.
+     * Denied access and corrupt/incomplete reads return errors, not missing values.
+     * zh_CN: 在 Database 执行域读取自有字节；已授权空间内缺键返回 nullopt。未授权、坏数据或不完整读取返回错误。
+     */
+    [[nodiscard]] domain::Result<std::optional<std::vector<std::byte>>>
+    get_plugin_storage(const PluginStorageScope& scope, std::string_view key) const;
+
+    /**
+     * en: Returns owned keys in byte order for a literal byte prefix (empty matches all), under the same read rules.
+     * zh_CN: 遵循相同读取规则，按字节顺序返回匹配字面字节前缀的自有键列表；空前缀匹配全部。
+     */
+    [[nodiscard]] domain::Result<std::vector<std::string>> list_plugin_storage(const PluginStorageScope& scope,
+                                                                               std::string_view          prefix) const;
+
+    /**
+     * en: On the Database domain borrows changes for this call only. Applies them in order in one transaction;
+     * each value is at most 256 KiB, final scope size and key count must fit the manifest. Quota rejection is
+     * StorageFailure with safeDetails.reason=StorageQuotaExceeded. Never installs plugins or switches slots.
+     * zh_CN: 在 Database 执行域仅为本次调用借用变更，按序在一个事务内执行。单值不超过 256 KiB，最终字节数和
+     * 键数不得超出 Manifest。超限返回 StorageFailure，safeDetails.reason=StorageQuotaExceeded。不安装插件或切槽。
+     */
+    [[nodiscard]] domain::Result<void> apply_plugin_storage(const PluginStorageScope&            scope,
+                                                            std::span<const PluginStorageChange> changes);
 
     /**
      * en: Releases the owned connection on the Database execution domain.
