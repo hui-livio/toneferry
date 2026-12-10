@@ -579,7 +579,9 @@ private:
         {
             return;
         }
-        auto accepted{session_.open_file(path, title.toUtf8().toStdString())};
+        const auto lifetime{&trigger == &playSample_ ? arch::LocalFileLifetime::TemporarySample
+                                                     : arch::LocalFileLifetime::UserSelection};
+        auto       accepted{session_.open_file(path, title.toUtf8().toStdString(), lifetime)};
         if (!accepted)
         {
             show_status(playback_error(accepted.error().code_, accepted.error().messageKey_));

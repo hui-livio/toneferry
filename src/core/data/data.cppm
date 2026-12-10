@@ -59,6 +59,28 @@ struct LocalQueueSnapshot
     std::optional<domain::QueueItemId> current_;
 };
 
+/** en: Host-only selection and Linux file identity. A saved path is a hint, not proof of authorization.
+ * zh_CN: 仅供宿主使用的选件和 Linux 文件身份。保存的路径只是提示，不能证明当前授权。 */
+struct LocalAssetSelection
+{
+    std::filesystem::path path_;
+    std::string           displayName_;
+    std::string           deviceId_;
+    std::string           inode_;
+    std::uint64_t         size_{};
+    std::int64_t          modifiedNs_{};
+};
+
+/** en: Persisted, owner-scoped authorization transitions; revocation is irreversible for an asset ID.
+ * zh_CN: 仅持有者可执行的授权状态迁移；同一资产 ID 的撤销不可逆。 */
+enum class LocalAssetChange
+{
+    Activate,
+    DiscardStaged,
+    Revoke,
+    FinishRevocation
+};
+
 /**
  * en: Owns one SQLite connection. Construct, use and destroy it on the serial Database execution domain.
  * zh_CN: 独占一个 SQLite 连接。须在串行 Database 执行域内创建、使用和销毁。
@@ -143,6 +165,28 @@ public:
     [[nodiscard]] domain::Result<domain::AggregateRevision>
     replace_local_queue(std::span<const LocalQueueItem> items, std::optional<domain::QueueItemId> current,
                         domain::AggregateRevision expectedRevision);
+
+    /** en: On Database, saves an inactive selection under a new ID. A repeated ID returns Conflict.
+     * zh_CN: 在 Database 域以新 ID 保存未激活选件。重复 ID 返回 Conflict。 */
+    [[nodiscard]] domain::Result<void> stage_local_asset(domain::LocalAssetId asset, const domain::ProviderId& owner,
+                                                         const LocalAssetSelection& selection);
+
+    /** en: On Database, returns owned metadata only for an active asset belonging to owner. The caller must
+     * revalidate file identity before issuing references or opening a stream.
+     * zh_CN: 在 Database 域仅返回归属匹配且已激活的自有元数据。签发引用或开流前，调用方须重新核验文件身份。 */
+    [[nodiscard]] domain::Result<LocalAssetSelection> load_active_local_asset(domain::LocalAssetId      asset,
+                                                                              const domain::ProviderId& owner) const;
+
+    /** en: On Database, checks for a committed denial by stable ID without accessing the selected file.
+     * zh_CN: 在 Database 域按稳定 ID 检查已提交的拒绝状态，不访问选中的文件。 */
+    [[nodiscard]] domain::Result<bool> local_asset_revoked(domain::LocalAssetId      asset,
+                                                           const domain::ProviderId& owner) const;
+
+    /** en: On Database, applies an owner-checked transition atomically. Revocation first records a denial, then
+     * FinishRevocation removes path and identity while retaining an idempotent tombstone.
+     * zh_CN: 在 Database 域核对归属并原子迁移状态。撤销先记录拒绝；FinishRevocation 清除路径和身份，保留幂等墓碑。 */
+    [[nodiscard]] domain::Result<void> change_local_asset(domain::LocalAssetId asset, const domain::ProviderId& owner,
+                                                          LocalAssetChange change);
 
     /**
      * en: Releases the owned connection on the Database execution domain.
