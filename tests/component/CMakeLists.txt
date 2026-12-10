@@ -93,9 +93,11 @@ if(TARGET toneferry_desktop_local_playback)
         "TONE_FERRY_WORKER=\"$<TARGET_FILE:toneferry_quickjs_startup_worker>\"")
     set_target_properties(toneferry_desktop_local_playback_tests PROPERTIES CXX_SCAN_FOR_MODULES ON)
     toneferry_enable_warnings(toneferry_desktop_local_playback_tests)
-    add_test(NAME toneferry.desktop.local_playback COMMAND toneferry_desktop_local_playback_tests "~[desktop-restored-play]")
+    add_test(NAME toneferry.desktop.local_playback COMMAND toneferry_desktop_local_playback_tests "~[desktop-restored-play]~[desktop-queue-restart]")
     add_test(NAME toneferry.desktop.local_playback.restored COMMAND toneferry_desktop_local_playback_tests "[desktop-restored-play]")
-    set_tests_properties(toneferry.desktop.local_playback toneferry.desktop.local_playback.restored PROPERTIES
+    add_test(NAME toneferry.desktop.local_playback.queue_restart COMMAND toneferry_desktop_local_playback_tests "[desktop-queue-restart]")
+    set_tests_properties(toneferry.desktop.local_playback toneferry.desktop.local_playback.restored
+        toneferry.desktop.local_playback.queue_restart PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_STYLE_OVERRIDE=Fusion" TIMEOUT 20)
 endif()
 

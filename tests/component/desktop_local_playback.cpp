@@ -203,6 +203,43 @@ std::vector<std::byte> signed_provider(const fixture::FixtureKey& key)
     }));
 }
 
+void change_flac_version(const std::filesystem::path& path)
+{
+    const auto mtime{std::filesystem::last_write_time(path)};
+    {
+        /* en: Change STREAMINFO's MD5, not the audio frames. zh_CN: 更改 STREAMINFO 的 MD5，不动音频帧。 */
+        constexpr auto kStreamInfoMd5Offset{26};
+        std::fstream   file{path, std::ios::in | std::ios::out | std::ios::binary};
+        REQUIRE(file.seekg(kStreamInfoMd5Offset));
+        const auto byte{file.get()};
+        REQUIRE(byte != std::char_traits<char>::eof());
+        REQUIRE(file.seekp(kStreamInfoMd5Offset));
+        REQUIRE(file.put(static_cast<char>(byte ^ 1)));
+    }
+    std::filesystem::last_write_time(path, mtime);
+}
+
+auto open_queue_probe(const std::filesystem::path& profile)
+{
+    sqlite3*   raw{};
+    const auto opened{sqlite3_open_v2((profile / "toneferry.db").c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr)};
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> database{raw, sqlite3_close};
+    REQUIRE(opened == SQLITE_OK);
+    REQUIRE(sqlite3_busy_timeout(raw, 3000) == SQLITE_OK);
+    return database;
+}
+
+bool has_queue_row(sqlite3* db, const char* sql)
+{
+    sqlite3_stmt* raw{};
+    const auto    prepared{sqlite3_prepare_v2(db, sql, -1, &raw, nullptr)};
+    const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> statement{raw, sqlite3_finalize};
+    REQUIRE(prepared == SQLITE_OK);
+    const auto step{sqlite3_step(raw)};
+    REQUIRE((step == SQLITE_ROW || step == SQLITE_DONE));
+    return step == SQLITE_ROW;
+}
+
 QWidget* playback_window()
 {
     for (auto* widget : QApplication::topLevelWidgets())
@@ -1180,18 +1217,7 @@ TEST_CASE("desktop explicitly starts a saved local item only after revalidation"
     }
     SECTION("changed bytes with the same file identity never receive the offset")
     {
-        const auto mtime{std::filesystem::last_write_time(file)};
-        {
-            std::fstream changed{file, std::ios::in | std::ios::out | std::ios::binary};
-            /* en: Change STREAMINFO's MD5, not the audio frames. zh_CN: 更改 STREAMINFO 的 MD5，不动音频帧。 */
-            constexpr auto kStreamInfoMd5Offset{26};
-            changed.seekg(kStreamInfoMd5Offset);
-            const auto byte{changed.get()};
-            REQUIRE(byte != std::char_traits<char>::eof());
-            changed.seekp(kStreamInfoMd5Offset);
-            REQUIRE(changed.put(static_cast<char>(byte ^ 1)));
-        }
-        std::filesystem::last_write_time(file, mtime);
+        change_flac_version(file);
         resume->click();
         REQUIRE(
             wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Failed && replay->isEnabled(); }));
@@ -1335,6 +1361,139 @@ TEST_CASE("second desktop exits before creating a database")
     REQUIRE(second.exitCode() != 0);
     CHECK(second.readAllStandardError().contains("instanceLock.busy"));
     CHECK_FALSE(std::filesystem::exists(profile / "toneferry.db"));
+}
+
+TEST_CASE("DB-03 DB-14 DB-15 recover the local queue across desktop processes", "[desktop-queue-restart]")
+{
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    REQUIRE(std::filesystem::copy_file(TONE_FERRY_SAMPLE, directory / "selected.flac"));
+    const auto start{[&](QProcess& process, const QString& phase) {
+        auto env{QProcessEnvironment::systemEnvironment()};
+        env.insert(QStringLiteral("TONEFERRY_QUEUE_PROFILE"), profile.path());
+        env.insert(QStringLiteral("TONEFERRY_QUEUE_PHASE"), phase);
+        process.setProcessEnvironment(env);
+        process.setProcessChannelMode(QProcess::MergedChannels);
+        process.start(QCoreApplication::applicationFilePath(), {QStringLiteral("local queue restart child")});
+        REQUIRE(process.waitForStarted(5000));
+    }};
+    QProcess   writer;
+    start(writer, QStringLiteral("write"));
+    QByteArray reported;
+    REQUIRE(wait_for([&] {
+        reported += writer.readAll();
+        return reported.contains("local checkpoint committed\n") || writer.state() == QProcess::NotRunning;
+    }));
+    {
+        INFO(reported.toStdString());
+        REQUIRE(reported.contains("local checkpoint committed\n"));
+    }
+    writer.kill();
+    REQUIRE(writer.waitForFinished(5000));
+    REQUIRE(writer.exitStatus() == QProcess::CrashExit);
+    REQUIRE(QFileInfo{profile.filePath(QStringLiteral("toneferry.db-wal"))}.size() > 0);
+
+    const auto restart{[&](const QString& phase) {
+        QProcess child;
+        start(child, phase);
+        REQUIRE(child.waitForFinished(7000));
+        INFO(phase.toStdString());
+        INFO(child.readAll().toStdString());
+        REQUIRE(child.exitStatus() == QProcess::NormalExit);
+        REQUIRE(child.exitCode() == 0);
+    }};
+    /* en: The first restart must read the crashed writer's WAL, without a prior probe checkpointing it.
+     * zh_CN: 首次重启须读取崩溃写进程的 WAL，不能由探针先执行检查点。 */
+    restart(QStringLiteral("resume"));
+    change_flac_version(directory / "selected.flac");
+    restart(QStringLiteral("changed"));
+
+    const auto probe{open_queue_probe(directory)};
+    REQUIRE(sqlite3_exec(probe.get(), "UPDATE local_assets SET authorization_state='revoked_pending'", nullptr, nullptr,
+                         nullptr) == SQLITE_OK);
+    restart(QStringLiteral("revoked"));
+    REQUIRE(has_queue_row(probe.get(), "SELECT 1 FROM queue_resume_checkpoint WHERE position_ms=100"));
+    REQUIRE(sqlite3_exec(probe.get(),
+                         "PRAGMA foreign_keys=OFF; UPDATE queue_state SET "
+                         "current_item_id='00000000-0000-4000-8000-000000000000' WHERE queue_id='local'",
+                         nullptr, nullptr, nullptr) == SQLITE_OK);
+    restart(QStringLiteral("idle"));
+    CHECK(has_queue_row(probe.get(), "SELECT 1 FROM queue_state WHERE queue_id='local' AND revision=2 "
+                                     "AND current_item_id IS NULL AND (SELECT count(*) FROM queue_items)=1 "
+                                     "AND NOT EXISTS(SELECT 1 FROM queue_resume_checkpoint)"));
+    restart(QStringLiteral("idle"));
+}
+
+TEST_CASE("local queue restart child", "[.][queue-restart-child]")
+{
+    const std::filesystem::path directory{qgetenv("TONEFERRY_QUEUE_PROFILE").toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const auto                phase{qgetenv("TONEFERRY_QUEUE_PHASE")};
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    const auto                 started{session.start()};
+    if (!started)
+        FAIL(started.error().messageKey_);
+    if (phase == "write")
+    {
+        REQUIRE(session.open_file(directory / "selected.flac", "Saved"));
+        REQUIRE(wait_for(
+            [&] { return session.poll().state_ == arch::LocalPlaybackState::Playing && device.frames_ >= 4800; }));
+        device.consume_ = 4800;
+        const auto probe{open_queue_probe(directory)};
+        REQUIRE(wait_for([&] {
+            return session.poll().state_ == arch::LocalPlaybackState::Playing &&
+                   has_queue_row(probe.get(), "SELECT 1 FROM queue_resume_checkpoint WHERE position_ms=100");
+        }));
+        /* en: Leave a newer write uncommitted in the crashed process; only its prior commit may survive.
+         * zh_CN: 崩溃进程中保留一笔未提交的新写入，重启只能读到前一次提交。 */
+        REQUIRE(sqlite3_exec(probe.get(),
+                             "BEGIN IMMEDIATE; UPDATE queue_resume_checkpoint SET position_ms=200;"
+                             "UPDATE queue_state SET revision=revision+1 WHERE queue_id='local'",
+                             nullptr, nullptr, nullptr) == SQLITE_OK);
+        REQUIRE(sqlite3_db_cacheflush(probe.get()) == SQLITE_OK);
+        std::cout << "local checkpoint committed\n" << std::flush;
+        std::this_thread::sleep_for(8s);
+        FAIL("writer was not killed");
+    }
+    const auto restored{session.poll()};
+    CHECK(device.starts_ == 0);
+    CHECK(device.writes_ == 0);
+    if (phase == "idle")
+    {
+        CHECK(restored.state_ == arch::LocalPlaybackState::Idle);
+        CHECK(restored.positionMs_ == 0);
+        CHECK_FALSE(session.resume_restored());
+    }
+    else
+    {
+        REQUIRE(restored.state_ == arch::LocalPlaybackState::Paused);
+        CHECK(restored.positionMs_ == 100);
+        REQUIRE(session.resume_restored());
+        if (phase == "resume")
+        {
+            REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Playing; }));
+            CHECK(session.poll().positionMs_ == 100);
+            CHECK(device.starts_ == 1);
+            CHECK(device.frames_ > 0);
+        }
+        else
+        {
+            REQUIRE((phase == "changed" || phase == "revoked"));
+            REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Failed; }));
+            CHECK(session.poll().messageKey_ ==
+                  (phase == "changed" ? "player.restore_media_mismatch" : "local_media.asset_not_active"));
+            CHECK(device.starts_ == 0);
+            CHECK(device.writes_ == 0);
+        }
+    }
+    REQUIRE(session.shutdown());
 }
 
 TEST_CASE("desktop font size survives a process restart")
