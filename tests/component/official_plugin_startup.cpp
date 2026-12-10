@@ -36,12 +36,14 @@ struct SpawnGate
     std::promise<void>  release_;
     std::promise<pid_t> spawned_;
 };
+
 std::atomic<std::shared_ptr<SpawnGate>>   nextSpawnGate;
 std::atomic<std::shared_ptr<std::string>> blockingWorkerEnvironmentEntry;
 } /* namespace */
 
 extern "C" int __real_posix_spawn(pid_t* pid, const char* path, const posix_spawn_file_actions_t* actions,
                                   const posix_spawnattr_t* attributes, char* const* argv, char* const* envp);
+
 extern "C" int __wrap_posix_spawn(pid_t* pid, const char* path, const posix_spawn_file_actions_t* actions,
                                   const posix_spawnattr_t* attributes, char* const* argv, char* const* envp)
 {
@@ -71,6 +73,7 @@ extern "C" int __wrap_posix_spawn(pid_t* pid, const char* path, const posix_spaw
 }
 
 extern "C" int __real_kill(pid_t pid, int signal);
+
 extern "C" int __wrap_kill(pid_t pid, int signal)
 {
     if (signal == SIGKILL && pid > 0 && pid == rejectSignalFor.load())
@@ -113,19 +116,23 @@ private:
         return fixture::plugin::LocalMediaDescription{
             .asset_ = asset_, .displayName_ = "Local.flac", .mediaType_ = "audio/flac", .sizeBytes_ = 8};
     }
+
     domain::Result<void> do_activate_authorization(domain::LocalAssetId, const domain::OperationContext&) override
     {
         return {};
     }
+
     domain::Result<void> do_rollback_authorize(const fixture::plugin::LocalMediaDescription&,
                                                const domain::OperationContext&) override
     {
         return {};
     }
+
     domain::Result<void> do_check_authorization(domain::LocalAssetId, const domain::OperationContext&) override
     {
         return {};
     }
+
     domain::Result<fixture::plugin::LocalMediaDescription> do_describe(domain::LocalAssetId,
                                                                        const domain::OperationContext&) override
     {
@@ -139,21 +146,25 @@ private:
         return fixture::plugin::LocalMediaDescription{
             .asset_ = asset_, .displayName_ = "Local.flac", .mediaType_ = "audio/flac", .sizeBytes_ = 8};
     }
+
     domain::Result<ByteStream> do_open_stream(domain::LocalAssetId, const domain::OperationContext&) override
     {
         ++opens_;
         return std::unexpected(domain::ServiceError{
             .code_ = domain::ErrorCode::StreamOpenFailed, .messageKey_ = "test.no_file", .safeDetails_ = {}});
     }
+
     domain::Result<void> do_persist_revocation(domain::LocalAssetId, const domain::OperationContext&) override
     {
         revoked_ = true;
         return {};
     }
+
     domain::Result<bool> do_is_revocation_persisted(domain::LocalAssetId, const domain::OperationContext&) override
     {
         return revoked_;
     }
+
     domain::Result<void> do_cleanup_revoked_asset(domain::LocalAssetId, const domain::OperationContext&) override
     {
         return {};
@@ -177,11 +188,13 @@ public:
         REQUIRE(::mkdtemp(path) != nullptr);
         path_ = path;
     }
+
     ~TemporaryDirectory()
     {
         std::error_code ignored;
         std::filesystem::remove_all(path_, ignored);
     }
+
     TemporaryDirectory(const TemporaryDirectory&)            = delete;
     TemporaryDirectory& operator=(const TemporaryDirectory&) = delete;
     std::filesystem::path path_;
@@ -213,6 +226,7 @@ struct ProviderServices final : app::ICompositionServices
     {
         return {};
     }
+
     app::Status start_plugin_worker() override
     {
         startedOn_ = std::this_thread::get_id();
@@ -225,6 +239,7 @@ struct ProviderServices final : app::ICompositionServices
         session_ = std::move(*started);
         return {};
     }
+
     app::Status stop_plugin_worker(domain::SteadyTimePoint deadline) override
     {
         stoppedOn_ = std::this_thread::get_id();
@@ -238,29 +253,36 @@ struct ProviderServices final : app::ICompositionServices
         context.deadline_ = deadline;
         return session->shutdown(context);
     }
+
     void notify_closing() noexcept override
     {
     }
+
     app::Status quiesce_work(domain::SteadyTimePoint) noexcept override
     {
         return {};
     }
+
     domain::Result<app::PlaybackCheckpoint> capture_playback_state(const domain::Result<audio::OutputTiming>&,
                                                                    domain::SteadyTimePoint) override
     {
         return app::PlaybackCheckpoint{};
     }
+
     app::Status save_playback_state(app::PlaybackCheckpoint, domain::SteadyTimePoint) override
     {
         return {};
     }
+
     app::Status checkpoint_storage(domain::SteadyTimePoint) override
     {
         return {};
     }
+
     void close_storage() noexcept override
     {
     }
+
     void release_platform() noexcept override
     {
     }
@@ -722,8 +744,10 @@ public:
         blockingWorkerEnvironmentEntry.store(
             std::make_shared<std::string>("TONE_FERRY_STARTUP_TEST_DIRECTORY=" + root_.native()));
     }
+
     BlockingWorkerFixture(const BlockingWorkerFixture&)            = delete;
     BlockingWorkerFixture& operator=(const BlockingWorkerFixture&) = delete;
+
     ~BlockingWorkerFixture()
     {
         rejectSignalFor.store(0);

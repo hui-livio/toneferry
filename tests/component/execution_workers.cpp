@@ -28,6 +28,7 @@ struct Services final : app::ICompositionServices
     std::size_t     atSave_{};
     std::thread::id openThread_{}, captureThread_{}, saveThread_{}, checkpointThread_{}, closeThread_{};
     bool            failOpen_{}, failCapture_{};
+
     app::Status open_storage() override
     {
         openThread_ = std::this_thread::get_id();
@@ -38,17 +39,21 @@ struct Services final : app::ICompositionServices
         }
         return {};
     }
+
     app::Status start_plugin_worker() override
     {
         return {};
     }
+
     void notify_closing() noexcept override
     {
     }
+
     app::Status quiesce_work(Clock::time_point) noexcept override
     {
         return {};
     }
+
     domain::Result<app::PlaybackCheckpoint> capture_playback_state(const domain::Result<audio::OutputTiming>&,
                                                                    Clock::time_point) override
     {
@@ -60,21 +65,25 @@ struct Services final : app::ICompositionServices
         }
         return app::PlaybackCheckpoint{};
     }
+
     app::Status save_playback_state(app::PlaybackCheckpoint, Clock::time_point) override
     {
         saveThread_ = std::this_thread::get_id();
         atSave_     = completions_;
         return {};
     }
+
     app::Status checkpoint_storage(Clock::time_point) override
     {
         checkpointThread_ = std::this_thread::get_id();
         return {};
     }
+
     void close_storage() noexcept override
     {
         closeThread_ = std::this_thread::get_id();
     }
+
     void release_platform() noexcept override
     {
     }
@@ -90,14 +99,17 @@ struct Fixture
 TEST_CASE("work captures are destroyed on the worker before completion delivery", "[execution]")
 {
     std::thread::id worker{}, destroyed{};
+
     struct Resource
     {
         std::thread::id& observed_;
+
         ~Resource()
         {
             observed_ = std::this_thread::get_id();
         }
     };
+
     const bool failWork{GENERATE(false, true)};
     bool       destroyedBeforeDelivery{};
     Fixture    host;
@@ -367,6 +379,7 @@ TEST_CASE("queued cancellation expiry and worker exceptions reach the owner once
     CHECK(host.observed_.completions_ == 4);
     REQUIRE(host.root_.shutdown());
 }
+
 TEST_CASE("owner completion can dispatch and post without recursively closing or pumping", "[execution]")
 {
     bool    dispatched{}, reentrantBusy{}, nestedPump{}, secondDelivered{};

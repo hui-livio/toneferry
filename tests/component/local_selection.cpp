@@ -72,10 +72,12 @@ struct Services final : app::ICompositionServices
         database_ = std::this_thread::get_id();
         return {};
     }
+
     app::Status start_plugin_worker() override
     {
         return {};
     }
+
     void notify_closing() noexcept override
     {
         if (closeNotice_)
@@ -83,28 +85,34 @@ struct Services final : app::ICompositionServices
             closeNotice_();
         }
     }
+
     app::Status quiesce_work(SteadyTimePoint) noexcept override
     {
         return {};
     }
+
     domain::Result<app::PlaybackCheckpoint> capture_playback_state(const domain::Result<audio::OutputTiming>&,
                                                                    SteadyTimePoint) override
     {
         return app::PlaybackCheckpoint::capture(player_);
     }
+
     app::Status save_playback_state(app::PlaybackCheckpoint value, SteadyTimePoint) override
     {
         savedOn_ = std::this_thread::get_id();
         saved_   = std::move(value);
         return {};
     }
+
     app::Status checkpoint_storage(SteadyTimePoint) override
     {
         return {};
     }
+
     void close_storage() noexcept override
     {
     }
+
     void release_platform() noexcept override
     {
     }

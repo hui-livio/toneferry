@@ -34,6 +34,7 @@ PlayerCommandReply::PlayerCommandReply(domain::OperationId operation, PlayerResu
     : operation_{operation}, result_{std::move(result)}
 {
 }
+
 PlayerCommandReply::PlayerCommandReply(const PlayerCommandReply&)                = default;
 PlayerCommandReply::PlayerCommandReply(PlayerCommandReply&&) noexcept            = default;
 PlayerCommandReply& PlayerCommandReply::operator=(const PlayerCommandReply&)     = default;

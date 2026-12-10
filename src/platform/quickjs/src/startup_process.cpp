@@ -31,8 +31,10 @@ public:
             activeSupervisors.fetch_sub(1);
         }
     }
+
     Slot(const Slot&)            = delete;
     Slot& operator=(const Slot&) = delete;
+
     ~Slot()
     {
         if (held_)
@@ -40,6 +42,7 @@ public:
             activeSupervisors.fetch_sub(1);
         }
     }
+
     [[nodiscard]] bool held() const noexcept
     {
         return held_;
@@ -55,8 +58,10 @@ public:
     SpawnActions() noexcept : ready_(::posix_spawn_file_actions_init(&actions_) == 0)
     {
     }
+
     SpawnActions(const SpawnActions&)            = delete;
     SpawnActions& operator=(const SpawnActions&) = delete;
+
     ~SpawnActions()
     {
         if (ready_)
@@ -64,6 +69,7 @@ public:
             ::posix_spawn_file_actions_destroy(&actions_);
         }
     }
+
     [[nodiscard]] posix_spawn_file_actions_t* for_channel(int channel) noexcept
     {
         if (!ready_ || ::posix_spawn_file_actions_adddup2(&actions_, channel, STDIN_FILENO) != 0 ||

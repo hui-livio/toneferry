@@ -154,6 +154,7 @@ TEST_CASE("official package gate rejects invalid signature records", "[plugin][p
     }
     CHECK_FALSE(plugin::verify_official_local_plugin(archive_bytes(files), key.publicKey_));
 }
+
 TEST_CASE("official package gate requires the official local scope and signed entry", "[plugin][package]")
 {
     const FixtureKey key{1};

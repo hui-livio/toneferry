@@ -18,6 +18,7 @@ FixtureKey::FixtureKey(unsigned char seedByte)
     seed.fill(seedByte);
     REQUIRE(crypto_sign_seed_keypair(publicKey_.data(), secretKey_.data(), seed.data()) == 0);
 }
+
 FixtureKey::~FixtureKey()
 {
     sodium_memzero(secretKey_.data(), secretKey_.size());

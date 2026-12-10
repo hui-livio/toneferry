@@ -33,14 +33,17 @@ public:
     {
         return package_.manifest();
     }
+
     [[nodiscard]] OfficialLocalHostGrants host_grants() const noexcept
     {
         return grants_;
     }
+
     [[nodiscard]] std::shared_ptr<const std::string> entry_bytes() const noexcept
     {
         return entry_;
     }
+
     /**
      * @brief Looks up an exact path in the verified bundle.
      * zh_CN: 运行时须另行解析并校验模块标识，不在此处转换路径。
@@ -53,6 +56,7 @@ public:
 private:
     friend domain::Result<OfficialLocalPluginLoadPlan>
     prepare_official_local_plugin(VerifiedOfficialPlugin package, std::string_view linkedQuickJsVersion);
+
     OfficialLocalPluginLoadPlan(VerifiedOfficialPlugin package, std::shared_ptr<const std::string> entry,
                                 OfficialLocalHostGrants grants)
         : package_(std::move(package)), entry_(std::move(entry)), grants_(grants)

@@ -26,6 +26,7 @@ public:
     {
         return value_.empty();
     }
+
     bool operator==(const AssetRef&) const = default;
 
 private:
@@ -54,6 +55,7 @@ public:
     {
         return value_.empty();
     }
+
     bool operator==(const PlaybackRef&) const = default;
 
 private:
@@ -316,6 +318,7 @@ protected:
      * zh_CN: 测试可替换时钟，但不得放宽公开接口的校验。
      */
     using Clock = std::move_only_function<domain::SteadyTimePoint() const noexcept>;
+
     explicit LocalMediaHost(Clock                     clock = domain::SteadyTimePoint::clock::now,
                             LocalMediaCapabilityStore store = LocalMediaCapabilityStore{})
         : clock_(std::move(clock)), capabilityStore_(std::move(store))
@@ -395,6 +398,7 @@ protected:
         }
         return AssetRef{std::move(value)};
     }
+
     [[nodiscard]] static domain::Result<PlaybackRef> issue_playback_ref(std::string value)
     {
         if (value.empty())

@@ -24,6 +24,7 @@ struct KeyPair
     KeyPair()                          = default;
     KeyPair(const KeyPair&)            = delete;
     KeyPair& operator=(const KeyPair&) = delete;
+
     ~KeyPair()
     {
         sodium_memzero(secretKey_.data(), secretKey_.size());

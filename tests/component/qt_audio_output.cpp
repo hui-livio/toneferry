@@ -159,6 +159,7 @@ TEST_CASE("Qt device pauses, discards and restarts without replaying old PCM", "
         CHECK(has_error(output->query_timing(), ErrorCode::InvalidState));
     }
 }
+
 void check_output_loss(const char* trigger, bool serverDisconnect)
 {
     using namespace std::chrono_literals;

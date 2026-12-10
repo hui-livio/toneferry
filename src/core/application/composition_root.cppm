@@ -24,6 +24,7 @@ public:
     virtual void notify_closing() noexcept      = 0;
     /** Runs on Plugin before ordinary work is admitted. */
     [[nodiscard]] virtual Status start_plugin_worker() = 0;
+
     /**
      * @brief Releases the Provider on Plugin after accepted work drains.
      * zh_CN: 部分启动失败、到期或 dispose 失败时同样释放会话。
@@ -32,6 +33,7 @@ public:
     {
         return {};
     }
+
     /**
      * @brief Drains accepted work before shutdown.
      * zh_CN: 等待插件后台任务及所有 PCM 生产者、在途写入退出，不关闭音频设备和数据库。

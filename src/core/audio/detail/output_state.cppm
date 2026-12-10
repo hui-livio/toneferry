@@ -27,10 +27,12 @@ public:
     {
         return state_ != State::Closed;
     }
+
     [[nodiscard]] bool is_running() const noexcept
     {
         return state_ == State::Running;
     }
+
     [[nodiscard]] const PcmFormat& format() const noexcept
     {
         return format_;

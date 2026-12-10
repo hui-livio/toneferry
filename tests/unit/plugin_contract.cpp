@@ -51,14 +51,17 @@ TEST_CASE("validated byte stream reads reject invalid adapter results", "[plugin
         {
             return audio::ReadResult{.bytes_ = 0, .status_ = audio::ReadStatus::Progress};
         }
+
         domain::Result<audio::SeekResult> seek(audio::SeekTarget) override
         {
             return audio::SeekResult{};
         }
+
         audio::StreamCapabilities capabilities() const noexcept override
         {
             return {};
         }
+
         domain::Result<void> cancel() override
         {
             return {};
@@ -81,6 +84,7 @@ public:
         CleanupPending,
         Revoked
     };
+
     struct StoredAsset
     {
         plugin::LocalMediaDescription description_;
@@ -88,7 +92,9 @@ public:
         Authorization                 authorization_   = Authorization::Staged;
         bool                          identityMatches_ = true;
     };
+
     using Assets = std::vector<StoredAsset>;
+
     explicit HostProbe(std::shared_ptr<Assets>           saved = std::make_shared<Assets>(),
                        plugin::LocalMediaCapabilityStore store = plugin::LocalMediaCapabilityStore{})
         : LocalMediaHost([this]() noexcept { return clock_.now(); }, std::move(store)), saved_(std::move(saved)),
@@ -130,6 +136,7 @@ private:
         ProbeStream(std::byte value, unsigned& destroyed) : MockByteStream({value}), destroyed_(destroyed)
         {
         }
+
         ~ProbeStream() override
         {
             ++destroyed_;
@@ -155,6 +162,7 @@ private:
         }
         return assets_.back().description_;
     }
+
     domain::Result<void> do_activate_authorization(domain::LocalAssetId            id,
                                                    const domain::OperationContext& context) override
     {
@@ -192,6 +200,7 @@ private:
         return std::unexpected(domain::ServiceError{
             .code_ = domain::ErrorCode::StorageFailure, .messageKey_ = "test.activation_failed", .safeDetails_ = {}});
     }
+
     domain::Result<void> do_rollback_authorize(const plugin::LocalMediaDescription& description,
                                                const domain::OperationContext&) override
     {
@@ -203,6 +212,7 @@ private:
         forget(description.asset_);
         return {};
     }
+
     domain::Result<void> do_check_authorization(domain::LocalAssetId            id,
                                                 const domain::OperationContext& context) override
     {
@@ -228,6 +238,7 @@ private:
         return std::unexpected(domain::ServiceError{
             .code_ = domain::ErrorCode::NotFound, .messageKey_ = "test.not_found", .safeDetails_ = {}});
     }
+
     domain::Result<plugin::LocalMediaDescription> do_describe(domain::LocalAssetId            id,
                                                               const domain::OperationContext& context) override
     {
@@ -251,6 +262,7 @@ private:
         return std::unexpected(domain::ServiceError{
             .code_ = domain::ErrorCode::NotFound, .messageKey_ = "test.not_found", .safeDetails_ = {}});
     }
+
     domain::Result<ByteStream> do_open_stream(domain::LocalAssetId id, const domain::OperationContext& context) override
     {
         ++openStreamCalls_;
@@ -267,6 +279,7 @@ private:
         }
         return stream;
     }
+
     domain::Result<void> do_persist_revocation(domain::LocalAssetId            id,
                                                const domain::OperationContext& context) override
     {
@@ -298,6 +311,7 @@ private:
         return std::unexpected(domain::ServiceError{
             .code_ = domain::ErrorCode::NotFound, .messageKey_ = "test.not_found", .safeDetails_ = {}});
     }
+
     domain::Result<bool> do_is_revocation_persisted(domain::LocalAssetId            id,
                                                     const domain::OperationContext& context) override
     {
@@ -328,6 +342,7 @@ private:
         return std::unexpected(domain::ServiceError{
             .code_ = domain::ErrorCode::NotFound, .messageKey_ = "test.not_found", .safeDetails_ = {}});
     }
+
     domain::Result<void> do_cleanup_revoked_asset(domain::LocalAssetId id, const domain::OperationContext&) override
     {
         ++revokeCalls_;
@@ -348,6 +363,7 @@ private:
         return std::unexpected(domain::ServiceError{
             .code_ = domain::ErrorCode::InvalidState, .messageKey_ = "test.not_persisted", .safeDetails_ = {}});
     }
+
     void forget(domain::LocalAssetId id)
     {
         std::erase_if(assets_, [&](const auto& asset) { return asset.description_.asset_ == id; });
@@ -930,43 +946,51 @@ TEST_CASE("local media refs are opaque and comparable", "[plugin][local-media]")
             return std::unexpected(domain::ServiceError{
                 .code_ = domain::ErrorCode::Unsupported, .messageKey_ = "test.unsupported", .safeDetails_ = {}});
         }
+
         domain::Result<void> do_activate_authorization(domain::LocalAssetId, const domain::OperationContext&) override
         {
             return std::unexpected(domain::ServiceError{
                 .code_ = domain::ErrorCode::Unsupported, .messageKey_ = "test.unsupported", .safeDetails_ = {}});
         }
+
         domain::Result<void> do_rollback_authorize(const plugin::LocalMediaDescription&,
                                                    const domain::OperationContext&) override
         {
             return {};
         }
+
         domain::Result<void> do_check_authorization(domain::LocalAssetId, const domain::OperationContext&) override
         {
             return std::unexpected(domain::ServiceError{
                 .code_ = domain::ErrorCode::Unsupported, .messageKey_ = "test.unsupported", .safeDetails_ = {}});
         }
+
         domain::Result<plugin::LocalMediaDescription> do_describe(domain::LocalAssetId,
                                                                   const domain::OperationContext&) override
         {
             return std::unexpected(domain::ServiceError{
                 .code_ = domain::ErrorCode::Unsupported, .messageKey_ = "test.unsupported", .safeDetails_ = {}});
         }
+
         domain::Result<plugin::LocalMediaHost::ByteStream> do_open_stream(domain::LocalAssetId,
                                                                           const domain::OperationContext&) override
         {
             return std::unexpected(domain::ServiceError{
                 .code_ = domain::ErrorCode::Unsupported, .messageKey_ = "test.unsupported", .safeDetails_ = {}});
         }
+
         domain::Result<void> do_persist_revocation(domain::LocalAssetId, const domain::OperationContext&) override
         {
             return std::unexpected(domain::ServiceError{
                 .code_ = domain::ErrorCode::Unsupported, .messageKey_ = "test.unsupported", .safeDetails_ = {}});
         }
+
         domain::Result<bool> do_is_revocation_persisted(domain::LocalAssetId, const domain::OperationContext&) override
         {
             return std::unexpected(domain::ServiceError{
                 .code_ = domain::ErrorCode::Unsupported, .messageKey_ = "test.unsupported", .safeDetails_ = {}});
         }
+
         domain::Result<void> do_cleanup_revoked_asset(domain::LocalAssetId, const domain::OperationContext&) override
         {
             return std::unexpected(domain::ServiceError{

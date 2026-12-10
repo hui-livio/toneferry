@@ -29,6 +29,7 @@ struct local_assets
     std::int64_t                created_at{};
     std::int64_t                updated_at{};
 };
+
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 YLT_REFL(local_assets, asset_id, provider_id, display_name, path_hint, device_id, inode, file_size, modified_ns,

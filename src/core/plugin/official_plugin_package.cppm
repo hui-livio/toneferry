@@ -23,10 +23,12 @@ public:
     {
         return manifest_;
     }
+
     [[nodiscard]] PluginPackageDigest package_digest() const noexcept
     {
         return digest_;
     }
+
     /**
      * @brief Shares the immutable bytes of a verified file.
      * zh_CN: 返回的字节共享不可变存储，包对象销毁后仍然有效。
@@ -49,6 +51,7 @@ private:
     friend domain::Result<VerifiedOfficialPlugin> verify_official_local_plugin(std::span<const std::byte>,
                                                                                const std::optional<Ed25519PublicKey>&);
     using Files = std::map<std::string, std::string, std::less<>>;
+
     VerifiedOfficialPlugin(ProviderManifest manifest, PluginPackageDigest digest, Files payload)
         : manifest_(std::move(manifest)), digest_(digest), payload_(std::make_shared<const Files>(std::move(payload)))
     {

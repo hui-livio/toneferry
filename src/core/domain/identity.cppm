@@ -43,6 +43,7 @@ public:
      * zh_CN: 输出小写、带连字符的标准文本，用于持久化和协议传输。
      */
     [[nodiscard]] std::string to_string() const;
+
     /**
      * @brief Returns a byte copy without exposing any platform-specific UUID layout.
      * zh_CN: 返回原始字节的副本，不暴露平台 UUID 结构体布局。
@@ -51,6 +52,7 @@ public:
     {
         return bytes_;
     }
+
     constexpr bool operator==(const Uuid&) const noexcept = default;
 
 private:
@@ -76,14 +78,17 @@ public:
     {
         return value_;
     }
+
     [[nodiscard]] constexpr Value value() &&
     {
         return std::move(value_);
     }
+
     [[nodiscard]] constexpr Value value() const&&
     {
         return value_;
     }
+
     constexpr bool operator==(const StrongId&) const = default;
 
 private:

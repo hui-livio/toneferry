@@ -18,6 +18,7 @@ Uuid::Bytes generate_v4() noexcept
 {
     return kV4Bytes;
 }
+
 Uuid::Bytes generate_v7() noexcept
 {
     return kV7Bytes;

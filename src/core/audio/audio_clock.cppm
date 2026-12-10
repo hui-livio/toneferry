@@ -41,6 +41,7 @@ struct AudioClockSnapshot
     std::uint32_t sampledPositionMs_ = exactFrameCount_ ? confirmedPositionMs_ : positionMs_;
     /* The last exact device count survives an estimated sample, even if the earlier snapshot was not delivered. */
     std::uint64_t lastExactFrames_ = 0;
+
     [[nodiscard]] std::uint64_t confirmed_frame_count() const noexcept
     {
         return exactFrameCount_ ? renderedFrames_ : lastExactFrames_;
@@ -51,6 +52,7 @@ struct AudioClockSnapshot
     {
         return sampledPositionMs_;
     }
+
     bool operator==(const AudioClockSnapshot&) const = default;
 };
 
@@ -77,6 +79,7 @@ public:
      * zh_CN: 精确时直接使用后端消费帧；不精确时按实际接收帧减估计延迟，且不计入已知排队帧。
      */
     [[nodiscard]] bool observe(const AudioClockSample& sample) noexcept;
+
     [[nodiscard]] AudioClockSnapshot snapshot() const noexcept
     {
         return snapshot_;

@@ -20,19 +20,24 @@ public:
     explicit Fd(int fd) noexcept : fd_(fd)
     {
     }
+
     Fd(Fd&& other) noexcept : fd_(std::exchange(other.fd_, -1))
     {
     }
+
     Fd(const Fd&)            = delete;
     Fd& operator=(const Fd&) = delete;
+
     ~Fd()
     {
         close();
     }
+
     [[nodiscard]] int get() const noexcept
     {
         return fd_;
     }
+
     void close() noexcept
     {
         if (fd_ >= 0)

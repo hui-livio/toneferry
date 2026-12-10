@@ -32,6 +32,7 @@ struct NavigationFixture
         REQUIRE(result);
         return *result;
     }
+
     app::PlaybackStarted at_preview_frame(const app::PlaybackEventContext& ctx, const app::PlaybackSource& source,
                                           std::uint64_t firstFrame = 0, std::uint32_t rate = 1000,
                                           app::PlaybackStartEvidence evidence = {})
@@ -43,6 +44,7 @@ struct NavigationFixture
         start.previewWindow_ = window;
         return start;
     }
+
     app::PlaybackEventContext open(std::optional<std::uint32_t> duration = 90000, bool seekable = true)
     {
         apply(app::LoadCommand{
@@ -54,6 +56,7 @@ struct NavigationFixture
         REQUIRE(apply(app::PlaybackStarted{context, time_.now(), 0}).state_ == app::PlaybackState::Playing);
         return context;
     }
+
     app::PlaybackSnapshot progress(const app::PlaybackEventContext& context, std::uint32_t ms)
     {
         time_.advance_by(50ms);
@@ -66,6 +69,7 @@ struct NavigationFixture
               .sampledAt_  = time_.now()}
         });
     }
+
     app::SourceSwitchPrepared prepared(const app::PlaybackEventContext& context, domain::SourceId id, std::uint32_t ms)
     {
         /* This fixture supplies verified full single assets unless the test specifies a structured edition. */
@@ -78,12 +82,14 @@ struct NavigationFixture
             .legacyWholeAssetsVerified_ = true
         };
     }
+
     static app::SourceSwitchPermit permit(const app::PlaybackSnapshot& snapshot)
     {
         REQUIRE(snapshot.pendingSourceSwitch_);
         REQUIRE(snapshot.pendingSourceSwitch_->verified_);
         return snapshot.pendingSourceSwitch_->verified_->permit_;
     }
+
     void release_before_start(const app::PlaybackEventContext& ctx)
     {
         apply(app::OutputControlReady{ctx});
@@ -93,6 +99,7 @@ struct NavigationFixture
         REQUIRE(released.state_ == app::PlaybackState::Paused);
         REQUIRE_FALSE(released.session_);
     }
+
     app::PlaybackEventContext save_before_first_frame(std::optional<app::PlaybackSource> hint,
                                                       std::optional<app::PlaybackSource> resolved)
     {
@@ -110,6 +117,7 @@ struct NavigationFixture
         apply(app::ResumeCommand{});
         return player_.event_context();
     }
+
     app::PlaybackSnapshot pause_at_end(std::uint32_t endMs)
     {
         apply(app::PauseCommand{});
@@ -1726,6 +1734,7 @@ TEST_CASE_METHOD(NavigationFixture, "switch retry uses confirmed position rather
     })
               .revision_ == discarded.revision_);
 }
+
 TEST_CASE_METHOD(NavigationFixture, "SELECT-03 exact variant participates in navigation identity and output proof",
                  "[application][navigation]")
 {

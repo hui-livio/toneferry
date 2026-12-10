@@ -23,11 +23,13 @@ public:
         REQUIRE(::mkdtemp(pattern.data()) != nullptr);
         root_ = pattern;
     }
+
     ~PrivateTree()
     {
         std::error_code ignored;
         fs::remove_all(root_, ignored);
     }
+
     PrivateTree(const PrivateTree&)            = delete;
     PrivateTree& operator=(const PrivateTree&) = delete;
     fs::path root_;
@@ -160,8 +162,9 @@ TEST_CASE("Instance lock contention is Busy and release preserves the inode", "[
     PrivateTree tree;
     const auto  alias{tree.root_ / "xdg"};
     fs::create_directory_symlink(tree.root_, alias);
-    const auto  data{alias / "nested" / "toneferry"};
-    const auto  lock{data / "instance.lock"};
+    const auto data{alias / "nested" / "toneferry"};
+    const auto lock{data / "instance.lock"};
+
     struct stat before{};
     {
         const auto held{InstanceLock::acquire(data)};

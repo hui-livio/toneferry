@@ -164,6 +164,7 @@ void check_provider_isolation(plugin::LocalMediaHost& host, const plugin::AssetR
     checkForbidden(host.open_stream(playback, other.context_));
     check_flac_header(host, playback, owner);
 }
+
 void check_file_replacement(plugin::LocalMediaHost& host, platform::quickjs::LocalProviderSession& provider,
                             const plugin::LocalMediaGrant& original, const plugin::PlaybackRef& playback,
                             const std::filesystem::path& path, const domain::OperationContext& context)
@@ -342,14 +343,17 @@ TEST_CASE("LOCAL-01 installed controlled playback", "[.][offline-acceptance]")
 {
     check_installed_reference(ReferenceCheck::Playback);
 }
+
 TEST_CASE("LOCAL-01 revoked playback reference", "[.][offline-acceptance]")
 {
     check_installed_reference(ReferenceCheck::Revocation);
 }
+
 TEST_CASE("LOCAL-01 installed file replacement", "[.][offline-acceptance]")
 {
     check_installed_reference(ReferenceCheck::FileReplacement);
 }
+
 TEST_CASE("LOCAL-01 provider isolation", "[.][offline-acceptance]")
 {
     check_installed_reference(ReferenceCheck::ProviderIsolation);
