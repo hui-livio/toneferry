@@ -633,8 +633,8 @@ Result<QueueRead> read_local_queue(sqlite3* db)
     if (rows->empty())
         return queue;
     auto& snapshot{queue.snapshot_};
-    const auto& [revision, current, firstItem, firstTrack, firstPosition, protectedState,
-                 firstCheckpoint]{rows->front()};
+    const auto& [revision, current, firstItem, firstTrack, firstPosition, protectedState, firstCheckpoint,
+                 firstSelection]{rows->front()};
     if (revision < 0)
         return failure(ErrorCode::StorageFailure, "queue.invalidSnapshot");
     snapshot.revision_    = static_cast<domain::AggregateRevision>(revision);
@@ -650,7 +650,7 @@ Result<QueueRead> read_local_queue(sqlite3* db)
         return queue;
     snapshot.items_.reserve(rows->size());
     std::set<std::string_view> ids;
-    for (const auto& [rowRevision, rowCurrent, item, track, position, rowProtected, checkpoint] : *rows)
+    for (const auto& [rowRevision, rowCurrent, item, track, position, rowProtected, checkpoint, selection] : *rows)
     {
         const auto itemId{item ? domain::Uuid::parse(*item) : std::nullopt};
         const auto trackId{track ? domain::Uuid::parse(*track) : std::nullopt};
@@ -660,6 +660,14 @@ Result<QueueRead> read_local_queue(sqlite3* db)
         snapshot.items_.push_back({domain::QueueItemId{*itemId}, domain::TrackId{*trackId}});
         if (checkpoint)
             snapshot.checkpoint_ = decode_checkpoint(*checkpoint);
+        if (selection)
+        {
+            const auto& [source, provider, stableId]{*selection};
+            const auto sourceId{source ? domain::Uuid::parse(*source) : std::nullopt};
+            if (sourceId && sourceId->to_string() == *source && provider && !provider->empty() && stableId &&
+                !stableId->empty())
+                snapshot.selection_.emplace(domain::SourceId{*sourceId}, domain::ProviderId{*provider}, *stableId);
+        }
     }
     if (snapshot.current_ &&
         std::ranges::find(snapshot.items_, *snapshot.current_, &LocalQueueItem::id_) == snapshot.items_.end())

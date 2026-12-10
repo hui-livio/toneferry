@@ -97,6 +97,11 @@ public:
      * 换曲收尾后只启动最后一次选择；显式停止收尾中返回 Busy。 */
     [[nodiscard]] core::application::Status open_file(std::filesystem::path path, std::string displayName,
                                                       LocalFileLifetime lifetime = LocalFileLifetime::UserSelection);
+    /** en: Explicitly starts the item recovered at startup from zero. Its current public local source and grant
+     * are rechecked before opening media; failures after admission are reported by poll(). Never uses a checkpoint.
+     * zh_CN: 显式从头播放启动时恢复的当前项。开流前重验当前公共本地来源和授权；准入后的失败通过 poll() 交付。
+     * 不使用检查点。 */
+    [[nodiscard]] core::application::Status play_restored_from_start();
     /** en: Requests retained pause while opening or playing. Preparation can still fail; poll for Paused before resuming.
  * zh_CN: 打开中或播放中请求保留管线的暂停；准备仍可能失败，轮询至 Paused 后才能继续。
  */

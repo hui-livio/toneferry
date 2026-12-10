@@ -775,6 +775,115 @@ TEST_CASE("desktop restores the saved current item without starting output", "[d
     reopen(arch::LocalPlaybackState::Paused, 8000, 10000);
 }
 
+TEST_CASE("desktop explicitly starts a saved local item only after revalidation", "[desktop-restored-play]")
+{
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const auto directory{std::filesystem::path{profile.path().toStdString()}};
+    const auto lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const auto file{directory / "selected.flac"};
+    REQUIRE(std::filesystem::copy_file(TONE_FERRY_SAMPLE, file));
+    const fixture::FixtureKey key{1};
+    {
+        auto                       output{std::make_unique<RecordingOutput>()};
+        const auto&                device{*output};
+        arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                           directory};
+        REQUIRE(session.start());
+        REQUIRE(session.open_file(file, "Saved"));
+        REQUIRE(wait_for([&] {
+            static_cast<void>(session.poll());
+            return device.writes_ > 0;
+        }));
+        REQUIRE(session.shutdown());
+    }
+
+    sqlite3*   raw{};
+    const auto opened{sqlite3_open_v2((directory / "toneferry.db").c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr)};
+    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db{raw, sqlite3_close};
+    REQUIRE(opened == SQLITE_OK);
+    const auto exec{
+        [raw](const char* sql) { REQUIRE(sqlite3_exec(raw, sql, nullptr, nullptr, nullptr) == SQLITE_OK); }};
+    exec("PRAGMA foreign_keys=ON; BEGIN;"
+         "INSERT INTO tracks(track_id,title,version_json,created_at,updated_at) "
+         "VALUES('00000000-0000-4000-8000-000000000001','Saved','{}',0,0);"
+         "INSERT INTO track_sources(source_id,track_id,provider_id,stable_id,quality_json,match_json,capabilities_json,"
+         "availability,revision,updated_at) SELECT '00000000-0000-4000-8000-000000000003',"
+         "'00000000-0000-4000-8000-000000000001',provider_id,asset_id,'{}','{}','{}','available',0,0 FROM local_assets;"
+         "INSERT INTO queue_state(queue_id,repeat_mode,shuffle,volume,muted,updated_at) VALUES('local','off',0,1,0,0);"
+         "INSERT INTO queue_items(item_id,queue_id,track_id,selected_source_id,origin,position,added_at) "
+         "SELECT '00000000-0000-4000-8000-000000000002','local',track_id,source_id,'local',0,0 FROM track_sources;"
+         "UPDATE queue_state SET current_item_id=(SELECT item_id FROM queue_items);"
+         "INSERT INTO queue_resume_checkpoint(queue_id,item_id,track_id,source_id,media_version_id,extent,position_ms) "
+         "SELECT queue_id,item_id,track_id,selected_source_id,'00000000-0000-4000-8000-000000000004','full',8000 "
+         "FROM queue_items; COMMIT;");
+
+    auto                       output{std::make_unique<RecordingOutput>()};
+    const auto&                device{*output};
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    tone_ferry::ui::desktop::LocalPlayback shell{session, {}};
+    REQUIRE(shell.start());
+    const auto snapshot{session.poll()};
+    REQUIRE(snapshot.state_ == arch::LocalPlaybackState::Paused);
+    CHECK(snapshot.positionMs_ == 8000);
+    CHECK(device.starts_ == 0);
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* replay{window->findChild<QPushButton*>(QStringLiteral("pausePlayback"))};
+    REQUIRE(replay);
+    REQUIRE(replay->isEnabled());
+    CHECK(replay->text() == QStringLiteral("Play from start"));
+
+    SECTION("a current selection opens from zero, not the saved offset beyond EOF")
+    {
+        replay->click();
+        REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
+        CHECK(device.starts_ == 1);
+        CHECK(device.writes_ > 0);
+    }
+    SECTION("revoking the grant after startup prevents output")
+    {
+        exec("UPDATE local_assets SET authorization_state='revoked_pending'");
+        replay->click();
+        REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Failed; }));
+        CHECK(session.poll().messageKey_ == "local_media.asset_not_active");
+        CHECK(device.starts_ == 0);
+        CHECK(device.writes_ == 0);
+    }
+    SECTION("changing the source owner after startup prevents output")
+    {
+        exec("UPDATE track_sources SET provider_id='fixture.other'");
+        replay->click();
+        REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Failed; }));
+        CHECK(session.poll().messageKey_ == "local_playback.saved_source_unavailable");
+        CHECK(device.starts_ == 0);
+        CHECK(device.writes_ == 0);
+    }
+    SECTION("replacing the selected path after startup prevents output")
+    {
+        std::filesystem::rename(file, directory / "original.flac");
+        REQUIRE(std::filesystem::copy_file(TONE_FERRY_SAMPLE, file));
+        replay->click();
+        REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Failed; }));
+        CHECK(session.poll().messageKey_ == "local_media.file_identity_changed");
+        CHECK(device.starts_ == 0);
+        CHECK(device.writes_ == 0);
+    }
+    REQUIRE(shell.shutdown());
+    sqlite3_stmt* rawRow{};
+    const auto    prepared{sqlite3_prepare_v2(raw,
+                                              "SELECT position_ms,(SELECT count(*) FROM local_assets) "
+                                              "FROM queue_resume_checkpoint",
+                                              -1, &rawRow, nullptr)};
+    const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> row{rawRow, sqlite3_finalize};
+    REQUIRE(prepared == SQLITE_OK);
+    REQUIRE(sqlite3_step(rawRow) == SQLITE_ROW);
+    CHECK(sqlite3_column_int64(rawRow, 0) == 8000);
+    CHECK(sqlite3_column_int(rawRow, 1) == 1);
+}
+
 TEST_CASE("settings completion cannot reenter shutdown or close admission")
 {
     const QTemporaryDir profile;
