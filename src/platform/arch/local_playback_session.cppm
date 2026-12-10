@@ -93,8 +93,9 @@ public:
     [[nodiscard]] core::application::PluginApplicationService& plugins() noexcept;
     /** en: A selected absolute path or trusted sample replaces the current track. With storage enabled, only user
      * selections are persisted. Only the latest choice starts after teardown; explicit stop teardown returns Busy.
+     * A verified outgoing checkpoint is captured for its own queue item and saved asynchronously.
      * zh_CN: 仅接受用户选择的绝对路径或可信样例；启用存储时只持久化用户选件。
-     * 换曲收尾后只启动最后一次选择；显式停止收尾中返回 Busy。 */
+     * 换曲收尾后只启动最后一次选择；显式停止收尾中返回 Busy。采集旧队列项已核验的检查点并异步写入。 */
     [[nodiscard]] core::application::Status open_file(std::filesystem::path path, std::string displayName,
                                                       LocalFileLifetime lifetime = LocalFileLifetime::UserSelection);
     /** en: Explicitly plays the startup item from zero, including after a failed resume. Rechecks the current public
@@ -104,8 +105,9 @@ public:
     [[nodiscard]] core::application::Status play_restored_from_start();
     /** en: Explicitly resumes the startup item if its current local source reauthorizes and matches the saved media.
      * Requires a nonzero checkpoint. Core authorizes the offset; failures after admission are reported by poll().
+     * If the same item has already reached confirmed EOF during a pause, settles it without opening media again.
      * zh_CN: 显式续播启动时恢复的当前项，要求非零检查点且当前本地来源重新验权后匹配已保存媒体。
-     * 偏移由 Core 授权；准入后的失败通过 poll() 交付。 */
+     * 偏移由 Core 授权；准入后的失败通过 poll() 交付。同一项在暂停时已确认曲终，则仅结算曲终，不重新开流。 */
     [[nodiscard]] core::application::Status resume_restored();
     /** en: Requests retained pause while opening or playing. Preparation can still fail; poll for Paused before resuming.
  * zh_CN: 打开中或播放中请求保留管线的暂停；准备仍可能失败，轮询至 Paused 后才能继续。
@@ -116,9 +118,8 @@ public:
      * zh_CN: 播放或保留暂停时按毫秒定位，目标限制在已知时长内。拥有者轮询新代次；不可用时返回 InvalidState。
      */
     [[nodiscard]] core::application::Status seek(std::uint32_t positionMs);
-    /** en: Requests continuation of a confirmed retained pause; poll for Playing.
- * zh_CN: 请求继续已确认的保留式暂停；轮询至 Playing。
- */
+    /** en: Continues a confirmed pause. Poll for Playing, or Finished if output had already reached confirmed EOF.
+     * zh_CN: 请求继续已确认的暂停；轮询至 Playing，若输出已确认曲终则为 Finished。 */
     [[nodiscard]] core::application::Status resume();
     /** en: Requests cancellation without waiting. Poll for Stopped before submitting another file; OutputClosed cannot retry.
  * zh_CN: 请求取消，不等待收尾；轮询至 Stopped 后可提交下一文件，OutputClosed 则不可重试。
