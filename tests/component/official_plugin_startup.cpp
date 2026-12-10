@@ -1400,6 +1400,92 @@ TEST_CASE("the Linux local file host rechecks authorization and the opened file 
     }
 }
 
+TEST_CASE("local version keys identify the same immutable bytes after reopening", "[local-media-version]")
+{
+    const TemporaryDirectory temp;
+    const auto               path{temp.path_ / "track.flac"};
+    const auto               copy{temp.path_ / "copy.flac"};
+    std::string              bytes(70 * 1024, 'A');
+    write_file(path, bytes);
+    auto context{operation()};
+    context.provider_           = domain::ProviderId{std::string{fixture::plugin::kOfficialLocalPluginId}};
+    context.playbackSessionId_  = domain::PlaybackSessionId{domain::Uuid::random_v4()};
+    context.playbackGeneration_ = 1;
+    const auto open{[&](const std::filesystem::path& selected) {
+        const auto host{arch::make_local_file_host()};
+        const auto grant{host->authorize({selected, "Selected"}, context)};
+        REQUIRE(grant);
+        const auto reference{host->create_playback_ref(grant->assetRef_, context)};
+        REQUIRE(reference);
+        auto stream{host->open_stream(*reference, context)};
+        REQUIRE(stream);
+        return std::move(*stream);
+    }};
+
+    SECTION("content, not path, cursor or metadata determines the key")
+    {
+        auto input{open(path)};
+        REQUIRE(input->seek({audio::SeekOrigin::End, -1}));
+        auto first{arch::snapshot_local_media(std::move(input), context)};
+        REQUIRE(first);
+        CHECK(first->version_.value().to_string() == "a1e4fede-ba46-8148-8e41-e1f01afda9e6");
+        write_file(copy, bytes);
+        const auto same{arch::snapshot_local_media(open(copy), context)};
+        REQUIRE(same);
+        CHECK(same->version_ == first->version_);
+
+        const auto savedMtime{std::filesystem::last_write_time(path)};
+        bytes.back() = 'B';
+        write_file(path, bytes);
+        std::filesystem::last_write_time(path, savedMtime);
+        const auto changed{arch::snapshot_local_media(open(path), context)};
+        REQUIRE(changed);
+        CHECK(changed->version_ != first->version_);
+
+        std::array<std::byte, 1> value{};
+        const auto               head{first->stream_->read(value)};
+        REQUIRE(head);
+        CHECK(head->bytes_ == 1);
+        CHECK(value.front() == std::byte{0x41});
+        REQUIRE(first->stream_->seek({audio::SeekOrigin::End, -1}));
+        const auto tail{first->stream_->read(value)};
+        REQUIRE(tail);
+        CHECK(tail->bytes_ == 1);
+        CHECK(value.front() == std::byte{0x41});
+    }
+    SECTION("truncation cannot produce a key for partial bytes")
+    {
+        auto input{open(path)};
+        std::filesystem::resize_file(path, 1);
+        const auto truncated{arch::snapshot_local_media(std::move(input), context)};
+        REQUIRE_FALSE(truncated);
+        CHECK(truncated.error().code_ == domain::ErrorCode::IntegrityFailure);
+    }
+    SECTION("the anonymous snapshot has a per-file memory bound")
+    {
+        std::filesystem::resize_file(path, 64 * 1024 * 1024 + 1);
+        const auto oversized{arch::snapshot_local_media(open(path), context)};
+        REQUIRE_FALSE(oversized);
+        CHECK(oversized.error().code_ == domain::ErrorCode::Unsupported);
+    }
+    SECTION("cancellation after opening does not yield a snapshot")
+    {
+        auto input{open(path)};
+        context.cancellation_.cancel();
+        const auto cancelled{arch::snapshot_local_media(std::move(input), context)};
+        REQUIRE_FALSE(cancelled);
+        CHECK(cancelled.error().code_ == domain::ErrorCode::Cancelled);
+    }
+    SECTION("an expired deadline after opening does not yield a snapshot")
+    {
+        auto input{open(path)};
+        context.deadline_ = domain::SteadyTimePoint::min();
+        const auto expired{arch::snapshot_local_media(std::move(input), context)};
+        REQUIRE_FALSE(expired);
+        CHECK(expired.error().code_ == domain::ErrorCode::DeadlineExceeded);
+    }
+}
+
 TEST_CASE("signed storage reads are scoped to the current media call", "[plugin][quickjs][storage-get]")
 {
     const fixture::FixtureKey key{1};
