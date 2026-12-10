@@ -899,6 +899,64 @@ Result<LocalQueueSnapshot> DatabaseService::load_local_queue() const
     });
 }
 
+Result<void> DatabaseService::save_local_queue_checkpoint(const LocalQueueItem&                      item,
+                                                          domain::AggregateRevision                  expectedRevision,
+                                                          const std::optional<LocalQueueCheckpoint>& checkpoint,
+                                                          domain::SteadyTimePoint                    deadline)
+{
+    if (domain::SteadyTimePoint::clock::now() >= deadline)
+        return failure(ErrorCode::DeadlineExceeded, "queue.checkpointDeadline");
+    if (checkpoint)
+    {
+        const auto& edition{checkpoint->edition_};
+        const auto  position{checkpoint->positionMs_};
+        const bool  full{edition.extent_ == domain::MediaExtent::FullTrack && !edition.previewEndMs_};
+        const bool  preview{edition.extent_ == domain::MediaExtent::Preview && edition.previewEndMs_ >= position};
+        if (!edition.version_ || !position || !(full || preview))
+            return failure(ErrorCode::InvalidArgument, "queue.invalidCheckpoint");
+    }
+    return transact(impl_->db_, TransactionMode::Write, [&](sqlite3* db) -> Result<void> {
+        if (domain::SteadyTimePoint::clock::now() >= deadline)
+            return failure(ErrorCode::DeadlineExceeded, "queue.checkpointDeadline");
+        const auto previous{read_local_queue(db)};
+        if (!previous)
+            return std::unexpected{previous.error()};
+        const auto& snapshot{previous->snapshot_};
+        /* en: Check the item and revision under the write lock, including when clearing an old position.
+         * zh_CN: 持写锁校验当前项和修订号，清除旧位置也不例外。 */
+        if (snapshot.revision_ != expectedRevision || snapshot.current_ != item.id_ ||
+            std::ranges::find(snapshot.items_, item) == snapshot.items_.end())
+            return failure(ErrorCode::Conflict, "queue.conflict");
+        if (checkpoint)
+        {
+            const auto& [source, edition, position]{*checkpoint};
+            const auto written{edit_local_queue(
+                db,
+                "INSERT INTO queue_resume_checkpoint(queue_id,item_id,track_id,source_id,variant_id,media_version_id,"
+                "extent,preview_end_ms,position_ms) "
+                "SELECT ?1,?2,?3,source_id,NULLIF(?5,''),?6,?7,NULLIF(?8,0),?9 FROM track_sources "
+                "WHERE source_id=?4 AND track_id=?3 ON CONFLICT(queue_id) DO UPDATE SET "
+                "item_id=excluded.item_id,track_id=excluded.track_id,source_id=excluded.source_id,"
+                "variant_id=excluded.variant_id,media_version_id=excluded.media_version_id,extent=excluded.extent,"
+                "preview_end_ms=excluded.preview_end_ms,position_ms=excluded.position_ms",
+                item.id_.value().to_string(), item.track_.value().to_string(), source.value().to_string(),
+                edition.variant_ ? edition.variant_->value().to_string() : std::string{},
+                edition.version_->value().to_string(),
+                std::string{edition.extent_ == domain::MediaExtent::FullTrack ? "full" : "preview"},
+                edition.previewEndMs_.value_or(0), position)};
+            if (!written)
+                return written;
+            if (sqlite3_changes(db) != 1)
+                return failure(ErrorCode::Conflict, "queue.checkpointSourceChanged");
+        }
+        else if (auto cleared{edit_local_queue(db, "DELETE FROM queue_resume_checkpoint WHERE queue_id=?1")}; !cleared)
+            return cleared;
+        if (domain::SteadyTimePoint::clock::now() >= deadline)
+            return failure(ErrorCode::DeadlineExceeded, "queue.checkpointDeadline");
+        return {};
+    });
+}
+
 Result<domain::AggregateRevision> DatabaseService::replace_local_queue(std::span<const LocalQueueItem>    items,
                                                                        std::optional<domain::QueueItemId> current,
                                                                        domain::AggregateRevision expectedRevision)

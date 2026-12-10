@@ -855,6 +855,8 @@ TEST_CASE("desktop explicitly starts a saved local item only after revalidation"
         return;
     }
 
+    auto expectedStoredPosition{savedPosition};
+    bool shutdownChecked{};
     SECTION("playing from the start ignores the saved offset")
     {
         replay->click();
@@ -916,6 +918,47 @@ TEST_CASE("desktop explicitly starts a saved local item only after revalidation"
         CHECK(device.starts_ == 0);
         CHECK(device.writes_ == 0);
     }
+    SECTION("shutdown saves verified progress without overwriting on failure")
+    {
+        shutdownChecked     = true;
+        device.manualDrain_ = true;
+        resume->click();
+        REQUIRE(wait_for(
+            [&] { return session.poll().state_ == arch::LocalPlaybackState::Playing && device.frames_ >= 4800; }));
+        device.consume_ = 4800;
+        SECTION("writes the latest consumed frames rather than queued PCM")
+        {
+            REQUIRE(shell.shutdown());
+            expectedStoredPosition = 600;
+        }
+        SECTION("a write failure is reported and preserves the previous position")
+        {
+            exec("CREATE TRIGGER reject_checkpoint BEFORE UPDATE ON queue_resume_checkpoint "
+                 "BEGIN SELECT RAISE(ABORT,'fixture'); END");
+            const auto stopped{shell.shutdown()};
+            REQUIRE_FALSE(stopped);
+            CHECK(stopped.error().messageKey_ == "queue.write");
+            exec("DROP TRIGGER reject_checkpoint");
+        }
+        SECTION("a newer queue revision rejects the old playback's final write")
+        {
+            exec("UPDATE queue_state SET revision=revision+1");
+            const auto stopped{shell.shutdown()};
+            REQUIRE_FALSE(stopped);
+            CHECK(stopped.error().code_ == domain::ErrorCode::Conflict);
+        }
+
+        auto                       fresh{std::make_unique<RecordingOutput>()};
+        const auto&                reopenedDevice{*fresh};
+        arch::LocalPlaybackSession reopened{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(fresh),
+                                            directory};
+        REQUIRE(reopened.start());
+        const auto restored{reopened.poll()};
+        CHECK(restored.state_ == arch::LocalPlaybackState::Paused);
+        CHECK(restored.positionMs_ == expectedStoredPosition);
+        CHECK(reopenedDevice.starts_ == 0);
+        REQUIRE(reopened.shutdown());
+    }
     SECTION("changing the source owner after startup prevents output")
     {
         exec("UPDATE track_sources SET provider_id='fixture.other'");
@@ -935,7 +978,8 @@ TEST_CASE("desktop explicitly starts a saved local item only after revalidation"
         CHECK(device.starts_ == 0);
         CHECK(device.writes_ == 0);
     }
-    REQUIRE(shell.shutdown());
+    if (!shutdownChecked)
+        REQUIRE(shell.shutdown());
     sqlite3_stmt* rawRow{};
     const auto    prepared{sqlite3_prepare_v2(raw,
                                               "SELECT position_ms,(SELECT count(*) FROM local_assets) "
@@ -944,7 +988,7 @@ TEST_CASE("desktop explicitly starts a saved local item only after revalidation"
     const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> row{rawRow, sqlite3_finalize};
     REQUIRE(prepared == SQLITE_OK);
     REQUIRE(sqlite3_step(rawRow) == SQLITE_ROW);
-    CHECK(sqlite3_column_int64(rawRow, 0) == 500);
+    CHECK(sqlite3_column_int64(rawRow, 0) == expectedStoredPosition);
     CHECK(sqlite3_column_int(rawRow, 1) == 1);
 }
 
