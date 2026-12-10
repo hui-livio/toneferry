@@ -50,6 +50,16 @@ struct LocalQueueItem
     bool operator==(const LocalQueueItem&) const = default;
 };
 
+/** en: A validated position for the snapshot's current item. Still only a hint until the Host revalidates the
+ * source and exact edition for a new playback attempt; it grants no access to media.
+ * zh_CN: 已校验且属于快照当前项的位置。在宿主为新一次播放重验来源和确切版本前仅作提示，不授予媒体访问权限。 */
+struct LocalQueueCheckpoint
+{
+    domain::SourceId     source_;
+    domain::MediaEdition edition_;
+    std::uint32_t        positionMs_{};
+};
+
 /** en: Owned fixed-queue snapshot. Vector order is the stored list order; revision zero denotes the initial empty queue.
  * zh_CN: 固定队列的自有快照。向量顺序为已保存的列表顺序；初始空队列的修订号为零。 */
 struct LocalQueueSnapshot
@@ -57,6 +67,7 @@ struct LocalQueueSnapshot
     domain::AggregateRevision          revision_{};
     std::vector<LocalQueueItem>        items_;
     std::optional<domain::QueueItemId> current_;
+    std::optional<LocalQueueCheckpoint> checkpoint_;
 };
 
 /** en: Host-only selection and Linux file identity. A saved path is a hint, not proof of authorization.
@@ -152,8 +163,10 @@ public:
     [[nodiscard]] domain::Result<void> apply_plugin_storage(const PluginStorageScope&            scope,
                                                             std::span<const PluginStorageChange> changes);
 
-    /** en: On Database, reads the fixed local queue in one snapshot; malformed rows return StorageFailure.
-     * zh_CN: 在 Database 域一致读取固定本地队列；坏数据返回 StorageFailure。 */
+    /** en: On Database, reads the fixed local queue and its current checkpoint in one snapshot. Malformed queue
+     * rows return StorageFailure; an invalid checkpoint is omitted without changing stored data.
+     * zh_CN: 在 Database 域从同一快照读取固定本地队列与当前项的检查点。队列数据损坏时返回 StorageFailure；
+     * 无效检查点不返回，也不修改已存数据。 */
     [[nodiscard]] domain::Result<LocalQueueSnapshot> load_local_queue() const;
 
     /** en: On Database, replaces the fixed queue and current item in one transaction. Items borrow existing track

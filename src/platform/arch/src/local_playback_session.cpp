@@ -159,15 +159,23 @@ public:
             return std::unexpected{std::move(queue.error())};
         if (queue->current_)
         {
-            /* en: The repository validated membership in this same snapshot. Only IDs cross to the owner.
-             * zh_CN: 仓储已在同一快照中验证当前项的归属。仅 ID 跨域交给拥有者。 */
-            startupItem_ = *std::ranges::find(queue->items_, *queue->current_, &core::data::LocalQueueItem::id_);
+            /* en: Hand only the validated selection and position hint to the owner, never an authorization.
+             * zh_CN: 只将已校验的选中项和位置提示交给拥有者，不交付任何授权。 */
+            const auto item{std::ranges::find(queue->items_, *queue->current_, &core::data::LocalQueueItem::id_)};
+            const auto checkpoint{queue->checkpoint_.transform([&](const core::data::LocalQueueCheckpoint& saved) {
+                return app::SavedPlaybackPosition{item->id_, item->track_, saved.source_, saved.edition_,
+                                                  saved.positionMs_};
+            })};
+            startupRestore_ = app::RestoreItemCommand{
+                .item_       = {.queueItem_ = item->id_, .track_ = item->track_, .durationMs_ = std::nullopt},
+                .checkpoint_ = checkpoint,
+            };
         }
         return {};
     }
-    auto startup_item() const
+    auto startup_restore() const
     {
-        return startupItem_;
+        return startupRestore_;
     }
     auto startup_scale() const
     {
@@ -238,7 +246,7 @@ private:
     std::filesystem::path                          dataDirectory_;
     std::unique_ptr<core::data::DatabaseService>   database_;
     std::optional<core::data::FontScaleSnapshot>   startupScale_;
-    std::optional<core::data::LocalQueueItem>      startupItem_{};
+    std::optional<app::RestoreItemCommand>         startupRestore_{};
     std::filesystem::path                          worker_;
     std::vector<std::byte>                         archive_;
     std::optional<plugin::Ed25519PublicKey>        key_;
@@ -485,12 +493,11 @@ public:
         auto started{root_.start({.sampleRate_ = 48000})};
         if (!started)
             return started;
-        if (const auto item{services_.startup_item()})
+        if (const auto restore{services_.startup_restore()})
         {
             /* en: Do not create a Track or resolve media at startup. Restoration installs only a paused selection.
              * zh_CN: 启动时不创建 Track 或解析媒体。恢复仅设置暂停的当前项。 */
-            const app::PlaybackItem saved{.queueItem_ = item->id_, .track_ = item->track_, .durationMs_ = std::nullopt};
-            auto                    restored{player_.handle(app::RestoreItemCommand{.item_ = saved})};
+            auto restored{player_.handle(*restore)};
             if (!restored)
             {
                 static_cast<void>(shutdown());
@@ -817,7 +824,9 @@ public:
         case app::PlaybackState::Idle:
             return {};
         case app::PlaybackState::Paused:
-            return {.state_ = LocalPlaybackState::Paused, .positionMs_ = snapshot.positionMs_};
+            return {.state_      = LocalPlaybackState::Paused,
+                    .positionMs_ = snapshot.positionMs_,
+                    .durationMs_ = snapshot.durationMs_.value_or(0)};
         case app::PlaybackState::Playing:
             return {.state_      = LocalPlaybackState::Playing,
                     .positionMs_ = track_->positionMs_,

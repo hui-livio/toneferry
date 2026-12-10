@@ -12,11 +12,35 @@ namespace tone_ferry::core::data
 {
 inline constexpr char kLocalQueueId[]{"local"};
 
-using LocalQueueRow = std::tuple<std::int64_t, std::optional<std::string>, std::optional<std::string>,
-                                 std::optional<std::string>, std::optional<std::int64_t>, bool>;
+struct CheckpointRow
+{
+    std::optional<std::string>   source_;
+    std::optional<std::string>   variant_;
+    std::optional<std::string>   version_;
+    std::uint32_t                positionMs_{};
+    std::optional<std::uint32_t> previewEndMs_;
+};
+
+using LocalQueueRow =
+    std::tuple<std::int64_t, std::optional<std::string>, std::optional<std::string>, std::optional<std::string>,
+               std::optional<std::int64_t>, bool, std::optional<CheckpointRow>>;
 
 namespace
 {
+std::expected<std::optional<std::string>, int> queue_text(sqlite3_stmt* row, int column)
+{
+    const auto type{sqlite3_column_type(row, column)};
+    if (type == SQLITE_NULL)
+        return std::nullopt;
+    if (type != SQLITE_TEXT)
+        return std::unexpected{SQLITE_MISMATCH};
+    const auto* text{sqlite3_column_text(row, column)};
+    if (!text)
+        return std::unexpected{SQLITE_NOMEM};
+    return std::string{reinterpret_cast<const char*>(text),
+                       static_cast<std::size_t>(sqlite3_column_bytes(row, column))};
+}
+
 struct BoundQueueQuery
 {
     sqlite3* db_;
@@ -40,43 +64,66 @@ struct BoundQueueQuery
         {
             if (code != SQLITE_ROW)
                 return std::unexpected{code};
-            auto& [revision, current, item, track, position, protectedState]{rows.emplace_back()};
+            auto& [revision, current, item, track, position, protectedState, checkpoint]{rows.emplace_back()};
             if (sqlite3_column_type(raw, 0) != SQLITE_INTEGER || sqlite3_column_type(raw, 5) != SQLITE_INTEGER)
                 return std::unexpected{SQLITE_MISMATCH};
             revision       = sqlite3_column_int64(raw, 0);
             protectedState = sqlite3_column_int(raw, 5) != 0;
-            for (int column{1}; column <= 3; ++column)
+            int column{1};
+            for (auto* field : {&current, &item, &track})
             {
-                const auto type{sqlite3_column_type(raw, column)};
-                if (type == SQLITE_NULL)
-                    continue;
-                if (type != SQLITE_TEXT)
-                    return std::unexpected{SQLITE_MISMATCH};
-                const auto* text{sqlite3_column_text(raw, column)};
+                auto text{queue_text(raw, column++)};
                 if (!text)
-                    return std::unexpected{SQLITE_NOMEM};
-                auto& field{column == 1 ? current : column == 2 ? item : track};
-                field.emplace(reinterpret_cast<const char*>(text), sqlite3_column_bytes(raw, column));
+                    return std::unexpected{text.error()};
+                *field = std::move(*text);
             }
             if (const auto type{sqlite3_column_type(raw, 4)}; type == SQLITE_INTEGER)
                 position = sqlite3_column_int64(raw, 4);
             else if (type != SQLITE_NULL)
                 return std::unexpected{SQLITE_MISMATCH};
+            if (sqlite3_column_type(raw, 6) != SQLITE_NULL)
+            {
+                auto& saved{checkpoint.emplace()};
+                column = 6;
+                for (auto* field : {&saved.source_, &saved.variant_, &saved.version_})
+                {
+                    auto text{queue_text(raw, column++)};
+                    if (!text)
+                        return std::unexpected{text.error()};
+                    *field = std::move(*text);
+                }
+                saved.positionMs_ = static_cast<std::uint32_t>(sqlite3_column_int64(raw, 9));
+                if (sqlite3_column_type(raw, 10) != SQLITE_NULL)
+                    saved.previewEndMs_ = static_cast<std::uint32_t>(sqlite3_column_int64(raw, 10));
+            }
         }
         return rows;
     }
 };
 } /* namespace */
 
-/* en: State and ordered entries share one snapshot; a LEFT JOIN retains the revision of an empty queue.
- * zh_CN: 状态与排序后的队列项共享同一快照；LEFT JOIN 保留空队列的修订号。 */
+/* en: LEFT JOIN preserves an empty queue and omits malformed or unrelated checkpoints without hiding their
+ * existence from the write guard. The join also bounds the millisecond fields before narrowing them.
+ * zh_CN: LEFT JOIN 保留空队列，仅在投影中忽略无效或归属不符的检查点，写入保护仍能看到其存在。
+ * 联接条件还在毫秒值窄化前检查其范围。 */
 std::expected<std::vector<LocalQueueRow>, int> read_local_queue_rows(sqlite3* db)
 {
     ormpp::dbng<BoundQueueQuery> reader{db};
     return reader.query_s<LocalQueueRow>(
         "SELECT q.revision,q.current_item_id,i.item_id,i.track_id,i.position,"
-        "q.shuffle!=0 OR EXISTS(SELECT 1 FROM queue_resume_checkpoint c WHERE c.queue_id=q.queue_id) "
-        "FROM queue_state q LEFT JOIN queue_items i ON i.queue_id=q.queue_id WHERE q.queue_id=?1 ORDER BY i.position",
+        "q.shuffle!=0 OR EXISTS(SELECT 1 FROM queue_resume_checkpoint p WHERE p.queue_id=q.queue_id),"
+        "c.source_id,c.variant_id,c.media_version_id,c.position_ms,c.preview_end_ms "
+        "FROM queue_state q LEFT JOIN queue_items i ON i.queue_id=q.queue_id "
+        "LEFT JOIN queue_resume_checkpoint c ON c.queue_id=q.queue_id AND c.item_id=q.current_item_id "
+        "AND c.item_id=i.item_id AND c.track_id=i.track_id "
+        "AND EXISTS(SELECT 1 FROM track_sources s WHERE s.source_id=c.source_id AND s.track_id=c.track_id) "
+        "AND typeof(c.source_id)='text' AND typeof(c.media_version_id)='text' "
+        "AND (c.variant_id IS NULL OR typeof(c.variant_id)='text') "
+        "AND typeof(c.position_ms)='integer' AND c.position_ms BETWEEN 1 AND 4294967295 "
+        "AND ((c.extent='full' AND c.preview_end_ms IS NULL) OR "
+        "(c.extent='preview' AND typeof(c.preview_end_ms)='integer' "
+        "AND c.preview_end_ms BETWEEN c.position_ms AND 4294967295)) "
+        "WHERE q.queue_id=?1 ORDER BY i.position",
         kLocalQueueId);
 }
 } /* namespace tone_ferry::core::data */

@@ -604,6 +604,26 @@ struct QueueRead
     bool               protectedState_{};
 };
 
+std::optional<LocalQueueCheckpoint> decode_checkpoint(const CheckpointRow& row)
+{
+    const auto canonical_uuid{[](const std::optional<std::string>& text) -> std::optional<domain::Uuid> {
+        const auto id{text ? domain::Uuid::parse(*text) : std::nullopt};
+        return id && id->to_string() == *text ? id : std::nullopt;
+    }};
+    const auto source{canonical_uuid(row.source_)};
+    const auto version{canonical_uuid(row.version_)};
+    const auto variant{canonical_uuid(row.variant_)};
+    if (!source || !version || (row.variant_ && !variant))
+        return std::nullopt;
+    const domain::MediaEdition edition{
+        .variant_      = variant.transform([](auto id) { return domain::VariantId{id}; }),
+        .extent_       = row.previewEndMs_ ? domain::MediaExtent::Preview : domain::MediaExtent::FullTrack,
+        .version_      = domain::MediaVersionId{*version},
+        .previewEndMs_ = row.previewEndMs_,
+    };
+    return LocalQueueCheckpoint{domain::SourceId{*source}, edition, row.positionMs_};
+}
+
 Result<QueueRead> read_local_queue(sqlite3* db)
 {
     const auto rows{read_local_queue_rows(db)};
@@ -613,7 +633,8 @@ Result<QueueRead> read_local_queue(sqlite3* db)
     if (rows->empty())
         return queue;
     auto& snapshot{queue.snapshot_};
-    const auto& [revision, current, firstItem, firstTrack, firstPosition, protectedState]{rows->front()};
+    const auto& [revision, current, firstItem, firstTrack, firstPosition, protectedState,
+                 firstCheckpoint]{rows->front()};
     if (revision < 0)
         return failure(ErrorCode::StorageFailure, "queue.invalidSnapshot");
     snapshot.revision_    = static_cast<domain::AggregateRevision>(revision);
@@ -629,7 +650,7 @@ Result<QueueRead> read_local_queue(sqlite3* db)
         return queue;
     snapshot.items_.reserve(rows->size());
     std::set<std::string_view> ids;
-    for (const auto& [rowRevision, rowCurrent, item, track, position, rowProtected] : *rows)
+    for (const auto& [rowRevision, rowCurrent, item, track, position, rowProtected, checkpoint] : *rows)
     {
         const auto itemId{item ? domain::Uuid::parse(*item) : std::nullopt};
         const auto trackId{track ? domain::Uuid::parse(*track) : std::nullopt};
@@ -637,6 +658,8 @@ Result<QueueRead> read_local_queue(sqlite3* db)
             !std::cmp_equal(*position, snapshot.items_.size()) || !ids.insert(*item).second)
             return failure(ErrorCode::StorageFailure, "queue.invalidSnapshot");
         snapshot.items_.push_back({domain::QueueItemId{*itemId}, domain::TrackId{*trackId}});
+        if (checkpoint)
+            snapshot.checkpoint_ = decode_checkpoint(*checkpoint);
     }
     if (snapshot.current_ &&
         std::ranges::find(snapshot.items_, *snapshot.current_, &LocalQueueItem::id_) == snapshot.items_.end())

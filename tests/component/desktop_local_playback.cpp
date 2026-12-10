@@ -702,7 +702,8 @@ TEST_CASE("desktop restores the saved current item without starting output", "[d
     const auto lock{arch::InstanceLock::acquire(directory)};
     REQUIRE(lock);
     const fixture::FixtureKey key{1};
-    const auto                reopen{[&](arch::LocalPlaybackState expected) {
+    const auto                reopen{[&](arch::LocalPlaybackState expected, std::uint32_t positionMs = 0,
+                                         std::uint32_t durationMs = 0) {
         auto                       output{std::make_unique<RecordingOutput>()};
         const auto&                device{*output};
         arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
@@ -710,7 +711,8 @@ TEST_CASE("desktop restores the saved current item without starting output", "[d
         REQUIRE(session.start());
         const auto snapshot{session.poll()};
         CHECK(snapshot.state_ == expected);
-        CHECK(snapshot.positionMs_ == 0);
+        CHECK(snapshot.positionMs_ == positionMs);
+        CHECK(snapshot.durationMs_ == durationMs);
         REQUIRE(session.shutdown());
         CHECK(device.starts_ == 0);
         CHECK(device.writes_ == 0);
@@ -740,6 +742,37 @@ TEST_CASE("desktop restores the saved current item without starting output", "[d
                      "revision=1 WHERE queue_id='local'",
                      nullptr, nullptr, nullptr) == SQLITE_OK);
     reopen(arch::LocalPlaybackState::Paused);
+
+    const auto exec{
+        [raw](const char* sql) { REQUIRE(sqlite3_exec(raw, sql, nullptr, nullptr, nullptr) == SQLITE_OK); }};
+    exec("BEGIN;"
+         "INSERT INTO track_sources(source_id,track_id,provider_id,stable_id,quality_json,match_json,capabilities_json,"
+         "availability,revision,updated_at) SELECT '00000000-0000-4000-8000-000000000003',track_id,"
+         "'toneferry.local-file','saved','{}','{}','{}','available',0,0 FROM tracks;"
+         "INSERT INTO queue_resume_checkpoint(queue_id,item_id,track_id,source_id,media_version_id,extent,position_ms) "
+         "SELECT queue_id,item_id,track_id,'00000000-0000-4000-8000-000000000003',"
+         "'00000000-0000-4000-8000-000000000004','full',8000 FROM queue_items; COMMIT;");
+    reopen(arch::LocalPlaybackState::Paused, 8000);
+    exec("UPDATE queue_resume_checkpoint SET extent='preview',preview_end_ms=10000,"
+         "variant_id='00000000-0000-4000-8000-000000000005'");
+    reopen(arch::LocalPlaybackState::Paused, 8000, 10000);
+
+    exec("UPDATE queue_resume_checkpoint SET variant_id='bad-variant'");
+    reopen(arch::LocalPlaybackState::Paused);
+    exec("UPDATE queue_resume_checkpoint SET variant_id=NULL,media_version_id='bad-version'");
+    reopen(arch::LocalPlaybackState::Paused);
+    exec("BEGIN;"
+         "UPDATE queue_resume_checkpoint SET media_version_id='00000000-0000-4000-8000-000000000004';"
+         "INSERT INTO tracks(track_id,title,version_json,created_at,updated_at) "
+         "VALUES('00000000-0000-4000-8000-000000000006','Other','{}',0,0);"
+         "UPDATE track_sources SET track_id='00000000-0000-4000-8000-000000000006'; COMMIT;");
+    reopen(arch::LocalPlaybackState::Paused);
+    exec("UPDATE queue_resume_checkpoint SET track_id='00000000-0000-4000-8000-000000000006'");
+    reopen(arch::LocalPlaybackState::Paused);
+
+    exec("BEGIN; UPDATE queue_resume_checkpoint SET track_id=(SELECT track_id FROM queue_items);"
+         "UPDATE track_sources SET track_id=(SELECT track_id FROM queue_items); COMMIT;");
+    reopen(arch::LocalPlaybackState::Paused, 8000, 10000);
 }
 
 TEST_CASE("settings completion cannot reenter shutdown or close admission")
