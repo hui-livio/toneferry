@@ -15,9 +15,9 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QtMultimedia/private/qplatformmediaintegration_p.h>
-#include <catch2/generators/catch_generators.hpp>
 #include <catch2/catch_session.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <cerrno>
 #include <csignal>
 #include <sqlite3.h>
@@ -52,14 +52,17 @@ public:
     {
         return mock_.enumerate_devices();
     }
+
     audio::OptionalDevice default_device() const override
     {
         return mock_.default_device();
     }
+
     domain::Result<audio::PcmFormat> open(audio::DeviceSelection route, audio::PcmFormat format) override
     {
         return mock_.open(std::move(route), format);
     }
+
     domain::Result<audio::OutputTiming> query_timing() const override
     {
         if (failTiming_)
@@ -79,11 +82,13 @@ public:
         }
         return timing;
     }
+
     audio::Status start() override
     {
         ++starts_;
         return mock_.start();
     }
+
     audio::Status pause() override
     {
         auto paused{mock_.pause()};
@@ -122,10 +127,12 @@ public:
         mock_.close();
         closed_ = true;
     }
+
     audio::Status set_volume(float volume) override
     {
         return mock_.set_volume(volume);
     }
+
     audio::WriteResult submit_pcm(audio::PcmView pcm) noexcept override
     {
         ++writes_;
@@ -706,23 +713,23 @@ TEST_CASE("desktop restores the saved current item without starting output", "[d
     const auto lock{arch::InstanceLock::acquire(directory)};
     REQUIRE(lock);
     const fixture::FixtureKey key{1};
-    const auto                reopen{[&](arch::LocalPlaybackState expected, std::uint32_t positionMs = 0,
-                                         std::uint32_t durationMs = 0) {
-        auto                       output{std::make_unique<RecordingOutput>()};
-        const auto&                device{*output};
-        arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
-                                           directory};
-        REQUIRE(session.start());
-        const auto snapshot{session.poll()};
-        CHECK(snapshot.state_ == expected);
-        CHECK(snapshot.positionMs_ == positionMs);
-        CHECK(snapshot.durationMs_ == durationMs);
-        if (!positionMs)
-            CHECK_FALSE(session.resume_restored());
-        REQUIRE(session.shutdown());
-        CHECK(device.starts_ == 0);
-        CHECK(device.writes_ == 0);
-    }};
+    const auto                reopen{
+        [&](arch::LocalPlaybackState expected, std::uint32_t positionMs = 0, std::uint32_t durationMs = 0) {
+            auto                       output{std::make_unique<RecordingOutput>()};
+            const auto&                device{*output};
+            arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
+                                               std::move(output), directory};
+            REQUIRE(session.start());
+            const auto snapshot{session.poll()};
+            CHECK(snapshot.state_ == expected);
+            CHECK(snapshot.positionMs_ == positionMs);
+            CHECK(snapshot.durationMs_ == durationMs);
+            if (!positionMs)
+                CHECK_FALSE(session.resume_restored());
+            REQUIRE(session.shutdown());
+            CHECK(device.starts_ == 0);
+            CHECK(device.writes_ == 0);
+        }};
 
     reopen(arch::LocalPlaybackState::Idle);
 
@@ -781,6 +788,147 @@ TEST_CASE("desktop restores the saved current item without starting output", "[d
     reopen(arch::LocalPlaybackState::Paused, 8000, 10000);
 }
 
+TEST_CASE("ordinary local selection restores a verified position without seeded rows", "[desktop-restored-play]")
+{
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const auto directory{std::filesystem::path{profile.path().toStdString()}};
+    const auto lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    {
+        auto  output{std::make_unique<RecordingOutput>()};
+        auto& device{*output};
+        device.manualDrain_ = true;
+        arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                           directory};
+        REQUIRE(session.start());
+        REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "User-selected FLAC"));
+        REQUIRE(wait_for(
+            [&] { return session.poll().state_ == arch::LocalPlaybackState::Playing && device.frames_ >= 4800; }));
+        device.consume_ = 4800;
+        REQUIRE(wait_for([&] { return session.poll().positionMs_ == 100; }));
+        REQUIRE(session.shutdown());
+    }
+
+    auto                       output{std::make_unique<RecordingOutput>()};
+    auto&                      device{*output};
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    REQUIRE(session.start());
+    const auto restored{session.poll()};
+    REQUIRE(restored.state_ == arch::LocalPlaybackState::Paused);
+    CHECK(restored.positionMs_ == 100);
+    CHECK(device.starts_ == 0);
+    CHECK(device.writes_ == 0);
+    SECTION("the reopened selection resumes from the measured offset")
+    {
+        REQUIRE(session.resume_restored());
+        REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
+        CHECK(device.frames_ == 81'600 + 48'000);
+    }
+    SECTION("failed or superseded selections preserve the previous queue and offset")
+    {
+        sqlite3*   raw{};
+        const auto opened{sqlite3_open_v2((directory / "toneferry.db").c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr)};
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db{raw, sqlite3_close};
+        REQUIRE(opened == SQLITE_OK);
+        const auto sql{[raw](const char* statement) {
+            REQUIRE(sqlite3_exec(raw, statement, nullptr, nullptr, nullptr) == SQLITE_OK);
+        }};
+        SECTION("decode fails before the first frame")
+        {
+            const auto invalid{directory / "invalid.flac"};
+            std::ofstream{invalid} << "Not a FLAC file";
+            REQUIRE(session.open_file(invalid, "Corrupt file"));
+            REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Failed; }));
+            CHECK(device.frames_ == 0);
+        }
+        SECTION("the database rejects the insertion")
+        {
+            sql("CREATE TRIGGER reject_item BEFORE INSERT ON queue_items BEGIN SELECT RAISE(ABORT,'fixture'); END");
+            REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "Unsaved selection"));
+            REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Failed; }));
+            CHECK(session.poll().messageKey_ == "queue.write");
+            sql("DROP TRIGGER reject_item");
+        }
+        SECTION("a later sample selection cancels the blocked insert")
+        {
+            device.blockFromFrame_ = 0;
+            device.block_          = true;
+            REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "Superseded selection"));
+            REQUIRE(wait_for([&] {
+                static_cast<void>(session.poll());
+                return device.writes_ > 0;
+            }));
+            sql("BEGIN IMMEDIATE");
+            device.block_ = false;
+            REQUIRE(wait_for([&] {
+                static_cast<void>(session.poll());
+                return device.frames_ > 0;
+            }));
+            CHECK(session.poll().state_ == arch::LocalPlaybackState::Opening);
+            REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "Sample", arch::LocalFileLifetime::TemporarySample));
+            sql("COMMIT");
+            REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
+        }
+        REQUIRE(session.shutdown());
+        arch::LocalPlaybackSession reopened{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
+                                            std::make_unique<RecordingOutput>(), directory};
+        REQUIRE(reopened.start());
+        CHECK(reopened.poll().state_ == arch::LocalPlaybackState::Paused);
+        CHECK(reopened.poll().positionMs_ == 100);
+        REQUIRE(reopened.shutdown());
+    }
+    REQUIRE(session.shutdown());
+}
+
+TEST_CASE("a local FLAC without a seekable duration restores only the selection", "[desktop-restored-play]")
+{
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const auto directory{std::filesystem::path{profile.path().toStdString()}};
+    const auto lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const auto path{directory / "no-duration.flac"};
+    REQUIRE(std::filesystem::copy_file(TONE_FERRY_SAMPLE, path));
+    {
+        /* en: Leave the sample rate and PCM intact, but mark the STREAMINFO sample count unknown.
+         * zh_CN: 保留采样率和 PCM，将 STREAMINFO 中的样本总数标为未知。 */
+        constexpr auto kSampleCountOffset{21};
+        std::fstream   file{path, std::ios::binary | std::ios::in | std::ios::out};
+        REQUIRE(file.seekg(kSampleCountOffset));
+        const auto sharedByte{file.get()};
+        REQUIRE(sharedByte != std::char_traits<char>::eof());
+        REQUIRE(file.seekp(kSampleCountOffset));
+        const std::array count{static_cast<char>(sharedByte & 0xF0), '\0', '\0', '\0', '\0'};
+        REQUIRE(file.write(count.data(), count.size()));
+    }
+    const fixture::FixtureKey key{1};
+    {
+        auto  output{std::make_unique<RecordingOutput>()};
+        auto& device{*output};
+        device.manualDrain_ = true;
+        arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                           directory};
+        REQUIRE(session.start());
+        REQUIRE(session.open_file(path, "No duration"));
+        REQUIRE(wait_for(
+            [&] { return session.poll().state_ == arch::LocalPlaybackState::Playing && device.frames_ >= 4800; }));
+        CHECK(session.poll().durationMs_ == 0);
+        device.consume_ = 4800;
+        REQUIRE(wait_for([&] { return session.poll().positionMs_ == 100; }));
+        REQUIRE(session.shutdown());
+    }
+    arch::LocalPlaybackSession reopened{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
+                                        std::make_unique<RecordingOutput>(), directory};
+    REQUIRE(reopened.start());
+    CHECK(reopened.poll().state_ == arch::LocalPlaybackState::Paused);
+    CHECK(reopened.poll().positionMs_ == 0);
+    CHECK_FALSE(reopened.resume_restored());
+    REQUIRE(reopened.shutdown());
+}
+
 TEST_CASE("desktop explicitly starts a saved local item only after revalidation", "[desktop-restored-play]")
 {
     const QTemporaryDir profile;
@@ -793,15 +941,11 @@ TEST_CASE("desktop explicitly starts a saved local item only after revalidation"
     const fixture::FixtureKey key{1};
     {
         auto                       output{std::make_unique<RecordingOutput>()};
-        const auto&                device{*output};
         arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
                                            directory};
         REQUIRE(session.start());
         REQUIRE(session.open_file(file, "Saved"));
-        REQUIRE(wait_for([&] {
-            static_cast<void>(session.poll());
-            return device.writes_ > 0;
-        }));
+        REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
         REQUIRE(session.shutdown());
     }
 
@@ -811,19 +955,10 @@ TEST_CASE("desktop explicitly starts a saved local item only after revalidation"
     REQUIRE(opened == SQLITE_OK);
     const auto exec{
         [raw](const char* sql) { REQUIRE(sqlite3_exec(raw, sql, nullptr, nullptr, nullptr) == SQLITE_OK); }};
-    exec("PRAGMA foreign_keys=ON; BEGIN;"
-         "INSERT INTO tracks(track_id,title,version_json,created_at,updated_at) "
-         "VALUES('00000000-0000-4000-8000-000000000001','Saved','{}',0,0);"
-         "INSERT INTO track_sources(source_id,track_id,provider_id,stable_id,quality_json,match_json,capabilities_json,"
-         "availability,revision,updated_at) SELECT '00000000-0000-4000-8000-000000000003',"
-         "'00000000-0000-4000-8000-000000000001',provider_id,asset_id,'{}','{}','{}','available',0,0 FROM local_assets;"
-         "INSERT INTO queue_state(queue_id,repeat_mode,shuffle,volume,muted,updated_at) VALUES('local','off',0,1,0,0);"
-         "INSERT INTO queue_items(item_id,queue_id,track_id,selected_source_id,origin,position,added_at) "
-         "SELECT '00000000-0000-4000-8000-000000000002','local',track_id,source_id,'local',0,0 FROM track_sources;"
-         "UPDATE queue_state SET current_item_id=(SELECT item_id FROM queue_items);"
+    exec("PRAGMA foreign_keys=ON;"
          "INSERT INTO queue_resume_checkpoint(queue_id,item_id,track_id,source_id,media_version_id,extent,position_ms) "
          "SELECT queue_id,item_id,track_id,selected_source_id,'9f04a8fb-3c3a-8838-8572-8a5507948cd2','full',500 "
-         "FROM queue_items; COMMIT;");
+         "FROM queue_items;");
     const auto savedPosition{GENERATE(std::uint32_t{500}, std::uint32_t{1800})};
     if (savedPosition == 1800)
         exec("UPDATE queue_resume_checkpoint SET position_ms=1800");
@@ -850,8 +985,8 @@ TEST_CASE("desktop explicitly starts a saved local item only after revalidation"
     REQUIRE(resume->isVisible());
     REQUIRE(resume->isEnabled());
 
-    auto expectedStoredPosition{savedPosition};
-    bool shutdownChecked{};
+    auto       expectedStoredPosition{savedPosition};
+    bool       shutdownChecked{};
     const auto storedPosition{[raw] {
         sqlite3_stmt* statement{};
         const auto    prepared{
@@ -987,7 +1122,7 @@ TEST_CASE("desktop explicitly starts a saved local item only after revalidation"
     SECTION("the next seek requires a fresh attempt on the same version")
     {
         device.manualDrain_ = true;
-        device.block_ = true;
+        device.block_       = true;
         resume->click();
         REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Playing; }));
         REQUIRE(session.seek(900));
@@ -1143,7 +1278,7 @@ TEST_CASE("desktop explicitly starts a saved local item only after revalidation"
     sqlite3_stmt* rawRow{};
     const auto    prepared{sqlite3_prepare_v2(raw,
                                               "SELECT (SELECT count(*) FROM local_assets), "
-                                              "current_item_id='00000000-0000-4000-8000-000000000002' "
+                                              "current_item_id=(SELECT item_id FROM queue_items WHERE position=0) "
                                               "FROM queue_state WHERE queue_id='local'",
                                               -1, &rawRow, nullptr)};
     const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> row{rawRow, sqlite3_finalize};
@@ -1242,8 +1377,8 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
         const auto original{window->font()};
         REQUIRE_FALSE(session.font_scale().has_value());
         const auto started{shell.start()};
-        auto* combo{window->findChild<QComboBox*>(QStringLiteral("fontScale"))};
-        auto* sample{window->findChild<QPushButton*>(QStringLiteral("playSample"))};
+        auto*      combo{window->findChild<QComboBox*>(QStringLiteral("fontScale"))};
+        auto*      sample{window->findChild<QPushButton*>(QStringLiteral("playSample"))};
         REQUIRE(combo);
         REQUIRE(sample);
         if (phase == "audio-open-failure")
@@ -1607,6 +1742,7 @@ TEST_CASE("desktop worker applies atomic SQLite storage batches and observes dis
     REQUIRE(code == SQLITE_OK);
     /* en: Only the fixture stages an installed slot. Reading from JS must not grant or install it.
        zh_CN: 仅夹具准备已安装槽，JS 读取不得自行安装或授权。 */
+    REQUIRE(sqlite3_busy_timeout(raw, 3000) == SQLITE_OK);
     REQUIRE(
         sqlite3_exec(
             raw,

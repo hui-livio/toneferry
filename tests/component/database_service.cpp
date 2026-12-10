@@ -40,10 +40,12 @@ public:
     {
         return root_;
     }
+
     fs::path data_directory() const
     {
         return root_ / "toneferry";
     }
+
     fs::path database_path() const
     {
         return data_directory() / "toneferry.db";
@@ -104,10 +106,12 @@ public:
     {
         REQUIRE(sqlite3_auto_extension(entry_point()) == SQLITE_OK);
     }
+
     ~DenyMigrationRecord()
     {
         sqlite3_cancel_auto_extension(entry_point());
     }
+
     DenyMigrationRecord(const DenyMigrationRecord&)            = delete;
     DenyMigrationRecord& operator=(const DenyMigrationRecord&) = delete;
 
@@ -946,4 +950,75 @@ TEST_CASE("checkpoint writes preserve queue revision and roll back on failure",
     CHECK(loaded->checkpoint_->edition_ == preview.edition_);
     REQUIRE(db.save_local_queue_checkpoint(item, 1, std::nullopt, deadline));
     CHECK(sql.scalar("SELECT count(*) FROM queue_resume_checkpoint") == "0");
+}
+
+TEST_CASE("local playback inserts only a verified selection and preserves the queue atomically",
+          "[database][local-queue][local-selection-write]")
+{
+    const DatabaseDirectory directory;
+    const auto              opened{data::DatabaseService::open(directory.data_directory())};
+    REQUIRE(opened);
+    auto&                    db{**opened};
+    Probe                    sql{directory.database_path()};
+    const domain::ProviderId owner{"toneferry.local-file"};
+    const auto               makeAsset{[&] {
+        const domain::LocalAssetId asset{domain::Uuid::random_v4()};
+        REQUIRE(db.stage_local_asset(asset, owner, {directory.root() / "selected.flac", "Selected", "1", "2", 100, 0}));
+        REQUIRE(db.change_local_asset(asset, owner, data::LocalAssetChange::Activate));
+        return asset;
+    }};
+    const auto               makeItem{[] {
+        return data::LocalQueueItem{domain::QueueItemId{domain::Uuid::random_v4()},
+                                    domain::TrackId{domain::Uuid::random_v4()}};
+    }};
+    const auto               first{makeItem()};
+    const auto               asset{makeAsset()};
+    const domain::SourceId   source{domain::Uuid::random_v4()};
+    const auto               deadline{domain::SteadyTimePoint::clock::now() + std::chrono::seconds{5}};
+    REQUIRE(db.insert_local_playback(first, asset, source, owner, 0, deadline) == 1);
+    const auto last{makeItem()};
+    REQUIRE(db.insert_local_playback(last, makeAsset(), domain::SourceId{domain::Uuid::random_v4()}, owner, 1,
+                                     deadline) == 2);
+    sql.execute("UPDATE queue_state SET current_item_id=(SELECT item_id FROM queue_items WHERE position=0), "
+                "volume=0.75,muted=1,repeat_mode='all'");
+    const data::LocalQueueCheckpoint position{
+        source,
+        {.extent_ = domain::MediaExtent::FullTrack, .version_ = domain::MediaVersionId{domain::Uuid::random_v4()}},
+        500
+    };
+    REQUIRE(db.save_local_queue_checkpoint(first, 2, position, deadline));
+    const auto             next{makeItem()};
+    const auto             nextAsset{makeAsset()};
+    const domain::SourceId nextSource{domain::Uuid::random_v4()};
+    const auto             stale{db.insert_local_playback(next, nextAsset, nextSource, owner, 1, deadline)};
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code_ == domain::ErrorCode::Conflict);
+    CHECK_FALSE(db.insert_local_playback(next, nextAsset, nextSource, domain::ProviderId{"other"}, 2, deadline));
+    const domain::CancellationToken cancelled;
+    cancelled.cancel();
+    CHECK_FALSE(db.insert_local_playback(next, nextAsset, nextSource, owner, 2, deadline, cancelled.observe()));
+    sql.execute("CREATE TRIGGER reject_item BEFORE INSERT ON queue_items BEGIN SELECT RAISE(ABORT,'fixture'); END");
+    CHECK_FALSE(db.insert_local_playback(next, nextAsset, nextSource, owner, 2, deadline));
+    CHECK(sql.scalar("SELECT count(*) FROM tracks") == "2");
+    CHECK(sql.scalar("SELECT count(*) FROM track_sources") == "2");
+    auto snapshot{db.load_local_queue()};
+    REQUIRE(snapshot);
+    CHECK(snapshot->revision_ == 2);
+    CHECK(snapshot->current_ == first.id_);
+    REQUIRE(snapshot->checkpoint_);
+    CHECK(snapshot->checkpoint_->positionMs_ == 500);
+    sql.execute("DROP TRIGGER reject_item; UPDATE queue_state SET shuffle=1");
+    CHECK_FALSE(db.insert_local_playback(next, nextAsset, nextSource, owner, 2, deadline));
+    sql.execute("UPDATE queue_state SET shuffle=0");
+    REQUIRE(db.insert_local_playback(next, nextAsset, nextSource, owner, 2, deadline) == 3);
+    snapshot = db.load_local_queue();
+    REQUIRE(snapshot);
+    CHECK((snapshot->items_ == std::vector{first, next, last}));
+    CHECK(snapshot->current_ == next.id_);
+    CHECK(snapshot->revision_ == 3);
+    CHECK_FALSE(snapshot->checkpoint_);
+    REQUIRE(snapshot->selection_);
+    CHECK(snapshot->selection_->stableId_ == nextAsset.value().to_string());
+    CHECK(snapshot->selection_->source_ == nextSource);
+    CHECK(sql.scalar("SELECT volume=0.75 AND muted=1 AND repeat_mode='all' FROM queue_state") == "1");
 }

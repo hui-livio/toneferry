@@ -111,14 +111,19 @@ public:
 
     std::unique_ptr<plugin::LocalMediaHost> make_track_host(LocalFileLifetime lifetime) const
     {
-        return assetStore_.stage_ && lifetime == LocalFileLifetime::UserSelection ? make_local_file_host(assetStore_)
-                                                                                  : make_local_file_host();
+        return persists_selection(lifetime) ? make_local_file_host(assetStore_) : make_local_file_host();
+    }
+
+    bool persists_selection(LocalFileLifetime lifetime) const noexcept
+    {
+        return lifetime == LocalFileLifetime::UserSelection && !dataDirectory_.empty();
     }
 
     app::Status start_plugin_worker() override
     {
         return ensure_provider(operation(domain::SteadyTimePoint::clock::now() + 5s));
     }
+
     app::Status ensure_provider(const domain::OperationContext& context)
     {
         if (provider_)
@@ -138,15 +143,18 @@ public:
         provider_ = std::move(*session);
         return {};
     }
+
     app::Status stop_plugin_worker(domain::SteadyTimePoint deadline) override
     {
         return dispose_provider(operation(deadline));
     }
+
     app::Status dispose_provider(const domain::OperationContext& context)
     {
         const auto provider{std::move(provider_)};
         return provider ? provider->shutdown(context) : app::Status{};
     }
+
     app::Status open_storage() override
     {
         if (dataDirectory_.empty())
@@ -178,22 +186,27 @@ public:
         }
         return {};
     }
+
     auto startup_restore() const
     {
         return startupRestore_;
     }
+
     auto startup_scale() const
     {
         return startupScale_;
     }
+
     auto read_queue(const domain::OperationContext& context) const
     {
         return readQueue_(context);
     }
+
     auto load_scale() const
     {
         return database_->load_font_scale();
     }
+
     auto save_scale(int percent, std::int64_t revision)
     {
         return database_->set_font_scale(percent, revision);
@@ -202,6 +215,7 @@ public:
     void notify_closing() noexcept override
     {
     }
+
     app::Status quiesce_work(domain::SteadyTimePoint) noexcept override
     {
         return {};
@@ -218,11 +232,13 @@ public:
     void acknowledge_final_playback(domain::OperationId write) noexcept
     {
         if (finalWrite_ == write)
-        {
-            finalQueueRevision_.reset();
-            finalPlayback_ = {};
-            finalWrite_.reset();
-        }
+            clear_final_playback();
+    }
+
+    void supersede_final_playback(domain::AggregateRevision revision) noexcept
+    {
+        if (finalQueueRevision_ && *finalQueueRevision_ < revision)
+            clear_final_playback();
     }
 
     domain::Result<app::PlaybackCheckpoint> capture_playback_state(const domain::Result<audio::OutputTiming>&,
@@ -248,14 +264,26 @@ public:
         }),
                                                       deadline, cancellation);
     }
+
+    domain::Result<domain::AggregateRevision> insert_selection(const data::LocalQueueItem& item,
+                                                               domain::LocalAssetId asset, domain::SourceId source,
+                                                               domain::AggregateRevision       revision,
+                                                               const domain::OperationContext& context)
+    {
+        return database_->insert_local_playback(item, asset, source, *context.provider_, revision, context.deadline_,
+                                                context.cancellation_.observe());
+    }
+
     app::Status checkpoint_storage(domain::SteadyTimePoint deadline) override
     {
         return database_ ? database_->checkpoint(deadline) : app::Status{};
     }
+
     void close_storage() noexcept override
     {
         database_.reset();
     }
+
     void release_platform() noexcept override
     {
     }
@@ -277,19 +305,26 @@ public:
     }
 
 private:
+    void clear_final_playback() noexcept
+    {
+        finalQueueRevision_.reset();
+        finalPlayback_ = {};
+        finalWrite_.reset();
+    }
+
     static core::data::PluginStorageScope storage_scope(const quickjs::StorageScope& scope)
     {
         return {scope.plugin_, scope.version_, scope.quotaBytes_, scope.maxKeys_};
     }
 
     std::function<domain::Result<core::data::LocalQueueSnapshot>(const domain::OperationContext&)> readQueue_;
-    LocalAssetStore                                assetStore_;
-    quickjs::StorageWriter                         storageWriter_;
-    quickjs::StorageHost                           storageReader_;
-    std::filesystem::path                          dataDirectory_;
-    std::unique_ptr<core::data::DatabaseService>   database_;
-    std::optional<core::data::FontScaleSnapshot>   startupScale_;
-    std::optional<app::RestoreItemCommand>         startupRestore_{};
+    LocalAssetStore                                                                                assetStore_;
+    quickjs::StorageWriter                                                                         storageWriter_;
+    quickjs::StorageHost                                                                           storageReader_;
+    std::filesystem::path                                                                          dataDirectory_;
+    std::unique_ptr<core::data::DatabaseService>                                                   database_;
+    std::optional<core::data::FontScaleSnapshot>                                                   startupScale_;
+    std::optional<app::RestoreItemCommand>                                                         startupRestore_{};
     app::PlaybackCheckpoint                                                                        finalPlayback_{};
     std::optional<domain::AggregateRevision>       finalQueueRevision_{};
     std::optional<domain::OperationId>             finalWrite_{};
@@ -308,20 +343,30 @@ enum class Control
     Resumed
 };
 
+struct NewQueueItem
+{
+    data::LocalQueueItem item_;
+    /* en: Plugin captures the revision during open; Audio's start publishes it to the owner.
+     * zh_CN: Plugin 在开流时获取修订号；Audio 的起播记录将其发布给拥有者。 */
+    domain::AggregateRevision expectedRevision_{};
+};
+
 struct Track
 {
     app::PlaybackEventContext attempt_;
     /* en: Keep short-lived references scoped to this track, even when the authorization is durable.
      * zh_CN: 即使授权持久化，短期引用仍仅随本次曲目存活。 */
-    std::unique_ptr<plugin::LocalMediaHost> host_;
-    std::optional<domain::LocalAssetId>     asset_{};
-    std::optional<domain::SourceId>         sourceId_{};
-    std::optional<domain::MediaVersionId>   version_{};
+    std::unique_ptr<plugin::LocalMediaHost>  host_;
+    std::optional<domain::LocalAssetId>      asset_{};
+    std::optional<domain::SourceId>          sourceId_{};
+    std::optional<domain::MediaVersionId>    version_{};
     std::optional<domain::AggregateRevision> queueRevision_{};
-    std::optional<std::uint32_t>            targetMs_{};
-    std::optional<app::RestoreRequestId>    restoreRequest_{};
-    std::atomic<std::uint32_t>              durationMs_{};
-    std::atomic<std::uint32_t>              positionMs_{};
+    std::optional<NewQueueItem>              newItem_{};
+    std::optional<std::uint32_t>             targetMs_{};
+    std::optional<app::RestoreRequestId>     restoreRequest_{};
+    std::atomic<std::uint32_t>               durationMs_{};
+    std::atomic<std::uint32_t>               positionMs_{};
+
     app::PlaybackSource source() const
     {
         const auto id{sourceId_.value_or(domain::SourceId{asset_->value()})};
@@ -331,16 +376,28 @@ struct Track
             {.extent_ = domain::MediaExtent::FullTrack, .version_ = version_}
         };
     }
-    plugin::LocalMediaHost::ByteStream   stream_;
-    std::optional<app::OutputCheckpoint> checkpoint_{};
+
+    bool can_checkpoint() const noexcept
+    {
+        /* en: A content hash alone does not make a FLAC offset seekable.
+         * zh_CN: 仅有内容哈希不能证明 FLAC 偏移可定位。 */
+        return queueRevision_ && version_ && durationMs_.load() != 0;
+    }
+
+    plugin::LocalMediaHost::ByteStream       stream_;
+    std::optional<app::OutputCheckpoint>     checkpoint_{};
     bool                                     preciseDrain_{};
-    std::optional<domain::ErrorCode>     stopError_{};
-    std::atomic<bool>                    startReady_{};
-    std::atomic<Control>                 control_{Control::Running};
+    std::optional<domain::ErrorCode>         stopError_{};
+    std::atomic<bool>                        startReady_{};
+    std::atomic<Control>                     control_{Control::Running};
     std::mutex                               clockMutex_;
     std::optional<audio::AudioClockSnapshot> clockSample_;
     domain::SteadyTimePoint                  nextWrite_{domain::SteadyTimePoint::max()};
     std::optional<std::uint32_t>             lastQueuedPosition_;
+    domain::CancellationToken                ioCancellation_;
+    bool                                     savingItem_{};
+    std::optional<domain::ServiceError>      itemSaveError_{};
+    std::optional<app::Status>               deferredAudio_{};
 };
 
 bool observe_position(Track& track, audio::AudioClock& clock, audio::OutputTiming timing,
@@ -569,6 +626,7 @@ public:
     {
         services_.attach_storage(root_);
     }
+
     app::Status start()
     {
         auto started{root_.start({.sampleRate_ = 48000})};
@@ -601,6 +659,7 @@ public:
         const auto snapshot{scale_ ? scale_ : services_.startup_scale()};
         return snapshot ? std::optional{snapshot->percent_} : std::nullopt;
     }
+
     app::Status set_font_scale(int percent, std::function<void(app::Status)> completion)
     {
         if (closing_ || !scale_ || !root_.accepts_commands())
@@ -643,6 +702,7 @@ public:
         savingScale_ = posted.has_value();
         return posted;
     }
+
     app::PluginViewState local_source_state() const noexcept override
     {
         using enum app::PluginViewState;
@@ -728,19 +788,20 @@ public:
         }
         try
         {
-            /* en: Freeze the outgoing binding before Load invalidates its generation. The replacement file is
-             * not a persisted queue entry. The owner's armed interval also proves Plugin has published the revision.
-             * zh_CN: 在 Load 使旧代次失效前冻结旧绑定。替换文件不属于持久化队列；拥有者启动保存周期后才读取已发布的修订号。 */
+            /* en: Freeze the outgoing binding before Load invalidates its generation; the new item gets no old
+             * offset. An armed interval also proves the old queue revision has been published to the owner.
+             * zh_CN: 在 Load 使旧代次失效前冻结旧绑定，新项不继承偏移；拥有者启动保存周期后才读取已发布的旧修订号。 */
             if (track_ && track_->nextWrite_ != domain::SteadyTimePoint::max() && track_->queueRevision_ &&
                 accept_checkpoint_clock(*track_, take_clock_sample(*track_)))
             {
                 const auto outgoing{app::PlaybackCheckpoint::capture(player_)};
                 save_terminal_checkpoint(outgoing, *track_->queueRevision_);
             }
-            const auto loaded{
-                player_.handle(app::LoadCommand{.item_ = {.queueItem_  = domain::QueueItemId{domain::Uuid::random_v4()},
-                                                          .track_      = domain::TrackId{domain::Uuid::random_v4()},
-                                                          .durationMs_ = std::nullopt},
+            const data::LocalQueueItem item{domain::QueueItemId{domain::Uuid::random_v4()},
+                                            domain::TrackId{domain::Uuid::random_v4()}};
+            const auto                 loaded{
+                player_.handle(app::LoadCommand{
+                                                .item_            = {.queueItem_ = item.id_, .track_ = item.track_, .durationMs_ = std::nullopt},
                                                 .playImmediately_ = true}
                 )
             };
@@ -750,6 +811,8 @@ public:
             }
             releasedEndRevision_.reset();
             auto track{std::make_shared<Track>(player_.event_context(), services_.make_track_host(lifetime))};
+            if (services_.persists_selection(lifetime))
+                track->newItem_.emplace(item);
             /* en: shortcut: cap the track, including subsequent seeks, at one hour until I/O has separate deadlines.
              * zh_CN: 整轨及后续定位共用一小时上限，待读写具备独立截止后移除。
              */
@@ -838,10 +901,11 @@ public:
             return {};
         });
     }
+
     app::Status seek(std::uint32_t positionMs)
     {
-        if (closing_ || !track_ || !track_->durationMs_ || pendingSeek_ ||
-            (track_->control_ != Control::Running && track_->control_ != Control::Paused))
+        if (closing_ || !track_ || !track_->durationMs_ || pendingSeek_ || track_->savingItem_ ||
+            track_->itemSaveError_ || (track_->control_ != Control::Running && track_->control_ != Control::Paused))
         {
             return failure(domain::ErrorCode::InvalidState, "local_playback.seek_unavailable");
         }
@@ -898,6 +962,7 @@ public:
             return stopped ? app::Status{} : std::unexpected(std::move(stopped.error().error_));
         });
     }
+
     LocalPlaybackSnapshot poll()
     {
         /* en: Shutdown drains and releases the track without publishing another player event.
@@ -910,20 +975,8 @@ public:
         while (root_.deliver_one())
         {
         }
-        /* en: The start record is immutable once published; only completion reads the final clock.
- * zh_CN: 起播记录发布后不再改写；最终时钟只在任务完成后读取。
- */
-        if (track_ && track_->startReady_.exchange(false, std::memory_order_acquire))
-        {
-            const auto started{player_.handle(track_->checkpoint_->start_)};
-            if (track_->queueRevision_ && track_->version_ && started &&
-                (started->state_ == app::PlaybackState::Playing || started->state_ == app::PlaybackState::Paused))
-            {
-                track_->nextWrite_ = domain::SteadyTimePoint::clock::now() + kCheckpointInterval;
-                if (track_->targetMs_ && !track_->restoreRequest_)
-                    save_running_checkpoint();
-            }
-        }
+        if (track_)
+            publish_start();
         if (stopError_)
         {
             return {.state_ = LocalPlaybackState::OutputClosed, .error_ = stopError_};
@@ -932,6 +985,8 @@ public:
         {
             return {.state_ = LocalPlaybackState::Seeking};
         }
+        if (track_ && (track_->savingItem_ || track_->itemSaveError_))
+            return {.state_ = LocalPlaybackState::Opening};
         if (track_ && player_.snapshot().intent_ == app::PlaybackIntent::Pause && player_.snapshot().session_)
         {
             const auto control{track_->control_.load()};
@@ -1000,6 +1055,7 @@ public:
             return {.state_ = LocalPlaybackState::Opening};
         }
     }
+
     app::Status shutdown()
     {
         closing_ = true;
@@ -1012,6 +1068,82 @@ public:
     }
 
 private:
+    void publish_start()
+    {
+        /* en: The Audio start record is immutable once published; only completion reads the final clock.
+         * zh_CN: Audio 起播记录发布后不再改写；最终时钟只在任务完成后读取。 */
+        if (!track_->startReady_.exchange(false, std::memory_order_acquire))
+            return;
+        const auto started{player_.handle(track_->checkpoint_->start_)};
+        if (!started || !started->session_ ||
+            (started->state_ != app::PlaybackState::Playing && started->state_ != app::PlaybackState::Paused))
+            return;
+        if (auto selection{std::exchange(track_->newItem_, std::nullopt)})
+            save_new_item(track_, *selection);
+        else
+            arm_checkpoints(*track_);
+    }
+
+    void arm_checkpoints(Track& track) noexcept
+    {
+        if (track.can_checkpoint())
+            track.nextWrite_ = domain::SteadyTimePoint::clock::now() +
+                               (track.targetMs_ && !track.restoreRequest_ ? 0s : kCheckpointInterval);
+    }
+
+    void save_new_item(const std::shared_ptr<Track>& track, const NewQueueItem& selection)
+    {
+        /* en: Only a Core-accepted first frame makes a new current item durable. Audio does not wait for SQLite;
+         * a fast completion waits for the write result on the owner, not on the producer.
+         * zh_CN: 仅 Core 接纳首帧后才持久化新当前项。Audio 不等待 SQLite；快速播完时由拥有者等待写入结果。 */
+        try
+        {
+            auto context{operation(domain::SteadyTimePoint::clock::now() + 5s, track->attempt_.cancellation_.child())};
+            context.provider_ = domain::ProviderId{std::string{plugin::kOfficialLocalPluginId}};
+            const auto revision{std::make_shared<domain::AggregateRevision>()};
+            auto       queued{root_.post(
+                app::WorkerDomain::Database, context,
+                [this, selection, asset = *track->asset_, source = track->source().id_,
+                 revision](const domain::OperationContext& current, std::stop_token stop) -> app::Status {
+                    const std::stop_callback cancel{stop, [&current] { current.cancellation_.cancel(); }};
+                    auto saved{services_.insert_selection(selection.item_, asset, source, selection.expectedRevision_,
+                                                          current)};
+                    if (!saved)
+                        return std::unexpected{std::move(saved.error())};
+                    *revision = *saved;
+                    return {};
+                },
+                [this, track, revision](domain::OperationId, app::Status saved) noexcept {
+                    track->savingItem_ = false;
+                    if (saved)
+                    {
+                        track->queueRevision_ = *revision;
+                        services_.supersede_final_playback(*revision);
+                        if (track == track_ && !closing_ && !track->attempt_.cancellation_.is_cancelled())
+                            arm_checkpoints(*track);
+                    }
+                    else
+                    {
+                        track->itemSaveError_.emplace(std::move(saved.error()));
+                        track->ioCancellation_.cancel();
+                    }
+                    if (auto played{std::exchange(track->deferredAudio_, std::nullopt)})
+                        finish(*track, std::move(*played));
+                })};
+            if (queued)
+            {
+                track->savingItem_ = true;
+                return;
+            }
+            track->itemSaveError_.emplace(std::move(queued.error()));
+        }
+        catch (...)
+        {
+            track->itemSaveError_.emplace(failure(domain::ErrorCode::Internal, "queue.write").error());
+        }
+        track->ioCancellation_.cancel();
+    }
+
     static std::optional<audio::AudioClockSnapshot> take_clock_sample(Track& track)
     {
         const std::scoped_lock lock{track.clockMutex_};
@@ -1085,14 +1217,14 @@ private:
         if (track.lastQueuedPosition_ == position)
             return;
         const auto context{operation(domain::SteadyTimePoint::clock::now() + 5s, track.attempt_.cancellation_.child())};
-        const auto queuedWrite{queue_checkpoint(
-            playback, *track.queueRevision_, context,
-            [this, generation = track.attempt_.generation_, position](domain::OperationId,
-                                                                      app::Status status) noexcept {
-                if (!status && track_ && track_->attempt_.generation_ == generation &&
-                    track_->lastQueuedPosition_ == position)
-                    track_->lastQueuedPosition_.reset();
-            })};
+        const auto queuedWrite{queue_checkpoint(playback, *track.queueRevision_, context,
+                                                [this, generation = track.attempt_.generation_,
+                                                 position](domain::OperationId, app::Status status) noexcept {
+                                                    if (!status && track_ &&
+                                                        track_->attempt_.generation_ == generation &&
+                                                        track_->lastQueuedPosition_ == position)
+                                                        track_->lastQueuedPosition_.reset();
+                                                })};
         if (queuedWrite)
             track.lastQueuedPosition_ = position;
     }
@@ -1100,12 +1232,13 @@ private:
     app::Status submit(std::shared_ptr<Track> track, std::optional<plugin::LocalFileSelection> selection,
                        std::optional<core::data::LocalQueueItem> restored = std::nullopt, bool resumeSaved = false)
     {
-        const auto&                    attempt{track->attempt_};
+        const auto& attempt{track->attempt_};
+        track->ioCancellation_ = attempt.cancellation_.child();
         const domain::OperationContext context{.operationId_        = *attempt.operation_,
                                                .playbackSessionId_  = attempt.session_,
                                                .playbackGeneration_ = attempt.generation_,
                                                .deadline_           = attempt.deadline_,
-                                               .cancellation_       = attempt.cancellation_.child(),
+                                               .cancellation_       = track->ioCancellation_,
                                                .retryBudget_        = {},
                                                .provider_ =
                                                    domain::ProviderId{std::string{plugin::kOfficialLocalPluginId}}};
@@ -1123,6 +1256,13 @@ private:
                 {
                     return ready;
                 }
+                if (selection && track->newItem_)
+                {
+                    const auto queue{services_.read_queue(current)};
+                    if (!queue)
+                        return std::unexpected{queue.error()};
+                    track->newItem_->expectedRevision_ = queue->revision_;
+                }
                 if (restored)
                 {
                     /* en: Re-read routing at the click, then reissue only within the signed local provider's scope.
@@ -1139,7 +1279,7 @@ private:
                     if (!asset || asset->to_string() != selected.stableId_)
                         return failure(domain::ErrorCode::NotFound, "local_playback.saved_source_unavailable");
                     track->asset_.emplace(*asset);
-                    track->sourceId_ = selected.source_;
+                    track->sourceId_      = selected.source_;
                     track->queueRevision_ = queue->revision_;
                 }
                 auto& provider{services_.provider()};
@@ -1177,7 +1317,9 @@ private:
                 auto stream{track->host_->open_stream(*resolved, current)};
                 if (!stream)
                     return std::unexpected{std::move(stream.error())};
-                if (resumeSaved || track->version_)
+                const auto size{(*stream)->capabilities().size_};
+                const bool versionNewItem{selection && track->newItem_ && size && *size <= kLocalMediaSnapshotLimit};
+                if (resumeSaved || track->version_ || versionNewItem)
                 {
                     auto frozen{snapshot_local_media(std::move(*stream), current)};
                     if (!frozen)
@@ -1186,7 +1328,7 @@ private:
                      * zh_CN: 后续定位会重新开流，不能用已绑定的版本键标记新的字节。 */
                     if (track->version_ && *track->version_ != frozen->version_)
                         return failure(domain::ErrorCode::ResolveFailed, "player.restore_media_mismatch");
-                    if (resumeSaved)
+                    if (!track->version_)
                         track->version_ = frozen->version_;
                     stream = std::move(frozen->stream_);
                 }
@@ -1273,7 +1415,7 @@ private:
             drain = app::DrainedSeekEnd{source.id_, *track.targetMs_, track.durationMs_.load(),
                                         {},         source.edition_,  track.restoreRequest_};
         }
-        else if (track.queueRevision_ && track.version_ && track.checkpoint_)
+        else if (track.can_checkpoint() && track.checkpoint_)
         {
             const auto& [start, clock]{*track.checkpoint_};
             const auto started{player_.handle(start)};
@@ -1303,8 +1445,7 @@ private:
                 static_cast<void>(player_.handle(app::PlaybackStopped{track.attempt_}));
                 return;
             }
-            if (track.queueRevision_ && track.version_ &&
-                (ended->state_ == app::PlaybackState::Stopped || ended->atConfirmedEnd_))
+            if (track.can_checkpoint() && (ended->state_ == app::PlaybackState::Stopped || ended->atConfirmedEnd_))
             {
                 save_terminal_checkpoint(app::PlaybackCheckpoint::capture(player_), *track.queueRevision_);
                 if (ended->atConfirmedEnd_)
@@ -1318,19 +1459,31 @@ private:
 
     void finish(Track& track, app::Status result) noexcept
     {
+        if (track_.get() == &track && !track.attempt_.cancellation_.is_cancelled())
+        {
+            if (!closing_ && result && track.newItem_ && track.checkpoint_)
+                publish_start();
+            if (track.savingItem_)
+            {
+                track.deferredAudio_.emplace(std::move(result));
+                return;
+            }
+            if (track.itemSaveError_)
+                result = std::unexpected{std::move(*track.itemSaveError_)};
+        }
         auto selected{std::move(track_)};
         auto selection{std::exchange(pendingFile_, std::nullopt)};
         if (closing_)
         {
-            if (!selection && !pendingSeek_ && !track.stopError_ && track.queueRevision_ && track.version_ &&
+            if (!selection && !pendingSeek_ && !track.stopError_ && track.can_checkpoint() &&
                 !track.attempt_.cancellation_.is_cancelled() && result)
                 complete_track(track);
             /* en: Quiesce delivers the stopped audio task before final capture. Reconcile its physical clock on
              * Core; an unlanded seek, superseded attempt or decode failure must not overwrite a saved position.
              * zh_CN: 关停在最终采集前交付已停止的音频任务。由 Core 核验物理时钟；未落地定位、旧代次或解码失败
              * 均不得覆盖已保存的位置。 */
-            if (!selection && !pendingSeek_ && !track.stopError_ && track.queueRevision_ && track.version_ &&
-                track.checkpoint_ && !track.attempt_.cancellation_.is_cancelled() && !result &&
+            if (!selection && !pendingSeek_ && !track.stopError_ && track.can_checkpoint() && track.checkpoint_ &&
+                !track.attempt_.cancellation_.is_cancelled() && !result &&
                 result.error().code_ == domain::ErrorCode::Cancelled)
             {
                 const app::PlaybackFailure cancelled{.error_      = std::move(result.error()),
@@ -1374,8 +1527,8 @@ private:
                 track.attempt_.deadline_ = deadline;
                 track.targetMs_          = target;
                 track.restoreRequest_.reset();
-                track.positionMs_        = *target;
-                track.startReady_        = false;
+                track.positionMs_ = *target;
+                track.startReady_ = false;
                 track.checkpoint_.reset();
                 track.preciseDrain_ = false;
                 track.clockSample_.reset();
@@ -1436,6 +1589,7 @@ LocalPlaybackSession::LocalPlaybackSession(std::filesystem::path worker, std::ve
           std::move(output))}
 {
 }
+
 LocalPlaybackSession::~LocalPlaybackSession()
 {
     try
@@ -1449,55 +1603,68 @@ LocalPlaybackSession::~LocalPlaybackSession()
  */
     }
 }
+
 app::Status LocalPlaybackSession::start()
 {
     return impl_->start();
 }
+
 std::optional<int> LocalPlaybackSession::font_scale() const
 {
     return impl_->font_scale();
 }
+
 app::Status LocalPlaybackSession::set_font_scale(int percent, std::function<void(app::Status)> completion)
 {
     return impl_->set_font_scale(percent, std::move(completion));
 }
+
 app::PluginApplicationService& LocalPlaybackSession::plugins() noexcept
 {
     return *impl_;
 }
+
 app::Status LocalPlaybackSession::open_file(std::filesystem::path path, std::string displayName,
                                             LocalFileLifetime lifetime)
 {
     return impl_->open_file(std::move(path), std::move(displayName), lifetime);
 }
+
 app::Status LocalPlaybackSession::play_restored_from_start()
 {
     return impl_->play_restored(false);
 }
+
 app::Status LocalPlaybackSession::resume_restored()
 {
     return impl_->play_restored(true);
 }
+
 app::Status LocalPlaybackSession::pause()
 {
     return impl_->pause();
 }
+
 app::Status LocalPlaybackSession::seek(std::uint32_t positionMs)
 {
     return impl_->seek(positionMs);
 }
+
 app::Status LocalPlaybackSession::resume()
 {
     return impl_->resume();
 }
+
 app::Status LocalPlaybackSession::stop()
 {
     return impl_->stop();
 }
+
 LocalPlaybackSnapshot LocalPlaybackSession::poll()
 {
     return impl_->poll();
 }
+
 app::Status LocalPlaybackSession::shutdown()
 {
     return impl_->shutdown();
