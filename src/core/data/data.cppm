@@ -112,10 +112,12 @@ public:
     /**
      * en: Opens toneferry.db in the absolute ToneFerry data directory resolved by the caller. The caller
      * holds the application instance lock and supplies trusted parent directories. Missing paths are created.
-     * Existing objects must have private permissions. Startup failures return a structured error and leave
-     * existing data in place. The returned pointer exclusively owns the service.
+     * Existing objects must have private permissions. An otherwise valid local queue's dangling current reference
+     * and its checkpoint are cleared together at startup. Other integrity errors leave stored rows in place and
+     * return a structured error. The returned pointer exclusively owns the service.
      * zh_CN: 在调用方解析的 ToneFerry 绝对数据目录中打开 toneferry.db。调用方持有应用实例锁，并提供可信父目录。
-     * 缺失的路径会创建，已有对象须具有私有权限。启动失败时返回结构化错误并保留原有数据。返回指针独占服务。
+     * 缺失的路径会创建，已有对象须具有私有权限。启动时一并清除其余结构有效的本地队列的悬空当前项引用和检查点。
+     * 其他完整性错误返回结构化错误并保留已存数据。返回指针独占服务。
      */
     [[nodiscard]] static domain::Result<std::unique_ptr<DatabaseService>>
     open(const std::filesystem::path& dataDirectory);

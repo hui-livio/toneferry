@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <cerrno>
 #include <sqlite3.h>
 #include <sys/wait.h>
@@ -85,6 +86,11 @@ public:
         return value;
     }
 
+    sqlite3* handle() const noexcept
+    {
+        return db_.get();
+    }
+
 private:
     std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db_{nullptr, sqlite3_close};
 };
@@ -99,28 +105,35 @@ int deny_migration_on_open(sqlite3* db, char**, const sqlite3_api_routines*) noe
     return sqlite3_set_authorizer(db, deny_migration_record, nullptr);
 }
 
-class DenyMigrationRecord
+class SqliteAutoExtension
 {
 public:
-    DenyMigrationRecord()
+    explicit SqliteAutoExtension(int (*entry)(sqlite3*, char**, const sqlite3_api_routines*))
+        : entry_{reinterpret_cast<void (*)()>(entry)}
     {
-        REQUIRE(sqlite3_auto_extension(entry_point()) == SQLITE_OK);
+        REQUIRE(sqlite3_auto_extension(entry_) == SQLITE_OK);
     }
 
-    ~DenyMigrationRecord()
+    ~SqliteAutoExtension()
     {
-        sqlite3_cancel_auto_extension(entry_point());
+        sqlite3_cancel_auto_extension(entry_);
     }
 
-    DenyMigrationRecord(const DenyMigrationRecord&)            = delete;
-    DenyMigrationRecord& operator=(const DenyMigrationRecord&) = delete;
+    SqliteAutoExtension(const SqliteAutoExtension&)            = delete;
+    SqliteAutoExtension& operator=(const SqliteAutoExtension&) = delete;
 
 private:
-    static auto entry_point() -> void (*)()
-    {
-        return reinterpret_cast<void (*)()>(deny_migration_on_open);
-    }
+    void (*entry_)();
 };
+
+sqlite3* openedFileConnection{};
+
+int capture_file_connection(sqlite3* db, char**, const sqlite3_api_routines*) noexcept
+{
+    if (const auto* filename{sqlite3_db_filename(db, "main")}; filename && *filename)
+        openedFileConnection = db;
+    return SQLITE_OK;
+}
 } /* namespace */
 
 TEST_CASE("shutdown WAL checkpoint reports pinned frames and honors its deadline", "[database][checkpoint]")
@@ -180,7 +193,7 @@ TEST_CASE("DB-01 rolls back the initial schema when migration recording fails", 
 {
     const DatabaseDirectory files;
     {
-        const DenyMigrationRecord injection;
+        const SqliteAutoExtension injection{deny_migration_on_open};
         const auto                opened{data::DatabaseService::open(files.data_directory())};
         REQUIRE_FALSE(opened);
         CHECK(opened.error().messageKey_ == "database.recordMigration");
@@ -1021,4 +1034,134 @@ TEST_CASE("local playback inserts only a verified selection and preserves the qu
     CHECK(snapshot->selection_->stableId_ == nextAsset.value().to_string());
     CHECK(snapshot->selection_->source_ == nextSource);
     CHECK(sql.scalar("SELECT volume=0.75 AND muted=1 AND repeat_mode='all' FROM queue_state") == "1");
+}
+
+TEST_CASE("DB-14 queue recovery preserves one committed snapshot and repairs only the current reference",
+          "[database][local-queue][queue-recovery]")
+{
+    const std::string_view scenario{GENERATE("concurrent commit", "missing item", "wrong queue", "unrelated damage")};
+    CAPTURE(scenario);
+    const DatabaseDirectory directory;
+    auto                    opened{data::DatabaseService::open(directory.data_directory())};
+    REQUIRE(opened);
+    auto&                    db{**opened};
+    Probe                    sql{directory.database_path()};
+    const domain::ProviderId owner{"toneferry.local-file"};
+    const auto               makeAsset{[&] {
+        const domain::LocalAssetId asset{domain::Uuid::random_v4()};
+        REQUIRE(db.stage_local_asset(asset, owner, {directory.root() / "selected.flac", "Selected", "1", "2", 100, 0}));
+        REQUIRE(db.change_local_asset(asset, owner, data::LocalAssetChange::Activate));
+        return asset;
+    }};
+    const std::array         items{
+        data::LocalQueueItem{domain::QueueItemId{domain::Uuid::random_v4()},
+                             domain::TrackId{domain::Uuid::random_v4()}},
+        data::LocalQueueItem{domain::QueueItemId{domain::Uuid::random_v4()},
+                             domain::TrackId{domain::Uuid::random_v4()}}
+    };
+    const domain::SourceId currentSource{domain::Uuid::random_v4()};
+    const auto             deadline{domain::SteadyTimePoint::clock::now() + std::chrono::seconds{5}};
+    REQUIRE(db.insert_local_playback(items[0], makeAsset(), domain::SourceId{domain::Uuid::random_v4()}, owner, 0,
+                                     deadline));
+    REQUIRE(db.insert_local_playback(items[1], makeAsset(), currentSource, owner, 1, deadline));
+    const data::LocalQueueCheckpoint checkpoint{
+        currentSource,
+        {.extent_ = domain::MediaExtent::FullTrack, .version_ = domain::MediaVersionId{domain::Uuid::random_v4()}},
+        500
+    };
+    REQUIRE(db.save_local_queue_checkpoint(items[1], 2, checkpoint, deadline));
+    sql.execute("UPDATE queue_state SET volume=0.75,muted=1,repeat_mode='all' WHERE queue_id='local'");
+
+    if (scenario == "concurrent commit")
+    {
+        const auto reader{[&] {
+            const SqliteAutoExtension capture{capture_file_connection};
+            return data::DatabaseService::open(directory.data_directory());
+        }()};
+        auto*      connection{std::exchange(openedFileConnection, nullptr)};
+        REQUIRE(reader);
+        REQUIRE(connection);
+
+        struct Interleave
+        {
+            sqlite3*           writer_;
+            std::optional<int> committed_;
+        } sync{sql.handle(), std::nullopt};
+
+        /* en: Commit on the reader's first queue row, after SQLite has fixed that read snapshot.
+         * zh_CN: 在读取首个队列行、SQLite 已固定读快照后提交另一连接。 */
+        REQUIRE(sqlite3_trace_v2(
+                    connection, SQLITE_TRACE_ROW,
+                    [](unsigned, void* context, void* statement, void*) noexcept {
+                        auto&       gate{*static_cast<Interleave*>(context)};
+                        const auto* query{sqlite3_sql(static_cast<sqlite3_stmt*>(statement))};
+                        if (!gate.committed_ && query &&
+                            std::string_view{query}.contains("FROM queue_state q LEFT JOIN queue_items"))
+                            gate.committed_ = sqlite3_exec(gate.writer_, "COMMIT", nullptr, nullptr, nullptr);
+                        return 0;
+                    },
+                    &sync) == SQLITE_OK);
+        sql.execute(
+            "PRAGMA foreign_keys=ON; BEGIN IMMEDIATE; DELETE FROM queue_resume_checkpoint;"
+            "UPDATE queue_items SET position=2-position WHERE position=0;"
+            "UPDATE queue_items SET position=0 WHERE position=1;"
+            "UPDATE queue_items SET position=1 WHERE position=2;"
+            "UPDATE queue_state SET revision=3,current_item_id=(SELECT item_id FROM queue_items WHERE position=1)");
+        const auto before{(*reader)->load_local_queue()};
+        REQUIRE(sqlite3_trace_v2(connection, 0, nullptr, nullptr) == SQLITE_OK);
+        REQUIRE(sync.committed_ == SQLITE_OK);
+        REQUIRE(before);
+        CHECK(before->revision_ == 2);
+        CHECK(std::ranges::equal(before->items_, items));
+        CHECK(before->current_ == items[1].id_);
+        REQUIRE(before->checkpoint_);
+        CHECK(before->checkpoint_->positionMs_ == checkpoint.positionMs_);
+        CHECK(before->checkpoint_->source_ == checkpoint.source_);
+        CHECK(before->checkpoint_->edition_ == checkpoint.edition_);
+        const auto after{(*reader)->load_local_queue()};
+        REQUIRE(after);
+        CHECK(after->revision_ == 3);
+        CHECK(std::ranges::equal(after->items_, items | std::views::reverse));
+        CHECK(after->current_ == items[0].id_);
+        CHECK_FALSE(after->checkpoint_);
+        return;
+    }
+
+    opened->reset();
+    sql.execute("PRAGMA foreign_keys=OFF; UPDATE queue_state SET "
+                "current_item_id='00000000-0000-4000-8000-000000000000' WHERE queue_id='local'");
+    if (scenario == "wrong queue")
+    {
+        sql.execute("DELETE FROM queue_resume_checkpoint;"
+                    "INSERT INTO queue_state(queue_id,repeat_mode,shuffle,volume,muted,updated_at) "
+                    "VALUES('other','off',0,1.0,0,0);"
+                    "INSERT INTO queue_items(item_id,queue_id,track_id,origin,position,added_at) "
+                    "SELECT q.current_item_id,'other',i.track_id,'local',0,0 FROM queue_state q JOIN queue_items i "
+                    "ON i.queue_id=q.queue_id WHERE q.queue_id='local' AND i.position=0");
+        CHECK(sql.scalar("SELECT count(*) FROM pragma_foreign_key_check") == "0");
+    }
+    if (scenario == "unrelated damage")
+    {
+        sql.execute("INSERT INTO track_artists VALUES ('missing',0,'artist',NULL)");
+        const auto rejected{data::DatabaseService::open(directory.data_directory())};
+        REQUIRE_FALSE(rejected);
+        CHECK(rejected.error().code_ == domain::ErrorCode::IntegrityFailure);
+        CHECK(sql.scalar("SELECT revision=2 AND current_item_id IS NOT NULL FROM queue_state") == "1");
+        CHECK(sql.scalar("SELECT position_ms FROM queue_resume_checkpoint") == "500");
+        return;
+    }
+
+    const auto repaired{data::DatabaseService::open(directory.data_directory())};
+    REQUIRE(repaired);
+    REQUIRE((*repaired)->health());
+    const auto snapshot{(*repaired)->load_local_queue()};
+    REQUIRE(snapshot);
+    CHECK(snapshot->revision_ == 3);
+    CHECK(std::ranges::equal(snapshot->items_, items));
+    CHECK_FALSE(snapshot->current_);
+    CHECK_FALSE(snapshot->checkpoint_);
+    CHECK_FALSE(snapshot->selection_);
+    CHECK(sql.scalar("SELECT count(*) FROM queue_resume_checkpoint") == "0");
+    CHECK(sql.scalar("SELECT volume=0.75 AND muted=1 AND repeat_mode='all' FROM queue_state WHERE queue_id='local'") ==
+          "1");
 }

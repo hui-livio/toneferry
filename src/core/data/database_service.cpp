@@ -241,16 +241,24 @@ Result<void> configure_connection(sqlite3* db)
         "1", ErrorCode::StorageFailure, "database.configureConnection");
 }
 
+Result<void> check_foreign_keys(sqlite3* db)
+{
+    return require_match(db, "SELECT NOT EXISTS (SELECT 1 FROM pragma_foreign_key_check)", "1",
+                         ErrorCode::IntegrityFailure, "database.foreignKeyCheck");
+}
+
+Result<void> check_quick(sqlite3* db)
+{
+    return require_match(db, "PRAGMA main.quick_check", "ok", ErrorCode::IntegrityFailure, "database.quickCheck");
+}
+
 Result<void> check_health(sqlite3* db)
 {
-    if (auto quick{
-            require_match(db, "PRAGMA main.quick_check", "ok", ErrorCode::IntegrityFailure, "database.quickCheck")};
-        !quick)
+    if (auto quick{check_quick(db)}; !quick)
     {
         return quick;
     }
-    return require_match(db, "SELECT NOT EXISTS (SELECT 1 FROM pragma_foreign_key_check)", "1",
-                         ErrorCode::IntegrityFailure, "database.foreignKeyCheck");
+    return check_foreign_keys(db);
 }
 
 Result<void> verify_schema(sqlite3* db)
@@ -317,7 +325,7 @@ Result<void> verify_existing(sqlite3* db)
     {
         return history;
     }
-    return check_health(db);
+    return check_quick(db);
 }
 
 Result<void> record_migration(sqlite3* db)
@@ -346,8 +354,11 @@ Result<void> record_migration(sqlite3* db)
     return code == SQLITE_DONE ? Result<void>{} : sqlite_failure(code, "database.recordMigration");
 }
 
-Result<void> initialize(sqlite3* db)
+Result<void> recover_local_current(Database& connection);
+
+Result<void> initialize(Database& connection)
 {
+    auto* db{connection.get()};
     /* en: SQLite can fall back to read-only even when the caller requests read-write access.
        zh_CN: 即使请求读写访问，SQLite 也可能回退到只读。 */
     if (sqlite3_db_readonly(db, "main") != 0)
@@ -373,6 +384,10 @@ Result<void> initialize(sqlite3* db)
         if (auto verified{verify_existing(db)}; !verified)
         {
             return verified;
+        }
+        if (auto recovered{recover_local_current(connection)}; !recovered)
+        {
+            return recovered;
         }
     }
     if (auto wal{require_match(db, "PRAGMA journal_mode=WAL", "wal", ErrorCode::StorageFailure, "database.enableWal")};
@@ -407,6 +422,10 @@ Result<void> initialize(sqlite3* db)
     if (auto verified{verify_existing(db)}; !verified)
     {
         return verified;
+    }
+    if (auto keys{check_foreign_keys(db)}; !keys)
+    {
+        return keys;
     }
     return execute(db, "COMMIT", "database.commitMigration");
 }
@@ -815,6 +834,73 @@ auto transact(Database& db, TransactionMode mode, Operation operation) -> std::i
     }
     return result;
 }
+
+Result<std::optional<std::int64_t>> dangling_current_revision(sqlite3* db)
+{
+    auto statement{prepare(db,
+                           "SELECT q.revision FROM queue_state q WHERE q.queue_id=?1 AND q.current_item_id IS NOT NULL "
+                           "AND NOT EXISTS(SELECT 1 FROM queue_items i WHERE i.queue_id=q.queue_id "
+                           "AND i.item_id=q.current_item_id)",
+                           "queue.currentRead")};
+    if (!statement)
+        return std::unexpected{std::move(statement.error())};
+    auto* row{statement->get()};
+    if (const auto code{sqlite3_bind_text(row, 1, kLocalQueueId, -1, SQLITE_STATIC)}; code != SQLITE_OK)
+        return sqlite_failure(code, "queue.currentRead");
+    const auto code{sqlite3_step(row)};
+    if (code == SQLITE_DONE)
+        return std::nullopt;
+    if (code != SQLITE_ROW)
+        return sqlite_failure(code, "queue.currentRead");
+    return sqlite3_column_int64(row, 0);
+}
+
+Result<void> recover_local_current(Database& connection)
+{
+    const auto observed{dangling_current_revision(connection.get())};
+    if (!observed)
+        return std::unexpected{observed.error()};
+    if (!*observed)
+        return check_foreign_keys(connection.get());
+
+    bool repaired{};
+    auto result{transact(connection, TransactionMode::Write, [&](sqlite3* db) -> Result<void> {
+        /* en: Only clear a current reference still dangling at the observed revision. Keep foreign keys on;
+         * delete the dependent checkpoint first, then reject unrelated damage before committing either change.
+         * zh_CN: 仅清除修订号未变且依然悬空的当前项引用。保持外键检查，先删除从属检查点；若有其他损坏，整笔不提交。 */
+        const auto current{dangling_current_revision(db)};
+        if (!current)
+            return std::unexpected{current.error()};
+        if (!*current)
+            return check_foreign_keys(db);
+        if (*current != *observed)
+            return failure(ErrorCode::Conflict, "queue.conflict");
+        if (**current == std::numeric_limits<std::int64_t>::max())
+            return failure(ErrorCode::IntegrityFailure, "queue.revisionOverflow");
+        if (auto cleared{edit_local_queue(db, "DELETE FROM queue_resume_checkpoint WHERE queue_id=?1")}; !cleared)
+            return cleared;
+        const auto now{
+            std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now()).time_since_epoch().count()};
+        if (auto updated{
+                edit_local_queue(db,
+                                 "UPDATE queue_state SET current_item_id=NULL,revision=revision+1,updated_at=?3 "
+                                 "WHERE queue_id=?1 AND revision=?2",
+                                 **current, now)};
+            !updated)
+            return updated;
+        if (sqlite3_changes(db) != 1)
+            return failure(ErrorCode::Conflict, "queue.conflict");
+        if (auto healthy{check_health(db)}; !healthy)
+            return healthy;
+        if (auto snapshot{read_local_queue(db)}; !snapshot)
+            return std::unexpected{std::move(snapshot.error())};
+        repaired = true;
+        return {};
+    })};
+    if (result && repaired)
+        std::clog << "queue.currentRepaired\n";
+    return result;
+}
 } /* namespace */
 
 struct DatabaseService::Impl
@@ -858,7 +944,7 @@ Result<std::unique_ptr<DatabaseService>> DatabaseService::open(const std::filesy
     {
         return std::unexpected{std::move(db.error())};
     }
-    if (auto initialized{initialize(db->get())}; !initialized)
+    if (auto initialized{initialize(*db)}; !initialized)
     {
         return std::unexpected{std::move(initialized.error())};
     }
