@@ -47,6 +47,7 @@ if(TONEFERRY_BUILD_SAMPLE_PREVIEW)
 endif()
 add_subdirectory(src)
 add_subdirectory(tools/core_test_host)
+add_subdirectory(tools/database_maintenance)
 
 if(TONEFERRY_BUILD_TESTS)
     enable_testing()

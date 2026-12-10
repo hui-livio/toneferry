@@ -2,8 +2,11 @@ module;
 
 #include <cerrno>
 #include <fcntl.h>
+#include <linux/fs.h>
 #include <sqlite3.h>
+#include <stdlib.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 module ToneFerry.Core.Data;
@@ -24,6 +27,7 @@ using domain::ErrorCode;
 using domain::Result;
 using Database  = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
 using Statement = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
+using Backup    = std::unique_ptr<sqlite3_backup, decltype(&sqlite3_backup_finish)>;
 
 constexpr auto kDataDirectoryMode{S_IRWXU};
 constexpr auto kDataFileMode{S_IRUSR | S_IWUSR};
@@ -85,6 +89,34 @@ Result<void> prepare_directory(const std::filesystem::path& directory)
     }
     return {};
 }
+
+Result<void> verify_private_directory(const std::filesystem::path& directory)
+{
+    struct stat info{};
+    if (::lstat(directory.c_str(), &info) != 0)
+    {
+        return failure(ErrorCode::StorageFailure, "database.statDirectory");
+    }
+    if (!S_ISDIR(info.st_mode) || info.st_uid != ::geteuid() || (info.st_mode & kPermissionBits) != kDataDirectoryMode)
+    {
+        return failure(ErrorCode::Forbidden, "database.directoryPermissions");
+    }
+    return {};
+}
+
+struct RemovePath
+{
+    std::filesystem::path path_;
+
+    ~RemovePath()
+    {
+        for (const auto* suffix : {"", "-wal", "-shm", "-journal"})
+        {
+            const auto path{path_.string() + suffix};
+            ::unlink(path.c_str());
+        }
+    }
+};
 
 Result<std::optional<off_t>> private_file_size(const std::filesystem::path& path)
 {
@@ -252,6 +284,12 @@ Result<void> check_quick(sqlite3* db)
     return require_match(db, "PRAGMA main.quick_check", "ok", ErrorCode::IntegrityFailure, "database.quickCheck");
 }
 
+Result<void> check_integrity(sqlite3* db)
+{
+    return require_match(db, "PRAGMA main.integrity_check", "ok", ErrorCode::IntegrityFailure,
+                         "database.integrityCheck");
+}
+
 Result<void> check_health(sqlite3* db)
 {
     if (auto quick{check_quick(db)}; !quick)
@@ -259,6 +297,87 @@ Result<void> check_health(sqlite3* db)
         return quick;
     }
     return check_foreign_keys(db);
+}
+
+Result<void> verify_existing(sqlite3* db);
+Result<FontScaleSnapshot> read_font_scale(sqlite3* db);
+
+Result<void> validate_backup(sqlite3* db)
+{
+    if (auto schema{verify_existing(db)}; !schema)
+    {
+        return schema;
+    }
+    if (auto integrity{check_integrity(db)}; !integrity)
+    {
+        return integrity;
+    }
+    if (auto settings{read_font_scale(db)}; !settings)
+    {
+        return std::unexpected{std::move(settings.error())};
+    }
+    return check_foreign_keys(db);
+}
+
+Result<void> copy_database(sqlite3* source, sqlite3* destination, const char* message)
+{
+    if (auto configured{configure_connection(destination)}; !configured)
+    {
+        return configured;
+    }
+    Backup backup{sqlite3_backup_init(destination, "main", source, "main"), sqlite3_backup_finish};
+    if (!backup)
+    {
+        return sqlite_failure(sqlite3_errcode(destination), message);
+    }
+    const auto stepCode{sqlite3_backup_step(backup.get(), -1)};
+    const auto finishCode{sqlite3_backup_finish(backup.release())};
+    if (stepCode != SQLITE_DONE)
+    {
+        return sqlite_failure(stepCode, message);
+    }
+    return finishCode == SQLITE_OK ? Result<void>{} : sqlite_failure(finishCode, message);
+}
+
+Result<std::filesystem::path> create_staging_file(const std::filesystem::path& directory, const char* pattern)
+{
+    auto      name{(directory / pattern).string()};
+    const int descriptor{::mkstemp(name.data())};
+    if (descriptor < 0)
+    {
+        return failure(ErrorCode::StorageFailure, "database.createStagingFile");
+    }
+    const auto modeResult{::fchmod(descriptor, kDataFileMode)};
+    const auto closeResult{::close(descriptor)};
+    if (modeResult != 0 || closeResult != 0)
+    {
+        ::unlink(name.c_str());
+        return failure(ErrorCode::StorageFailure, "database.prepareStagingFile");
+    }
+    return std::filesystem::path{std::move(name)};
+}
+
+Result<void> publish_new_file(const std::filesystem::path& staging, const std::filesystem::path& destination)
+{
+    if (::syscall(SYS_renameat2, AT_FDCWD, staging.c_str(), AT_FDCWD, destination.c_str(), RENAME_NOREPLACE) != 0)
+    {
+        return errno == EEXIST ? failure(ErrorCode::Conflict, "database.destinationExists")
+                               : failure(ErrorCode::StorageFailure, "database.publishFile");
+    }
+    const int directory{::open(destination.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC)};
+    if (directory < 0)
+    {
+        ::unlink(destination.c_str());
+        return failure(ErrorCode::StorageFailure, "database.publishFile");
+    }
+    const auto syncResult{::fsync(directory)};
+    const auto closeResult{::close(directory)};
+    if (syncResult != 0 || closeResult != 0)
+    {
+        ::unlink(destination.c_str());
+        return failure(ErrorCode::StorageFailure, "database.publishFile");
+    }
+    return {};
 }
 
 Result<void> verify_schema(sqlite3* db)
@@ -905,7 +1024,8 @@ Result<void> recover_local_current(Database& connection)
 
 struct DatabaseService::Impl
 {
-    Database db_;
+    Database              db_;
+    std::filesystem::path path_;
 };
 
 DatabaseService::DatabaseService(std::unique_ptr<Impl> impl) : impl_{std::move(impl)}
@@ -948,7 +1068,8 @@ Result<std::unique_ptr<DatabaseService>> DatabaseService::open(const std::filesy
     {
         return std::unexpected{std::move(initialized.error())};
     }
-    return std::unique_ptr<DatabaseService>{new DatabaseService{std::make_unique<Impl>(std::move(*db))}};
+    return std::unique_ptr<DatabaseService>{
+        new DatabaseService{std::make_unique<Impl>(std::move(*db), std::filesystem::path{path})}};
 }
 
 Result<void> DatabaseService::health() const
@@ -958,6 +1079,167 @@ Result<void> DatabaseService::health() const
         return failure(ErrorCode::StorageFailure, "database.unusable");
     }
     return check_health(impl_->db_.get());
+}
+
+Result<std::filesystem::path> DatabaseService::create_backup()
+{
+    if (!impl_->db_)
+    {
+        return failure(ErrorCode::StorageFailure, "database.unusable");
+    }
+    if (auto healthy{validate_backup(impl_->db_.get())}; !healthy)
+    {
+        return std::unexpected{std::move(healthy.error())};
+    }
+
+    const auto backupDirectory{impl_->path_.parent_path() / "backups"};
+    if (auto prepared{prepare_directory(backupDirectory)}; !prepared)
+    {
+        return std::unexpected{std::move(prepared.error())};
+    }
+    auto staging{create_staging_file(backupDirectory, ".toneferry-backup-XXXXXX")};
+    if (!staging)
+    {
+        return std::unexpected{std::move(staging.error())};
+    }
+    const RemovePath removeStaging{*staging};
+    auto             destination{connect(staging->c_str(), SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW)};
+    if (!destination)
+    {
+        return std::unexpected{std::move(destination.error())};
+    }
+    if (auto copied{copy_database(impl_->db_.get(), destination->get(), "database.backup")}; !copied)
+    {
+        return std::unexpected{std::move(copied.error())};
+    }
+    destination->reset();
+    auto verified{connect(staging->c_str(), SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW)};
+    if (!verified)
+    {
+        return std::unexpected{std::move(verified.error())};
+    }
+    if (auto healthy{validate_backup(verified->get())}; !healthy)
+    {
+        return std::unexpected{std::move(healthy.error())};
+    }
+    verified->reset();
+
+    const auto timestamp{
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+            .count()};
+    for (unsigned int sequence{}; sequence < 100; ++sequence)
+    {
+        const auto name{std::format("toneferry-{}-{}-{}.db", timestamp, ::getpid(), sequence)};
+        const auto path{backupDirectory / name};
+        if (auto published{publish_new_file(*staging, path)}; published)
+        {
+            return path;
+        }
+        else if (published.error().code_ != ErrorCode::Conflict)
+        {
+            return std::unexpected{std::move(published.error())};
+        }
+    }
+    return failure(ErrorCode::Conflict, "database.backupNameExhausted");
+}
+
+Result<void> DatabaseService::restore_backup(const std::filesystem::path& backup,
+                                             const std::filesystem::path& destination)
+{
+    if (!backup.is_absolute() || !destination.is_absolute() || backup.native().contains('\0') ||
+        destination.native().contains('\0') || backup == destination || !destination.has_filename())
+    {
+        return failure(ErrorCode::InvalidArgument, "database.restorePath");
+    }
+    if (auto privateFile{private_file_size(backup)}; !privateFile)
+    {
+        return std::unexpected{privateFile.error()};
+    }
+    if (auto privateDirectory{verify_private_directory(backup.parent_path())}; !privateDirectory)
+    {
+        return privateDirectory;
+    }
+    for (const auto* suffix : {"-wal", "-shm", "-journal"})
+    {
+        const auto sidecar{private_file_size(backup.string() + suffix)};
+        if (!sidecar)
+        {
+            return std::unexpected{sidecar.error()};
+        }
+        /* en: SQLite may ignore a malformed WAL or journal; never restore a snapshot whose pages it could omit.
+           zh_CN: SQLite 可能忽略格式错误的 WAL 或 journal；拒绝恢复可能缺页的快照。 */
+        if (*sidecar && **sidecar > 0 && std::string_view{suffix} != "-shm")
+        {
+            return failure(ErrorCode::IntegrityFailure, "database.backupHasPendingJournal");
+        }
+    }
+    if (auto privateDirectory{verify_private_directory(destination.parent_path())}; !privateDirectory)
+    {
+        return privateDirectory;
+    }
+    struct stat existing{};
+    if (::lstat(destination.c_str(), &existing) == 0)
+    {
+        return failure(ErrorCode::Conflict, "database.destinationExists");
+    }
+    if (errno != ENOENT)
+    {
+        return failure(ErrorCode::StorageFailure, "database.statDestination");
+    }
+    for (const auto* suffix : {"-wal", "-shm", "-journal"})
+    {
+        const auto sidecar{private_file_size(destination.string() + suffix)};
+        if (!sidecar)
+        {
+            return std::unexpected{sidecar.error()};
+        }
+        if (*sidecar)
+        {
+            return failure(ErrorCode::Conflict, "database.destinationSidecarExists");
+        }
+    }
+
+    auto source{connect(backup.c_str(), SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW)};
+    if (!source)
+    {
+        return std::unexpected{std::move(source.error())};
+    }
+    if (auto configured{configure_connection(source->get())}; !configured)
+    {
+        return configured;
+    }
+    if (auto healthy{validate_backup(source->get())}; !healthy)
+    {
+        return healthy;
+    }
+    auto staging{create_staging_file(destination.parent_path(), ".toneferry-restore-XXXXXX")};
+    if (!staging)
+    {
+        return std::unexpected{std::move(staging.error())};
+    }
+    const RemovePath removeStaging{*staging};
+    auto             restored{connect(staging->c_str(), SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW)};
+    if (!restored)
+    {
+        return std::unexpected{std::move(restored.error())};
+    }
+    if (auto copied{copy_database(source->get(), restored->get(), "database.restore")}; !copied)
+    {
+        return copied;
+    }
+    restored->reset();
+    source->reset();
+    auto verified{connect(staging->c_str(), SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW)};
+    if (!verified)
+    {
+        return std::unexpected{std::move(verified.error())};
+    }
+    if (auto healthy{validate_backup(verified->get())}; !healthy)
+    {
+        return healthy;
+    }
+    verified->reset();
+    return publish_new_file(*staging, destination);
 }
 
 Result<void> DatabaseService::checkpoint(domain::SteadyTimePoint deadline)
