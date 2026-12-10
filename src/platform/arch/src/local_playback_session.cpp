@@ -154,7 +154,20 @@ public:
         if (!loaded)
             return std::unexpected{std::move(loaded.error())};
         startupScale_ = *loaded;
+        auto queue{database_->load_local_queue()};
+        if (!queue)
+            return std::unexpected{std::move(queue.error())};
+        if (queue->current_)
+        {
+            /* en: The repository validated membership in this same snapshot. Only IDs cross to the owner.
+             * zh_CN: 仓储已在同一快照中验证当前项的归属。仅 ID 跨域交给拥有者。 */
+            startupItem_ = *std::ranges::find(queue->items_, *queue->current_, &core::data::LocalQueueItem::id_);
+        }
         return {};
+    }
+    auto startup_item() const
+    {
+        return startupItem_;
     }
     auto startup_scale() const
     {
@@ -225,6 +238,7 @@ private:
     std::filesystem::path                          dataDirectory_;
     std::unique_ptr<core::data::DatabaseService>   database_;
     std::optional<core::data::FontScaleSnapshot>   startupScale_;
+    std::optional<core::data::LocalQueueItem>      startupItem_{};
     std::filesystem::path                          worker_;
     std::vector<std::byte>                         archive_;
     std::optional<plugin::Ed25519PublicKey>        key_;
@@ -469,12 +483,23 @@ public:
     app::Status start()
     {
         auto started{root_.start({.sampleRate_ = 48000})};
-        if (started)
+        if (!started)
+            return started;
+        if (const auto item{services_.startup_item()})
         {
-            workerState_ = app::PluginViewState::Enabled;
-            scale_       = services_.startup_scale();
+            /* en: Do not create a Track or resolve media at startup. Restoration installs only a paused selection.
+             * zh_CN: 启动时不创建 Track 或解析媒体。恢复仅设置暂停的当前项。 */
+            const app::PlaybackItem saved{.queueItem_ = item->id_, .track_ = item->track_, .durationMs_ = std::nullopt};
+            auto                    restored{player_.handle(app::RestoreItemCommand{.item_ = saved})};
+            if (!restored)
+            {
+                static_cast<void>(shutdown());
+                return std::unexpected{std::move(restored.error().error_)};
+            }
         }
-        return started;
+        workerState_ = app::PluginViewState::Enabled;
+        scale_       = services_.startup_scale();
+        return {};
     }
 
     std::optional<int> font_scale() const
@@ -791,6 +816,8 @@ public:
         {
         case app::PlaybackState::Idle:
             return {};
+        case app::PlaybackState::Paused:
+            return {.state_ = LocalPlaybackState::Paused, .positionMs_ = snapshot.positionMs_};
         case app::PlaybackState::Playing:
             return {.state_      = LocalPlaybackState::Playing,
                     .positionMs_ = track_->positionMs_,
