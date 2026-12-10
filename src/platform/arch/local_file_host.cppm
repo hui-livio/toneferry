@@ -40,4 +40,22 @@ struct LocalAssetStore
  * zh_CN: 通过回调持久化授权；缺少回调时抛出 std::invalid_argument。签发引用和开流时仍核验文件，读流不调用这些回调。 */
 [[nodiscard]] std::unique_ptr<core::plugin::LocalMediaHost> make_local_file_host(LocalAssetStore store);
 
+/** en: Full-file version key and the read-only, seekable bytes used to compute it. The stream has one reader.
+ * zh_CN: 整个文件的版本键及生成该键所用的只读、可定位字节流。流仅有一个读取方。 */
+struct VersionedLocalMedia
+{
+    core::domain::MediaVersionId             version_;
+    core::plugin::LocalMediaHost::ByteStream stream_;
+};
+
+/** en: On Plugin, consumes an already authorized local whole-file stream in the same opening context. Rewinds
+ * and copies up to 64 MiB into a sealed, anonymous snapshot. Returns an owned stream at byte zero and its
+ * deterministic version key. Does not authorize media; cancellation, deadline, incomplete input or an unavailable
+ * snapshot returns an error. Cancellation cannot interrupt a read already blocked in the kernel.
+ * zh_CN: 在 Plugin 域沿用开流上下文接管已授权的本地整文件流，回卷后复制最多 64 MiB 至封印的匿名快照。
+ * 返回位于字节零的自有流及确定性版本键。不签发授权；取消、超时、输入不完整或无法创建快照时返回错误。
+ * 取消不能中断已在内核中阻塞的读取。 */
+[[nodiscard]] core::domain::Result<VersionedLocalMedia>
+snapshot_local_media(core::plugin::LocalMediaHost::ByteStream source, const core::domain::OperationContext& context);
+
 } /* namespace tone_ferry::platform::arch */

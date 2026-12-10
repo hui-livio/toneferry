@@ -2,7 +2,9 @@ module;
 
 #include <cerrno>
 #include <fcntl.h>
+#include <linux/memfd.h>
 #include <linux/openat2.h>
+#include <sodium.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -508,6 +510,82 @@ std::unique_ptr<core::plugin::LocalMediaHost> make_local_file_host(LocalAssetSto
     if (!store.stage_ || !store.load_ || !store.revoked_ || !store.change_)
         throw std::invalid_argument("LocalFileHost requires a complete persistent store");
     return std::make_unique<LocalFileHost>(std::move(store));
+}
+
+domain::Result<VersionedLocalMedia> snapshot_local_media(plugin::LocalMediaHost::ByteStream source,
+                                                         const Context&                     context)
+{
+    if (auto active{check_active(context)}; !active)
+        return std::unexpected{std::move(active.error())};
+    if (!source)
+        return fail(InvalidArgument, "local_media.stream_missing", context);
+    const auto caps{source->capabilities()};
+    /* en: shortcut: bound anonymous storage per attempt; revisit for larger files when resume needs a disk-backed path.
+     * zh_CN: 临时限制单次匿名存储用量；续播需支持更大文件时再提供磁盘后端。 */
+    constexpr std::uint64_t kSnapshotLimit{64 * 1024 * 1024};
+    if (!caps.readable_ || !caps.seekable_ || !caps.finite_ || !caps.size_ || *caps.size_ > kSnapshotLimit)
+        return fail(Unsupported, "local_media.snapshot_requires_bounded_file", context);
+    const auto start{source->seek({audio::SeekOrigin::Begin, 0})};
+    if (!start)
+        return std::unexpected{start.error()};
+    if (start->position_ != 0)
+        return fail(IntegrityFailure, "local_media.snapshot_rewind_failed", context);
+
+    FileDescriptor fd{
+        static_cast<int>(::syscall(SYS_memfd_create, "toneferry-local-media", MFD_CLOEXEC | MFD_ALLOW_SEALING))};
+    if (fd.get() < 0)
+        return fail(StreamOpenFailed, "local_media.snapshot_open_failed", context);
+    crypto_hash_sha256_state   hash{};
+    constexpr std::string_view kVersionDomain{"ToneFerry.LocalMedia.Full.v1\n"};
+    if (sodium_init() < 0 || crypto_hash_sha256_init(&hash) != 0 ||
+        crypto_hash_sha256_update(&hash, reinterpret_cast<const unsigned char*>(kVersionDomain.data()),
+                                  kVersionDomain.size()) != 0)
+        return fail(Internal, "local_media.snapshot_hash_failed", context);
+
+    std::array<std::byte, 64 * 1024> buffer{};
+    auto                             remaining{static_cast<std::size_t>(*caps.size_)};
+    while (remaining)
+    {
+        if (auto active{check_active(context)}; !active)
+            return std::unexpected{std::move(active.error())};
+        const auto read{source->read(std::span{buffer}.first(std::min(remaining, buffer.size())))};
+        if (!read)
+            return std::unexpected{read.error()};
+        if (read->status_ != audio::ReadStatus::Progress)
+            return fail(IntegrityFailure, "local_media.snapshot_incomplete", context);
+        const auto chunk{std::span<const std::byte>{buffer}.first(read->bytes_)};
+        for (auto pending{chunk}; !pending.empty();)
+        {
+            if (auto active{check_active(context)}; !active)
+                return std::unexpected{std::move(active.error())};
+            const auto written{::write(fd.get(), pending.data(), pending.size())};
+            if (written < 0 && errno == EINTR)
+                continue;
+            if (written <= 0)
+                return fail(StreamOpenFailed, "local_media.snapshot_write_failed", context);
+            pending = pending.subspan(static_cast<std::size_t>(written));
+        }
+        if (crypto_hash_sha256_update(&hash, reinterpret_cast<const unsigned char*>(chunk.data()), chunk.size()) != 0)
+            return fail(Internal, "local_media.snapshot_hash_failed", context);
+        remaining -= chunk.size();
+    }
+
+    /* en: The key and decoder must refer to the same bytes even if someone edits the source after hashing.
+     * zh_CN: 即使源文件在计算键之后被修改，版本键与解码器也必须指向同一份字节。 */
+    if (::fcntl(fd.get(), F_ADD_SEALS, F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE) != 0)
+        return fail(StreamOpenFailed, "local_media.snapshot_seal_failed", context);
+    std::array<unsigned char, crypto_hash_sha256_BYTES> digest{};
+    if (crypto_hash_sha256_final(&hash, digest.data()) != 0)
+        return fail(Internal, "local_media.snapshot_hash_failed", context);
+    if (auto active{check_active(context)}; !active)
+        return std::unexpected{std::move(active.error())};
+
+    domain::Uuid::Bytes bytes{};
+    std::ranges::copy_n(digest.begin(), bytes.size(), bytes.begin());
+    bytes[6] = (bytes[6] & 0x0f) | 0x80;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    return VersionedLocalMedia{domain::MediaVersionId{domain::Uuid{bytes}},
+                               std::make_unique<FileStream>(std::move(fd), static_cast<off_t>(*caps.size_), context)};
 }
 
 } /* namespace tone_ferry::platform::arch */
