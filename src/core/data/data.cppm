@@ -129,6 +129,25 @@ public:
     [[nodiscard]] domain::Result<void> health() const;
 
     /**
+     * en: Creates an independent, integrity-checked SQLite Online Backup in the private backups directory.
+     * The caller holds the application instance lock and runs this on the Database domain. Existing backups
+     * are never replaced; no retention policy is applied.
+     * zh_CN: 在私有备份目录中创建经完整性检查的独立 SQLite Online Backup。调用方持有应用实例锁，
+     * 并在 Database 执行域调用。既有备份不会被覆盖；当前不执行保留数量清理。
+     */
+    [[nodiscard]] domain::Result<std::filesystem::path> create_backup();
+
+    /**
+     * en: Validates a private backup and atomically publishes a recovered database at a new path without
+     * opening, replacing or deleting the active database. The parent must already be private and owned by
+     * the current user; an existing destination is rejected. The caller holds the application instance lock.
+     * zh_CN: 校验私有备份后，将恢复出的数据库原子发布到新路径；不会打开、替换或删除活动数据库。
+     * 目标父目录须已存在、归当前用户所有且权限为 0700；目标已存在时拒绝恢复。调用方持有应用实例锁。
+     */
+    [[nodiscard]] static domain::Result<void> restore_backup(const std::filesystem::path& backup,
+                                                             const std::filesystem::path& destination);
+
+    /**
      * en: On the Database domain, copy committed WAL frames to the main file without waiting on readers.
      * A pinned reader or competing checkpointer returns Busy; an exhausted shutdown budget returns DeadlineExceeded.
      * zh_CN: 在 Database 域将已提交 WAL 帧写回主库，不等待读者。旧快照或并发检查点返回 Busy，关停预算用尽返回 DeadlineExceeded。

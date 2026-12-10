@@ -103,6 +103,9 @@ endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(SQLite3 3.35 REQUIRED)
+    add_dependencies(toneferry_tests toneferry_database_maintenance)
     target_sources(toneferry_tests PRIVATE database_service.cpp instance_lock.cpp)
     target_link_libraries(toneferry_tests PRIVATE toneferry::core_data toneferry_arch_instance_lock toneferry_arch_local_file_host SQLite3::SQLite3)
+    target_compile_definitions(toneferry_tests PRIVATE
+        "TONE_FERRY_DATABASE_MAINTENANCE_BINARY=\"$<TARGET_FILE:toneferry_database_maintenance>\"")
 endif()

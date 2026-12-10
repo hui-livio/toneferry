@@ -2,6 +2,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <cerrno>
 #include <sqlite3.h>
+#include <stdlib.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -134,6 +135,41 @@ int capture_file_connection(sqlite3* db, char**, const sqlite3_api_routines*) no
         openedFileConnection = db;
     return SQLITE_OK;
 }
+
+int run_database_maintenance(const fs::path& xdgDataHome, std::vector<std::string> arguments)
+{
+    const auto child{::fork()};
+    if (child < 0)
+    {
+        return -1;
+    }
+    if (child == 0)
+    {
+        if (::setenv("XDG_DATA_HOME", xdgDataHome.c_str(), 1) != 0)
+        {
+            ::_exit(127);
+        }
+        arguments.insert(arguments.begin(), "toneferry-db");
+        std::vector<char*> argv;
+        for (auto& argument : arguments)
+        {
+            argv.push_back(argument.data());
+        }
+        argv.push_back(nullptr);
+        ::execv(TONE_FERRY_DATABASE_MAINTENANCE_BINARY, argv.data());
+        ::_exit(127);
+    }
+
+    int status{};
+    while (::waitpid(child, &status, 0) < 0)
+    {
+        if (errno != EINTR)
+        {
+            return -1;
+        }
+    }
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
 } /* namespace */
 
 TEST_CASE("shutdown WAL checkpoint reports pinned frames and honors its deadline", "[database][checkpoint]")
@@ -156,6 +192,198 @@ TEST_CASE("shutdown WAL checkpoint reports pinned frames and honors its deadline
     CHECK(expired.error().code_ == domain::ErrorCode::DeadlineExceeded);
     REQUIRE((*service)->checkpoint(Clock::now() + 1s));
     CHECK(reader.scalar("SELECT value_json FROM settings WHERE key='appearance.fontScale'") == "175");
+}
+
+TEST_CASE("DB-07 creates a consistent private backup from the live WAL", "[database][backup]")
+{
+    DatabaseDirectory files;
+    auto              service{data::DatabaseService::open(files.data_directory())};
+    REQUIRE(service);
+    Probe reader{files.database_path()};
+    reader.execute("BEGIN");
+    REQUIRE(reader.scalar("SELECT count(*) FROM settings") == "0");
+    REQUIRE((*service)->set_font_scale(175, 0));
+
+    const auto backup{(*service)->create_backup()};
+
+    REQUIRE(backup);
+    CHECK(backup->parent_path() == files.data_directory() / "backups");
+    CHECK(fs::status(backup->parent_path()).permissions() == fs::perms::owner_all);
+    CHECK(fs::status(*backup).permissions() == (fs::perms::owner_read | fs::perms::owner_write));
+    CHECK_FALSE(fs::exists(backup->string() + "-wal"));
+    CHECK_FALSE(fs::exists(backup->string() + "-shm"));
+    Probe snapshot{*backup};
+    CHECK(snapshot.scalar("PRAGMA quick_check") == "ok");
+    CHECK(snapshot.scalar("SELECT value_json FROM settings WHERE key='appearance.fontScale'") == "175");
+    CHECK(reader.scalar("SELECT count(*) FROM settings") == "0");
+    reader.execute("ROLLBACK");
+}
+
+TEST_CASE("DB-07 restores a verified backup to a new file and preserves existing files", "[database][backup]")
+{
+    DatabaseDirectory files;
+    auto              service{data::DatabaseService::open(files.data_directory())};
+    REQUIRE(service);
+    REQUIRE((*service)->set_font_scale(150, 0));
+    const auto backup{(*service)->create_backup()};
+    REQUIRE(backup);
+    const auto restored{files.root() / "restored.db"};
+
+    REQUIRE(data::DatabaseService::restore_backup(*backup, restored));
+
+    Probe recovered{restored};
+    CHECK(recovered.scalar("PRAGMA quick_check") == "ok");
+    CHECK(recovered.scalar("SELECT value_json FROM settings WHERE key='appearance.fontScale'") == "150");
+    const auto occupied{files.root() / "occupied.db"};
+    {
+        std::ofstream marker{occupied};
+        REQUIRE(marker);
+        marker << "preserve";
+    }
+    const auto rejected{data::DatabaseService::restore_backup(*backup, occupied)};
+    REQUIRE_FALSE(rejected);
+    std::ifstream marker{occupied};
+    std::string   content;
+    marker >> content;
+    CHECK(content == "preserve");
+    const auto staleSidecar{files.root() / "sidecar.db-wal"};
+    {
+        std::ofstream sidecar{staleSidecar};
+        REQUIRE(sidecar);
+        sidecar << "preserve sidecar";
+    }
+    fs::permissions(staleSidecar, fs::perms::owner_read | fs::perms::owner_write);
+    const auto sidecarRejected{data::DatabaseService::restore_backup(*backup, files.root() / "sidecar.db")};
+    REQUIRE_FALSE(sidecarRejected);
+    CHECK(sidecarRejected.error().code_ == domain::ErrorCode::Conflict);
+    std::ifstream sidecar{staleSidecar};
+    content.clear();
+    std::getline(sidecar, content);
+    CHECK(content == "preserve sidecar");
+    CHECK((*service)->load_font_scale()->percent_ == 150);
+}
+
+TEST_CASE("DB-07 maintenance command respects the lock and restores while the database is corrupt",
+          "[database][backup]")
+{
+    using tone_ferry::platform::arch::InstanceLock;
+    DatabaseDirectory files;
+    const auto        xdgDataHome{files.root() / "xdg"};
+    const auto        directory{xdgDataHome / "toneferry"};
+    {
+        auto service{data::DatabaseService::open(directory)};
+        REQUIRE(service);
+        REQUIRE((*service)->set_font_scale(175, 0));
+    }
+
+    REQUIRE(run_database_maintenance(xdgDataHome, {"backup"}) == 0);
+    const auto backups{directory / "backups"};
+    REQUIRE(fs::exists(backups));
+    const fs::directory_iterator backupEntry{backups};
+    REQUIRE(backupEntry != fs::directory_iterator{});
+    const auto backup{backupEntry->path()};
+    {
+        std::ofstream damaged{directory / "toneferry.db", std::ios::trunc};
+        REQUIRE(damaged);
+        damaged << "preserve damaged database";
+    }
+    const auto destination{directory / "toneferry.db.restore"};
+    {
+        auto lock{InstanceLock::acquire(directory)};
+        REQUIRE(lock);
+        CHECK(run_database_maintenance(xdgDataHome, {"restore", backup.string()}) != 0);
+        CHECK_FALSE(fs::exists(destination));
+    }
+
+    REQUIRE(run_database_maintenance(xdgDataHome, {"restore", backup.string()}) == 0);
+
+    std::ifstream damaged{directory / "toneferry.db"};
+    std::string   content;
+    std::getline(damaged, content);
+    CHECK(content == "preserve damaged database");
+    Probe recovered{destination};
+    CHECK(recovered.scalar("PRAGMA quick_check") == "ok");
+    CHECK(recovered.scalar("SELECT value_json FROM settings WHERE key='appearance.fontScale'") == "175");
+}
+
+TEST_CASE("DB-07 restores a backup after SQLite creates empty WAL sidecars", "[database][backup]")
+{
+    DatabaseDirectory files;
+    auto              service{data::DatabaseService::open(files.data_directory())};
+    REQUIRE(service);
+    REQUIRE((*service)->set_font_scale(150, 0));
+    const auto backup{(*service)->create_backup()};
+    REQUIRE(backup);
+    Probe reader{*backup};
+    reader.execute("BEGIN");
+    REQUIRE(reader.scalar("SELECT value_json FROM settings WHERE key='appearance.fontScale'") == "150");
+    REQUIRE(fs::exists(backup->string() + "-wal"));
+    REQUIRE(fs::file_size(backup->string() + "-wal") == 0);
+    REQUIRE(fs::exists(backup->string() + "-shm"));
+    const auto restored{files.root() / "restored.db"};
+
+    REQUIRE(data::DatabaseService::restore_backup(*backup, restored));
+
+    Probe recovered{restored};
+    CHECK(recovered.scalar("SELECT value_json FROM settings WHERE key='appearance.fontScale'") == "150");
+    CHECK(reader.scalar("SELECT value_json FROM settings WHERE key='appearance.fontScale'") == "150");
+    reader.execute("ROLLBACK");
+}
+
+TEST_CASE("DB-07 rejects a corrupt backup without changing the source or destination", "[database][backup]")
+{
+    DatabaseDirectory files;
+    auto              service{data::DatabaseService::open(files.data_directory())};
+    REQUIRE(service);
+    REQUIRE((*service)->set_font_scale(125, 0));
+    const auto corrupt{files.root() / "corrupt.db"};
+    {
+        std::ofstream damaged{corrupt};
+        REQUIRE(damaged);
+        damaged << "not a database";
+    }
+    fs::permissions(corrupt, fs::perms::owner_read | fs::perms::owner_write);
+    const auto restored{files.root() / "restored.db"};
+
+    const auto rejected{data::DatabaseService::restore_backup(corrupt, restored)};
+
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().code_ == domain::ErrorCode::IntegrityFailure);
+    CHECK_FALSE(fs::exists(restored));
+    Probe original{files.database_path()};
+    CHECK(original.scalar("SELECT value_json FROM settings WHERE key='appearance.fontScale'") == "125");
+    std::ifstream damaged{corrupt};
+    std::string   content;
+    std::getline(damaged, content);
+    CHECK(content == "not a database");
+}
+
+TEST_CASE("DB-07 rejects a corrupt backup WAL without changing either file", "[database][backup]")
+{
+    DatabaseDirectory files;
+    auto              service{data::DatabaseService::open(files.data_directory())};
+    REQUIRE(service);
+    REQUIRE((*service)->set_font_scale(125, 0));
+    const auto backup{(*service)->create_backup()};
+    REQUIRE(backup);
+    const auto wal{fs::path{backup->string() + "-wal"}};
+    {
+        std::ofstream damaged{wal};
+        REQUIRE(damaged);
+        damaged << "damaged WAL contents";
+    }
+    fs::permissions(wal, fs::perms::owner_read | fs::perms::owner_write);
+    const auto restored{files.root() / "restored.db"};
+
+    const auto rejected{data::DatabaseService::restore_backup(*backup, restored)};
+
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().code_ == domain::ErrorCode::IntegrityFailure);
+    CHECK_FALSE(fs::exists(restored));
+    std::ifstream damaged{wal};
+    std::string   content;
+    std::getline(damaged, content);
+    CHECK(content == "damaged WAL contents");
 }
 
 TEST_CASE("DB-01 applies the initial SQLite migration once", "[database]")
