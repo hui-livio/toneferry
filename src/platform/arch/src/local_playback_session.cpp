@@ -48,6 +48,9 @@ public:
             [&root](const domain::OperationContext& context, app::DomainWork work, app::DomainCompletion completion) {
                 return root.post(app::WorkerDomain::Database, context, std::move(work), std::move(completion));
             }};
+        readQueue_ = [this, post](const domain::OperationContext& context) {
+            return detail::on_database(post, context, [this] { return database_->load_local_queue(); });
+        };
         assetStore_ = LocalAssetStore{
             .stage_ =
                 [this, post](domain::LocalAssetId asset, const domain::ProviderId& owner,
@@ -181,6 +184,10 @@ public:
     {
         return startupScale_;
     }
+    auto read_queue(const domain::OperationContext& context) const
+    {
+        return readQueue_(context);
+    }
     auto load_scale() const
     {
         return database_->load_font_scale();
@@ -240,6 +247,7 @@ private:
         return {scope.plugin_, scope.version_, scope.quotaBytes_, scope.maxKeys_};
     }
 
+    std::function<domain::Result<core::data::LocalQueueSnapshot>(const domain::OperationContext&)> readQueue_;
     LocalAssetStore                                assetStore_;
     quickjs::StorageWriter                         storageWriter_;
     quickjs::StorageHost                           storageReader_;
@@ -269,13 +277,15 @@ struct Track
      * zh_CN: 即使授权持久化，短期引用仍仅随本次曲目存活。 */
     std::unique_ptr<plugin::LocalMediaHost> host_;
     std::optional<domain::LocalAssetId>     asset_{};
+    std::optional<domain::SourceId>         sourceId_{};
     std::optional<std::uint32_t>            targetMs_{};
     std::atomic<std::uint32_t>              durationMs_{};
     std::atomic<std::uint32_t>              positionMs_{};
     app::PlaybackSource source() const
     {
-        return {
-            domain::SourceId{asset_->value()}, durationMs_.load() != 0, {.extent_ = domain::MediaExtent::FullTrack}};
+        return {sourceId_.value_or(domain::SourceId{asset_->value()}),
+                durationMs_.load() != 0,
+                {.extent_ = domain::MediaExtent::FullTrack}};
     }
     plugin::LocalMediaHost::ByteStream   stream_;
     std::optional<app::OutputCheckpoint> checkpoint_{};
@@ -687,6 +697,36 @@ public:
             return failure(domain::ErrorCode::Internal, "local_playback.selection_failed");
         }
     }
+    app::Status play_restored_from_start()
+    {
+        const auto saved{services_.startup_restore()};
+        const auto snapshot{player_.snapshot()};
+        if (closing_ || !root_.accepts_commands() || stopError_ || track_ || !saved ||
+            snapshot.state_ != app::PlaybackState::Paused || snapshot.session_ ||
+            snapshot.currentItem_ != saved->item_.queueItem_)
+            return failure(domain::ErrorCode::InvalidState, "local_playback.saved_item_unavailable");
+        if (local_source_state() != app::PluginViewState::Enabled)
+            return failure(domain::ErrorCode::ProviderUnavailable, "local_playback.provider_unavailable");
+        try
+        {
+            /* en: A deliberate restart clears the imported position, not the persisted checkpoint.
+             * zh_CN: 显式从头播放清除内存中的恢复位置，不修改已保存的检查点。 */
+            auto       host{services_.make_track_host(LocalFileLifetime::UserSelection)};
+            const auto loaded{player_.handle(app::LoadCommand{.item_ = saved->item_, .playImmediately_ = true})};
+            if (!loaded)
+                return std::unexpected{loaded.error().error_};
+            auto track{std::make_shared<Track>(player_.event_context(), std::move(host))};
+            track->attempt_.deadline_ = domain::SteadyTimePoint::clock::now() + 1h;
+            return submit(std::move(track), std::nullopt,
+                          core::data::LocalQueueItem{saved->item_.queueItem_, saved->item_.track_});
+        }
+        catch (...)
+        {
+            if (player_.snapshot().session_)
+                static_cast<void>(player_.handle(app::StopCommand{}));
+            return failure(domain::ErrorCode::Internal, "local_playback.selection_failed");
+        }
+    }
     app::Status pause()
     {
         const auto snapshot{player_.snapshot()};
@@ -857,7 +897,8 @@ public:
     }
 
 private:
-    app::Status submit(std::shared_ptr<Track> track, std::optional<plugin::LocalFileSelection> selection)
+    app::Status submit(std::shared_ptr<Track> track, std::optional<plugin::LocalFileSelection> selection,
+                       std::optional<core::data::LocalQueueItem> restored = std::nullopt)
     {
         const auto&                    attempt{track->attempt_};
         const domain::OperationContext context{.operationId_        = *attempt.operation_,
@@ -875,12 +916,30 @@ private:
  */
         auto admitted{root_.post(
             app::WorkerDomain::Plugin, context,
-            [this, track, selection = std::move(selection)](const domain::OperationContext& current,
-                                                            std::stop_token                 stop) -> app::Status {
+            [this, track, selection = std::move(selection), restored](const domain::OperationContext& current,
+                                                                      std::stop_token stop) -> app::Status {
                 const std::stop_callback cancel{stop, [&current] { current.cancellation_.cancel(); }};
                 if (auto ready{services_.ensure_provider(current)}; !ready)
                 {
                     return ready;
+                }
+                if (restored)
+                {
+                    /* en: Re-read routing at the click, then reissue only within the signed local provider's scope.
+                     * zh_CN: 点击后重读来源路由，仅在已验签的本地 Provider 作用域内重签引用。 */
+                    auto queue{services_.read_queue(current)};
+                    if (!queue)
+                        return std::unexpected{std::move(queue.error())};
+                    const auto item{std::ranges::find(queue->items_, restored->id_, &core::data::LocalQueueItem::id_)};
+                    if (queue->current_ != restored->id_ || item == queue->items_.end() || *item != *restored ||
+                        !queue->selection_ || queue->selection_->provider_ != *current.provider_)
+                        return failure(domain::ErrorCode::NotFound, "local_playback.saved_source_unavailable");
+                    const auto& selected{*queue->selection_};
+                    const auto  asset{domain::Uuid::parse(selected.stableId_)};
+                    if (!asset || asset->to_string() != selected.stableId_)
+                        return failure(domain::ErrorCode::NotFound, "local_playback.saved_source_unavailable");
+                    track->asset_.emplace(*asset);
+                    track->sourceId_ = selected.source_;
                 }
                 auto& provider{services_.provider()};
                 auto  reference = [&]() -> domain::Result<plugin::AssetRef> {
@@ -1123,6 +1182,10 @@ app::Status LocalPlaybackSession::open_file(std::filesystem::path path, std::str
                                             LocalFileLifetime lifetime)
 {
     return impl_->open_file(std::move(path), std::move(displayName), lifetime);
+}
+app::Status LocalPlaybackSession::play_restored_from_start()
+{
+    return impl_->play_restored_from_start();
 }
 app::Status LocalPlaybackSession::pause()
 {

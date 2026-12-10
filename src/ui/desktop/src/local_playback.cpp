@@ -88,6 +88,9 @@ bool needs_file_reselection(domain::ErrorCode code, std::string_view messageKey)
 
 QString playback_error(domain::ErrorCode code, std::string_view messageKey = {})
 {
+    if (messageKey == "local_playback.saved_source_unavailable" || messageKey == "local_media.asset_not_active" ||
+        messageKey == "local_media.asset_not_found")
+        return text("The saved source is unavailable. Choose the file again.");
     if (needs_file_reselection(code, messageKey))
     {
         return code == domain::ErrorCode::IntegrityFailure
@@ -240,6 +243,24 @@ public:
         connect(&playSample_, &QPushButton::clicked, this,
                 [this] { begin(sample_, text("Bundled sample"), playSample_); });
         connect(&pause_, &QPushButton::clicked, this, [this] {
+            if (restored_)
+            {
+                const auto result{session_.play_restored_from_start()};
+                if (!result)
+                {
+                    show_status(playback_error(result.error().code_, result.error().messageKey_));
+                    return;
+                }
+                restored_ = false;
+                pause_.setText(text("Pause"));
+                time_.clear();
+                returnFocus_ = &open_;
+                stop_.setEnabled(true);
+                stop_.setFocus();
+                pump_.start(10);
+                show_status(text("Opening audio…"));
+                return;
+            }
             const auto result{paused_ ? session_.resume() : session_.pause()};
             if (result)
             {
@@ -312,7 +333,10 @@ public:
                     }
                     message += playback_error(domain::ErrorCode::AudioDeviceUnavailable);
                 }
-                show_status(message);
+                if (restored_ && source == Enabled && snapshot.state_ == arch::LocalPlaybackState::Paused)
+                    show_restored(snapshot.positionMs_);
+                else
+                    show_status(message);
                 return;
             }
             const auto* focusBeforeUpdate{focusWidget()};
@@ -429,6 +453,10 @@ public:
                 : started.error().code_ == domain::ErrorCode::Internal
                     ? text("Local playback could not start. Restart ToneFerry.")
                     : text("The signed local source is unavailable. Check the installed provider package."));
+        }
+        else if (const auto snapshot{session_.poll()}; snapshot.state_ == arch::LocalPlaybackState::Paused)
+        {
+            show_restored(snapshot.positionMs_);
         }
         else if (sample_.empty())
         {
@@ -573,6 +601,16 @@ private:
         QAccessible::updateAccessibility(&announcement);
     }
 
+    void show_restored(std::uint32_t positionMs)
+    {
+        restored_ = true;
+        title_.setText(text("Saved queue item"));
+        time_.setText(positionMs ? playback_time(positionMs) : QString{});
+        pause_.setText(text("Play from start"));
+        pause_.setEnabled(true);
+        show_status(text("Paused"));
+    }
+
     void begin(const std::filesystem::path& path, const QString& title, QPushButton& trigger)
     {
         if (closing_)
@@ -587,6 +625,7 @@ private:
             show_status(playback_error(accepted.error().code_, accepted.error().messageKey_));
             return;
         }
+        restored_ = false;
         playing_ = false;
         paused_  = false;
         pause_.setText(text("Pause"));
@@ -625,6 +664,7 @@ private:
     QShortcut                   openShortcut_{QKeySequence::Open, this};
     QFileDialog                 picker_{this, text("Open local FLAC")};
     QTimer                      pump_;
+    bool                        restored_{};
     bool                        previewMoved_{};
     bool                        playing_{};
     bool                        paused_{};
