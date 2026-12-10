@@ -13,6 +13,7 @@ import :InitialMigration;
 import :SettingsRows;
 import :PluginStorageRows;
 import :LocalQueueRows;
+import :LocalAssetRows;
 import ToneFerry.Core.Domain;
 
 namespace tone_ferry::core::data
@@ -664,10 +665,57 @@ Result<void> edit_local_queue(sqlite3* db, const char* sql, const auto&... bind)
     return code == SQLITE_DONE ? Result<void>{} : sqlite_failure(code, "queue.write");
 }
 
+Result<local_assets> owned_local_asset(sqlite3* db, const std::string& id, const domain::ProviderId& owner)
+{
+    auto result{read_local_asset_row(db, id)};
+    if (!result)
+        return sqlite_failure(result.error(), "local_media.asset_read_failed");
+    if (!*result)
+        return failure(ErrorCode::NotFound, "local_media.asset_not_found");
+    auto& row{**result};
+    if (row.provider_id != owner.value())
+        return failure(ErrorCode::Forbidden, "local_media.asset_forbidden");
+    if (row.authorization_state != "staged" && row.authorization_state != "active" &&
+        row.authorization_state != "revoked_pending" && row.authorization_state != "revoked")
+        return failure(ErrorCode::StorageFailure, "local_media.asset_state_invalid");
+    return std::move(row);
+}
+
+bool is_revoked(const local_assets& asset)
+{
+    return asset.authorization_state == "revoked_pending" || asset.authorization_state == "revoked";
+}
+
+Result<void> write_local_asset(sqlite3* db, const char* sql, const auto&... fields)
+{
+    auto statement{prepare(db, sql, "local_media.asset_write_failed")};
+    if (!statement)
+        return std::unexpected{std::move(statement.error())};
+    auto*      row{statement->get()};
+    int        index{};
+    const auto bind{[&](const auto& field) {
+        ++index;
+        if constexpr (std::same_as<std::decay_t<decltype(field)>, std::string>)
+            return sqlite3_bind_text64(row, index, field.data(), field.size(), SQLITE_TRANSIENT, SQLITE_UTF8);
+        else
+            return sqlite3_bind_int64(row, index, field);
+    }};
+    for (const auto code : {bind(fields)...})
+        if (code != SQLITE_OK)
+            return sqlite_failure(code, "local_media.asset_bind_failed");
+    const auto code{sqlite3_step(row)};
+    if (code != SQLITE_DONE)
+        return sqlite_failure(code, "local_media.asset_write_failed");
+    if (sqlite3_changes(db) != 1)
+        return failure(ErrorCode::StorageFailure, "local_media.asset_write_failed");
+    return {};
+}
+
 enum class TransactionMode
 {
     Read,
-    Write
+    Write,
+    ActivateAuthorization
 };
 
 template <typename Operation>
@@ -679,7 +727,7 @@ auto transact(Database& db, TransactionMode mode, Operation operation) -> std::i
     }
     /* en: The write lock precedes the aggregate read, so two writers cannot both pass the same CAS.
        zh_CN: 先取得写锁再读取聚合，两个写者不可能同时通过同一次修订号比较。 */
-    if (auto begun{execute(db.get(), mode == TransactionMode::Write ? "BEGIN IMMEDIATE" : "BEGIN", "database.begin")};
+    if (auto begun{execute(db.get(), mode == TransactionMode::Read ? "BEGIN" : "BEGIN IMMEDIATE", "database.begin")};
         !begun)
     {
         return std::unexpected{std::move(begun.error())};
@@ -706,6 +754,10 @@ auto transact(Database& db, TransactionMode mode, Operation operation) -> std::i
     {
         if (auto committed{execute(db.get(), "COMMIT", "database.commit")}; !committed)
         {
+            /* en: Do not discard a staged record when activation may already have committed.
+             * zh_CN: 若激活可能已提交，不将该记录当作暂存授权删除。 */
+            if (mode == TransactionMode::ActivateAuthorization)
+                return failure(ErrorCode::OutcomeUnknown, "local_media.authorization_commit_unconfirmed");
             return std::unexpected{std::move(committed.error())};
         }
     }
@@ -955,6 +1007,113 @@ Result<void> DatabaseService::apply_plugin_storage(const PluginStorageScope&    
         if (auto rows{checked_storage(db, scope)}; !rows)
             return std::unexpected{std::move(rows.error())};
         return {};
+    });
+}
+
+Result<void> DatabaseService::stage_local_asset(domain::LocalAssetId asset, const domain::ProviderId& owner,
+                                                const LocalAssetSelection& selection)
+{
+    if (owner.value().empty() || !selection.path_.is_absolute() || selection.path_.native().contains('\0') ||
+        selection.deviceId_.empty() || selection.inode_.empty() ||
+        std::cmp_greater(selection.size_, std::numeric_limits<std::int64_t>::max()))
+        return failure(ErrorCode::InvalidArgument, "local_media.asset_selection_invalid");
+    const auto id{asset.value().to_string()};
+    return transact(impl_->db_, TransactionMode::Write, [&](sqlite3* db) -> Result<void> {
+        const auto existing{read_local_asset_row(db, id)};
+        if (!existing)
+            return sqlite_failure(existing.error(), "local_media.asset_read_failed");
+        if (*existing)
+            return failure(ErrorCode::Conflict, "local_media.asset_exists");
+        const auto now{
+            std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now()).time_since_epoch().count()};
+        return write_local_asset(
+            db,
+            "INSERT INTO local_assets(asset_id,provider_id,display_name,path_hint,device_id,inode,file_size,"
+            "modified_ns,media_identity_json,authorization_state,created_at,updated_at) "
+            "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'{}','staged',?9,?9)",
+            id, owner.value(), selection.displayName_, selection.path_.native(), selection.deviceId_, selection.inode_,
+            static_cast<std::int64_t>(selection.size_), selection.modifiedNs_, now);
+    });
+}
+
+Result<LocalAssetSelection> DatabaseService::load_active_local_asset(domain::LocalAssetId      asset,
+                                                                     const domain::ProviderId& owner) const
+{
+    return transact(impl_->db_, TransactionMode::Read, [&](sqlite3* db) -> Result<LocalAssetSelection> {
+        auto row{owned_local_asset(db, asset.value().to_string(), owner)};
+        if (!row)
+            return std::unexpected{std::move(row.error())};
+        if (row->authorization_state != "active")
+            return failure(ErrorCode::Forbidden, "local_media.asset_not_active");
+        const std::filesystem::path path{row->path_hint};
+        if (!path.is_absolute() || row->path_hint.contains('\0') || !row->device_id || row->device_id->empty() ||
+            !row->inode || row->inode->empty() || !row->file_size || *row->file_size < 0 || !row->modified_ns ||
+            row->content_fingerprint || row->media_identity_json != "{}")
+            return failure(ErrorCode::StorageFailure, "local_media.asset_identity_invalid");
+        return LocalAssetSelection{path,
+                                   std::move(row->display_name),
+                                   std::move(*row->device_id),
+                                   std::move(*row->inode),
+                                   static_cast<std::uint64_t>(*row->file_size),
+                                   *row->modified_ns};
+    });
+}
+
+Result<bool> DatabaseService::local_asset_revoked(domain::LocalAssetId asset, const domain::ProviderId& owner) const
+{
+    return transact(impl_->db_, TransactionMode::Read, [&](sqlite3* db) {
+        return owned_local_asset(db, asset.value().to_string(), owner).transform(is_revoked);
+    });
+}
+
+Result<void> DatabaseService::change_local_asset(domain::LocalAssetId asset, const domain::ProviderId& owner,
+                                                 LocalAssetChange change)
+{
+    const auto id{asset.value().to_string()};
+    const auto mode{change == LocalAssetChange::Activate ? TransactionMode::ActivateAuthorization
+                                                         : TransactionMode::Write};
+    return transact(impl_->db_, mode, [&](sqlite3* db) -> Result<void> {
+        const auto row{owned_local_asset(db, id, owner)};
+        if (!row)
+        {
+            if (change == LocalAssetChange::DiscardStaged && row.error().code_ == ErrorCode::NotFound)
+                return {};
+            return std::unexpected{row.error()};
+        }
+        const bool staged{row->authorization_state == "staged"};
+        const auto now{
+            std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now()).time_since_epoch().count()};
+        switch (change)
+        {
+        case LocalAssetChange::Activate:
+            if (!staged)
+                return failure(ErrorCode::InvalidState, "local_media.asset_not_staged");
+            return write_local_asset(db,
+                                     "UPDATE local_assets SET authorization_state='active',updated_at=?2 "
+                                     "WHERE asset_id=?1",
+                                     id, now);
+        case LocalAssetChange::DiscardStaged:
+            return staged ? write_local_asset(db, "DELETE FROM local_assets WHERE asset_id=?1", id) : Result<void>{};
+        case LocalAssetChange::Revoke:
+            if (is_revoked(*row))
+                return {};
+            return write_local_asset(db,
+                                     "UPDATE local_assets SET authorization_state='revoked_pending',updated_at=?2 "
+                                     "WHERE asset_id=?1",
+                                     id, now);
+        case LocalAssetChange::FinishRevocation:
+            if (!is_revoked(*row))
+                return failure(ErrorCode::InvalidState, "local_media.asset_not_revoked");
+            if (row->authorization_state == "revoked")
+                return {};
+            return write_local_asset(
+                db,
+                "UPDATE local_assets SET authorization_state='revoked',path_hint='',"
+                "display_name='',device_id=NULL,inode=NULL,file_size=NULL,modified_ns=NULL,"
+                "content_fingerprint=NULL,media_identity_json='{}',updated_at=?2 WHERE asset_id=?1",
+                id, now);
+        }
+        return failure(ErrorCode::InvalidArgument, "local_media.asset_change_invalid");
     });
 }
 

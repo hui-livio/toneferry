@@ -1171,7 +1171,9 @@ TEST_CASE("desktop worker applies atomic SQLite storage batches and observes dis
         if (disabled)
             REQUIRE(sqlite3_exec(raw, "UPDATE plugins SET state='disabled' WHERE plugin_id='toneferry.local-file'",
                                  nullptr, nullptr, nullptr) == SQLITE_OK);
-        REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "Storage probe"));
+        const auto lifetime{disabled ? arch::LocalFileLifetime::TemporarySample
+                                     : arch::LocalFileLifetime::UserSelection};
+        REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "Storage probe", lifetime));
         arch::LocalPlaybackState state{};
         REQUIRE(wait_for([&] {
             state = session.poll().state_;
@@ -1192,6 +1194,19 @@ TEST_CASE("desktop worker applies atomic SQLite storage batches and observes dis
         CHECK(std::string_view{reinterpret_cast<const char*>(sqlite3_column_text(statement, 0))} == expected);
     }
     CHECK(sqlite3_step(statement) == SQLITE_DONE);
+    sqlite3_stmt*                                                    authRows{};
+    const auto                                                       authPrepared{sqlite3_prepare_v2(
+        raw, "SELECT provider_id, display_name, authorization_state FROM local_assets", -1, &authRows, nullptr)};
+    const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> authResult{authRows, sqlite3_finalize};
+    REQUIRE(authPrepared == SQLITE_OK);
+    REQUIRE(sqlite3_step(authRows) == SQLITE_ROW);
+    for (const auto [column, value] : {
+             std::pair{0, "toneferry.local-file"},
+             {1, "Storage probe"       },
+             {2, "active"              }
+    })
+        CHECK(std::string_view{reinterpret_cast<const char*>(sqlite3_column_text(authRows, column))} == value);
+    CHECK(sqlite3_step(authRows) == SQLITE_DONE);
 }
 
 TEST_CASE("desktop controls remain usable across pre-PCM resume and natural completion")

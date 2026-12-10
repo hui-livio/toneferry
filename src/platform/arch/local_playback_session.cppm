@@ -9,6 +9,14 @@ import ToneFerry.Core.Plugin;
 export namespace tone_ferry::platform::arch
 {
 
+/** en: Only explicitly selected files may receive durable grants; temporary bundled samples never do.
+ * zh_CN: 仅明确选择的文件可持久化授权；临时解出的随包样例不会持久化。 */
+enum class LocalFileLifetime : std::uint8_t
+{
+    UserSelection,
+    TemporarySample
+};
+
 /** en: Owner-thread playback states. OutputClosed requires restarting the session before playing again.
  * zh_CN: 拥有者线程上的播放状态；OutputClosed 表示须重启会话后才能继续播放。
  */
@@ -80,10 +88,12 @@ public:
      * zh_CN: 在本会话存活期间借用本地源控制接口，仅供拥有者线程调用。
      */
     [[nodiscard]] core::application::PluginApplicationService& plugins() noexcept;
-    /** en: A selected absolute path or trusted sample replaces the current track. Only the latest choice starts after teardown; explicit stop teardown returns Busy.
- * zh_CN: 仅接受用户选择的绝对路径或可信样例。换曲取消旧任务，收尾后只启动最后一次选择；显式停止收尾中返回 Busy。
- */
-    [[nodiscard]] core::application::Status open_file(std::filesystem::path path, std::string displayName);
+    /** en: A selected absolute path or trusted sample replaces the current track. With storage enabled, only user
+     * selections are persisted. Only the latest choice starts after teardown; explicit stop teardown returns Busy.
+     * zh_CN: 仅接受用户选择的绝对路径或可信样例；启用存储时只持久化用户选件。
+     * 换曲收尾后只启动最后一次选择；显式停止收尾中返回 Busy。 */
+    [[nodiscard]] core::application::Status open_file(std::filesystem::path path, std::string displayName,
+                                                      LocalFileLifetime lifetime = LocalFileLifetime::UserSelection);
     /** en: Requests retained pause while opening or playing. Preparation can still fail; poll for Paused before resuming.
  * zh_CN: 打开中或播放中请求保留管线的暂停；准备仍可能失败，轮询至 Paused 后才能继续。
  */

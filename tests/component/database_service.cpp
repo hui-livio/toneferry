@@ -8,6 +8,7 @@ import std;
 import ToneFerry.Core.Data;
 import ToneFerry.Core.Domain;
 import ToneFerry.Platform.Arch.InstanceLock;
+import ToneFerry.Platform.Arch.LocalFileHost;
 
 namespace
 {
@@ -774,4 +775,104 @@ TEST_CASE("local queue replacement preserves retained metadata and rolls back on
     CHECK(empty->revision_ == 3);
     CHECK(empty->items_.empty());
     CHECK_FALSE(empty->current_);
+}
+
+TEST_CASE("DB-04 persisted local grants recheck the selected file and retain revocation", "[database][local-assets]")
+{
+    using tone_ferry::platform::arch::InstanceLock;
+    const auto              make_host{[](data::DatabaseService& db) {
+        using namespace tone_ferry::platform::arch;
+        return make_local_file_host(
+            LocalAssetStore{.stage_   = [&db](auto asset, const auto& owner, const auto& selection,
+                                              const auto&) { return db.stage_local_asset(asset, owner, selection); },
+                            .load_    = [&db](auto asset, const auto& owner,
+                                              const auto&) { return db.load_active_local_asset(asset, owner); },
+                            .revoked_ = [&db](auto asset, const auto& owner,
+                                              const auto&) { return db.local_asset_revoked(asset, owner); },
+                            .change_  = [&db](auto asset, const auto& owner, auto change,
+                                              const auto&) { return db.change_local_asset(asset, owner, change); }});
+    }};
+    const DatabaseDirectory directory;
+    const auto              lock{InstanceLock::acquire(directory.data_directory())};
+    REQUIRE(lock);
+    const auto path{directory.root() / "selected.flac"};
+    std::ofstream{path} << "original";
+    const domain::ProviderId            owner{"toneferry.local-file"};
+    const auto                          operation{[&](const domain::ProviderId& provider) {
+        return domain::OperationContext{.operationId_ = domain::OperationId{domain::Uuid::random_v4()},
+                                        .deadline_    = domain::SteadyTimePoint::clock::now() + std::chrono::seconds{5},
+                                        .cancellation_{},
+                                        .retryBudget_{},
+                                        .provider_ = provider};
+    }};
+    std::optional<domain::LocalAssetId> id;
+    const domain::LocalAssetId          staged{domain::Uuid::random_v4()};
+    std::optional<domain::LocalAssetId> pending;
+    {
+        const auto db{data::DatabaseService::open(directory.data_directory())};
+        REQUIRE(db);
+        const auto host{make_host(**db)};
+        const auto grant{host->authorize({path, "Selected"}, operation(owner))};
+        if (!grant)
+            FAIL(grant.error().messageKey_);
+        id = grant->asset_;
+        const auto metadata{(*db)->load_active_local_asset(*id, owner)};
+        REQUIRE(metadata);
+        REQUIRE((*db)->stage_local_asset(staged, owner, *metadata));
+        const auto pendingGrant{host->authorize({path, "Pending revoke"}, operation(owner))};
+        REQUIRE(pendingGrant);
+        pending = pendingGrant->asset_;
+        REQUIRE((*db)->change_local_asset(*pending, owner, data::LocalAssetChange::Revoke));
+    }
+    {
+        const auto db{data::DatabaseService::open(directory.data_directory())};
+        REQUIRE(db);
+        const auto host{make_host(**db)};
+        for (const auto inactive : {staged, *pending})
+        {
+            const auto rejected{host->reissue_asset_ref(inactive, operation(owner))};
+            REQUIRE_FALSE(rejected);
+            CHECK(rejected.error().code_ == domain::ErrorCode::Forbidden);
+        }
+        REQUIRE(host->revoke_asset(*pending, operation(owner)));
+        Probe rows{directory.database_path()};
+        CHECK(rows.scalar("SELECT count(*) FROM local_assets WHERE authorization_state='revoked' AND "
+                          "path_hint='' AND device_id IS NULL AND inode IS NULL") == "1");
+        const auto foreign{host->reissue_asset_ref(*id, operation(domain::ProviderId{"fixture.other"}))};
+        REQUIRE_FALSE(foreign);
+        CHECK(foreign.error().code_ == domain::ErrorCode::Forbidden);
+        auto       ctx{operation(owner)};
+        const auto ref{host->reissue_asset_ref(*id, ctx)};
+        REQUIRE(ref);
+        const auto described{host->describe(*ref, ctx)};
+        REQUIRE(described);
+        CHECK(described->displayName_ == "Selected");
+        const auto renamed{directory.root() / "original.flac"};
+        fs::rename(path, renamed);
+        const auto missing{host->reissue_asset_ref(*id, operation(owner))};
+        REQUIRE_FALSE(missing);
+        CHECK(missing.error().code_ == domain::ErrorCode::NotFound);
+        fs::create_symlink(renamed, path);
+        const auto symlink{host->reissue_asset_ref(*id, operation(owner))};
+        REQUIRE_FALSE(symlink);
+        CHECK(symlink.error().code_ == domain::ErrorCode::Forbidden);
+        REQUIRE(fs::remove(path));
+        std::ofstream{path} << "replacement";
+        const auto replaced{host->reissue_asset_ref(*id, operation(owner))};
+        REQUIRE_FALSE(replaced);
+        CHECK(replaced.error().code_ == domain::ErrorCode::IntegrityFailure);
+        REQUIRE(fs::remove(path));
+        REQUIRE(host->revoke_asset(*id, operation(owner)));
+    }
+    fs::rename(directory.root() / "original.flac", path);
+    const auto db{data::DatabaseService::open(directory.data_directory())};
+    REQUIRE(db);
+    const auto host{make_host(**db)};
+    const auto revoked{host->reissue_asset_ref(*id, operation(owner))};
+    REQUIRE_FALSE(revoked);
+    CHECK(revoked.error().code_ == domain::ErrorCode::Forbidden);
+    REQUIRE(host->revoke_asset(*id, operation(owner)));
+    const auto fresh{host->authorize({path, "Selected again"}, operation(owner))};
+    REQUIRE(fresh);
+    CHECK(fresh->asset_ != *id);
 }

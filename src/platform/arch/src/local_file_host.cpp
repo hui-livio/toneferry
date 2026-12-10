@@ -11,6 +11,7 @@ module ToneFerry.Platform.Arch.LocalFileHost;
 
 import std;
 import ToneFerry.Core.Audio;
+import ToneFerry.Core.Data;
 import ToneFerry.Core.Domain;
 import ToneFerry.Core.Plugin;
 
@@ -20,6 +21,7 @@ namespace
 {
 
 namespace audio  = core::audio;
+namespace data   = core::data;
 namespace domain = core::domain;
 namespace plugin = core::plugin;
 using Context    = domain::OperationContext;
@@ -285,7 +287,13 @@ class LocalFileHost final : public plugin::LocalMediaHost
         Authorization        state_{Authorization::Staged};
     };
 
-    /* shortcut: 授权仅在当前进程有效，接入 S3 Repository 时持久化授权与撤销。 */
+public:
+    explicit LocalFileHost(LocalAssetStore store = {}) : store_{std::move(store)}
+    {
+    }
+
+private:
+    LocalAssetStore                       store_;
     std::map<domain::Uuid::Bytes, Record> records_;
     std::mutex                            mutex_;
 
@@ -306,6 +314,20 @@ class LocalFileHost final : public plugin::LocalMediaHost
 
     [[nodiscard]] domain::Result<Media> active_media(domain::LocalAssetId asset, const Context& context)
     {
+        if (store_.load_)
+        {
+            return store_.load_(asset, *context.provider_, context).transform([&](data::LocalAssetSelection stored) {
+                return Media{
+                    std::move(stored.path_),
+                    {std::move(stored.deviceId_), std::move(stored.inode_), stored.size_, stored.modifiedNs_,
+                                          std::nullopt},
+                    {.asset_       = asset,
+                                          .displayName_ = std::move(stored.displayName_),
+                                          .mediaType_   = {},
+                                          .sizeBytes_   = stored.size_}
+                };
+            });
+        }
         const std::scoped_lock lock{mutex_};
         const auto             record{find_owned(asset, context)};
         if (!record)
@@ -334,6 +356,16 @@ class LocalFileHost final : public plugin::LocalMediaHost
             .mediaType_   = {},
             .sizeBytes_   = file->identity_.size_,
         };
+        if (store_.stage_)
+        {
+            const auto& identity{file->identity_};
+            return store_
+                .stage_(asset, *context.provider_,
+                        {selection.path_, selection.displayName_, identity.deviceId_, identity.inode_, identity.size_,
+                         identity.modifiedNs_},
+                        context)
+                .transform([&] { return std::move(description); });
+        }
         Record record{
             *context.provider_, Media{selection.path_, std::move(file->identity_), description}
         };
@@ -347,6 +379,12 @@ class LocalFileHost final : public plugin::LocalMediaHost
 
     [[nodiscard]] Status do_activate_authorization(domain::LocalAssetId asset, const Context& context) override
     {
+        if (store_.change_)
+        {
+            if (auto active{check_active(context)}; !active)
+                return active;
+            return store_.change_(asset, *context.provider_, data::LocalAssetChange::Activate, context);
+        }
         const std::scoped_lock lock{mutex_};
         const auto             record{find_owned(asset, context)};
         if (!record)
@@ -368,6 +406,9 @@ class LocalFileHost final : public plugin::LocalMediaHost
     [[nodiscard]] Status do_rollback_authorize(const plugin::LocalMediaDescription& description,
                                                const Context&                       context) override
     {
+        if (store_.change_)
+            return store_.change_(description.asset_, *context.provider_, data::LocalAssetChange::DiscardStaged,
+                                  context);
         const std::scoped_lock lock{mutex_};
         const auto             record{find_owned(description.asset_, context)};
         if (!record)
@@ -413,6 +454,8 @@ class LocalFileHost final : public plugin::LocalMediaHost
 
     [[nodiscard]] Status do_persist_revocation(domain::LocalAssetId asset, const Context& context) override
     {
+        if (store_.change_)
+            return store_.change_(asset, *context.provider_, data::LocalAssetChange::Revoke, context);
         const std::scoped_lock lock{mutex_};
         const auto             record{find_owned(asset, context)};
         if (!record)
@@ -426,6 +469,8 @@ class LocalFileHost final : public plugin::LocalMediaHost
     [[nodiscard]] domain::Result<bool> do_is_revocation_persisted(domain::LocalAssetId asset,
                                                                   const Context&       context) override
     {
+        if (store_.revoked_)
+            return store_.revoked_(asset, *context.provider_, context);
         const std::scoped_lock lock{mutex_};
         return find_owned(asset, context).transform([](const Record* record) {
             return record->state_ == Authorization::Revoked;
@@ -434,6 +479,8 @@ class LocalFileHost final : public plugin::LocalMediaHost
 
     [[nodiscard]] Status do_cleanup_revoked_asset(domain::LocalAssetId asset, const Context& context) override
     {
+        if (store_.change_)
+            return store_.change_(asset, *context.provider_, data::LocalAssetChange::FinishRevocation, context);
         const std::scoped_lock lock{mutex_};
         const auto             record{find_owned(asset, context)};
         if (!record)
@@ -454,6 +501,13 @@ class LocalFileHost final : public plugin::LocalMediaHost
 std::unique_ptr<core::plugin::LocalMediaHost> make_local_file_host()
 {
     return std::make_unique<LocalFileHost>();
+}
+
+std::unique_ptr<core::plugin::LocalMediaHost> make_local_file_host(LocalAssetStore store)
+{
+    if (!store.stage_ || !store.load_ || !store.revoked_ || !store.change_)
+        throw std::invalid_argument("LocalFileHost requires a complete persistent store");
+    return std::make_unique<LocalFileHost>(std::move(store));
 }
 
 } /* namespace tone_ferry::platform::arch */

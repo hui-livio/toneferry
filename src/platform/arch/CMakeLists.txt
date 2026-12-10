@@ -6,7 +6,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 
     add_library(toneferry_arch_local_file_host STATIC src/local_file_host.cpp)
     target_sources(toneferry_arch_local_file_host PUBLIC FILE_SET CXX_MODULES FILES local_file_host.cppm)
-    target_link_libraries(toneferry_arch_local_file_host PUBLIC toneferry::core_plugin PRIVATE Threads::Threads)
+    target_link_libraries(toneferry_arch_local_file_host PUBLIC toneferry::core_plugin toneferry::core_data PRIVATE Threads::Threads)
     toneferry_enable_warnings(toneferry_arch_local_file_host)
 endif()
 

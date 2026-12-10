@@ -48,6 +48,43 @@ public:
             [&root](const domain::OperationContext& context, app::DomainWork work, app::DomainCompletion completion) {
                 return root.post(app::WorkerDomain::Database, context, std::move(work), std::move(completion));
             }};
+        assetStore_ = LocalAssetStore{
+            .stage_ =
+                [this, post](domain::LocalAssetId asset, const domain::ProviderId& owner,
+                             const core::data::LocalAssetSelection& selection,
+                             const domain::OperationContext&        context) {
+                    return detail::on_database(post, context, [this, asset, owner, selection] {
+                        return database_->stage_local_asset(asset, owner, selection);
+                    });
+                },
+            .load_ =
+                [this, post](domain::LocalAssetId asset, const domain::ProviderId& owner,
+                             const domain::OperationContext& context) {
+                    return detail::on_database(post, context, [this, asset, owner] {
+                        return database_->load_active_local_asset(asset, owner);
+                    });
+                },
+            .revoked_ =
+                [this, post](domain::LocalAssetId asset, const domain::ProviderId& owner,
+                             const domain::OperationContext& context) {
+                    return detail::on_database(
+                        post, context, [this, asset, owner] { return database_->local_asset_revoked(asset, owner); });
+                },
+            .change_ =
+                [this, post](domain::LocalAssetId asset, const domain::ProviderId& owner,
+                             core::data::LocalAssetChange change, const domain::OperationContext& context) {
+                    auto request{context};
+                    if (change == core::data::LocalAssetChange::DiscardStaged)
+                    {
+                        /* en: Rollback only deletes an inactive row and must be attempted even after cancellation.
+                     * zh_CN: 回滚仅删除未激活记录，即使调用已取消也须尝试。 */
+                        request.cancellation_ = {};
+                        request.deadline_     = domain::SteadyTimePoint::clock::now() + 5s;
+                    }
+                    return detail::on_database(post, request, [this, asset, owner, change] {
+                        return database_->change_local_asset(asset, owner, change);
+                    });
+                }};
         storageReader_ = [this, post](const quickjs::StorageScope& scope, std::string_view key,
                                       const domain::OperationContext& context) {
             return detail::on_database(post, context, [this, scope = storage_scope(scope), key = std::string{key}] {
@@ -65,6 +102,12 @@ public:
                                            return database_->apply_plugin_storage(scope, changes);
                                        });
         };
+    }
+
+    std::unique_ptr<plugin::LocalMediaHost> make_track_host(LocalFileLifetime lifetime) const
+    {
+        return assetStore_.stage_ && lifetime == LocalFileLifetime::UserSelection ? make_local_file_host(assetStore_)
+                                                                                  : make_local_file_host();
     }
 
     app::Status start_plugin_worker() override
@@ -176,6 +219,7 @@ private:
         return {scope.plugin_, scope.version_, scope.quotaBytes_, scope.maxKeys_};
     }
 
+    LocalAssetStore                                assetStore_;
     quickjs::StorageWriter                         storageWriter_;
     quickjs::StorageHost                           storageReader_;
     std::filesystem::path                          dataDirectory_;
@@ -199,10 +243,9 @@ enum class Control
 struct Track
 {
     app::PlaybackEventContext attempt_;
-    /* en: Keep each grant only for its track so repeated opens do not accumulate authorization.
- * zh_CN: 授权仅随本次曲目存活；连续打开不会累积授权。
- */
-    std::unique_ptr<plugin::LocalMediaHost> host_{platform::arch::make_local_file_host()};
+    /* en: Keep short-lived references scoped to this track, even when the authorization is durable.
+     * zh_CN: 即使授权持久化，短期引用仍仅随本次曲目存活。 */
+    std::unique_ptr<plugin::LocalMediaHost> host_;
     std::optional<domain::LocalAssetId>     asset_{};
     std::optional<std::uint32_t>            targetMs_{};
     std::atomic<std::uint32_t>              durationMs_{};
@@ -212,7 +255,7 @@ struct Track
         return {
             domain::SourceId{asset_->value()}, durationMs_.load() != 0, {.extent_ = domain::MediaExtent::FullTrack}};
     }
-    std::optional<plugin::PlaybackRef>   playback_{};
+    plugin::LocalMediaHost::ByteStream   stream_;
     std::optional<app::OutputCheckpoint> checkpoint_{};
     std::optional<domain::ErrorCode>     stopError_{};
     std::atomic<bool>                    startReady_{};
@@ -332,16 +375,11 @@ app::Status finish_tail(Track& track, audio::IAudioOutput& output, audio::PcmFor
     return current.check_active(domain::SteadyTimePoint::clock::now());
 }
 
-app::Status play_track(Track& track, audio::IAudioOutput& output, audio::PcmFormat format,
+app::Status play_track(Track& track, audio::IByteStream& stream, audio::IAudioOutput& output, audio::PcmFormat format,
                        const domain::OperationContext& current, std::stop_token stop)
 {
     const std::stop_callback cancel{stop, [&current] { current.cancellation_.cancel(); }};
-    auto                     stream{track.host_->open_stream(*track.playback_, current)};
-    if (!stream)
-    {
-        return std::unexpected(std::move(stream.error()));
-    }
-    app::Status played;
+    app::Status              played;
     try
     {
         played = output.start();
@@ -351,7 +389,7 @@ app::Status play_track(Track& track, audio::IAudioOutput& output, audio::PcmForm
             const auto                       anchor{track.targetMs_.value_or(0)};
             auto                             nextSample{domain::SteadyTimePoint::min()};
             played = platform::ffmpeg::submit_local_flac(
-                **stream, output, format, current,
+                stream, output, format, current,
                 [&] {
                     const auto now{domain::SteadyTimePoint::clock::now()};
                     clock.emplace(track.attempt_.session_, track.attempt_.generation_, format.sampleRate_, anchor, now);
@@ -557,7 +595,7 @@ public:
         return posted;
     }
 
-    app::Status open_file(std::filesystem::path path, std::string displayName)
+    app::Status open_file(std::filesystem::path path, std::string displayName, LocalFileLifetime lifetime)
     {
         if (closing_ || !root_.accepts_commands())
         {
@@ -588,7 +626,7 @@ public:
             {
                 return std::unexpected(loaded.error().error_);
             }
-            auto track{std::make_shared<Track>(player_.event_context())};
+            auto track{std::make_shared<Track>(player_.event_context(), services_.make_track_host(lifetime))};
             /* en: shortcut: cap the track, including subsequent seeks, at one hour until I/O has separate deadlines.
              * zh_CN: 整轨及后续定位共用一小时上限，待读写具备独立截止后移除。
              */
@@ -838,7 +876,12 @@ private:
                     services_.discard_failed_provider(resolved.error().code_);
                     return std::unexpected(std::move(resolved.error()));
                 }
-                track->playback_.emplace(std::move(*resolved));
+                /* en: Redeem and recheck the persisted grant on Plugin before Audio receives the independent stream.
+                 * zh_CN: 在 Plugin 域兑换引用并复验持久化授权，再将独立文件流交给 Audio。 */
+                auto stream{track->host_->open_stream(*resolved, current)};
+                if (!stream)
+                    return std::unexpected{std::move(stream.error())};
+                track->stream_ = std::move(*stream);
                 return {};
             },
             [this, track, context](domain::OperationId, app::Status status) noexcept {
@@ -859,14 +902,15 @@ private:
                         }
                     }
                     static_cast<void>(player_.handle(app::BufferingStarted{track->attempt_}));
-                    /* en: Reuse the operation context so Audio can redeem the same scoped reference.
- * zh_CN: 沿用同一操作上下文，使 Audio 能凭同一作用域的引用开流。
- */
+                    /* en: Move the verified stream to Audio; decoding and PCM delivery never wait for Database.
+                     * zh_CN: 将已核验的流移交 Audio，解码和 PCM 提交不等待 Database。 */
                     auto queued{root_.post_audio(
                         context,
-                        [track](audio::IAudioOutput& output, audio::PcmFormat format,
-                                const domain::OperationContext& current,
-                                std::stop_token stop) { return play_track(*track, output, format, current, stop); },
+                        [track, stream = std::move(track->stream_)](
+                            audio::IAudioOutput& output, audio::PcmFormat format,
+                            const domain::OperationContext& current, std::stop_token stop) {
+                            return play_track(*track, *stream, output, format, current, stop);
+                        },
                         [this, track](domain::OperationId, app::Status result) noexcept {
                             finish(*track, std::move(result));
                         })};
@@ -931,7 +975,7 @@ private:
                 track.positionMs_        = *target;
                 track.startReady_        = false;
                 track.checkpoint_.reset();
-                track.playback_.reset();
+                track.stream_.reset();
                 track.control_ = player_.snapshot().intent_ == app::PlaybackIntent::Pause ? Control::PauseRequested
                                                                                           : Control::Running;
                 static_cast<void>(submit(selected, std::nullopt));
@@ -1039,9 +1083,10 @@ app::PluginApplicationService& LocalPlaybackSession::plugins() noexcept
 {
     return *impl_;
 }
-app::Status LocalPlaybackSession::open_file(std::filesystem::path path, std::string displayName)
+app::Status LocalPlaybackSession::open_file(std::filesystem::path path, std::string displayName,
+                                            LocalFileLifetime lifetime)
 {
-    return impl_->open_file(std::move(path), std::move(displayName));
+    return impl_->open_file(std::move(path), std::move(displayName), lifetime);
 }
 app::Status LocalPlaybackSession::pause()
 {
