@@ -1174,8 +1174,13 @@ Result<domain::AggregateRevision> DatabaseService::replace_local_queue(std::span
 {
     std::set<std::string> ids;
     for (const auto& item : items)
-        if (!ids.insert(item.id_.value().to_string()).second)
+    {
+        /* en: Name the pair to avoid clang-tidy 23.1.5 crashing when it analyzes a member of the temporary.
+         * zh_CN: 为返回的 pair 命名，避免 clang-tidy 23.1.5 分析临时对象的成员时崩溃。 */
+        const auto insertion{ids.insert(item.id_.value().to_string())};
+        if (!insertion.second)
             return failure(ErrorCode::InvalidArgument, "queue.duplicateItem");
+    }
     if (current && !ids.contains(current->value().to_string()))
         return failure(ErrorCode::InvalidArgument, "queue.currentNotInQueue");
     return transact(impl_->db_, TransactionMode::Write, [&](sqlite3* db) -> Result<domain::AggregateRevision> {
