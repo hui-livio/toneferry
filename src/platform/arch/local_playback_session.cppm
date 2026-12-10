@@ -97,11 +97,16 @@ public:
      * 换曲收尾后只启动最后一次选择；显式停止收尾中返回 Busy。 */
     [[nodiscard]] core::application::Status open_file(std::filesystem::path path, std::string displayName,
                                                       LocalFileLifetime lifetime = LocalFileLifetime::UserSelection);
-    /** en: Explicitly starts the item recovered at startup from zero. Its current public local source and grant
-     * are rechecked before opening media; failures after admission are reported by poll(). Never uses a checkpoint.
-     * zh_CN: 显式从头播放启动时恢复的当前项。开流前重验当前公共本地来源和授权；准入后的失败通过 poll() 交付。
-     * 不使用检查点。 */
+    /** en: Explicitly plays the startup item from zero, including after a failed resume. Rechecks the current public
+     * local source and grant before opening media. Never uses a checkpoint; poll() reports failures after admission.
+     * zh_CN: 显式从头播放启动时恢复的当前项，包括续播失败后。开流前重验当前公共本地来源和授权。
+     * 不使用检查点；准入后的失败通过 poll() 交付。 */
     [[nodiscard]] core::application::Status play_restored_from_start();
+    /** en: Explicitly resumes the startup item if its current local source reauthorizes and matches the saved media.
+     * Requires a nonzero checkpoint. Core authorizes the offset; failures after admission are reported by poll().
+     * zh_CN: 显式续播启动时恢复的当前项，要求非零检查点且当前本地来源重新验权后匹配已保存媒体。
+     * 偏移由 Core 授权；准入后的失败通过 poll() 交付。 */
+    [[nodiscard]] core::application::Status resume_restored();
     /** en: Requests retained pause while opening or playing. Preparation can still fail; poll for Paused before resuming.
  * zh_CN: 打开中或播放中请求保留管线的暂停；准备仍可能失败，轮询至 Paused 后才能继续。
  */
