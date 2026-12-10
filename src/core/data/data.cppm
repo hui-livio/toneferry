@@ -73,9 +73,9 @@ struct LocalQueueSelection
  * zh_CN: 固定队列的自有快照。向量顺序为已保存的列表顺序；初始空队列的修订号为零。 */
 struct LocalQueueSnapshot
 {
-    domain::AggregateRevision          revision_{};
-    std::vector<LocalQueueItem>        items_;
-    std::optional<domain::QueueItemId> current_;
+    domain::AggregateRevision           revision_{};
+    std::vector<LocalQueueItem>         items_;
+    std::optional<domain::QueueItemId>  current_;
     std::optional<LocalQueueCheckpoint> checkpoint_;
     std::optional<LocalQueueSelection>  selection_;
 };
@@ -178,6 +178,18 @@ public:
      * zh_CN: 在 Database 域从同一快照读取固定队列及当前项的检查点和公共来源选择。队列数据损坏时返回
      * StorageFailure；无效提示不返回，也不修改已存数据。 */
     [[nodiscard]] domain::Result<LocalQueueSnapshot> load_local_queue() const;
+
+    /** en: On Database, inserts a new track, public local source and queue item after the current item (or at
+     * the end if none), selects it and clears the old checkpoint in one revision-checked transaction. The asset
+     * must be active and belong to owner. Stale revisions return Conflict; shuffle is not supported. Checks
+     * cancellation and deadline before the transaction and commit; acquiring the write lock may block.
+     * zh_CN: 在 Database 域同一修订校验事务内新建曲目、公共本地来源和队列项，插在当前项后（无当前项则追加），
+     * 选中新项并清除旧检查点。资产须已激活且属于 owner；修订号过时返回 Conflict。本切片不支持随机队列。
+     * 事务开始及提交前检查取消和截止时间，获取写锁时可能阻塞。 */
+    [[nodiscard]] domain::Result<domain::AggregateRevision>
+    insert_local_playback(const LocalQueueItem& item, domain::LocalAssetId asset, domain::SourceId source,
+                          const domain::ProviderId& owner, domain::AggregateRevision expectedRevision,
+                          domain::SteadyTimePoint deadline, domain::CancellationView cancellation = {});
 
     /** en: On Database, upserts the verified current item's checkpoint or clears it for nullopt, without changing
      * queue revision. Stale item or revision returns Conflict; invalid edition or unrelated source is rejected.

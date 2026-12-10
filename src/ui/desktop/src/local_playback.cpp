@@ -97,6 +97,8 @@ QString playback_error(domain::ErrorCode code, std::string_view messageKey = {},
     if (messageKey == "local_playback.saved_source_unavailable" || messageKey == "local_media.asset_not_active" ||
         messageKey == "local_media.asset_not_found")
         return text("The saved source is unavailable. Choose the file again.");
+    if (messageKey.starts_with("queue.") || messageKey.starts_with("database."))
+        return text("The file could not be saved as the current item. Try opening it again.");
     if (needs_file_reselection(code, messageKey))
     {
         return code == domain::ErrorCode::IntegrityFailure
@@ -725,10 +727,12 @@ LocalPlayback::~LocalPlayback()
  */
     }
 }
+
 app::Status LocalPlayback::start()
 {
     return impl_->start();
 }
+
 app::Status LocalPlayback::shutdown()
 {
     return impl_->shutdown();

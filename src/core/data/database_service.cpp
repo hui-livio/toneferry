@@ -410,6 +410,7 @@ Result<void> initialize(sqlite3* db)
     }
     return execute(db, "COMMIT", "database.commitMigration");
 }
+
 constexpr char kFontScaleKey[]{"appearance.fontScale"};
 
 bool valid_font_scale(int percent)
@@ -675,25 +676,42 @@ Result<QueueRead> read_local_queue(sqlite3* db)
     return queue;
 }
 
-Result<void> edit_local_queue(sqlite3* db, const char* sql, const auto&... bind)
+Result<void> write_queue_rows(sqlite3* db, const char* sql, const auto&... bind)
 {
     auto statement{prepare(db, sql, "queue.write")};
     if (!statement)
         return std::unexpected{std::move(statement.error())};
     auto*                       row{statement->get()};
-    int                         index{1};
+    int                         index{};
     [[maybe_unused]] const auto bindField{[&](const auto& value) {
         ++index;
-        if constexpr (std::same_as<std::decay_t<decltype(value)>, std::string>)
-            return sqlite3_bind_text(row, index, value.c_str(), -1, SQLITE_TRANSIENT);
+        if constexpr (std::convertible_to<decltype(value), std::string_view>)
+        {
+            const std::string_view text{value};
+            return sqlite3_bind_text64(row, index, text.data(), text.size(), SQLITE_TRANSIENT, SQLITE_UTF8);
+        }
         else
             return sqlite3_bind_int64(row, index, value);
     }};
-    for (const auto code : {sqlite3_bind_text(row, 1, kLocalQueueId, -1, SQLITE_STATIC), bindField(bind)...})
+    for (const auto code : {bindField(bind)...})
         if (code != SQLITE_OK)
             return sqlite_failure(code, "queue.bind");
     const auto code{sqlite3_step(row)};
     return code == SQLITE_DONE ? Result<void>{} : sqlite_failure(code, "queue.write");
+}
+
+Result<void> edit_local_queue(sqlite3* db, const char* sql, const auto&... bind)
+{
+    return write_queue_rows(db, sql, std::string_view{kLocalQueueId}, bind...);
+}
+
+Result<void> check_queue_write(domain::SteadyTimePoint deadline, const domain::CancellationView& cancellation)
+{
+    if (cancellation.is_cancelled())
+        return failure(ErrorCode::Cancelled, "queue.writeCancelled");
+    if (domain::SteadyTimePoint::clock::now() >= deadline)
+        return failure(ErrorCode::DeadlineExceeded, "queue.writeDeadline");
+    return {};
 }
 
 Result<local_assets> owned_local_asset(sqlite3* db, const std::string& id, const domain::ProviderId& owner)
@@ -763,9 +781,11 @@ auto transact(Database& db, TransactionMode mode, Operation operation) -> std::i
     {
         return std::unexpected{std::move(begun.error())};
     }
+
     struct RollbackIfActive
     {
         Database& db_;
+
         ~RollbackIfActive()
         {
             /* en: COMMIT failure may leave the transaction open. If rollback cannot end it, retire the connection.
@@ -780,6 +800,7 @@ auto transact(Database& db, TransactionMode mode, Operation operation) -> std::i
             }
         }
     } guard{db};
+
     auto result{operation(db.get())};
     if (result)
     {
@@ -804,6 +825,7 @@ struct DatabaseService::Impl
 DatabaseService::DatabaseService(std::unique_ptr<Impl> impl) : impl_{std::move(impl)}
 {
 }
+
 DatabaseService::~DatabaseService() = default;
 
 Result<std::unique_ptr<DatabaseService>> DatabaseService::open(const std::filesystem::path& dataDirectory)
@@ -896,6 +918,103 @@ Result<LocalQueueSnapshot> DatabaseService::load_local_queue() const
         if (!queue)
             return std::unexpected{std::move(queue.error())};
         return std::move(queue->snapshot_);
+    });
+}
+
+Result<domain::AggregateRevision>
+DatabaseService::insert_local_playback(const LocalQueueItem& item, domain::LocalAssetId asset, domain::SourceId source,
+                                       const domain::ProviderId& owner, domain::AggregateRevision expectedRevision,
+                                       domain::SteadyTimePoint deadline, domain::CancellationView cancellation)
+{
+    if (auto active{check_queue_write(deadline, cancellation)}; !active)
+        return std::unexpected{std::move(active.error())};
+    return transact(impl_->db_, TransactionMode::Write, [&](sqlite3* db) -> Result<domain::AggregateRevision> {
+        const auto previous{read_local_queue(db)};
+        if (!previous)
+            return std::unexpected{previous.error()};
+        const auto& snapshot{previous->snapshot_};
+        if (snapshot.revision_ != expectedRevision)
+            return failure(ErrorCode::Conflict, "queue.conflict");
+        if (expectedRevision >= std::numeric_limits<std::int64_t>::max())
+            return failure(ErrorCode::StorageFailure, "queue.revisionOverflow");
+        const auto next{expectedRevision + 1};
+        if (auto active{check_queue_write(deadline, cancellation)}; !active)
+            return std::unexpected{std::move(active.error())};
+        const auto assetId{asset.value().to_string()};
+        const auto grant{owned_local_asset(db, assetId, owner)};
+        if (!grant)
+            return std::unexpected{grant.error()};
+        if (grant->authorization_state != "active")
+            return failure(ErrorCode::Forbidden, "local_media.asset_not_active");
+        auto index{static_cast<std::int64_t>(snapshot.items_.size())};
+        if (snapshot.current_)
+            index = std::ranges::find(snapshot.items_, *snapshot.current_, &LocalQueueItem::id_) -
+                    snapshot.items_.begin() + 1;
+        const auto now{
+            std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now()).time_since_epoch().count()};
+        const auto itemId{item.id_.value().to_string()};
+        const auto trackId{item.track_.value().to_string()};
+        const auto sourceId{source.value().to_string()};
+        /* en: Remove the dependent checkpoint before changing its parent current-item key; all changes roll
+         * back together. Shift only list positions, retaining other entries and settings.
+         * zh_CN: 变更当前项父键之前先删除从属检查点，所有变更一并回滚。仅移动列表位置，保留其他项和设置。 */
+        if (auto cleared{edit_local_queue(db, "DELETE FROM queue_resume_checkpoint WHERE queue_id=?1")}; !cleared)
+            return std::unexpected{std::move(cleared.error())};
+        if (auto state{edit_local_queue(
+                db,
+                "INSERT INTO "
+                "queue_state(queue_id,revision,current_item_id,repeat_mode,shuffle,volume,muted,updated_at) "
+                "VALUES(?1,?2,NULL,'off',0,1.0,0,?3) ON CONFLICT(queue_id) DO UPDATE SET "
+                "current_item_id=NULL,revision=excluded.revision,updated_at=excluded.updated_at WHERE shuffle=0",
+                next, now)};
+            !state)
+            return std::unexpected{std::move(state.error())};
+        if (sqlite3_changes(db) != 1)
+            return failure(ErrorCode::InvalidState, "queue.protectedState");
+        if (auto moved{edit_local_queue(
+                db, "UPDATE queue_items SET position=-position-1 WHERE queue_id=?1 AND position>=?2", index)};
+            !moved)
+            return std::unexpected{std::move(moved.error())};
+        if (auto moved{
+                edit_local_queue(db, "UPDATE queue_items SET position=-position WHERE queue_id=?1 AND position<0")};
+            !moved)
+            return std::unexpected{std::move(moved.error())};
+        if (auto written{write_queue_rows(
+                db, "INSERT INTO tracks(track_id,title,version_json,created_at,updated_at) VALUES(?1,?2,'{}',?3,?3)",
+                trackId, grant->display_name, now)};
+            !written)
+            return std::unexpected{std::move(written.error())};
+        if (auto written{write_queue_rows(
+                db,
+                "INSERT INTO track_sources(source_id,track_id,provider_id,stable_id,quality_json,match_json,"
+                "capabilities_json,availability,revision,updated_at) "
+                "VALUES(?1,?2,?3,?4,'{}','{}','{}','available',0,?5)",
+                sourceId, trackId, owner.value(), assetId, now)};
+            !written)
+            return std::unexpected{std::move(written.error())};
+        if (auto written{edit_local_queue(
+                db,
+                "INSERT INTO queue_items(queue_id,item_id,track_id,selected_source_id,origin,position,added_at) "
+                "VALUES(?1,?2,?3,?4,'local',?5,?6)",
+                itemId, trackId, sourceId, index, now)};
+            !written)
+            return std::unexpected{std::move(written.error())};
+        if (auto selected{edit_local_queue(db, "UPDATE queue_state SET current_item_id=?2 WHERE queue_id=?1", itemId)};
+            !selected)
+            return std::unexpected{std::move(selected.error())};
+        const auto saved{read_local_queue(db)};
+        if (!saved)
+            return std::unexpected{saved.error()};
+        auto items{snapshot.items_};
+        items.insert(items.begin() + index, item);
+        const auto& result{saved->snapshot_};
+        if (result.revision_ != next || result.current_ != item.id_ || result.items_ != items || result.checkpoint_ ||
+            !result.selection_ || result.selection_->source_ != source || result.selection_->provider_ != owner ||
+            result.selection_->stableId_ != assetId)
+            return failure(ErrorCode::StorageFailure, "queue.write");
+        if (auto active{check_queue_write(deadline, cancellation)}; !active)
+            return std::unexpected{std::move(active.error())};
+        return next;
     });
 }
 

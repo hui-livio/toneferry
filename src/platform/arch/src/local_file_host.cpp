@@ -45,11 +45,14 @@ public:
     explicit FileDescriptor(int number) noexcept : number_{number}
     {
     }
+
     FileDescriptor(FileDescriptor&& other) noexcept : number_{std::exchange(other.number_, -1)}
     {
     }
+
     FileDescriptor(const FileDescriptor&)            = delete;
     FileDescriptor& operator=(const FileDescriptor&) = delete;
+
     ~FileDescriptor()
     {
         if (number_ >= 0)
@@ -57,6 +60,7 @@ public:
             static_cast<void>(::close(number_));
         }
     }
+
     [[nodiscard]] int get() const noexcept
     {
         return number_;
@@ -282,6 +286,7 @@ class LocalFileHost final : public plugin::LocalMediaHost
         Active,
         Revoked
     };
+
     struct Record
     {
         domain::ProviderId   owner_;
@@ -522,8 +527,7 @@ domain::Result<VersionedLocalMedia> snapshot_local_media(plugin::LocalMediaHost:
     const auto caps{source->capabilities()};
     /* en: shortcut: bound anonymous storage per attempt; revisit for larger files when resume needs a disk-backed path.
      * zh_CN: 临时限制单次匿名存储用量；续播需支持更大文件时再提供磁盘后端。 */
-    constexpr std::uint64_t kSnapshotLimit{64 * 1024 * 1024};
-    if (!caps.readable_ || !caps.seekable_ || !caps.finite_ || !caps.size_ || *caps.size_ > kSnapshotLimit)
+    if (!caps.readable_ || !caps.seekable_ || !caps.finite_ || !caps.size_ || *caps.size_ > kLocalMediaSnapshotLimit)
         return fail(Unsupported, "local_media.snapshot_requires_bounded_file", context);
     const auto start{source->seek({audio::SeekOrigin::Begin, 0})};
     if (!start)

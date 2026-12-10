@@ -91,11 +91,11 @@ public:
      * zh_CN: 在本会话存活期间借用本地源控制接口，仅供拥有者线程调用。
      */
     [[nodiscard]] core::application::PluginApplicationService& plugins() noexcept;
-    /** en: A selected absolute path or trusted sample replaces the current track. With storage enabled, only user
-     * selections are persisted. Only the latest choice starts after teardown; explicit stop teardown returns Busy.
-     * A verified outgoing checkpoint is captured for its own queue item and saved asynchronously.
-     * zh_CN: 仅接受用户选择的绝对路径或可信样例；启用存储时只持久化用户选件。
-     * 换曲收尾后只启动最后一次选择；显式停止收尾中返回 Busy。采集旧队列项已核验的检查点并异步写入。 */
+    /** en: Selects an absolute file path or trusted sample. With storage enabled, only user selections are persisted,
+     * after the first accepted PCM frame; poll() reports a failed transaction. The outgoing checkpoint belongs to
+     * its own item. Only the latest choice starts after teardown; explicit stop teardown returns Busy.
+     * zh_CN: 选择绝对路径的文件或可信样例。启用存储时只在首帧 PCM 被接收后持久化用户选件；事务失败通过 poll() 交付。
+     * 旧检查点仅属于旧项。换曲收尾后只启动最后一次选择；显式停止收尾中返回 Busy。 */
     [[nodiscard]] core::application::Status open_file(std::filesystem::path path, std::string displayName,
                                                       LocalFileLifetime lifetime = LocalFileLifetime::UserSelection);
     /** en: Explicitly plays the startup item from zero, including after a failed resume. Rechecks the current public
@@ -125,9 +125,9 @@ public:
  * zh_CN: 请求取消，不等待收尾；轮询至 Stopped 后可提交下一文件，OutputClosed 则不可重试。
  */
     [[nodiscard]] core::application::Status stop();
-    /** en: Delivers ready results. Playing means the output accepted PCM. After shutdown, polling returns OutputClosed.
- * zh_CN: 交付就绪结果。Playing 表示输出已接收 PCM。关停后轮询返回 OutputClosed。
- */
+    /** en: Delivers ready results. Playing means the output accepted PCM and any required insertion committed.
+     * After shutdown, polling returns OutputClosed.
+     * zh_CN: 交付就绪结果。Playing 表示输出已接收 PCM，且所需的入队事务已提交。关停后轮询返回 OutputClosed。 */
     [[nodiscard]] LocalPlaybackSnapshot poll();
     /** en: Stops admission, cancels and drains work, then releases the provider and output.
  * zh_CN: 停止接收新工作，取消并收回在途任务，再释放音源和输出。

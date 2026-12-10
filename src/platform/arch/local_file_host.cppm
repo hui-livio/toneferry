@@ -40,6 +40,10 @@ struct LocalAssetStore
  * zh_CN: 通过回调持久化授权；缺少回调时抛出 std::invalid_argument。签发引用和开流时仍核验文件，读流不调用这些回调。 */
 [[nodiscard]] std::unique_ptr<core::plugin::LocalMediaHost> make_local_file_host(LocalAssetStore store);
 
+/** en: Maximum bytes per sealed local snapshot; larger files can only play without a durable offset.
+ * zh_CN: 单个本地封印快照的字节上限；较大文件仍可播放，但不保存偏移。 */
+inline constexpr std::uint64_t kLocalMediaSnapshotLimit{64 * 1024 * 1024};
+
 /** en: Full-file version key and the read-only, seekable bytes used to compute it. The stream has one reader.
  * zh_CN: 整个文件的版本键及生成该键所用的只读、可定位字节流。流仅有一个读取方。 */
 struct VersionedLocalMedia
