@@ -902,10 +902,18 @@ Result<LocalQueueSnapshot> DatabaseService::load_local_queue() const
 Result<void> DatabaseService::save_local_queue_checkpoint(const LocalQueueItem&                      item,
                                                           domain::AggregateRevision                  expectedRevision,
                                                           const std::optional<LocalQueueCheckpoint>& checkpoint,
-                                                          domain::SteadyTimePoint                    deadline)
+                                                          domain::SteadyTimePoint                    deadline,
+                                                          domain::CancellationView                   cancellation)
 {
-    if (domain::SteadyTimePoint::clock::now() >= deadline)
-        return failure(ErrorCode::DeadlineExceeded, "queue.checkpointDeadline");
+    const auto active{[&]() -> Result<void> {
+        if (cancellation.is_cancelled())
+            return failure(ErrorCode::Cancelled, "queue.checkpointCancelled");
+        if (domain::SteadyTimePoint::clock::now() >= deadline)
+            return failure(ErrorCode::DeadlineExceeded, "queue.checkpointDeadline");
+        return {};
+    }};
+    if (auto status{active()}; !status)
+        return status;
     if (checkpoint)
     {
         const auto& edition{checkpoint->edition_};
@@ -916,8 +924,8 @@ Result<void> DatabaseService::save_local_queue_checkpoint(const LocalQueueItem& 
             return failure(ErrorCode::InvalidArgument, "queue.invalidCheckpoint");
     }
     return transact(impl_->db_, TransactionMode::Write, [&](sqlite3* db) -> Result<void> {
-        if (domain::SteadyTimePoint::clock::now() >= deadline)
-            return failure(ErrorCode::DeadlineExceeded, "queue.checkpointDeadline");
+        if (auto status{active()}; !status)
+            return status;
         const auto previous{read_local_queue(db)};
         if (!previous)
             return std::unexpected{previous.error()};
@@ -951,9 +959,7 @@ Result<void> DatabaseService::save_local_queue_checkpoint(const LocalQueueItem& 
         }
         else if (auto cleared{edit_local_queue(db, "DELETE FROM queue_resume_checkpoint WHERE queue_id=?1")}; !cleared)
             return cleared;
-        if (domain::SteadyTimePoint::clock::now() >= deadline)
-            return failure(ErrorCode::DeadlineExceeded, "queue.checkpointDeadline");
-        return {};
+        return active();
     });
 }
 

@@ -857,6 +857,16 @@ TEST_CASE("desktop explicitly starts a saved local item only after revalidation"
 
     auto expectedStoredPosition{savedPosition};
     bool shutdownChecked{};
+    const auto storedPosition{[raw] {
+        sqlite3_stmt* statement{};
+        const auto    prepared{
+            sqlite3_prepare_v2(raw, "SELECT position_ms FROM queue_resume_checkpoint", -1, &statement, nullptr)};
+        const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> row{statement, sqlite3_finalize};
+        REQUIRE(prepared == SQLITE_OK);
+        const auto stepped{sqlite3_step(statement)};
+        REQUIRE((stepped == SQLITE_ROW || stepped == SQLITE_DONE));
+        return static_cast<std::uint32_t>(stepped == SQLITE_ROW ? sqlite3_column_int64(statement, 0) : 0);
+    }};
     SECTION("playing from the start ignores the saved offset")
     {
         replay->click();
@@ -874,15 +884,62 @@ TEST_CASE("desktop explicitly starts a saved local item only after revalidation"
     }
     SECTION("the next seek requires a fresh attempt on the same version")
     {
+        device.manualDrain_ = true;
         device.block_ = true;
         resume->click();
         REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Playing; }));
         REQUIRE(session.seek(900));
         REQUIRE(wait_for([&] { return device.starts_ == 2; }));
+        CHECK(storedPosition() == 500);
         const auto before{device.frames_.load()};
         device.block_ = false;
-        REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
+        REQUIRE(wait_for([&] {
+            return session.poll().state_ == arch::LocalPlaybackState::Playing && storedPosition() == 900 &&
+                   device.frames_ == before + 43'200 + 48'000;
+        }));
         CHECK(device.frames_ - before == 43'200 + 48'000);
+        expectedStoredPosition = 900;
+        REQUIRE(session.stop());
+    }
+    SECTION("playing checkpoints on the two-second interval and pause saves without waiting for it")
+    {
+        device.manualDrain_ = true;
+        resume->click();
+        REQUIRE(wait_for(
+            [&] { return session.poll().state_ == arch::LocalPlaybackState::Playing && device.frames_ >= 9600; }));
+        device.consume_ = 4800;
+        REQUIRE(wait_for([&] { return session.poll().positionMs_ == 600; }));
+        CHECK(storedPosition() == 500);
+        REQUIRE(wait_for([&] {
+            static_cast<void>(session.poll());
+            return storedPosition() == 600;
+        }));
+        device.consume_ = 4800;
+        REQUIRE(wait_for([&] { return session.poll().positionMs_ == 700; }));
+        REQUIRE(session.pause());
+        REQUIRE(wait_for(
+            [&] { return session.poll().state_ == arch::LocalPlaybackState::Paused && storedPosition() == 700; }));
+        CHECK(device.starts_ == 1);
+        expectedStoredPosition = 700;
+        REQUIRE(session.stop());
+    }
+    SECTION("a queued pause write cannot survive a superseding seek")
+    {
+        device.manualDrain_ = true;
+        resume->click();
+        REQUIRE(wait_for(
+            [&] { return session.poll().state_ == arch::LocalPlaybackState::Playing && device.frames_ >= 4800; }));
+        device.consume_ = 4800;
+        REQUIRE(wait_for([&] { return session.poll().positionMs_ == 600; }));
+        exec("BEGIN IMMEDIATE");
+        REQUIRE(session.pause());
+        REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Paused; }));
+        REQUIRE(session.seek(900));
+        exec("COMMIT");
+        REQUIRE(
+            wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Paused && device.starts_ == 2; }));
+        CHECK(storedPosition() == 500);
+        REQUIRE(session.stop());
     }
     SECTION("changed bytes with the same file identity never receive the offset")
     {

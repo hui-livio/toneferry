@@ -12,10 +12,12 @@ namespace
 {
 namespace app     = core::application;
 namespace audio   = core::audio;
+namespace data    = core::data;
 namespace domain  = core::domain;
 namespace plugin  = core::plugin;
 namespace quickjs = platform::quickjs;
 using namespace std::chrono_literals;
+constexpr auto kCheckpointInterval{2s};
 
 app::Status failure(domain::ErrorCode code, std::string_view key, std::optional<domain::OperationId> operation = {})
 {
@@ -219,9 +221,16 @@ public:
         if (!database_ || !finalQueueRevision_ || !checkpoint.position_)
             return {};
         const auto& saved{*checkpoint.position_};
-        return database_->save_local_queue_checkpoint(
-            {saved.item_, saved.track_}, *finalQueueRevision_,
-            core::data::LocalQueueCheckpoint{saved.source_, saved.edition_, saved.positionMs_}, deadline);
+        return write_checkpoint({saved.item_, saved.track_}, *finalQueueRevision_, checkpoint.position_, deadline);
+    }
+    app::Status write_checkpoint(const data::LocalQueueItem& item, domain::AggregateRevision revision,
+                                 const std::optional<app::SavedPlaybackPosition>& saved,
+                                 domain::SteadyTimePoint deadline, domain::CancellationView cancellation = {})
+    {
+        return database_->save_local_queue_checkpoint(item, revision, saved.transform([](const auto& position) {
+            return data::LocalQueueCheckpoint{position.source_, position.edition_, position.positionMs_};
+        }),
+                                                      deadline, cancellation);
     }
     app::Status checkpoint_storage(domain::SteadyTimePoint deadline) override
     {
@@ -310,9 +319,45 @@ struct Track
     std::optional<domain::ErrorCode>     stopError_{};
     std::atomic<bool>                    startReady_{};
     std::atomic<Control>                 control_{Control::Running};
+    std::mutex                               clockMutex_;
+    std::optional<audio::AudioClockSnapshot> clockSample_;
+    domain::SteadyTimePoint                  nextWrite_{domain::SteadyTimePoint::max()};
+    std::optional<std::uint32_t>             lastQueuedPosition_;
 };
 
-app::Status service_control(Track& track, audio::IAudioOutput& output, const domain::OperationContext& current)
+void observe_position(Track& track, audio::AudioClock& clock, audio::OutputTiming timing,
+                      std::uint64_t paddingFrames = 0, bool finalBeforePause = false)
+{
+    if (paddingFrames != 0)
+    {
+        /* en: Padding is a FIFO suffix. Remove it from the queue first, then from consumption and estimated latency.
+         * zh_CN: 补入的静音位于队列末尾；先从排队帧扣除，再扣除已消费的静音，并折减估算延迟。
+         */
+        const auto queuedPadding{std::min(timing.queuedFrames_, paddingFrames)};
+        timing.queuedFrames_   -= queuedPadding;
+        timing.renderedFrames_ -= std::min(timing.renderedFrames_, paddingFrames - queuedPadding);
+        const auto paddingMs{static_cast<std::uint32_t>(paddingFrames * 1000 / clock.snapshot().sampleRate_)};
+        timing.latencyMs_ -= std::min(timing.latencyMs_, paddingMs);
+    }
+    static_cast<void>(
+        clock.observe({track.attempt_.session_, track.attempt_.generation_,
+                       timing.renderedFrames_ + timing.queuedFrames_, timing, domain::SteadyTimePoint::clock::now()}));
+    track.checkpoint_->finalClock_ = clock.snapshot();
+    track.positionMs_.store(track.checkpoint_->finalClock_.positionMs_);
+    /* en: Playing may skip a copy if the owner is reading; paused output publishes its final sample before the ACK.
+     * zh_CN: 播放中若拥有者正在读取可跳过一次发布；暂停输出须在回执前发布最终样本。 */
+    if (track.version_)
+    {
+        std::unique_lock lock{track.clockMutex_, std::defer_lock};
+        if (finalBeforePause)
+            lock.lock();
+        if (lock.owns_lock() || lock.try_lock())
+            track.clockSample_ = track.checkpoint_->finalClock_;
+    }
+}
+
+app::Status service_control(Track& track, audio::IAudioOutput& output, const domain::OperationContext& current,
+                            audio::AudioClock* clock = nullptr, std::uint64_t padding = 0)
 {
     if (track.control_.load() != Control::PauseRequested)
     {
@@ -325,6 +370,13 @@ app::Status service_control(Track& track, audio::IAudioOutput& output, const dom
     /* en: Keep the decoder and unwritten PCM on Audio while waiting for resume or cancellation.
  * zh_CN: 等待继续或取消时，解码器和未写入 PCM 均保留在 Audio 域。
  */
+    if (clock && track.version_)
+    {
+        const auto timing{output.query_timing()};
+        if (!timing)
+            return std::unexpected{timing.error()};
+        observe_position(track, *clock, *timing, padding, true);
+    }
     track.control_.store(Control::Paused);
     while (track.control_.load() == Control::Paused)
     {
@@ -350,27 +402,6 @@ app::Status service_control(Track& track, audio::IAudioOutput& output, const dom
     return {};
 }
 
-void observe_position(Track& track, audio::AudioClock& clock, audio::OutputTiming timing,
-                      std::uint64_t paddingFrames = 0)
-{
-    if (paddingFrames != 0)
-    {
-        /* en: Padding is a FIFO suffix. Remove it from the queue first, then from consumption and estimated latency.
-         * zh_CN: 补入的静音位于队列末尾；先从排队帧扣除，再扣除已消费的静音，并折减估算延迟。
-         */
-        const auto queuedPadding{std::min(timing.queuedFrames_, paddingFrames)};
-        timing.queuedFrames_   -= queuedPadding;
-        timing.renderedFrames_ -= std::min(timing.renderedFrames_, paddingFrames - queuedPadding);
-        const auto paddingMs{static_cast<std::uint32_t>(paddingFrames * 1000 / clock.snapshot().sampleRate_)};
-        timing.latencyMs_ -= std::min(timing.latencyMs_, paddingMs);
-    }
-    static_cast<void>(
-        clock.observe({track.attempt_.session_, track.attempt_.generation_,
-                       timing.renderedFrames_ + timing.queuedFrames_, timing, domain::SteadyTimePoint::clock::now()}));
-    track.checkpoint_->finalClock_ = clock.snapshot();
-    track.positionMs_.store(track.checkpoint_->finalClock_.positionMs_);
-}
-
 app::Status finish_tail(Track& track, audio::IAudioOutput& output, audio::PcmFormat format,
                         const domain::OperationContext& current, audio::AudioClock& clock, std::uint64_t& padding)
 {
@@ -384,7 +415,7 @@ app::Status finish_tail(Track& track, audio::IAudioOutput& output, audio::PcmFor
     while (auto active{current.check_active(domain::SteadyTimePoint::clock::now())})
     {
         const auto began{domain::SteadyTimePoint::clock::now()};
-        if (auto ready{service_control(track, output, current)}; !ready)
+        if (auto ready{service_control(track, output, current, &clock, padding)}; !ready)
         {
             return ready;
         }
@@ -464,7 +495,7 @@ app::Status play_track(Track& track, audio::IByteStream& stream, audio::IAudioOu
                         }
                         observe_position(track, *clock, *timing);
                     }
-                    return service_control(track, output, current);
+                    return service_control(track, output, current, clock ? &*clock : nullptr);
                 },
                 {anchor, [&](auto ms) { track.durationMs_.store(ms); }});
             std::uint64_t padding{};
@@ -835,7 +866,14 @@ public:
  */
         if (track_ && track_->startReady_.exchange(false, std::memory_order_acquire))
         {
-            static_cast<void>(player_.handle(track_->checkpoint_->start_));
+            const auto started{player_.handle(track_->checkpoint_->start_)};
+            if (track_->queueRevision_ && track_->version_ && started &&
+                (started->state_ == app::PlaybackState::Playing || started->state_ == app::PlaybackState::Paused))
+            {
+                track_->nextWrite_ = domain::SteadyTimePoint::clock::now() + kCheckpointInterval;
+                if (track_->targetMs_ && !track_->restoreRequest_)
+                    save_running_checkpoint();
+            }
         }
         if (stopError_)
         {
@@ -864,8 +902,10 @@ public:
                 }
                 if (const auto request{player_.snapshot().pendingPauseRequest_})
                 {
-                    static_cast<void>(
-                        player_.handle(app::PlaybackPaused{track_->attempt_, request, {app::RetainedOutput{}}}));
+                    const auto paused{
+                        player_.handle(app::PlaybackPaused{track_->attempt_, request, {app::RetainedOutput{}}})};
+                    if (paused && track_->nextWrite_ != domain::SteadyTimePoint::max())
+                        save_running_checkpoint();
                 }
                 return {.state_      = LocalPlaybackState::Paused,
                         .positionMs_ = track_->positionMs_,
@@ -892,6 +932,8 @@ public:
                     .positionMs_ = snapshot.positionMs_,
                     .durationMs_ = snapshot.durationMs_.value_or(0)};
         case app::PlaybackState::Playing:
+            if (domain::SteadyTimePoint::clock::now() >= track_->nextWrite_)
+                save_running_checkpoint();
             return {.state_      = LocalPlaybackState::Playing,
                     .positionMs_ = track_->positionMs_,
                     .durationMs_ = track_->durationMs_};
@@ -921,6 +963,49 @@ public:
     }
 
 private:
+    void save_running_checkpoint()
+    {
+        auto& track{*track_};
+        if (!track.queueRevision_ || track.attempt_.cancellation_.is_cancelled())
+            return;
+        track.nextWrite_ = domain::SteadyTimePoint::clock::now() + kCheckpointInterval;
+        const auto sample{[&] {
+            const std::scoped_lock lock{track.clockMutex_};
+            return std::exchange(track.clockSample_, std::nullopt);
+        }()};
+        if (sample)
+        {
+            const auto observed{player_.handle(app::PlaybackClockUpdated{track.attempt_, *sample})};
+            if (!observed || observed->state_ == app::PlaybackState::Failed)
+                return;
+        }
+        const auto playback{app::PlaybackCheckpoint::capture(player_)};
+        if (!playback.item_ || !playback.track_)
+            return;
+        const auto position{playback.position_ ? playback.position_->positionMs_ : 0};
+        if (track.lastQueuedPosition_ == position)
+            return;
+        const auto context{operation(domain::SteadyTimePoint::clock::now() + 5s, track.attempt_.cancellation_.child())};
+        /* en: Database serializes writes; a cancelled generation is checked again inside the transaction.
+         * zh_CN: Database 串行写入；事务内再次检查该播放代次是否已取消。 */
+        const auto queuedWrite{root_.post(
+            app::WorkerDomain::Database, context,
+            [this, item = data::LocalQueueItem{*playback.item_, *playback.track_}, revision = *track.queueRevision_,
+             saved = playback.position_](const domain::OperationContext& current, std::stop_token stop) {
+                const std::stop_callback cancelled{stop, [&current] { current.cancellation_.cancel(); }};
+                return services_.write_checkpoint(item, revision, saved, current.deadline_,
+                                                  current.cancellation_.observe());
+            },
+            [this, generation = track.attempt_.generation_, position](domain::OperationId,
+                                                                      app::Status status) noexcept {
+                if (!status && track_ && track_->attempt_.generation_ == generation &&
+                    track_->lastQueuedPosition_ == position)
+                    track_->lastQueuedPosition_.reset();
+            })};
+        if (queuedWrite)
+            track.lastQueuedPosition_ = position;
+    }
+
     app::Status submit(std::shared_ptr<Track> track, std::optional<plugin::LocalFileSelection> selection,
                        std::optional<core::data::LocalQueueItem> restored = std::nullopt, bool resumeSaved = false)
     {
@@ -1143,6 +1228,9 @@ private:
                 track.positionMs_        = *target;
                 track.startReady_        = false;
                 track.checkpoint_.reset();
+                track.clockSample_.reset();
+                track.nextWrite_ = domain::SteadyTimePoint::max();
+                track.lastQueuedPosition_.reset();
                 track.stream_.reset();
                 track.control_ = player_.snapshot().intent_ == app::PlaybackIntent::Pause ? Control::PauseRequested
                                                                                           : Control::Running;
