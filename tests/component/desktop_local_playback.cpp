@@ -93,8 +93,10 @@ public:
         }
         return paused;
     }
+
     audio::Status stop() override
     {
+        ++stopAttempts_;
         if (stopGate_.valid())
         {
             static_cast<void>(stopGate_.wait_for(3s));
@@ -114,6 +116,7 @@ public:
         }
         return stopped;
     }
+
     void close() noexcept override
     {
         mock_.close();
@@ -146,6 +149,7 @@ public:
     std::atomic<bool>                block_{};
     std::size_t                      blockFromFrame_{1};
     std::atomic<unsigned>            starts_{};
+    std::atomic<unsigned>            stopAttempts_{};
     std::atomic<unsigned>            stops_{};
     std::atomic<unsigned>            pauses_{};
     std::vector<std::byte>           lastPcm_;
@@ -846,15 +850,6 @@ TEST_CASE("desktop explicitly starts a saved local item only after revalidation"
     REQUIRE(resume->isVisible());
     REQUIRE(resume->isEnabled());
 
-    if (savedPosition == 1800)
-    {
-        resume->click();
-        REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
-        CHECK(device.writes_ == 0);
-        REQUIRE(shell.shutdown());
-        return;
-    }
-
     auto expectedStoredPosition{savedPosition};
     bool shutdownChecked{};
     const auto storedPosition{[raw] {
@@ -867,6 +862,16 @@ TEST_CASE("desktop explicitly starts a saved local item only after revalidation"
         REQUIRE((stepped == SQLITE_ROW || stepped == SQLITE_DONE));
         return static_cast<std::uint32_t>(stepped == SQLITE_ROW ? sqlite3_column_int64(statement, 0) : 0);
     }};
+    if (savedPosition == 1800)
+    {
+        resume->click();
+        REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
+        CHECK(device.writes_ == 0);
+        REQUIRE(shell.shutdown());
+        CHECK(storedPosition() == 0);
+        return;
+    }
+
     SECTION("playing from the start ignores the saved offset")
     {
         replay->click();
@@ -881,6 +886,103 @@ TEST_CASE("desktop explicitly starts a saved local item only after revalidation"
         REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
         CHECK(device.starts_ == 1);
         CHECK(device.frames_ == 62'400 + 48'000);
+        REQUIRE(wait_for([&] {
+            static_cast<void>(session.poll());
+            return storedPosition() == 0;
+        }));
+        expectedStoredPosition = 0;
+    }
+    SECTION("callback consumption alone saves the final position without clearing it")
+    {
+        device.estimatedTiming_ = true;
+        resume->click();
+        REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
+        expectedStoredPosition = 1800;
+    }
+    SECTION("shutdown consumes a finished output even before its owner receives completion")
+    {
+        device.manualDrain_ = true;
+        std::promise<void> releaseStop;
+        device.stopGate_ = releaseStop.get_future().share();
+        resume->click();
+        REQUIRE(wait_for([&] {
+            return session.poll().state_ == arch::LocalPlaybackState::Playing && device.frames_ == 62'400 + 48'000;
+        }));
+        device.consume_ = device.frames_.load();
+        REQUIRE(wait_for([&] { return device.stopAttempts_ == 1; }));
+        releaseStop.set_value();
+        REQUIRE(shell.shutdown());
+        shutdownChecked        = true;
+        expectedStoredPosition = 0;
+    }
+    SECTION("pause racing with confirmed EOF preserves the end until continuation")
+    {
+        device.manualDrain_ = true;
+        std::promise<void> releaseStop;
+        device.stopGate_ = releaseStop.get_future().share();
+        resume->click();
+        REQUIRE(wait_for([&] {
+            return session.poll().state_ == arch::LocalPlaybackState::Playing && device.frames_ == 62'400 + 48'000;
+        }));
+        device.consume_ = device.frames_.load();
+        REQUIRE(wait_for([&] { return device.stopAttempts_ == 1; }));
+        REQUIRE(session.pause());
+        const bool rejectClear{GENERATE(false, true)};
+        if (rejectClear)
+            exec("BEGIN IMMEDIATE; CREATE TRIGGER reject_clear BEFORE DELETE ON queue_resume_checkpoint "
+                 "BEGIN SELECT RAISE(ABORT,'fixture'); END");
+        releaseStop.set_value();
+        REQUIRE(wait_for([&] {
+            const auto state{session.poll()};
+            return state.state_ == arch::LocalPlaybackState::Paused && state.positionMs_ == 1800;
+        }));
+        if (!rejectClear)
+            REQUIRE(wait_for([&] {
+                static_cast<void>(session.poll());
+                return storedPosition() == 1800;
+            }));
+        REQUIRE((rejectClear ? session.resume_restored() : session.resume()));
+        REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
+        if (rejectClear)
+        {
+            /* en: A successful old save ACK cannot erase the staged clear that must be retried at shutdown.
+             * zh_CN: 旧位置保存成功的回执不能抹掉关停时须重试的清除操作。 */
+            exec("COMMIT");
+            const auto scaleSaved{std::make_shared<std::optional<bool>>()};
+            REQUIRE(session.set_font_scale(125, [scaleSaved](auto result) { *scaleSaved = result.has_value(); }));
+            REQUIRE(wait_for([&] {
+                static_cast<void>(session.poll());
+                return scaleSaved->has_value();
+            }));
+            CHECK(**scaleSaved);
+            CHECK(storedPosition() == 1800);
+            exec("DROP TRIGGER reject_clear");
+        }
+        CHECK(device.starts_ == 1);
+        expectedStoredPosition = 0;
+    }
+    SECTION("replacement during initial resolution does not rewrite the saved offset")
+    {
+        resume->click();
+        REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "Replacement", arch::LocalFileLifetime::TemporarySample));
+        REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
+        CHECK(storedPosition() == 500);
+    }
+    SECTION("opening another file saves the outgoing item's last sampled position")
+    {
+        device.manualDrain_ = true;
+        resume->click();
+        REQUIRE(wait_for(
+            [&] { return session.poll().state_ == arch::LocalPlaybackState::Playing && device.frames_ >= 4800; }));
+        device.consume_ = 4800;
+        REQUIRE(wait_for([&] { return session.poll().positionMs_ == 600; }));
+        CHECK(storedPosition() == 500);
+        const auto replacement{std::filesystem::path{TONE_FERRY_SEEK_FIXTURES} / "last_sample.flac"};
+        REQUIRE(session.open_file(replacement, "Next", arch::LocalFileLifetime::TemporarySample));
+        REQUIRE(wait_for(
+            [&] { return session.poll().state_ == arch::LocalPlaybackState::Playing && device.starts_ == 2; }));
+        CHECK(session.poll().positionMs_ == 0);
+        expectedStoredPosition = 600;
     }
     SECTION("the next seek requires a fresh attempt on the same version")
     {
@@ -1037,15 +1139,17 @@ TEST_CASE("desktop explicitly starts a saved local item only after revalidation"
     }
     if (!shutdownChecked)
         REQUIRE(shell.shutdown());
+    CHECK(storedPosition() == expectedStoredPosition);
     sqlite3_stmt* rawRow{};
     const auto    prepared{sqlite3_prepare_v2(raw,
-                                              "SELECT position_ms,(SELECT count(*) FROM local_assets) "
-                                              "FROM queue_resume_checkpoint",
+                                              "SELECT (SELECT count(*) FROM local_assets), "
+                                              "current_item_id='00000000-0000-4000-8000-000000000002' "
+                                              "FROM queue_state WHERE queue_id='local'",
                                               -1, &rawRow, nullptr)};
     const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> row{rawRow, sqlite3_finalize};
     REQUIRE(prepared == SQLITE_OK);
     REQUIRE(sqlite3_step(rawRow) == SQLITE_ROW);
-    CHECK(sqlite3_column_int64(rawRow, 0) == expectedStoredPosition);
+    CHECK(sqlite3_column_int(rawRow, 0) == 1);
     CHECK(sqlite3_column_int(rawRow, 1) == 1);
 }
 
