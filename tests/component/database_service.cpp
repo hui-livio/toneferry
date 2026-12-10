@@ -918,6 +918,11 @@ TEST_CASE("checkpoint writes preserve queue revision and roll back on failure",
     other.id_ = domain::QueueItemId{domain::Uuid::random_v4()};
     CHECK_FALSE(db.save_local_queue_checkpoint(other, 1, std::nullopt, deadline));
     CHECK_FALSE(db.save_local_queue_checkpoint(item, 1, std::nullopt, domain::SteadyTimePoint::min()));
+    const domain::CancellationToken cancellation;
+    cancellation.cancel();
+    const auto cancelled{db.save_local_queue_checkpoint(item, 1, std::nullopt, deadline, cancellation.observe())};
+    REQUIRE_FALSE(cancelled);
+    CHECK(cancelled.error().code_ == domain::ErrorCode::Cancelled);
     auto wrongSource{checkpoint};
     wrongSource.source_ = domain::SourceId{*domain::Uuid::parse("00000000-0000-4000-8000-000000000004")};
     CHECK_FALSE(db.save_local_queue_checkpoint(item, 1, wrongSource, deadline));
