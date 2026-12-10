@@ -86,8 +86,14 @@ bool needs_file_reselection(domain::ErrorCode code, std::string_view messageKey)
            (code == domain::ErrorCode::NotFound && messageKey == "local_media.file_missing");
 }
 
-QString playback_error(domain::ErrorCode code, std::string_view messageKey = {})
+QString playback_error(domain::ErrorCode code, std::string_view messageKey = {}, bool canRestartSaved = false)
 {
+    if (messageKey == "player.restore_media_mismatch")
+        return text("The saved position belongs to a different version. Play from start or choose a file.");
+    if (canRestartSaved &&
+        (messageKey == "local_media.snapshot_requires_bounded_file" || messageKey == "player.seek_unsupported" ||
+         messageKey == "local_playback.saved_seek_unavailable" || messageKey.starts_with("audio.flac_seek_")))
+        return text("The file cannot play from that position. Play from start or choose a file.");
     if (messageKey == "local_playback.saved_source_unavailable" || messageKey == "local_media.asset_not_active" ||
         messageKey == "local_media.asset_not_found")
         return text("The saved source is unavailable. Choose the file again.");
@@ -220,6 +226,9 @@ public:
                 seek(value);
             }
         });
+        bottom->addWidget(&resumeSaved_);
+        resumeSaved_.setObjectName(QStringLiteral("resumeSavedPlayback"));
+        resumeSaved_.hide();
         bottom->addWidget(&pause_);
         pause_.setObjectName(QStringLiteral("pausePlayback"));
         pause_.setEnabled(false);
@@ -242,23 +251,11 @@ public:
         });
         connect(&playSample_, &QPushButton::clicked, this,
                 [this] { begin(sample_, text("Bundled sample"), playSample_); });
+        connect(&resumeSaved_, &QPushButton::clicked, this, [this] { begin_restored(true); });
         connect(&pause_, &QPushButton::clicked, this, [this] {
             if (restored_)
             {
-                const auto result{session_.play_restored_from_start()};
-                if (!result)
-                {
-                    show_status(playback_error(result.error().code_, result.error().messageKey_));
-                    return;
-                }
-                restored_ = false;
-                pause_.setText(text("Pause"));
-                time_.clear();
-                returnFocus_ = &open_;
-                stop_.setEnabled(true);
-                stop_.setFocus();
-                pump_.start(10);
-                show_status(text("Opening audio…"));
+                begin_restored(false);
                 return;
             }
             const auto result{paused_ ? session_.resume() : session_.pause()};
@@ -398,19 +395,27 @@ public:
                 pause_.setEnabled(false);
                 stop_.setEnabled(false);
                 const bool canOpen{snapshot.state_ != arch::LocalPlaybackState::OutputClosed};
+                const bool retryFromStart{std::exchange(resumingSaved_, false) &&
+                                          snapshot.state_ == arch::LocalPlaybackState::Failed};
                 /* en: Preserve a usable keyboard target; only restore the launch button if focus was lost.
                  * zh_CN: 保留仍可操作的键盘焦点；仅在原焦点失效时恢复到启动按钮。
                  */
                 const bool restoreFocus{!focusBeforeUpdate || !focusBeforeUpdate->isEnabled() ||
                                         focusBeforeUpdate == &status_};
                 set_enabled(canOpen);
+                if (retryFromStart)
+                {
+                    restored_ = true;
+                    pause_.setText(text("Play from start"));
+                    pause_.setEnabled(true);
+                }
                 if (canOpen && restoreFocus)
                 {
                     const bool reselect{snapshot.error_ &&
                                         needs_file_reselection(*snapshot.error_, snapshot.messageKey_)};
-                    (reselect ? &open_ : returnFocus_)->setFocus();
+                    (reselect ? &open_ : retryFromStart ? &pause_ : returnFocus_)->setFocus();
                 }
-                show_status(snapshot.error_ ? playback_error(*snapshot.error_, snapshot.messageKey_)
+                show_status(snapshot.error_ ? playback_error(*snapshot.error_, snapshot.messageKey_, retryFromStart)
                             : snapshot.state_ == arch::LocalPlaybackState::Stopped ? text("Playback stopped.")
                                                                                    : text("Playback finished."));
             }
@@ -502,6 +507,7 @@ private:
         open_.setEnabled(enabled);
         openShortcut_.setEnabled(enabled);
         playSample_.setEnabled(enabled && !sample_.empty());
+        resumeSaved_.setEnabled(enabled);
     }
 
     void apply_font_scale(int percent)
@@ -608,7 +614,31 @@ private:
         time_.setText(positionMs ? playback_time(positionMs) : QString{});
         pause_.setText(text("Play from start"));
         pause_.setEnabled(true);
+        resumeSaved_.setVisible(positionMs != 0);
         show_status(text("Paused"));
+    }
+
+    void begin_restored(bool resumeSaved)
+    {
+        const auto result{resumeSaved ? session_.resume_restored() : session_.play_restored_from_start()};
+        if (!result)
+        {
+            show_status(playback_error(result.error().code_, result.error().messageKey_));
+            return;
+        }
+        restored_      = false;
+        resumingSaved_ = resumeSaved;
+        playing_       = false;
+        paused_        = false;
+        pause_.setText(text("Pause"));
+        pause_.setEnabled(!resumeSaved);
+        time_.clear();
+        returnFocus_ = &open_;
+        stop_.setEnabled(true);
+        stop_.setFocus();
+        resumeSaved_.hide();
+        pump_.start(10);
+        show_status(text("Opening audio…"));
     }
 
     void begin(const std::filesystem::path& path, const QString& title, QPushButton& trigger)
@@ -625,7 +655,9 @@ private:
             show_status(playback_error(accepted.error().code_, accepted.error().messageKey_));
             return;
         }
-        restored_ = false;
+        restored_      = false;
+        resumingSaved_ = false;
+        resumeSaved_.hide();
         playing_ = false;
         paused_  = false;
         pause_.setText(text("Pause"));
@@ -656,6 +688,7 @@ private:
     QComboBox                   fontScale_{this};
     QLabel                      fontScaleStatus_{this};
     QTimer                      fontPump_;
+    QPushButton                 resumeSaved_{text("Resume saved playback"), this};
     QPushButton                 pause_{text("Pause"), this};
     QPushButton                 stop_{text("Stop playback"), this};
     QPushButton*                returnFocus_{};
@@ -665,6 +698,7 @@ private:
     QFileDialog                 picker_{this, text("Open local FLAC")};
     QTimer                      pump_;
     bool                        restored_{};
+    bool                        resumingSaved_{};
     bool                        previewMoved_{};
     bool                        playing_{};
     bool                        paused_{};

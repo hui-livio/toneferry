@@ -713,6 +713,8 @@ TEST_CASE("desktop restores the saved current item without starting output", "[d
         CHECK(snapshot.state_ == expected);
         CHECK(snapshot.positionMs_ == positionMs);
         CHECK(snapshot.durationMs_ == durationMs);
+        if (!positionMs)
+            CHECK_FALSE(session.resume_restored());
         REQUIRE(session.shutdown());
         CHECK(device.starts_ == 0);
         CHECK(device.writes_ == 0);
@@ -816,37 +818,99 @@ TEST_CASE("desktop explicitly starts a saved local item only after revalidation"
          "SELECT '00000000-0000-4000-8000-000000000002','local',track_id,source_id,'local',0,0 FROM track_sources;"
          "UPDATE queue_state SET current_item_id=(SELECT item_id FROM queue_items);"
          "INSERT INTO queue_resume_checkpoint(queue_id,item_id,track_id,source_id,media_version_id,extent,position_ms) "
-         "SELECT queue_id,item_id,track_id,selected_source_id,'00000000-0000-4000-8000-000000000004','full',8000 "
+         "SELECT queue_id,item_id,track_id,selected_source_id,'9f04a8fb-3c3a-8838-8572-8a5507948cd2','full',500 "
          "FROM queue_items; COMMIT;");
+    const auto savedPosition{GENERATE(std::uint32_t{500}, std::uint32_t{1800})};
+    if (savedPosition == 1800)
+        exec("UPDATE queue_resume_checkpoint SET position_ms=1800");
 
     auto                       output{std::make_unique<RecordingOutput>()};
-    const auto&                device{*output};
+    auto&                      device{*output};
     arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
                                        directory};
     tone_ferry::ui::desktop::LocalPlayback shell{session, {}};
     REQUIRE(shell.start());
     const auto snapshot{session.poll()};
     REQUIRE(snapshot.state_ == arch::LocalPlaybackState::Paused);
-    CHECK(snapshot.positionMs_ == 8000);
+    CHECK(snapshot.positionMs_ == savedPosition);
     CHECK(device.starts_ == 0);
+    CHECK(device.writes_ == 0);
     auto* window{playback_window()};
     REQUIRE(window);
     auto* replay{window->findChild<QPushButton*>(QStringLiteral("pausePlayback"))};
     REQUIRE(replay);
     REQUIRE(replay->isEnabled());
     CHECK(replay->text() == QStringLiteral("Play from start"));
+    auto* resume{window->findChild<QPushButton*>(QStringLiteral("resumeSavedPlayback"))};
+    REQUIRE(resume);
+    REQUIRE(resume->isVisible());
+    REQUIRE(resume->isEnabled());
 
-    SECTION("a current selection opens from zero, not the saved offset beyond EOF")
+    if (savedPosition == 1800)
+    {
+        resume->click();
+        REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
+        CHECK(device.writes_ == 0);
+        REQUIRE(shell.shutdown());
+        return;
+    }
+
+    SECTION("playing from the start ignores the saved offset")
     {
         replay->click();
         REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
         CHECK(device.starts_ == 1);
-        CHECK(device.writes_ > 0);
+        CHECK(device.frames_ == 86'400 + 48'000);
+    }
+    SECTION("a matching version resumes at the saved offset")
+    {
+        resume->setFocus();
+        QTest::keyClick(resume, Qt::Key_Space);
+        REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
+        CHECK(device.starts_ == 1);
+        CHECK(device.frames_ == 62'400 + 48'000);
+    }
+    SECTION("the next seek requires a fresh attempt on the same version")
+    {
+        device.block_ = true;
+        resume->click();
+        REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Playing; }));
+        REQUIRE(session.seek(900));
+        REQUIRE(wait_for([&] { return device.starts_ == 2; }));
+        const auto before{device.frames_.load()};
+        device.block_ = false;
+        REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
+        CHECK(device.frames_ - before == 43'200 + 48'000);
+    }
+    SECTION("changed bytes with the same file identity never receive the offset")
+    {
+        const auto mtime{std::filesystem::last_write_time(file)};
+        {
+            std::fstream changed{file, std::ios::in | std::ios::out | std::ios::binary};
+            /* en: Change STREAMINFO's MD5, not the audio frames. zh_CN: 更改 STREAMINFO 的 MD5，不动音频帧。 */
+            constexpr auto kStreamInfoMd5Offset{26};
+            changed.seekg(kStreamInfoMd5Offset);
+            const auto byte{changed.get()};
+            REQUIRE(byte != std::char_traits<char>::eof());
+            changed.seekp(kStreamInfoMd5Offset);
+            REQUIRE(changed.put(static_cast<char>(byte ^ 1)));
+        }
+        std::filesystem::last_write_time(file, mtime);
+        resume->click();
+        REQUIRE(
+            wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Failed && replay->isEnabled(); }));
+        CHECK(session.poll().messageKey_ == "player.restore_media_mismatch");
+        CHECK(device.starts_ == 0);
+        CHECK(device.writes_ == 0);
+        CHECK(replay->hasFocus());
+        replay->click();
+        REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
+        CHECK(device.frames_ == 86'400 + 48'000);
     }
     SECTION("revoking the grant after startup prevents output")
     {
         exec("UPDATE local_assets SET authorization_state='revoked_pending'");
-        replay->click();
+        resume->click();
         REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Failed; }));
         CHECK(session.poll().messageKey_ == "local_media.asset_not_active");
         CHECK(device.starts_ == 0);
@@ -880,7 +944,7 @@ TEST_CASE("desktop explicitly starts a saved local item only after revalidation"
     const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> row{rawRow, sqlite3_finalize};
     REQUIRE(prepared == SQLITE_OK);
     REQUIRE(sqlite3_step(rawRow) == SQLITE_ROW);
-    CHECK(sqlite3_column_int64(rawRow, 0) == 8000);
+    CHECK(sqlite3_column_int64(rawRow, 0) == 500);
     CHECK(sqlite3_column_int(rawRow, 1) == 1);
 }
 

@@ -278,14 +278,19 @@ struct Track
     std::unique_ptr<plugin::LocalMediaHost> host_;
     std::optional<domain::LocalAssetId>     asset_{};
     std::optional<domain::SourceId>         sourceId_{};
+    std::optional<domain::MediaVersionId>   version_{};
     std::optional<std::uint32_t>            targetMs_{};
+    std::optional<app::RestoreRequestId>    restoreRequest_{};
     std::atomic<std::uint32_t>              durationMs_{};
     std::atomic<std::uint32_t>              positionMs_{};
     app::PlaybackSource source() const
     {
-        return {sourceId_.value_or(domain::SourceId{asset_->value()}),
-                durationMs_.load() != 0,
-                {.extent_ = domain::MediaExtent::FullTrack}};
+        const auto id{sourceId_.value_or(domain::SourceId{asset_->value()})};
+        return {
+            id,
+            version_.has_value() || durationMs_.load() != 0,
+            {.extent_ = domain::MediaExtent::FullTrack, .version_ = version_}
+        };
     }
     plugin::LocalMediaHost::ByteStream   stream_;
     std::optional<app::OutputCheckpoint> checkpoint_{};
@@ -426,11 +431,11 @@ app::Status play_track(Track& track, audio::IByteStream& stream, audio::IAudioOu
                     const auto now{domain::SteadyTimePoint::clock::now()};
                     clock.emplace(track.attempt_.session_, track.attempt_.generation_, format.sampleRate_, anchor, now);
                     static_cast<void>(clock->set_running(true, now));
+                    app::PlaybackStartEvidence evidence{};
+                    if (track.targetMs_)
+                        evidence = app::SeekLanding{anchor, track.restoreRequest_};
                     track.checkpoint_.emplace(
-                        app::PlaybackStarted{track.attempt_, now, anchor, track.source(),
-                                             track.targetMs_ ? app::PlaybackStartEvidence{app::SeekLanding{anchor}}
-                                                             : app::PlaybackStartEvidence{}},
-                        clock->snapshot());
+                        app::PlaybackStarted{track.attempt_, now, anchor, track.source(), evidence}, clock->snapshot());
                     track.startReady_.store(true, std::memory_order_release);
                 },
                 [&]() -> app::Status {
@@ -697,28 +702,32 @@ public:
             return failure(domain::ErrorCode::Internal, "local_playback.selection_failed");
         }
     }
-    app::Status play_restored_from_start()
+    app::Status play_restored(bool resumeSaved)
     {
         const auto saved{services_.startup_restore()};
         const auto snapshot{player_.snapshot()};
+        const bool restoredPaused{snapshot.state_ == app::PlaybackState::Paused && !snapshot.session_};
         if (closing_ || !root_.accepts_commands() || stopError_ || track_ || !saved ||
-            snapshot.state_ != app::PlaybackState::Paused || snapshot.session_ ||
-            snapshot.currentItem_ != saved->item_.queueItem_)
+            snapshot.currentItem_ != saved->item_.queueItem_ ||
+            (resumeSaved ? (!restoredPaused || !saved->checkpoint_ || !snapshot.positionMs_)
+                         : (!restoredPaused && snapshot.state_ != app::PlaybackState::Failed)))
             return failure(domain::ErrorCode::InvalidState, "local_playback.saved_item_unavailable");
         if (local_source_state() != app::PluginViewState::Enabled)
             return failure(domain::ErrorCode::ProviderUnavailable, "local_playback.provider_unavailable");
         try
         {
-            /* en: A deliberate restart clears the imported position, not the persisted checkpoint.
-             * zh_CN: 显式从头播放清除内存中的恢复位置，不修改已保存的检查点。 */
+            /* en: Preserve the imported position only for resume; neither action writes the checkpoint.
+             * zh_CN: 仅续播保留导入的位置；两个操作都不写入检查点。 */
             auto       host{services_.make_track_host(LocalFileLifetime::UserSelection)};
-            const auto loaded{player_.handle(app::LoadCommand{.item_ = saved->item_, .playImmediately_ = true})};
+            const auto loaded{resumeSaved
+                                  ? player_.handle(app::PlayCommand{})
+                                  : player_.handle(app::LoadCommand{.item_ = saved->item_, .playImmediately_ = true})};
             if (!loaded)
                 return std::unexpected{loaded.error().error_};
             auto track{std::make_shared<Track>(player_.event_context(), std::move(host))};
             track->attempt_.deadline_ = domain::SteadyTimePoint::clock::now() + 1h;
             return submit(std::move(track), std::nullopt,
-                          core::data::LocalQueueItem{saved->item_.queueItem_, saved->item_.track_});
+                          core::data::LocalQueueItem{saved->item_.queueItem_, saved->item_.track_}, resumeSaved);
         }
         catch (...)
         {
@@ -898,7 +907,7 @@ public:
 
 private:
     app::Status submit(std::shared_ptr<Track> track, std::optional<plugin::LocalFileSelection> selection,
-                       std::optional<core::data::LocalQueueItem> restored = std::nullopt)
+                       std::optional<core::data::LocalQueueItem> restored = std::nullopt, bool resumeSaved = false)
     {
         const auto&                    attempt{track->attempt_};
         const domain::OperationContext context{.operationId_        = *attempt.operation_,
@@ -916,8 +925,8 @@ private:
  */
         auto admitted{root_.post(
             app::WorkerDomain::Plugin, context,
-            [this, track, selection = std::move(selection), restored](const domain::OperationContext& current,
-                                                                      std::stop_token stop) -> app::Status {
+            [this, track, selection = std::move(selection), restored,
+             resumeSaved](const domain::OperationContext& current, std::stop_token stop) -> app::Status {
                 const std::stop_callback cancel{stop, [&current] { current.cancellation_.cancel(); }};
                 if (auto ready{services_.ensure_provider(current)}; !ready)
                 {
@@ -976,10 +985,23 @@ private:
                 auto stream{track->host_->open_stream(*resolved, current)};
                 if (!stream)
                     return std::unexpected{std::move(stream.error())};
+                if (resumeSaved || track->version_)
+                {
+                    auto frozen{snapshot_local_media(std::move(*stream), current)};
+                    if (!frozen)
+                        return std::unexpected{std::move(frozen.error())};
+                    /* en: A later seek reopens the file; never label new bytes with the already bound version.
+                     * zh_CN: 后续定位会重新开流，不能用已绑定的版本键标记新的字节。 */
+                    if (track->version_ && *track->version_ != frozen->version_)
+                        return failure(domain::ErrorCode::ResolveFailed, "player.restore_media_mismatch");
+                    if (resumeSaved)
+                        track->version_ = frozen->version_;
+                    stream = std::move(frozen->stream_);
+                }
                 track->stream_ = std::move(*stream);
                 return {};
             },
-            [this, track, context](domain::OperationId, app::Status status) noexcept {
+            [this, track, context, resumeSaved](domain::OperationId, app::Status status) noexcept {
                 if (!status || closing_ || track->attempt_.cancellation_.is_cancelled())
                 {
                     finish(*track, std::move(status));
@@ -987,7 +1009,7 @@ private:
                 }
                 try
                 {
-                    if (track->targetMs_)
+                    if (resumeSaved || track->targetMs_)
                     {
                         const auto resolved{player_.handle(app::SourceResolved{track->attempt_, track->source()})};
                         if (!resolved)
@@ -995,6 +1017,25 @@ private:
                             finish(*track, std::unexpected(resolved.error().error_));
                             return;
                         }
+                        if (resolved->state_ == app::PlaybackState::Failed)
+                        {
+                            finish(*track, {});
+                            return;
+                        }
+                    }
+                    if (resumeSaved)
+                    {
+                        /* en: Only Core can turn a saved position into a seek on these sealed bytes.
+                         * zh_CN: 仅 Core 能为这些封印字节把已保存位置转换为定位请求。 */
+                        const auto target{player_.restore_seek_target(track->attempt_)};
+                        if (!target)
+                        {
+                            finish(*track,
+                                   failure(domain::ErrorCode::ResolveFailed, "local_playback.saved_seek_unavailable"));
+                            return;
+                        }
+                        track->targetMs_       = target->positionMs_;
+                        track->restoreRequest_ = target->request_;
                     }
                     static_cast<void>(player_.handle(app::BufferingStarted{track->attempt_}));
                     /* en: Move the verified stream to Audio; decoding and PCM delivery never wait for Database.
@@ -1067,6 +1108,7 @@ private:
                 track.attempt_           = player_.event_context();
                 track.attempt_.deadline_ = deadline;
                 track.targetMs_          = target;
+                track.restoreRequest_.reset();
                 track.positionMs_        = *target;
                 track.startReady_        = false;
                 track.checkpoint_.reset();
@@ -1107,8 +1149,12 @@ private:
                     static_cast<void>(player_.handle(app::ResumeCommand{}));
                 }
                 static_cast<void>(player_.handle(app::PlaybackEnded{
-                    track.attempt_,
-                    app::DrainedSeekEnd{source.id_, *track.targetMs_, track.durationMs_.load(), {}, source.edition_}
+                    track.attempt_, app::DrainedSeekEnd{source.id_,
+                                                        *track.targetMs_,
+                                                        track.durationMs_.load(),
+                                                        {},
+                                                        source.edition_,
+                                                        track.restoreRequest_}
                 }));
             }
             else
@@ -1185,7 +1231,11 @@ app::Status LocalPlaybackSession::open_file(std::filesystem::path path, std::str
 }
 app::Status LocalPlaybackSession::play_restored_from_start()
 {
-    return impl_->play_restored_from_start();
+    return impl_->play_restored(false);
+}
+app::Status LocalPlaybackSession::resume_restored()
+{
+    return impl_->play_restored(true);
 }
 app::Status LocalPlaybackSession::pause()
 {
