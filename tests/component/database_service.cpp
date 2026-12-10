@@ -876,3 +876,69 @@ TEST_CASE("DB-04 persisted local grants recheck the selected file and retain rev
     REQUIRE(fresh);
     CHECK(fresh->asset_ != *id);
 }
+
+TEST_CASE("checkpoint writes preserve queue revision and roll back on failure",
+          "[database][local-queue][checkpoint-write]")
+{
+    const DatabaseDirectory directory;
+    const auto              opened{data::DatabaseService::open(directory.data_directory())};
+    REQUIRE(opened);
+    auto& db{**opened};
+    Probe sql{directory.database_path()};
+    sql.execute("INSERT INTO tracks(track_id,title,version_json,created_at,updated_at) "
+                "VALUES('00000000-0000-4000-8000-000000000001','Saved','{}',0,0),"
+                "('00000000-0000-4000-8000-000000000002','Other','{}',0,0);"
+                "INSERT INTO track_sources(source_id,track_id,provider_id,stable_id,quality_json,match_json,"
+                "capabilities_json,availability,revision,updated_at) VALUES"
+                "('00000000-0000-4000-8000-000000000003','00000000-0000-4000-8000-000000000001',"
+                "'toneferry.local-file','saved','{}','{}','{}','available',0,0),"
+                "('00000000-0000-4000-8000-000000000004','00000000-0000-4000-8000-000000000002',"
+                "'toneferry.local-file','other','{}','{}','{}','available',0,0)");
+    const data::LocalQueueItem item{domain::QueueItemId{domain::Uuid::random_v4()},
+                                    domain::TrackId{*domain::Uuid::parse("00000000-0000-4000-8000-000000000001")}};
+    REQUIRE(db.replace_local_queue(std::array{item}, item.id_, 0) == 1);
+    const auto                 deadline{domain::SteadyTimePoint::clock::now() + std::chrono::seconds{5}};
+    data::LocalQueueCheckpoint checkpoint{
+        domain::SourceId{*domain::Uuid::parse("00000000-0000-4000-8000-000000000003")},
+        {.extent_ = domain::MediaExtent::FullTrack, .version_ = domain::MediaVersionId{domain::Uuid::random_v4()}},
+        500
+    };
+    REQUIRE(db.save_local_queue_checkpoint(item, 1, checkpoint, deadline));
+    auto loaded{db.load_local_queue()};
+    REQUIRE(loaded);
+    CHECK(loaded->revision_ == 1);
+    REQUIRE(loaded->checkpoint_);
+    CHECK(loaded->checkpoint_->edition_ == checkpoint.edition_);
+    CHECK(loaded->checkpoint_->positionMs_ == 500);
+
+    const auto stale{db.save_local_queue_checkpoint(item, 0, std::nullopt, deadline)};
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code_ == domain::ErrorCode::Conflict);
+    auto other{item};
+    other.id_ = domain::QueueItemId{domain::Uuid::random_v4()};
+    CHECK_FALSE(db.save_local_queue_checkpoint(other, 1, std::nullopt, deadline));
+    CHECK_FALSE(db.save_local_queue_checkpoint(item, 1, std::nullopt, domain::SteadyTimePoint::min()));
+    auto wrongSource{checkpoint};
+    wrongSource.source_ = domain::SourceId{*domain::Uuid::parse("00000000-0000-4000-8000-000000000004")};
+    CHECK_FALSE(db.save_local_queue_checkpoint(item, 1, wrongSource, deadline));
+    auto preview{checkpoint};
+    preview.edition_.extent_       = domain::MediaExtent::Preview;
+    preview.edition_.previewEndMs_ = 499;
+    CHECK_FALSE(db.save_local_queue_checkpoint(item, 1, preview, deadline));
+    sql.execute("CREATE TRIGGER reject_checkpoint BEFORE UPDATE ON queue_resume_checkpoint "
+                "BEGIN SELECT RAISE(ABORT,'fixture'); END");
+    checkpoint.positionMs_ = 700;
+    CHECK_FALSE(db.save_local_queue_checkpoint(item, 1, checkpoint, deadline));
+    CHECK(sql.scalar("SELECT position_ms FROM queue_resume_checkpoint") == "500");
+    sql.execute("DROP TRIGGER reject_checkpoint");
+    preview.edition_.previewEndMs_ = 800;
+    preview.edition_.variant_      = domain::VariantId{domain::Uuid::random_v4()};
+    REQUIRE(db.save_local_queue_checkpoint(item, 1, preview, deadline));
+    loaded = db.load_local_queue();
+    REQUIRE(loaded);
+    REQUIRE(loaded->checkpoint_);
+    CHECK(loaded->checkpoint_->source_ == preview.source_);
+    CHECK(loaded->checkpoint_->edition_ == preview.edition_);
+    REQUIRE(db.save_local_queue_checkpoint(item, 1, std::nullopt, deadline));
+    CHECK(sql.scalar("SELECT count(*) FROM queue_resume_checkpoint") == "0");
+}

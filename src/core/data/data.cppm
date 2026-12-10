@@ -179,6 +179,16 @@ public:
      * StorageFailure；无效提示不返回，也不修改已存数据。 */
     [[nodiscard]] domain::Result<LocalQueueSnapshot> load_local_queue() const;
 
+    /** en: On Database, upserts the verified current item's checkpoint or clears it for nullopt, without changing
+     * queue revision. Stale item or revision returns Conflict; invalid edition or unrelated source is rejected.
+     * Checks the deadline before starting and before committing; SQLite may block while acquiring its write lock.
+     * zh_CN: 在 Database 域写入已核验的当前项检查点，nullopt 清除。队列修订号不变；当前项或修订号过时返回 Conflict，
+     * 拒绝无效版本或不相关来源。开始及提交前检查截止时间；SQLite 获取写锁时可能阻塞。 */
+    [[nodiscard]] domain::Result<void>
+    save_local_queue_checkpoint(const LocalQueueItem& item, domain::AggregateRevision expectedRevision,
+                                const std::optional<LocalQueueCheckpoint>& checkpoint,
+                                domain::SteadyTimePoint                    deadline);
+
     /** en: On Database, replaces the fixed queue and current item in one transaction. Items borrow existing track
      * IDs for the duration of the call and must have distinct item IDs; current must belong to items.
      * Retained IDs must keep their track. Stale revision returns Conflict.
