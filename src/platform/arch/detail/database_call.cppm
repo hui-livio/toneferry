@@ -20,6 +20,7 @@ export template <typename Post, typename Action>
     -> std::invoke_result_t<Action>
 {
     using Result = std::invoke_result_t<Action>;
+
     /* en: The task owns its arguments. Publish directly from Database so Plugin never waits for the UI to poll.
        zh_CN: 任务拥有全部参数；由 Database 直接交付，使 Plugin 不必等待 UI 轮询。 */
     struct Reply
@@ -28,6 +29,7 @@ export template <typename Post, typename Action>
         std::mutex           startMutex_;
         bool                 startOrCancel_{};
     };
+
     auto reply{std::make_shared<Reply>()};
     auto ready{reply->result_.get_future()};
     auto posted{post(

@@ -126,6 +126,7 @@ struct ExecutionWorkers::State
 ExecutionWorkers::ExecutionWorkers() : state_(std::make_unique<State>())
 {
 }
+
 ExecutionWorkers::~ExecutionWorkers() = default;
 
 void ExecutionWorkers::start()

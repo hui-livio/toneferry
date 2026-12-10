@@ -22,6 +22,7 @@ struct Setting
     int         revision_{};
     bool operator==(const Setting&) const = default;
 };
+
 /* en: The upstream reflection macro declares unused parameters at the expansion site.
    zh_CN: 上游反射宏会在展开处声明未使用的参数。 */
 #pragma GCC diagnostic push
@@ -39,6 +40,7 @@ using probe::Setting;
 struct ScratchDirectory
 {
     std::filesystem::path path_;
+
     ~ScratchDirectory()
     {
         std::error_code ignored;
@@ -323,6 +325,7 @@ bool verify(const std::filesystem::path& file)
     })};
     return prepare && bind && missingBind && entityBind && step && partial;
 }
+
 bool verify_adapter(const std::filesystem::path& file)
 {
     Database writer;

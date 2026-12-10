@@ -27,6 +27,7 @@ struct Descriptor
     explicit Descriptor(int fd) noexcept : fd_{fd}
     {
     }
+
     ~Descriptor()
     {
         if (fd_ >= 0)
@@ -34,6 +35,7 @@ struct Descriptor
             ::close(fd_);
         }
     }
+
     Descriptor(const Descriptor&)            = delete;
     Descriptor& operator=(const Descriptor&) = delete;
     int fd_;
@@ -93,6 +95,7 @@ bool private_file(const struct stat& info)
 InstanceLock::InstanceLock(int descriptor) noexcept : descriptor_{descriptor}
 {
 }
+
 InstanceLock::~InstanceLock()
 {
     /* en: Closing, not unlocking or unlinking, preserves flock semantics across fork and keeps a stable lock inode.

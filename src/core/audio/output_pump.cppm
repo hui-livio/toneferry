@@ -32,11 +32,13 @@ public:
                std::uint64_t firstOutputFrame, PreviewInput previewInput = PreviewInput::RequireFrameLimit);
     OutputPump(const OutputPump&)            = delete;
     OutputPump& operator=(const OutputPump&) = delete;
+
     /** Copy into PlaybackStarted at physical start. Short writes never change this original window. */
     [[nodiscard]] std::optional<PreviewFrameWindow> preview_window() const noexcept
     {
         return previewWindow_;
     }
+
     /** Offer at most one contiguous, authorized prefix. Never pop frames that the device did not accept. */
     [[nodiscard]] PumpResult pump_once() noexcept;
 

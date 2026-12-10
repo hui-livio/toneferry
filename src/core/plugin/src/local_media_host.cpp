@@ -59,6 +59,7 @@ struct LocalMediaCapabilityStore::State
         domain::OperationId     operation_;
         domain::SteadyTimePoint expiresAt_;
     };
+
     struct PlaybackGrant
     {
         PlaybackRef                ref_;
@@ -70,6 +71,7 @@ struct LocalMediaCapabilityStore::State
         domain::PlaybackGeneration generation_ = 0;
         domain::SteadyTimePoint    expiresAt_;
     };
+
     struct PendingRevocation
     {
         domain::LocalAssetId    asset_;
@@ -172,6 +174,7 @@ LocalMediaCapabilityStore::LocalMediaCapabilityStore(domain::SteadyDuration asse
     : state_(std::make_unique<State>(assetTtl, playbackTtl, maxAssets, maxPlaybacks, maxPendingRevocations))
 {
 }
+
 LocalMediaCapabilityStore::~LocalMediaCapabilityStore()                                               = default;
 LocalMediaCapabilityStore::LocalMediaCapabilityStore(LocalMediaCapabilityStore&&) noexcept            = default;
 LocalMediaCapabilityStore& LocalMediaCapabilityStore::operator=(LocalMediaCapabilityStore&&) noexcept = default;

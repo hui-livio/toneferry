@@ -611,10 +611,12 @@ domain::Result<void> LocalProviderSession::State::call(detail::SessionCommand co
         return transfer(channel, std::as_writable_bytes(std::span{&message, 1}), POLLIN, wait, kReceive);
     }};
     calling_ = true;
+
     struct EndCall
     {
         State& state_;
         bool   keep_{};
+
         ~EndCall()
         {
             if (!keep_)
@@ -624,6 +626,7 @@ domain::Result<void> LocalProviderSession::State::call(detail::SessionCommand co
             state_.calling_ = false;
         }
     } end{*this};
+
     detail::ProviderEvent event{};
     bool                  complete{};
     bool                  dispatched{};
@@ -815,6 +818,7 @@ domain::Result<plugin::PlaybackRef> LocalProviderSession::resolve_playback(plugi
 LocalProviderSession::LocalProviderSession() : state_{std::make_unique<State>()}
 {
 }
+
 LocalProviderSession::~LocalProviderSession() = default;
 
 domain::Result<std::unique_ptr<LocalProviderSession>>

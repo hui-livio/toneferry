@@ -20,6 +20,7 @@ struct Settings
     std::int64_t revision{};
     std::int64_t updated_at{};
 };
+
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 YLT_REFL(Settings, key, value_json, revision, updated_at);

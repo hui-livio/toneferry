@@ -89,7 +89,9 @@ private:
 SamplePlayback::SamplePlayback(Update update) : impl_(std::make_unique<Impl>(std::move(update)))
 {
 }
+
 SamplePlayback::~SamplePlayback() = default;
+
 void SamplePlayback::play()
 {
     impl_->play();

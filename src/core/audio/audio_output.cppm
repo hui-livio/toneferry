@@ -88,23 +88,28 @@ public:
             return std::nullopt;
         return PreviewFrameWindow{endMs, sampleRate, firstFrame};
     }
+
     [[nodiscard]] constexpr std::uint32_t end_ms() const noexcept
     {
         return endMs_;
     }
+
     [[nodiscard]] constexpr std::uint32_t sample_rate() const noexcept
     {
         return sampleRate_;
     }
+
     [[nodiscard]] constexpr std::uint32_t start_position_ms() const noexcept
     {
         /* firstFrame_ * 1000 is bounded by endMs_ * sampleRate_. */
         return static_cast<std::uint32_t>(firstFrame_ * 1000 / sampleRate_);
     }
+
     [[nodiscard]] constexpr std::uint64_t frame_count() const noexcept
     {
         return complete_pcm_frames(endMs_, sampleRate_) - firstFrame_;
     }
+
     bool operator==(const PreviewFrameWindow&) const = default;
 
 private:
@@ -112,6 +117,7 @@ private:
         : endMs_(endMs), sampleRate_(rate), firstFrame_(firstFrame)
     {
     }
+
     std::uint32_t endMs_;
     std::uint32_t sampleRate_;
     std::uint64_t firstFrame_;

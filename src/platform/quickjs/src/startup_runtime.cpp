@@ -152,12 +152,15 @@ public:
     JsValue(JSContext* context, JSValue value) : context_(context), value_(value)
     {
     }
+
     JsValue(const JsValue&)            = delete;
     JsValue& operator=(const JsValue&) = delete;
+
     ~JsValue()
     {
         JS_FreeValue(context_, value_);
     }
+
     [[nodiscard]] JSValue get() const noexcept
     {
         return value_;
@@ -176,8 +179,10 @@ public:
     {
         JS_SetHostPromiseRejectionTracker(JS_GetRuntime(context_), &RejectionTracker::changed, this);
     }
+
     RejectionTracker(const RejectionTracker&)            = delete;
     RejectionTracker& operator=(const RejectionTracker&) = delete;
+
     ~RejectionTracker()
     {
         JS_SetHostPromiseRejectionTracker(JS_GetRuntime(context_), nullptr, nullptr);
@@ -191,6 +196,7 @@ public:
     {
         return overflowed_;
     }
+
     [[nodiscard]] bool has_unhandled() const noexcept
     {
         return count_ != 0;
@@ -490,8 +496,10 @@ struct CallLog
     {
         startup_.activeLog_ = this;
     }
+
     CallLog(const CallLog&)            = delete;
     CallLog& operator=(const CallLog&) = delete;
+
     ~CallLog()
     {
         startup_.activeLog_ = nullptr;
@@ -640,13 +648,16 @@ struct StorageAtom
 {
     JSContext* context_;
     JSAtom     atom_;
+
     StorageAtom(JSContext* context, JSAtom atom) : context_{context}, atom_{atom}
     {
         if (!atom_)
             throw StorageFailure::JsException;
     }
+
     StorageAtom(const StorageAtom&)            = delete;
     StorageAtom& operator=(const StorageAtom&) = delete;
+
     ~StorageAtom()
     {
         JS_FreeAtom(context_, atom_);
@@ -665,8 +676,10 @@ struct OwnKeys
                                    JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK | JS_GPN_PRIVATE_MASK) < 0)
             throw StorageFailure::JsException;
     }
+
     OwnKeys(const OwnKeys&)            = delete;
     OwnKeys& operator=(const OwnKeys&) = delete;
+
     ~OwnKeys()
     {
         JS_FreePropertyEnum(context_, keys_, size_);
@@ -852,11 +865,13 @@ struct MediaCall
         if (JS_IsException(alias.get()))
             return JS_EXCEPTION;
         const StorageEncoder encoder{context, call->recordClass_, call->ticket_, alias.get()};
+
         struct Change
         {
             std::string key_;
             std::string json_;
         };
+
         std::vector<Change> changes;
         auto                remaining{detail::kStorageBatchBytes};
         const auto          stage{[&](JSValue key, JSValue value, bool set) {
@@ -1128,16 +1143,19 @@ struct MediaCall
         .io_ = io, .ticket_ = handle.get(), .importing_ = importing, .recordClass_ = JS_GetClassID(argument.get())};
     /* 旧调用保存的函数仍带旧别名，且仅在当前调用的同步栈和微任务队列中启用 Host 连接。 */
     JS_SetContextOpaque(context, &call);
+
     struct ClearCall
     {
         JSContext* context_;
         MediaCall& call_;
+
         ~ClearCall()
         {
             JS_SetContextOpaque(context_, nullptr);
             JS_FreeValue(context_, call_.denied_);
         }
     } clear{context, call};
+
     std::array    arguments{argument.get(), request.get()};
     const JsValue returned{context, JS_Call(context, method.get(), provider, arguments.size(), arguments.data())};
     if (auto status{check_step(returned.get(), startup, kFailure)}; !status)

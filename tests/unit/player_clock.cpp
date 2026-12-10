@@ -35,6 +35,7 @@ struct PlayerClockFixture
         REQUIRE(result);
         return *result;
     }
+
     app::PlaybackEventContext load(std::optional<std::uint32_t> duration = 1000, bool seekable = true)
     {
         const app::PlaybackItem item{
@@ -46,6 +47,7 @@ struct PlayerClockFixture
         REQUIRE(player_.handle(app::LoadCommand{item, true}));
         return player_.event_context();
     }
+
     app::PlaybackStarted start(const app::PlaybackEventContext& context, std::uint32_t startPositionMs)
     {
         REQUIRE(player_.handle(app::BufferingStarted{context}));
@@ -53,6 +55,7 @@ struct PlayerClockFixture
         REQUIRE(apply(started).state_ == app::PlaybackState::Playing);
         return started;
     }
+
     app::PlaybackStarted seek_start(const app::PlaybackEventContext& context, const app::PlaybackSnapshot& request,
                                     std::uint32_t actualMs)
     {
@@ -62,6 +65,7 @@ struct PlayerClockFixture
             app::SeekLanding{request.positionMs_}
         };
     }
+
     app::PlaybackClockUpdated tick(const app::PlaybackEventContext& context, std::uint32_t position)
     {
         time_.advance_by(50ms);
@@ -74,6 +78,7 @@ struct PlayerClockFixture
               .sampledAt_  = time_.now()}
         };
     }
+
     void expect_ignored(const app::PlaybackClockUpdated& event)
     {
         const auto before = player_.snapshot();

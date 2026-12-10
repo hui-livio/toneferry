@@ -16,8 +16,10 @@ public:
     JsValue(JSContext* context, JSValue value) : context_(context), value_(value)
     {
     }
+
     JsValue(const JsValue&)            = delete;
     JsValue& operator=(const JsValue&) = delete;
+
     ~JsValue()
     {
         JS_FreeValue(context_, value_);

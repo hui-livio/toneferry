@@ -65,10 +65,12 @@ class CancellationView
 {
 public:
     CancellationView() noexcept = default;
+
     [[nodiscard]] bool is_cancelled() const noexcept
     {
         return token_.is_cancelled();
     }
+
     /**
      * @brief Creates a cancellation token for a child task.
      * zh_CN: 子任务可单独取消；不会影响该视图或其他子任务。
@@ -80,6 +82,7 @@ public:
 
 private:
     friend class CancellationToken;
+
     explicit CancellationView(const CancellationToken& token) noexcept : token_(token)
     {
     }

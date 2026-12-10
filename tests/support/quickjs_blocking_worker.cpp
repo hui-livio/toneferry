@@ -73,6 +73,7 @@ JSValue block_in_native(JSContext* context, JSValueConst /*receiver*/, int /*arg
 
 // Only the fixture binary wraps this symbol. The shipped worker has no test globals or hooks.
 extern "C" JSContext* __real_JS_NewContext(JSRuntime* runtime);
+
 extern "C" JSContext* __wrap_JS_NewContext(JSRuntime* runtime)
 {
     auto* context = __real_JS_NewContext(runtime);

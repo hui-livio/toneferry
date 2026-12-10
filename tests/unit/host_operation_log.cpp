@@ -34,6 +34,7 @@ TEST_CASE("host failure log never serializes free text or error scope", "[applic
     CHECK(line == R"({"timestamp":0,"requestId":"00000000-0000-0000-0000-000000000000","providerId":null,)"
                   R"("accountRef":null,"operation":"host.shutdown","resultCode":"StorageFailure","durationMs":0})");
 }
+
 TEST_CASE("dispatch log uses the submitted operation id on failure", "[application][log]")
 {
     const domain::OperationId id{domain::Uuid::random_v4()};

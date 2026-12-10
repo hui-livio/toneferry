@@ -16,6 +16,7 @@ public:
     {
         return {device()};
     }
+
     [[nodiscard]] OptionalDevice default_device() const override
     {
         return device();
@@ -45,6 +46,7 @@ public:
     {
         return state_.start();
     }
+
     [[nodiscard]] WriteResult submit_pcm(PcmView pcm) noexcept override
     {
         if (const auto status = state_.validate_write(pcm); status != WriteStatus::Ok)
@@ -65,6 +67,7 @@ public:
     {
         return state_.pause();
     }
+
     [[nodiscard]] Status stop() override
     {
         // 停止后保留已打开的格式，为下一轮播放重置计数。
@@ -76,11 +79,13 @@ public:
         }
         return result;
     }
+
     void close() noexcept override
     {
         state_.close();
         rendered_ = 0;
     }
+
     [[nodiscard]] Status set_volume(float linearGain) override
     {
         return detail::OutputState::validate_volume(linearGain);

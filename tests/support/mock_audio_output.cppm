@@ -50,6 +50,7 @@ public:
      * zh_CN: 借用已接收的全部 PCM（包含已消费帧）；重置或销毁后不可继续使用。
      */
     [[nodiscard]] std::span<const std::byte> captured_bytes() const noexcept;
+
     /**
      * @brief Borrows the ID of the opened mock device.
      * zh_CN: 借用本次打开的设备 ID，即使设备断开也保留到 close。

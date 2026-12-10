@@ -130,6 +130,7 @@ private:
         {
             pw_init(nullptr, nullptr);
         }
+
         ~Library()
         {
             pw_deinit();
@@ -177,12 +178,14 @@ public:
         QObject::connect(&thread_, &QThread::finished, context.get(), &QObject::deleteLater);
         context_ = context.release();
     }
+
     ~QtAudioOutput() override
     {
         close();
         thread_.quit();
         thread_.wait();
     }
+
     [[nodiscard]] audio::DeviceList enumerate_devices() const override
     {
         if (!context_)
@@ -198,6 +201,7 @@ public:
             return result;
         });
     }
+
     [[nodiscard]] audio::OptionalDevice default_device() const override
     {
         if (!context_)
@@ -209,6 +213,7 @@ public:
             return device.isNull() ? std::nullopt : audio::OptionalDevice{describe(device)};
         });
     }
+
     [[nodiscard]] domain::Result<audio::PcmFormat> open(audio::DeviceSelection selection,
                                                         audio::PcmFormat       requested) override
     {
@@ -292,6 +297,7 @@ public:
         }
         return opened;
     }
+
     [[nodiscard]] audio::Status start() override
     {
         if (!format_)
@@ -339,6 +345,7 @@ public:
         }
         return {};
     }
+
     [[nodiscard]] audio::WriteResult submit_pcm(audio::PcmView pcm) noexcept override
     {
         if (failed())
@@ -351,6 +358,7 @@ public:
         }
         return buffer_->write(pcm);
     }
+
     [[nodiscard]] domain::Result<audio::OutputTiming> query_timing() const override
     {
         if (!format_)
@@ -363,6 +371,7 @@ public:
         }
         return buffer_ ? buffer_->timing() : audio::OutputTiming{};
     }
+
     [[nodiscard]] audio::Status pause() override
     {
         if (failed())
@@ -382,6 +391,7 @@ public:
         }
         return {};
     }
+
     [[nodiscard]] audio::Status stop() override
     {
         if (!format_)
@@ -392,6 +402,7 @@ public:
         buffer_.reset();
         return {};
     }
+
     void close() noexcept override
     {
         if (format_)
@@ -408,6 +419,7 @@ public:
             lost_.store(false);
         }
     }
+
     [[nodiscard]] audio::Status set_volume(float gain) override
     {
         if (auto valid{OutputState::validate_volume(gain)}; !valid)
@@ -431,6 +443,7 @@ private:
         QMetaObject::invokeMethod(context_, [&task] { task(); }, Qt::BlockingQueuedConnection);
         return result.get();
     }
+
     bool failed() const noexcept
     {
         return lost_.load() || (buffer_ && state_.load() == QtAudio::StoppedState);

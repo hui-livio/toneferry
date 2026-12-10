@@ -15,6 +15,7 @@ enum class SourceGrade : std::uint8_t
     HighFull,
     LosslessFull
 };
+
 [[nodiscard]] constexpr SourceGrade confirmed_grade(domain::MediaExtent extent, domain::MediaQuality quality) noexcept
 {
     if (extent == domain::MediaExtent::Preview)
@@ -38,6 +39,7 @@ struct ProviderReplyScope
     std::uint64_t                    authEpoch_;
     bool operator==(const ProviderReplyScope&) const = default;
 };
+
 struct SourceProbe
 {
     ProviderReplyScope scope_;
@@ -56,6 +58,7 @@ public:
         bool                       complete_ = false;
         std::optional<std::size_t> winner_   = std::nullopt;
     };
+
     InitialSourceSelection(std::span<const SourceProbe> candidates, domain::SteadyTimePoint cutoff,
                            domain::CancellationView lifetime);
     [[nodiscard]] bool confirm(std::size_t index, const ProviderReplyScope& dispatched, SourceGrade grade,
@@ -68,6 +71,7 @@ private:
         SourceProbe                probe_;
         std::optional<SourceGrade> confirmed_ = std::nullopt;
     };
+
     std::vector<Candidate>   candidates_;
     domain::SteadyTimePoint  cutoff_;
     domain::CancellationView lifetime_;

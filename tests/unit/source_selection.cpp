@@ -12,10 +12,12 @@ using namespace std::chrono_literals;
 namespace app    = tone_ferry::core::application;
 namespace domain = tone_ferry::core::domain;
 using Grade      = app::SourceGrade;
+
 app::ProviderReplyScope test_scope()
 {
     return {domain::OperationId{domain::Uuid::random_v4()}, domain::ProviderId{"test"}, std::nullopt, 0};
 }
+
 TEST_CASE("initial selection waits only for improvements and seals at the probe cutoff", "[application][selection]")
 {
     tone_ferry::test::VirtualClock        clock;
@@ -46,6 +48,7 @@ TEST_CASE("initial selection waits only for improvements and seals at the probe 
         CHECK(selector.poll(clock.now()).winner_ == 0);
     }
 }
+
 TEST_CASE("initial selection respects same-grade preference without waiting on lower ceilings",
           "[application][selection]")
 {
@@ -61,6 +64,7 @@ TEST_CASE("initial selection respects same-grade preference without waiting on l
     CHECK(selector.poll(clock.now()).winner_ == 0);
     CHECK_FALSE(selector.confirm(2, scope, Grade::Preview, clock.now()));
 }
+
 TEST_CASE("no confirmation is not a preview or a playable fallback", "[application][selection]")
 {
     tone_ferry::test::VirtualClock        clock;

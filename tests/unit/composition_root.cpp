@@ -51,6 +51,7 @@ struct Trace
             overflow_ = true;
         }
     }
+
     [[nodiscard]] std::span<const Step> view() const noexcept
     {
         return std::span{steps_}.first(count_);
@@ -102,6 +103,7 @@ public:
         state_.storageOpen_ = true;
         return {};
     }
+
     [[nodiscard]] app::Status start_plugin_worker() override
     {
         state_.trace_.record(Step::StartPlugin);
@@ -111,6 +113,7 @@ public:
         }
         return {};
     }
+
     [[nodiscard]] app::Status stop_plugin_worker(domain::SteadyTimePoint deadline) override
     {
         state_.pluginDeadline_ = deadline;
@@ -121,11 +124,13 @@ public:
         }
         return {};
     }
+
     void notify_closing() noexcept override
     {
         state_.trace_.record(Step::NotifyClosing);
         state_.admissionClosedAtNotice_ = !state_.root_->accepts_commands();
     }
+
     app::Status quiesce_work(domain::SteadyTimePoint deadline) noexcept override
     {
         state_.quiesceDeadline_ = deadline;
@@ -137,6 +142,7 @@ public:
         }
         return {};
     }
+
     [[nodiscard]] domain::Result<app::PlaybackCheckpoint>
     capture_playback_state(const domain::Result<audio::OutputTiming>& timing, domain::SteadyTimePoint) override
     {
@@ -158,6 +164,7 @@ public:
             !called && !result && result.error().code_ == domain::ErrorCode::InvalidState;
         return app::PlaybackCheckpoint{};
     }
+
     [[nodiscard]] app::Status save_playback_state(app::PlaybackCheckpoint, domain::SteadyTimePoint deadline) override
     {
         state_.saveDeadline_ = deadline;
@@ -172,6 +179,7 @@ public:
         }
         return {};
     }
+
     [[nodiscard]] app::Status checkpoint_storage(domain::SteadyTimePoint deadline) override
     {
         state_.checkpointDeadline_ = deadline;
@@ -182,11 +190,13 @@ public:
         }
         return {};
     }
+
     void close_storage() noexcept override
     {
         state_.trace_.record(Step::CloseStorage);
         state_.storageOpen_ = false;
     }
+
     void release_platform() noexcept override
     {
         state_.trace_.record(Step::ReleasePlatform);
@@ -207,10 +217,12 @@ public:
     {
         return mock_.enumerate_devices();
     }
+
     [[nodiscard]] audio::OptionalDevice default_device() const override
     {
         return mock_.default_device();
     }
+
     [[nodiscard]] domain::Result<audio::PcmFormat> open(audio::DeviceSelection selection,
                                                         audio::PcmFormat       requested) override
     {
@@ -218,6 +230,7 @@ public:
         state_.trace_.record(Step::OpenAudio);
         return mock_.open(std::move(selection), requested);
     }
+
     [[nodiscard]] domain::Result<audio::OutputTiming> query_timing() const override
     {
         state_.queryAudioOn_ = std::this_thread::get_id();
@@ -229,19 +242,23 @@ public:
         }
         return mock_.query_timing();
     }
+
     [[nodiscard]] audio::Status start() override
     {
         state_.trace_.record(Step::StartAudio);
         return mock_.start();
     }
+
     [[nodiscard]] audio::WriteResult submit_pcm(audio::PcmView pcm) noexcept override
     {
         return mock_.submit_pcm(pcm);
     }
+
     [[nodiscard]] audio::Status pause() override
     {
         return mock_.pause();
     }
+
     [[nodiscard]] audio::Status stop() override
     {
         state_.stopAudioOn_ = std::this_thread::get_id();
@@ -252,12 +269,14 @@ public:
         }
         return mock_.stop();
     }
+
     void close() noexcept override
     {
         state_.closeAudioOn_ = std::this_thread::get_id();
         state_.trace_.record(Step::CloseAudio);
         mock_.close();
     }
+
     [[nodiscard]] audio::Status set_volume(float gain) override
     {
         return mock_.set_volume(gain);
@@ -586,9 +605,11 @@ class SourceStub final : public app::ILocalTrackSource
 public:
     using Lookup =
         std::function<domain::Result<domain::TrackId>(domain::LocalAssetId, const domain::OperationContext&)>;
+
     explicit SourceStub(Lookup lookup) : lookup_(std::move(lookup))
     {
     }
+
     domain::Result<domain::TrackId> find_track(domain::LocalAssetId            asset,
                                                const domain::OperationContext& context) override
     {

@@ -21,10 +21,12 @@ public:
     {
         flag_ = true;
     }
+
     ~ScopedFlag()
     {
         flag_ = false;
     }
+
     ScopedFlag(const ScopedFlag&)            = delete;
     ScopedFlag& operator=(const ScopedFlag&) = delete;
 

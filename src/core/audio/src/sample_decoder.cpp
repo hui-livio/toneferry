@@ -89,6 +89,7 @@ void close_format(AVFormatContext* format) noexcept
 {
     avformat_close_input(&format);
 }
+
 using SampleFormat = std::unique_ptr<AVFormatContext, decltype(&close_format)>;
 
 SampleFormat open_sample_format(AVIOContext& input, const AVInputFormat& demuxer)

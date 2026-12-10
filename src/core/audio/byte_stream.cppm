@@ -96,6 +96,7 @@ public:
         }
         return *result;
     }
+
     [[nodiscard]] virtual domain::Result<SeekResult> seek(SeekTarget target) = 0;
     [[nodiscard]] virtual StreamCapabilities capabilities() const noexcept   = 0;
     [[nodiscard]] virtual domain::Result<void> cancel()                      = 0;

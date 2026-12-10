@@ -23,6 +23,7 @@ namespace
 struct BoundStorageQuery
 {
     sqlite3* db_;
+
     /* en: dbng owns the adapter, not the borrowed Database-domain connection.
        zh_CN: dbng 拥有适配器，不拥有从 Database 执行域借用的连接。 */
     void disconnect()

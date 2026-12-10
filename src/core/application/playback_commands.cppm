@@ -57,6 +57,7 @@ public:
         : root_{root}, player_{player}, source_{source}, prepare_{std::move(prepare)}
     {
     }
+
     PlaybackCommands(const PlaybackCommands&)            = delete;
     PlaybackCommands& operator=(const PlaybackCommands&) = delete;
 

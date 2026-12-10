@@ -18,6 +18,7 @@ public:
      * zh_CN: 容量单位为帧，不要求为二的幂；无法表示的容量抛出 length_error。
      */
     PcmRingBuffer(PcmFormat format, std::size_t capacityFrames);
+
     [[nodiscard]] PcmFormat format() const noexcept
     {
         return format_;

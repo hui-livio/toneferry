@@ -86,37 +86,46 @@ public:
         : player_{player}, storage_{storage}
     {
     }
+
     [[nodiscard]] app::Status open_storage() override
     {
         return {};
     }
+
     [[nodiscard]] app::Status start_plugin_worker() override
     {
         return {};
     }
+
     void notify_closing() noexcept override
     {
     }
+
     [[nodiscard]] app::Status quiesce_work(SteadyTimePoint) noexcept override
     {
         return {};
     }
+
     [[nodiscard]] domain::Result<app::PlaybackCheckpoint>
     capture_playback_state(const domain::Result<audio::OutputTiming>&, SteadyTimePoint) override
     {
         return app::PlaybackCheckpoint::capture(player_);
     }
+
     [[nodiscard]] app::Status save_playback_state(app::PlaybackCheckpoint checkpoint, SteadyTimePoint deadline) override
     {
         return storage_.save(std::move(checkpoint), deadline);
     }
+
     [[nodiscard]] app::Status checkpoint_storage(SteadyTimePoint) override
     {
         return {};
     }
+
     void close_storage() noexcept override
     {
     }
+
     void release_platform() noexcept override
     {
     }
@@ -141,16 +150,19 @@ struct SmokeSession::State
 SmokeSession::SmokeSession() : state_{std::make_unique<State>()}
 {
 }
+
 SmokeSession::~SmokeSession() = default;
 
 app::CompositionRoot& SmokeSession::root() noexcept
 {
     return state_->root_;
 }
+
 app::PlaybackCommands& SmokeSession::commands() noexcept
 {
     return state_->commands_;
 }
+
 app::SelectLocalItem SmokeSession::selection() const noexcept
 {
     return state_->selection_;

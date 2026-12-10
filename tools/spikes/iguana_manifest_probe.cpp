@@ -14,6 +14,7 @@ struct RuntimeDto
     std::string name;
     std::string version;
 };
+
 YLT_REFL(RuntimeDto, name, version);
 
 struct ManifestDto
@@ -21,6 +22,7 @@ struct ManifestDto
     std::uint32_t manifestVersion = 0;
     RuntimeDto    runtime;
 };
+
 YLT_REFL(ManifestDto, manifestVersion, runtime);
 
 constexpr std::string_view kValidManifest =
