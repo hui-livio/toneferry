@@ -67,9 +67,11 @@ public:
     LocalPlaybackSession(const LocalPlaybackSession&)            = delete;
     LocalPlaybackSession& operator=(const LocalPlaybackSession&) = delete;
 
-    /** en: Starts the verified provider and opens the default output before accepting work.
- * zh_CN: 启动已验签的音源并打开默认输出，然后才接受工作。
- */
+    /** en: Starts the verified provider and opens the default output before accepting work. A saved current item
+     * restores as Paused without opening media or starting the output; no current item leaves playback Idle.
+     * zh_CN: 启动已验签的音源并打开默认输出，然后才接受工作。已保存的当前项恢复为 Paused，不打开媒体或启动输出；
+     * 没有当前项则保持 Idle。
+     */
     [[nodiscard]] core::application::Status start();
     /** en: On the owner thread, reads the last committed scale even if startup failed after loading it.
      * Absent until loaded or after shutdown. A readable scale does not imply edits are accepted.

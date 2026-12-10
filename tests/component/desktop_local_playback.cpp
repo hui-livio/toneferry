@@ -694,6 +694,54 @@ TEST_CASE("desktop disables playback after stop failure closes the output")
     REQUIRE(run(false, true));
 }
 
+TEST_CASE("desktop restores the saved current item without starting output", "[desktop-queue-restore]")
+{
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const auto directory{std::filesystem::path{profile.path().toStdString()}};
+    const auto lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    const auto                reopen{[&](arch::LocalPlaybackState expected) {
+        auto                       output{std::make_unique<RecordingOutput>()};
+        const auto&                device{*output};
+        arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                           directory};
+        REQUIRE(session.start());
+        const auto snapshot{session.poll()};
+        CHECK(snapshot.state_ == expected);
+        CHECK(snapshot.positionMs_ == 0);
+        REQUIRE(session.shutdown());
+        CHECK(device.starts_ == 0);
+        CHECK(device.writes_ == 0);
+    }};
+
+    reopen(arch::LocalPlaybackState::Idle);
+
+    sqlite3*   raw{};
+    const auto opened{sqlite3_open_v2((directory / "toneferry.db").c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr)};
+    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db{raw, sqlite3_close};
+    REQUIRE(opened == SQLITE_OK);
+    REQUIRE(sqlite3_exec(raw,
+                         "PRAGMA foreign_keys=ON; BEGIN;"
+                         "INSERT INTO tracks(track_id,title,version_json,created_at,updated_at) "
+                         "VALUES('00000000-0000-4000-8000-000000000001','Saved','{}',0,0);"
+                         "INSERT INTO queue_state(queue_id,repeat_mode,shuffle,volume,muted,updated_at) "
+                         "VALUES('local','off',0,1.0,0,0);"
+                         "INSERT INTO queue_items(item_id,queue_id,track_id,origin,position,added_at) "
+                         "VALUES('00000000-0000-4000-8000-000000000002','local',"
+                         "'00000000-0000-4000-8000-000000000001','local',0,0); COMMIT;",
+                         nullptr, nullptr, nullptr) == SQLITE_OK);
+    reopen(arch::LocalPlaybackState::Idle);
+
+    REQUIRE(
+        sqlite3_exec(raw,
+                     "UPDATE queue_state SET current_item_id=(SELECT item_id FROM queue_items WHERE queue_id='local'),"
+                     "revision=1 WHERE queue_id='local'",
+                     nullptr, nullptr, nullptr) == SQLITE_OK);
+    reopen(arch::LocalPlaybackState::Paused);
+}
+
 TEST_CASE("settings completion cannot reenter shutdown or close admission")
 {
     const QTemporaryDir profile;
