@@ -1,0 +1,163 @@
+#include <catch2/catch_test_macros.hpp>
+
+import std;
+import ToneFerry.Core.Application;
+import ToneFerry.Core.Domain;
+import ToneFerry.Platform.Arch.LocalPlaybackSession;
+import ToneFerry.UI.Desktop.PlaybackViewModel;
+
+namespace
+{
+namespace ui     = tone_ferry::ui::desktop;
+namespace arch   = tone_ferry::platform::arch;
+namespace domain = tone_ferry::core::domain;
+using Status     = tone_ferry::core::application::Status;
+using enum arch::LocalPlaybackState;
+using enum tone_ferry::core::application::PluginViewState;
+
+struct RecordingTransport
+{
+    std::vector<std::string>           commands_;
+    std::optional<domain::QueueItemId> soughtItem_;
+    std::uint32_t                      soughtMs_{};
+    Status                             result_{};
+
+    Status record(std::string command)
+    {
+        commands_.push_back(std::move(command));
+        return result_;
+    }
+
+    Status open_file(std::filesystem::path path, std::string title, arch::LocalFileLifetime lifetime)
+    {
+        CHECK(path == "/selected.flac");
+        CHECK(title == "Local");
+        CHECK(lifetime == arch::LocalFileLifetime::UserSelection);
+        return record("open");
+    }
+
+    Status next()
+    {
+        return record("next");
+    }
+
+    Status previous()
+    {
+        return record("previous");
+    }
+
+    Status pause()
+    {
+        return record("pause");
+    }
+
+    Status resume()
+    {
+        return record("resume");
+    }
+
+    Status stop()
+    {
+        return record("stop");
+    }
+
+    Status resume_restored()
+    {
+        return record("checkpoint");
+    }
+
+    Status play_restored_from_start()
+    {
+        return record("from-start");
+    }
+
+    Status seek(std::uint32_t ms, std::optional<domain::QueueItemId> item)
+    {
+        soughtMs_   = ms;
+        soughtItem_ = item;
+        return record("seek");
+    }
+};
+}  // namespace
+
+TEST_CASE("desktop playback views share committed state and submit item-bound intents", "[desktop-playback-vm]")
+{
+    RecordingTransport          port{};
+    ui::PlaybackViewModel       vm{port};
+    const auto&                 bottom{vm.state()};
+    const auto&                 other{vm.state()};
+    const domain::QueueItemId   a{domain::Uuid::random_v4()}, b{domain::Uuid::random_v4()};
+    arch::LocalPlaybackSnapshot snapshot{.state_ = Idle};
+    snapshot.queue_.canPlay_ = true;
+    vm.apply(snapshot, Enabled);
+    REQUIRE(bottom.primary_ == ui::PlaybackAction::PlayQueue);
+    REQUIRE(vm.activate());
+    REQUIRE(vm.open_file("/selected.flac", "Local", arch::LocalFileLifetime::UserSelection));
+    REQUIRE_FALSE(bottom.canSeek_);
+    snapshot.state_               = Playing;
+    snapshot.durationMs_          = 5000;
+    snapshot.positionMs_          = 500;
+    snapshot.queue_.playbackItem_ = a;
+    vm.apply(snapshot, Enabled);
+    const auto dragItem{bottom.snapshot_.queue_.playbackItem_};
+    REQUIRE(other.primary_ == ui::PlaybackAction::Pause);
+    REQUIRE(vm.activate());
+    CHECK(other.snapshot_.state_ == Playing);
+    snapshot.state_ = Paused;
+    vm.apply(snapshot, Enabled);
+    REQUIRE(bottom.primary_ == ui::PlaybackAction::Continue);
+    REQUIRE(vm.activate());
+    snapshot.state_               = Playing;
+    snapshot.queue_.playbackItem_ = b;
+    vm.apply(snapshot, Enabled);
+    REQUIRE_FALSE(vm.seek(900, dragItem));
+    REQUIRE(vm.seek(1200, b));
+    REQUIRE_FALSE(vm.seek(1200, b));
+    CHECK(port.soughtItem_ == b);
+    CHECK(port.soughtMs_ == 1200);
+    CHECK(other.snapshot_.positionMs_ == 500);
+    snapshot.positionMs_ = 1190;
+    vm.apply(snapshot, Enabled);
+    CHECK(bottom.snapshot_.positionMs_ == 1190);
+    REQUIRE(vm.previous());
+    REQUIRE(vm.next());
+    REQUIRE(vm.stop());
+    CHECK(port.commands_ ==
+          std::vector<std::string>{"resume", "open", "pause", "resume", "seek", "previous", "next", "stop"});
+}
+
+TEST_CASE("desktop checkpoint restore is silent and retry preserves the service error", "[desktop-playback-vm]")
+{
+    RecordingTransport          port{};
+    ui::PlaybackViewModel       vm{port};
+    arch::LocalPlaybackSnapshot snapshot{.state_ = Paused, .positionMs_ = 500, .durationMs_ = 5000};
+    snapshot.queue_.playbackItem_ = domain::QueueItemId{domain::Uuid::random_v4()};
+    vm.apply(snapshot, Enabled, true);
+    CHECK(port.commands_.empty());
+    REQUIRE(vm.state().primary_ == ui::PlaybackAction::PlayFromStart);
+    REQUIRE_FALSE(vm.state().canSeek_);
+    vm.apply(snapshot, Disabled);
+    CHECK(vm.state().primary_ == ui::PlaybackAction::None);
+    CHECK_FALSE(vm.resume_saved());
+    CHECK(port.commands_.empty());
+    vm.apply(snapshot, Enabled);
+    port.result_ = std::unexpected(
+        domain::ServiceError{.code_ = domain::ErrorCode::Busy, .messageKey_ = "test.busy", .safeDetails_ = {}});
+    const auto rejected{vm.resume_saved()};
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().messageKey_ == "test.busy");
+    CHECK(vm.state().primary_ == ui::PlaybackAction::PlayFromStart);
+    port.result_ = {};
+    REQUIRE(vm.resume_saved());
+    snapshot.state_ = Opening;
+    vm.apply(snapshot, Enabled);
+    CHECK(vm.state().primary_ == ui::PlaybackAction::None);
+    snapshot.state_      = Failed;
+    snapshot.error_      = domain::ErrorCode::IntegrityFailure;
+    snapshot.messageKey_ = "player.restore_media_mismatch";
+    vm.apply(snapshot, Enabled);
+    CHECK(vm.state().snapshot_.messageKey_ == "player.restore_media_mismatch");
+    REQUIRE(vm.state().primary_ == ui::PlaybackAction::PlayFromStart);
+    REQUIRE(vm.activate());
+    CHECK(port.commands_ == std::vector<std::string>{"checkpoint", "checkpoint", "from-start"});
+}

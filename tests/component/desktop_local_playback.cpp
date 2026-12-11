@@ -308,7 +308,8 @@ bool run(bool realDevice, bool failStop = false)
     {
         arch::LocalPlaybackSession untrustedSession{TONE_FERRY_WORKER, archive, otherKey.publicKey_,
                                                     std::make_unique<RecordingOutput>()};
-        desktop::LocalPlayback     untrusted{untrustedSession, TONE_FERRY_SAMPLE};
+        desktop::PlaybackViewModel playback{untrustedSession};
+        desktop::LocalPlayback     untrusted{untrustedSession, playback, TONE_FERRY_SAMPLE};
         if (!check(!untrusted.start(), "wrong pinned key was accepted"))
         {
             return false;
@@ -333,7 +334,8 @@ bool run(bool realDevice, bool failStop = false)
     std::unique_ptr<audio::IAudioOutput> device{realDevice ? tone_ferry::platform::arch::make_qt_audio_output()
                                                            : std::unique_ptr<audio::IAudioOutput>{std::move(output)}};
     arch::LocalPlaybackSession           session{TONE_FERRY_WORKER, archive, key.publicKey_, std::move(device)};
-    desktop::LocalPlayback               shell{session, TONE_FERRY_SAMPLE};
+    desktop::PlaybackViewModel           playback{session};
+    desktop::LocalPlayback               shell{session, playback, TONE_FERRY_SAMPLE};
     if (!check(shell.start().has_value(), "desktop couldn't start verified provider and output"))
     {
         return false;
@@ -547,11 +549,14 @@ bool run(bool realDevice, bool failStop = false)
         sample->click();
         REQUIRE(wait_for([&] { return progress->isEnabled(); }));
         REQUIRE(progress->maximum() == 1800);
-        const auto beforeSeek{recording->stops_.load()};
+        const auto& shared{playback.state()};
+        const auto  committed{shared.snapshot_.positionMs_};
+        const auto  beforeSeek{recording->stops_.load()};
         progress->setFocus();
         progress->setSliderDown(true);
         progress->setSliderPosition(950);
         progress->setSliderPosition(700);
+        CHECK(shared.snapshot_.positionMs_ == committed);
         CHECK(recording->stops_ == beforeSeek);
         progress->setSliderDown(false);
         CHECK(status->text() == QStringLiteral("Seeking…"));
@@ -564,6 +569,8 @@ bool run(bool realDevice, bool failStop = false)
         const auto beforePausedSeek{recording->writes_.load()};
         progress->setValue(250);
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Paused") && progress->value() == 250; }));
+        CHECK(shared.snapshot_.positionMs_ == 250);
+        CHECK(shared.primary_ == desktop::PlaybackAction::Continue);
         CHECK(recording->writes_ == beforePausedSeek);
         recording->frames_ = 0;
         recording->block_  = false;
@@ -756,7 +763,8 @@ TEST_CASE("desktop edits the ordered queue, advances at EOF and switches silentl
     device.manualDrain_ = true;
     arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
                                        directory};
-    desktop::LocalPlayback     shell{session, TONE_FERRY_SAMPLE};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
     REQUIRE(shell.start());
     auto* window{playback_window()};
     REQUIRE(window);
@@ -795,9 +803,21 @@ TEST_CASE("desktop edits the ordered queue, advances at EOF and switches silentl
 
     constexpr std::size_t kTrackWithTail{134'400};
     REQUIRE(wait_for([&] { return device.frames_ == kTrackWithTail; }));
+    auto* progress{window->findChild<QSlider*>(QStringLiteral("playbackProgress"))};
+    REQUIRE(progress);
+    REQUIRE(progress->isEnabled());
+    progress->setSliderDown(true);
+    progress->setSliderPosition(700);
     device.consume_ = kTrackWithTail;
     REQUIRE(wait_for([&] { return device.starts_ == 2 && title->text() == QStringLiteral("next.flac"); }));
-    REQUIRE(wait_for([&] { return state(Playing); }));
+    REQUIRE(wait_for([&] {
+        return playback.state().snapshot_.state_ == Playing &&
+               playback.state().snapshot_.queue_.playbackItem_ == order[1].id_;
+    }));
+    const auto beforeStaleRelease{device.stops_.load()};
+    progress->setSliderDown(false);
+    CHECK(playback.state().canSeek_);
+    CHECK(device.stops_ == beforeStaleRelease);
     REQUIRE(session.seek(700, order[0].id_));
     CHECK(state(Playing));
     CHECK(device.starts_ == 2);
@@ -963,7 +983,8 @@ TEST_CASE("disabling the provider fences a queued play receipt before it can ope
     const auto&                device{*output};
     arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
                                        directory};
-    desktop::LocalPlayback     shell{session, TONE_FERRY_SAMPLE};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
     REQUIRE(shell.start());
     auto* window{playback_window()};
     REQUIRE(window);
@@ -1318,7 +1339,8 @@ TEST_CASE("desktop explicitly starts a saved local item only after revalidation"
     auto&                      device{*output};
     arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
                                        directory};
-    tone_ferry::ui::desktop::LocalPlayback shell{session, {}};
+    tone_ferry::ui::desktop::PlaybackViewModel playback{session};
+    tone_ferry::ui::desktop::LocalPlayback     shell{session, playback, {}};
     REQUIRE(shell.start());
     const auto snapshot{session.poll()};
     REQUIRE(snapshot.state_ == arch::LocalPlaybackState::Paused);
@@ -1358,6 +1380,20 @@ TEST_CASE("desktop explicitly starts a saved local item only after revalidation"
         return;
     }
 
+    SECTION("a disabled source does not offer the dormant saved selection")
+    {
+        auto* toggle{window->findChild<QPushButton*>(QStringLiteral("toggleLocalProvider"))};
+        REQUIRE(toggle);
+        toggle->click();
+        REQUIRE(
+            wait_for([&] { return toggle->isEnabled() && toggle->text() == QStringLiteral("Enable local source"); }));
+        CHECK_FALSE(replay->isEnabled());
+        CHECK_FALSE(resume->isEnabled());
+        toggle->click();
+        REQUIRE(wait_for([&] { return toggle->isEnabled() && replay->isEnabled() && resume->isEnabled(); }));
+        CHECK(replay->text() == QStringLiteral("Play from start"));
+        CHECK(device.writes_ == 0);
+    }
     SECTION("playing from the start ignores the saved offset")
     {
         replay->click();
@@ -1841,7 +1877,8 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
     auto&                      device{*output};
     arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
                                        profile};
-    desktop::LocalPlayback     shell{session, TONE_FERRY_SAMPLE};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
     REQUIRE(shell.start());
     if (phase == "shutdown")
     {
@@ -1990,7 +2027,8 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
             output->set_devices({});
         arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
                                            profile};
-        desktop::LocalPlayback     shell{session, TONE_FERRY_SAMPLE};
+        desktop::PlaybackViewModel playback{session};
+        desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
         auto*                      window{playback_window()};
         REQUIRE(window);
         const auto original{window->font()};
@@ -2084,7 +2122,8 @@ TEST_CASE("desktop font size keeps the committed value when storage rejects the 
     const fixture::FixtureKey  key{1};
     arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
                                        std::make_unique<RecordingOutput>(), directory.path().toStdString()};
-    desktop::LocalPlayback     shell{session, TONE_FERRY_SAMPLE};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
     REQUIRE(shell.start());
     auto* window{playback_window()};
     REQUIRE(window);
@@ -2129,7 +2168,8 @@ TEST_CASE("desktop font size reconciles pending saves with session state", "[fon
     const fixture::FixtureKey  key{1};
     arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
                                        std::make_unique<RecordingOutput>(), profile};
-    desktop::LocalPlayback     shell{session, TONE_FERRY_SAMPLE};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
     REQUIRE(shell.start());
     auto* window{playback_window()};
     REQUIRE(window);
@@ -2429,7 +2469,8 @@ TEST_CASE("desktop controls remain usable across pre-PCM resume and natural comp
     auto                       output{std::make_unique<RecordingOutput>()};
     auto&                      device{*output};
     arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output)};
-    desktop::LocalPlayback     shell{session, TONE_FERRY_SAMPLE};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
     REQUIRE(shell.start());
     auto* window{playback_window()};
     REQUIRE(window);
@@ -2534,7 +2575,8 @@ TEST_CASE("local file loss or replacement requires explicit reselection before p
     device.stopGate_    = allowStop.get_future().share();
     device.manualDrain_ = true;
     arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output)};
-    desktop::LocalPlayback     shell{session, TONE_FERRY_SAMPLE};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
     REQUIRE(shell.start());
     auto* window{playback_window()};
     REQUIRE(window);
@@ -2604,7 +2646,8 @@ TEST_CASE("home disables the local provider and requires fresh startup before pl
     device.manualDrain_ = true;
     arch::LocalPlaybackSession session{QFile::encodeName(worker).constData(), signed_provider(key), key.publicKey_,
                                        std::move(output)};
-    desktop::LocalPlayback     shell{session, TONE_FERRY_SAMPLE};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
     REQUIRE(shell.start());
     auto* window{playback_window()};
     REQUIRE(window);
@@ -2699,7 +2742,8 @@ TEST_CASE("a failed provider dispose stays unavailable until a fresh lifecycle c
     };
     arch::LocalPlaybackSession session{TONE_FERRY_WORKER, std::move(archive), key.publicKey_,
                                        std::make_unique<RecordingOutput>()};
-    desktop::LocalPlayback     shell{session, TONE_FERRY_SAMPLE};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
     REQUIRE(shell.start());
     auto* window{playback_window()};
     REQUIRE(window);
@@ -2977,7 +3021,8 @@ TEST_CASE("LOCAL-01 installed missing file recovery", "[.][offline-acceptance]")
     const fixture::FixtureKey  key{1};
     arch::LocalPlaybackSession session{bin / "toneferry_quickjs_startup_worker", signed_provider(key), key.publicKey_,
                                        arch::make_qt_audio_output()};
-    desktop::LocalPlayback     shell{session, TONE_FERRY_SAMPLE};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
     const auto                 started{shell.start()};
     INFO((started ? "Desktop playback started" : started.error().messageKey_));
     REQUIRE(started);
@@ -3097,7 +3142,8 @@ void check_offline_home_playback(OfflineHomeScenario scenario)
     const fixture::FixtureKey  key{1};
     arch::LocalPlaybackSession session{bin / "toneferry_quickjs_startup_worker", signed_provider(key), key.publicKey_,
                                        arch::make_qt_audio_output()};
-    desktop::LocalPlayback     shell{session, sample};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, sample};
     const auto                 started{shell.start()};
     INFO((started ? "Desktop playback started" : started.error().messageKey_));
     REQUIRE(started);

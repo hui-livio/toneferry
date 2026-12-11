@@ -1,0 +1,218 @@
+export module ToneFerry.UI.Desktop.PlaybackViewModel;
+
+import std;
+import ToneFerry.Core.Application;
+import ToneFerry.Core.Domain;
+import ToneFerry.Platform.Arch.LocalPlaybackSession;
+
+export namespace tone_ferry::ui::desktop
+{
+/** en: Meaning of the primary transport button, not an optimistic playback phase.
+ * zh_CN: 主播放按钮的含义，不是乐观推断的播放阶段。 */
+enum class PlaybackAction
+{
+    None,
+    Pause,
+    Continue,
+    PlayQueue,
+    PlayFromStart
+};
+
+/** en: Owner-thread projection shared by desktop views. Position and queue identity come only from the delivered snapshot.
+ * zh_CN: 桌面视图在拥有者线程共享的投影；位置与队列项标识只来自已交付的快照。 */
+struct PlaybackViewState
+{
+    platform::arch::LocalPlaybackSnapshot snapshot_{};
+    PlaybackAction                        primary_{PlaybackAction::None};
+    bool                                  canSeek_{};
+};
+
+/** en: Synchronous owner-thread commands of the local application facade; admission errors retain their original status.
+ * zh_CN: 本地应用门面的拥有者线程同步命令；保留原始准入错误。 */
+template <typename T>
+concept PlaybackTransport =
+    requires(T& t, std::filesystem::path path, std::string title, platform::arch::LocalFileLifetime lifetime,
+             std::optional<core::domain::QueueItemId> item, std::uint32_t ms) {
+        { t.open_file(std::move(path), std::move(title), lifetime) } -> std::same_as<core::application::Status>;
+        { t.pause() } -> std::same_as<core::application::Status>;
+        { t.resume() } -> std::same_as<core::application::Status>;
+        { t.resume_restored() } -> std::same_as<core::application::Status>;
+        { t.play_restored_from_start() } -> std::same_as<core::application::Status>;
+        { t.next() } -> std::same_as<core::application::Status>;
+        { t.previous() } -> std::same_as<core::application::Status>;
+        { t.stop() } -> std::same_as<core::application::Status>;
+        { t.seek(ms, item) } -> std::same_as<core::application::Status>;
+    };
+
+/** en: One VM per desktop application. It borrows the transport; it never polls, starts a clock or owns a queue.
+ * zh_CN: 每个桌面应用只有一个 VM；借用播放端口，不轮询、不启动时钟、不拥有队列。 */
+template <PlaybackTransport Transport> class PlaybackViewModel
+{
+    using Status = core::application::Status;
+    using Phase  = platform::arch::LocalPlaybackState;
+
+public:
+    /** en: The transport must outlive the VM; construct and use both on the session owner thread.
+     * zh_CN: 端口必须比 VM 长寿，两者均在会话拥有者线程构造和使用。 */
+    explicit PlaybackViewModel(Transport& transport) : transport_{transport}
+    {
+    }
+
+    PlaybackViewModel(const PlaybackViewModel&)            = delete;
+    PlaybackViewModel& operator=(const PlaybackViewModel&) = delete;
+
+    /** en: A read-only live reference, valid until VM destruction; reads never dispatch commands.
+     * zh_CN: 只读实时引用，直至 VM 析构有效；读取不提交命令。 */
+    [[nodiscard]] const PlaybackViewState& state() const noexcept
+    {
+        return state_;
+    }
+
+    /** en: Consume the polled snapshot and the source state after delivery. Only startup interprets a pause as silent restoration.
+     * zh_CN: 消费轮询快照及交付后的音源状态；只有启动时才将初始暂停解释为静默恢复。 */
+    void apply(platform::arch::LocalPlaybackSnapshot snapshot, core::application::PluginViewState source,
+               bool startup = false)
+    {
+        if (startup || snapshot.queue_.playbackItem_ != state_.snapshot_.queue_.playbackItem_)
+            saved_ = startup && snapshot.state_ == Phase::Paused ? Saved::Ready : Saved::None;
+        /* en: Only a failed checkpoint open offers a retry from zero. A later failure after PCM is a new error.
+         * zh_CN: 只有从检查点打开失败才提供从头重试；接受 PCM 后的失败是另一次错误。 */
+        if (saved_ == Saved::Resuming && snapshot.state_ == Phase::Failed)
+            saved_ = Saved::Ready;
+        else if (snapshot.state_ != Phase::Opening && snapshot.state_ != Phase::Failed &&
+                 !(saved_ == Saved::Ready && snapshot.state_ == Phase::Paused))
+            saved_ = Saved::None;
+        state_.snapshot_ = std::move(snapshot);
+        const auto phase = state_.snapshot_.state_;
+        /* en: Disabling the provider preserves the checkpoint but must not offer playback until re-enabled.
+         * zh_CN: 停用音源会保留检查点，但重新启用前不能提供播放操作。 */
+        if (source != core::application::PluginViewState::Enabled)
+        {
+            state_.primary_ = PlaybackAction::None;
+            state_.canSeek_ = false;
+            return;
+        }
+        if (saved_ == Saved::Ready)
+            state_.primary_ = PlaybackAction::PlayFromStart;
+        else if (phase == Phase::Playing || (phase == Phase::Opening && saved_ != Saved::Resuming))
+            state_.primary_ = PlaybackAction::Pause;
+        else if (phase == Phase::Paused)
+            state_.primary_ = PlaybackAction::Continue;
+        else if ((phase == Phase::Idle || phase == Phase::Stopped || phase == Phase::Finished ||
+                  phase == Phase::Failed) &&
+                 state_.snapshot_.queue_.canPlay_)
+            state_.primary_ = PlaybackAction::PlayQueue;
+        else
+            state_.primary_ = PlaybackAction::None;
+        state_.canSeek_ = state_.snapshot_.durationMs_ &&
+                          (phase == Phase::Playing || (phase == Phase::Paused && saved_ == Saved::None));
+    }
+
+    /** en: Submit the displayed action once; rejection leaves the projection intact. Await snapshots for actual playback.
+     * zh_CN: 提交一次当前显示的动作；拒绝时投影不变，实际播放状态以随后快照为准。 */
+    [[nodiscard]] Status activate()
+    {
+        switch (state_.primary_)
+        {
+        case PlaybackAction::PlayFromStart:
+            return opening(transport_.play_restored_from_start(), false);
+        case PlaybackAction::PlayQueue:
+            return transport_.resume();
+        case PlaybackAction::Continue:
+            return pending(transport_.resume());
+        case PlaybackAction::Pause:
+            return pending(transport_.pause());
+        default:
+            return unavailable();
+        }
+    }
+
+    /** en: Explicitly open an authorized selection or the temporary sample; preserve its lifetime and admission error.
+     * zh_CN: 显式打开授权选件或临时样例，保留其生命周期及准入错误。 */
+    [[nodiscard]] Status open_file(std::filesystem::path path, std::string title,
+                                   platform::arch::LocalFileLifetime lifetime)
+    {
+        return opening(transport_.open_file(std::move(path), std::move(title), lifetime), false);
+    }
+
+    /** en: Explicit checkpoint resume; a rejected command does not consume the saved selection.
+     * zh_CN: 显式从检查点继续；命令遭拒不消耗保存的选曲。 */
+    [[nodiscard]] Status resume_saved()
+    {
+        if (state_.primary_ != PlaybackAction::PlayFromStart || !state_.snapshot_.positionMs_ ||
+            state_.snapshot_.state_ != Phase::Paused)
+            return unavailable();
+        return opening(transport_.resume_restored(), true);
+    }
+
+    /** en: Seek in milliseconds on the item observed at input start. A stale gesture is not forwarded.
+     * zh_CN: 在输入开始时观察到的项上按毫秒定位；不转发过期手势。 */
+    [[nodiscard]] Status seek(std::uint32_t ms, std::optional<core::domain::QueueItemId> item)
+    {
+        if (!state_.canSeek_ || item != state_.snapshot_.queue_.playbackItem_)
+            return unavailable();
+        return pending(transport_.seek(ms, item));
+    }
+
+    /** en: Submit sequential navigation without changing the displayed item before commit.
+     * zh_CN: 提交顺序下一首命令，提交确认前不修改显示项。 */
+    [[nodiscard]] Status next()
+    {
+        return transport_.next();
+    }
+
+    /** en: Let the service choose restart versus previous; propagate admission errors.
+     * zh_CN: 由服务选择重播或上一首，透传准入错误。 */
+    [[nodiscard]] Status previous()
+    {
+        return transport_.previous();
+    }
+
+    /** en: Request stop without waiting; the next snapshot reports the resulting phase.
+     * zh_CN: 请求停止但不等待，实际阶段由后续快照报告。 */
+    [[nodiscard]] Status stop()
+    {
+        return pending(transport_.stop());
+    }
+
+private:
+    enum class Saved
+    {
+        None,
+        Ready,
+        Resuming
+    };
+
+    static Status unavailable()
+    {
+        return std::unexpected(core::domain::ServiceError{.code_        = core::domain::ErrorCode::InvalidState,
+                                                          .messageKey_  = "desktop.playback_unavailable",
+                                                          .safeDetails_ = {}});
+    }
+
+    Status pending(Status result)
+    {
+        if (result)
+        {
+            state_.primary_ = PlaybackAction::None;
+            state_.canSeek_ = false;
+        }
+        return result;
+    }
+
+    Status opening(Status result, bool resumeSaved)
+    {
+        if (result)
+        {
+            state_.canSeek_ = false;
+            saved_          = resumeSaved ? Saved::Resuming : Saved::None;
+            state_.primary_ = resumeSaved ? PlaybackAction::None : PlaybackAction::Pause;
+        }
+        return result;
+    }
+
+    Transport&        transport_;
+    PlaybackViewState state_{};
+    Saved             saved_{Saved::None};
+};
+} /* namespace tone_ferry::ui::desktop */

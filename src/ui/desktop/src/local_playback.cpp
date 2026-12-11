@@ -27,6 +27,7 @@ module;
 module ToneFerry.UI.Desktop.LocalPlayback;
 
 import ToneFerry.Core.Domain;
+import ToneFerry.UI.Desktop.PlaybackViewModel;
 import ToneFerry.Platform.Arch.LocalPlaybackSession;
 
 namespace tone_ferry::ui::desktop
@@ -34,9 +35,10 @@ namespace tone_ferry::ui::desktop
 namespace
 {
 
-namespace app    = core::application;
-namespace domain = core::domain;
-namespace arch   = platform::arch;
+namespace app         = core::application;
+namespace domain      = core::domain;
+namespace arch        = platform::arch;
+using LocalPlaybackVM = PlaybackViewModel<arch::LocalPlaybackSession>;
 
 class SeekSlider final : public QSlider
 {
@@ -128,8 +130,8 @@ QString playback_error(domain::ErrorCode code, std::string_view messageKey = {},
 class LocalPlayback::Impl final : public QWidget
 {
 public:
-    Impl(arch::LocalPlaybackSession& session, std::filesystem::path sample)
-        : session_{session}, sample_{std::move(sample)}
+    Impl(arch::LocalPlaybackSession& session, LocalPlaybackVM& playback, std::filesystem::path sample)
+        : session_{session}, playback_{playback}, sample_{std::move(sample)}
     {
         setObjectName(QStringLiteral("localPlaybackWindow"));
         setWindowTitle(QCoreApplication::applicationName());
@@ -183,7 +185,7 @@ public:
              */
             if (!pump_.isActive())
             {
-                static_cast<void>(session_.poll());
+                static_cast<void>(poll_snapshot());
             }
         });
         home->addWidget(&libraryButton_);
@@ -213,11 +215,9 @@ public:
         progress_.setSingleStep(5000);
         progress_.setPageStep(10000);
         progress_.setEnabled(false);
-        const auto seek = [this](int value) {
-            if (session_.seek(static_cast<std::uint32_t>(value), playbackItem_))
+        const auto seek = [this](int value, std::optional<domain::QueueItemId> item) {
+            if (playback_.seek(static_cast<std::uint32_t>(value), item))
             {
-                playing_ = false;
-                paused_  = false;
                 pause_.setEnabled(false);
                 show_status(text("Seeking…"));
             }
@@ -225,17 +225,18 @@ public:
         /* en: Commit a drag on release even if it returned to its start. Non-drag changes (e.g. keys) seek directly.
          * zh_CN: 拖回起点也在释放时定位；键盘等非拖动改值直接定位。
          */
-        connect(&progress_, &QSlider::sliderPressed, this, [this] { dragItem_ = playbackItem_; });
+        connect(&progress_, &QSlider::sliderPressed, this,
+                [this] { dragItem_ = playback_.state().snapshot_.queue_.playbackItem_; });
         connect(&progress_, &QSlider::sliderReleased, this, [this, seek] {
-            if (std::exchange(previewMoved_, false) && progress_.isEnabled() && dragItem_ == playbackItem_)
+            if (std::exchange(previewMoved_, false) && progress_.isEnabled())
             {
-                seek(progress_.sliderPosition());
+                seek(progress_.sliderPosition(), dragItem_);
             }
         });
         connect(&progress_, &QSlider::valueChanged, this, [this, seek](int value) {
             if (!progress_.isSliderDown() && progress_.isEnabled())
             {
-                seek(value);
+                seek(value, playback_.state().snapshot_.queue_.playbackItem_);
             }
         });
         bottom->addWidget(&resumeSaved_);
@@ -248,8 +249,8 @@ public:
         bottom->addLayout(transport);
         previous_.setObjectName(QStringLiteral("previousPlayback"));
         next_.setObjectName(QStringLiteral("nextPlayback"));
-        connect(&previous_, &QPushButton::clicked, this, [this] { submit_queue(session_.previous()); });
-        connect(&next_, &QPushButton::clicked, this, [this] { submit_queue(session_.next()); });
+        connect(&previous_, &QPushButton::clicked, this, [this] { submit_queue(playback_.previous()); });
+        connect(&next_, &QPushButton::clicked, this, [this] { submit_queue(playback_.next()); });
         pause_.setObjectName(QStringLiteral("pausePlayback"));
         pause_.setEnabled(false);
         bottom->addWidget(&stop_);
@@ -281,28 +282,29 @@ public:
                 [this] { begin(sample_, text("Bundled sample"), playSample_); });
         connect(&resumeSaved_, &QPushButton::clicked, this, [this] { begin_restored(true); });
         connect(&pause_, &QPushButton::clicked, this, [this] {
-            if (restored_)
+            if (playback_.state().primary_ == PlaybackAction::PlayFromStart)
             {
                 begin_restored(false);
                 return;
             }
-            if (queuePlay_)
+            if (playback_.state().primary_ == PlaybackAction::PlayQueue)
             {
-                submit_queue(session_.resume());
+                submit_queue(playback_.activate());
                 return;
             }
-            const auto result{paused_ ? session_.resume() : session_.pause()};
+            const bool continuing{playback_.state().primary_ == PlaybackAction::Continue};
+            const auto result{playback_.activate()};
             if (result)
             {
                 pause_.setEnabled(false);
                 pump_.start(10);
-                show_status(paused_ ? text("Resuming…") : text("Pausing…"));
+                show_status(continuing ? text("Resuming…") : text("Pausing…"));
             }
             else
                 show_status(playback_error(result.error().code_, result.error().messageKey_));
         });
         connect(&stop_, &QPushButton::clicked, this, [this] {
-            if (const auto stopped{session_.stop()}; stopped)
+            if (const auto stopped{playback_.stop()}; stopped)
             {
                 const auto* focus{focusWidget()};
                 if (focus == &stop_ || focus == &pause_ || focus == &open_ || focus == &playSample_ ||
@@ -318,8 +320,10 @@ public:
             }
         });
         connect(&pump_, &QTimer::timeout, this, [this] {
-            const auto snapshot{session_.poll()};
-            refresh_queue(snapshot.queue_);
+            const auto  previousPhase{playback_.state().snapshot_.state_};
+            const auto  previousAction{playback_.state().primary_};
+            const auto& snapshot{poll_snapshot()};
+            const bool  changed{previousPhase != snapshot.state_ || previousAction != playback_.state().primary_};
             if (sourceRequest_.has_value())
             {
                 using enum app::PluginViewState;
@@ -371,11 +375,12 @@ public:
                     }
                     message += playback_error(domain::ErrorCode::AudioDeviceUnavailable);
                 }
-                if (restored_ && source == Enabled && snapshot.state_ == arch::LocalPlaybackState::Paused)
+                if (playback_.state().primary_ == PlaybackAction::PlayFromStart && source == Enabled &&
+                    snapshot.state_ == arch::LocalPlaybackState::Paused)
                     show_restored(snapshot.positionMs_);
                 else
                 {
-                    show_queue_play(snapshot.queue_);
+                    show_primary();
                     show_status(message);
                 }
                 return;
@@ -384,7 +389,7 @@ public:
             if (snapshot.state_ == arch::LocalPlaybackState::Idle)
             {
                 progress_.setEnabled(false);
-                show_queue_play(snapshot.queue_);
+                show_primary();
                 stop_.setEnabled(false);
                 if (!snapshot.queue_.pending_)
                     pump_.stop();
@@ -392,16 +397,8 @@ public:
             }
             if (snapshot.state_ == arch::LocalPlaybackState::Paused)
                 stop_.setEnabled(snapshot.queue_.canStop_);
-            if (snapshot.state_ == arch::LocalPlaybackState::Opening && !playing_ && !paused_ && playbackItem_ &&
-                displayedItem_ == playbackItem_ && !restored_ && !resumingSaved_)
-            {
-                queuePlay_ = false;
-                pause_.setText(text("Pause"));
-                pause_.setEnabled(true);
-                stop_.setEnabled(snapshot.queue_.canStop_);
-            }
-            const bool canSeek{snapshot.durationMs_ > 0 && (snapshot.state_ == arch::LocalPlaybackState::Playing ||
-                                                            snapshot.state_ == arch::LocalPlaybackState::Paused)};
+            show_primary();
+            const bool canSeek{playback_.state().canSeek_};
             /* en: Change availability on poll, outside input handlers, so Qt can finish the gesture before focus moves.
              * zh_CN: 在轮询中而非输入回调内改变可用状态，让 Qt 在焦点移动前完成手势处理。
              */
@@ -427,24 +424,20 @@ public:
              * zh_CN: 继续后可能仍在等待首帧；此时恢复暂停按钮，不提前报告正在播放。
              */
             const bool playing{snapshot.state_ == arch::LocalPlaybackState::Playing};
-            if ((playing && (!playing_ || paused_)) ||
-                (snapshot.state_ == arch::LocalPlaybackState::Opening && paused_))
+            if (playing || (snapshot.state_ == arch::LocalPlaybackState::Opening &&
+                            playback_.state().primary_ == PlaybackAction::Pause))
             {
-                playing_   = playing;
-                paused_    = false;
-                queuePlay_ = false;
                 stop_.setEnabled(true);
-                pause_.setText(text("Pause"));
-                pause_.setEnabled(true);
-                show_status(playing ? text("Playing") : text("Opening audio…"));
+                /* en: A replacement can reach Playing between polls without an observed Opening phase.
+                 * zh_CN: 换曲可能在两次轮询之间已起播，未必能观察到 Opening 阶段。 */
+                if (changed || (playing && status_.text() == text("Opening audio…")))
+                    show_status(playing ? text("Playing") : text("Opening audio…"));
             }
-            else if (snapshot.state_ == arch::LocalPlaybackState::Paused && !paused_)
+            else if (snapshot.state_ == arch::LocalPlaybackState::Paused &&
+                     playback_.state().primary_ == PlaybackAction::Continue)
             {
-                paused_    = true;
-                queuePlay_ = false;
-                pause_.setText(text("Continue"));
-                pause_.setEnabled(true);
-                show_status(text("Paused"));
+                if (changed)
+                    show_status(text("Paused"));
             }
             else if (snapshot.state_ == arch::LocalPlaybackState::Finished ||
                      snapshot.state_ == arch::LocalPlaybackState::Failed ||
@@ -459,25 +452,16 @@ public:
                 }
                 if (!snapshot.queue_.pending_)
                     pump_.stop();
-                playing_ = paused_ = false;
-                show_queue_play(snapshot.queue_);
                 stop_.setEnabled(false);
                 const bool canOpen{snapshot.state_ != arch::LocalPlaybackState::OutputClosed &&
                                    session_.plugins().local_source_state() == app::PluginViewState::Enabled};
-                const bool retryFromStart{std::exchange(resumingSaved_, false) &&
-                                          snapshot.state_ == arch::LocalPlaybackState::Failed};
+                const bool retryFromStart{playback_.state().primary_ == PlaybackAction::PlayFromStart};
                 /* en: Preserve a usable keyboard target; only restore the launch button if focus was lost.
                  * zh_CN: 保留仍可操作的键盘焦点；仅在原焦点失效时恢复到启动按钮。
                  */
                 const bool restoreFocus{!focusBeforeUpdate || !focusBeforeUpdate->isEnabled() ||
                                         focusBeforeUpdate == &status_};
                 set_enabled(canOpen);
-                if (retryFromStart)
-                {
-                    restored_ = true;
-                    pause_.setText(text("Play from start"));
-                    pause_.setEnabled(true);
-                }
                 if (canOpen && restoreFocus)
                 {
                     const bool reselect{snapshot.error_ &&
@@ -531,8 +515,7 @@ public:
         }
         else
         {
-            const auto snapshot{session_.poll()};
-            refresh_queue(snapshot.queue_);
+            const auto& snapshot{poll_snapshot(true)};
             if (snapshot.state_ == arch::LocalPlaybackState::Paused)
             {
                 show_restored(snapshot.positionMs_);
@@ -540,7 +523,7 @@ public:
             }
             else
             {
-                show_queue_play(snapshot.queue_);
+                show_primary();
                 if (sample_.empty())
                     status_.setText(text("The bundled sample is unavailable. You can still open a FLAC file."));
             }
@@ -567,6 +550,18 @@ public:
     }
 
 private:
+    const arch::LocalPlaybackSnapshot& poll_snapshot(bool startup = false)
+    {
+        /* en: Only the window owner drains session completions; every consumer reads the same VM projection.
+         * zh_CN: 仅窗口拥有者消费会话回执，所有使用者读取同一 VM 投影。 */
+        const auto previousItem{playback_.state().snapshot_.queue_.playbackItem_};
+        auto       polled{session_.poll()};
+        playback_.apply(std::move(polled), session_.plugins().local_source_state(), startup);
+        const auto& snapshot{playback_.state().snapshot_};
+        refresh_queue(snapshot.queue_, previousItem != snapshot.queue_.playbackItem_);
+        return snapshot;
+    }
+
     void setup_queue()
     {
         auto* layout{new QVBoxLayout{&queueSection_}};
@@ -642,7 +637,7 @@ private:
         QAccessible::updateAccessibility(&announcement);
     }
 
-    void refresh_queue(const arch::LocalQueueControls& controls)
+    void refresh_queue(const arch::LocalQueueControls& controls, bool itemChanged)
     {
         const bool visible{controls.revision_.has_value()};
         queueSection_.setVisible(visible);
@@ -686,19 +681,16 @@ private:
         }
         playQueued_.setEnabled(queueEditable_ && queueList_.currentRow() >= 0);
         removeQueued_.setEnabled(queueEditable_ && queueList_.currentRow() >= 0);
-        if (controls.playbackItem_ != playbackItem_)
+        if (itemChanged)
         {
-            playbackItem_ = controls.playbackItem_;
-            const auto item{std::ranges::find(queueRows_, playbackItem_, &arch::LocalQueueRowView::id_)};
+            const auto item{std::ranges::find(queueRows_, controls.playbackItem_, &arch::LocalQueueRowView::id_)};
             if (item != queueRows_.end())
             {
-                displayedItem_ = item->id_;
                 title_.setText(QString::fromUtf8(item->title_));
-                playing_ = paused_ = restored_ = false;
                 resumeSaved_.hide();
                 time_.clear();
             }
-            else if (!playbackItem_)
+            else if (!controls.playbackItem_)
             {
                 title_.setText(text("No track playing"));
                 time_.clear();
@@ -709,12 +701,27 @@ private:
             show_queue_error(*controls.error_);
     }
 
-    void show_queue_play(const arch::LocalQueueControls& controls)
+    void show_primary()
     {
-        queuePlay_ = controls.canPlay_;
-        if (queuePlay_)
+        const auto action{playback_.state().primary_};
+        switch (action)
+        {
+        case PlaybackAction::Pause:
+            pause_.setText(text("Pause"));
+            break;
+        case PlaybackAction::Continue:
+            pause_.setText(text("Continue"));
+            break;
+        case PlaybackAction::PlayQueue:
             pause_.setText(text("Play"));
-        pause_.setEnabled(queuePlay_);
+            break;
+        case PlaybackAction::PlayFromStart:
+            pause_.setText(text("Play from start"));
+            break;
+        case PlaybackAction::None:
+            break;
+        }
+        pause_.setEnabled(action != PlaybackAction::None);
     }
 
     void setup_library()
@@ -761,7 +768,7 @@ private:
 
         connect(&libraryPump_, &QTimer::timeout, this, [this] {
             if (!pump_.isActive())
-                static_cast<void>(session_.poll());
+                static_cast<void>(poll_snapshot());
         });
         connect(&libraryButton_, &QPushButton::clicked, this, [this] {
             if (!libraryPump_.isActive())
@@ -996,31 +1003,23 @@ private:
 
     void show_restored(std::uint32_t positionMs)
     {
-        restored_  = true;
-        queuePlay_ = false;
         title_.setText(text("Saved queue item"));
         time_.setText(positionMs ? playback_time(positionMs) : QString{});
-        pause_.setText(text("Play from start"));
-        pause_.setEnabled(true);
+        show_primary();
         resumeSaved_.setVisible(positionMs != 0);
         show_status(text("Paused"));
     }
 
     void begin_restored(bool resumeSaved)
     {
-        const auto result{resumeSaved ? session_.resume_restored() : session_.play_restored_from_start()};
+        const auto result{resumeSaved ? playback_.resume_saved() : playback_.activate()};
         if (!result)
         {
             show_status(playback_error(result.error().code_, result.error().messageKey_));
             return;
         }
-        restored_      = false;
-        queuePlay_     = false;
-        resumingSaved_ = resumeSaved;
-        playing_       = false;
-        paused_        = false;
-        pause_.setText(text("Pause"));
-        pause_.setEnabled(!resumeSaved);
+
+        show_primary();
         time_.clear();
         returnFocus_ = &open_;
         stop_.setEnabled(true);
@@ -1038,20 +1037,15 @@ private:
         }
         const auto lifetime{&trigger == &playSample_ ? arch::LocalFileLifetime::TemporarySample
                                                      : arch::LocalFileLifetime::UserSelection};
-        auto       accepted{session_.open_file(path, title.toUtf8().toStdString(), lifetime)};
+        auto       accepted{playback_.open_file(path, title.toUtf8().toStdString(), lifetime)};
         if (!accepted)
         {
             show_status(playback_error(accepted.error().code_, accepted.error().messageKey_));
             return;
         }
-        restored_      = false;
-        queuePlay_     = false;
-        resumingSaved_ = false;
+
         resumeSaved_.hide();
-        playing_ = false;
-        paused_  = false;
-        pause_.setText(text("Pause"));
-        pause_.setEnabled(true);
+        show_primary();
         {
             const QSignalBlocker blocker{progress_};
             progress_.setValue(0);
@@ -1067,6 +1061,7 @@ private:
     }
 
     arch::LocalPlaybackSession& session_;
+    LocalPlaybackVM&            playback_;
     const std::filesystem::path sample_;
     QLabel                      title_{text("No track playing"), this};
     QLabel                      status_{text("Choose a file or play the bundled sample."), this};
@@ -1099,11 +1094,7 @@ private:
     QShortcut                   openShortcut_{QKeySequence::Open, this};
     QFileDialog                 picker_{this, text("Open local FLAC")};
     QTimer                      pump_;
-    bool                        restored_{};
-    bool                        resumingSaved_{};
     bool                        previewMoved_{};
-    bool                        playing_{};
-    bool                        paused_{};
     std::optional<bool>         sourceRequest_;
     bool                        retryDisable_{};
     bool                        closing_{};
@@ -1120,16 +1111,14 @@ private:
     QPushButton                                 next_{text("Next"), this};
     std::vector<arch::LocalQueueRowView>        queueRows_;
     std::optional<domain::AggregateRevision>    queueRevision_;
-    std::optional<domain::QueueItemId>          playbackItem_;
-    std::optional<domain::QueueItemId>          displayedItem_;
     std::optional<domain::QueueItemId>          dragItem_;
     std::optional<app::QueueInsertion>          queueInsertion_;
     bool                                        queueEditable_{};
-    bool                                        queuePlay_{};
 };
 
-LocalPlayback::LocalPlayback(arch::LocalPlaybackSession& session, std::filesystem::path sample)
-    : impl_{std::make_unique<Impl>(session, std::move(sample))}
+LocalPlayback::LocalPlayback(arch::LocalPlaybackSession& session, LocalPlaybackVM& playback,
+                             std::filesystem::path sample)
+    : impl_{std::make_unique<Impl>(session, playback, std::move(sample))}
 {
 }
 

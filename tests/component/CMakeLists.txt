@@ -80,7 +80,7 @@ endif()
 if(TARGET toneferry_desktop_local_playback)
     find_package(SQLite3 3.35 REQUIRED)
     find_package(Qt6 6.8 REQUIRED COMPONENTS Test)
-    qt_add_executable(toneferry_desktop_local_playback_tests desktop_local_playback.cpp)
+    qt_add_executable(toneferry_desktop_local_playback_tests desktop_local_playback.cpp playback_view_model.cpp)
     target_link_libraries(toneferry_desktop_local_playback_tests PRIVATE
         toneferry_desktop_local_playback toneferry_test_support toneferry_arch_qt_audio_output
         Qt6::Widgets Qt6::Test Qt6::MultimediaPrivate SQLite3::SQLite3 toneferry_arch_instance_lock Catch2::Catch2)
@@ -93,12 +93,13 @@ if(TARGET toneferry_desktop_local_playback)
         "TONE_FERRY_WORKER=\"$<TARGET_FILE:toneferry_quickjs_startup_worker>\"")
     set_target_properties(toneferry_desktop_local_playback_tests PROPERTIES CXX_SCAN_FOR_MODULES ON)
     toneferry_enable_warnings(toneferry_desktop_local_playback_tests)
-    add_test(NAME toneferry.desktop.local_playback COMMAND toneferry_desktop_local_playback_tests "~[desktop-restored-play]~[desktop-queue-restart]~[desktop-queue-navigation]~[desktop-local-library]")
+    add_test(NAME toneferry.desktop.local_playback COMMAND toneferry_desktop_local_playback_tests "~[desktop-playback-vm]~[desktop-restored-play]~[desktop-queue-restart]~[desktop-queue-navigation]~[desktop-local-library]")
+    add_test(NAME toneferry.desktop.playback_view_model COMMAND toneferry_desktop_local_playback_tests "[desktop-playback-vm]")
     add_test(NAME toneferry.desktop.local_playback.restored COMMAND toneferry_desktop_local_playback_tests "[desktop-restored-play]")
     add_test(NAME toneferry.desktop.local_playback.queue_restart COMMAND toneferry_desktop_local_playback_tests "[desktop-queue-restart]")
     add_test(NAME toneferry.desktop.local_playback.queue_navigation COMMAND toneferry_desktop_local_playback_tests "[desktop-queue-navigation]")
     add_test(NAME toneferry.desktop.local_playback.library COMMAND toneferry_desktop_local_playback_tests "[desktop-local-library]")
-    set_tests_properties(toneferry.desktop.local_playback toneferry.desktop.local_playback.restored
+    set_tests_properties(toneferry.desktop.playback_view_model toneferry.desktop.local_playback toneferry.desktop.local_playback.restored
         toneferry.desktop.local_playback.queue_restart toneferry.desktop.local_playback.queue_navigation
         toneferry.desktop.local_playback.library PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_STYLE_OVERRIDE=Fusion" TIMEOUT 20)
