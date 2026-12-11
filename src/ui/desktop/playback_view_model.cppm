@@ -38,6 +38,7 @@ concept PlaybackTransport =
         { t.resume() } -> std::same_as<core::application::Status>;
         { t.resume_restored() } -> std::same_as<core::application::Status>;
         { t.play_restored_from_start() } -> std::same_as<core::application::Status>;
+        { t.update_options(core::domain::PlaybackOptionsPatch{}) } -> std::same_as<core::application::Status>;
         { t.next() } -> std::same_as<core::application::Status>;
         { t.previous() } -> std::same_as<core::application::Status>;
         { t.stop() } -> std::same_as<core::application::Status>;
@@ -152,6 +153,13 @@ public:
         if (!state_.canSeek_ || item != state_.snapshot_.queue_.playbackItem_)
             return unavailable();
         return pending(transport_.seek(ms, item));
+    }
+
+    /** en: Submit explicit mode/gain changes; observers see only the next committed snapshot, not the request.
+     * zh_CN: 提交显式模式及增益变更；观察者只看到随后已提交的快照，而非请求值。 */
+    [[nodiscard]] Status update_options(core::domain::PlaybackOptionsPatch patch)
+    {
+        return transport_.update_options(patch);
     }
 
     /** en: Submit sequential navigation without changing the displayed item before commit.

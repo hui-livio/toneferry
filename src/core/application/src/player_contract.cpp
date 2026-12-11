@@ -270,7 +270,8 @@ PlayerResult PlayerService::handle(const PlayerCommand& command)
                     return invalid_argument(snapshot_, "player.queue_item_not_found");
                 const auto target{current_after_remove(value.item_, snapshot_.currentItem_)};
                 const bool removesCurrent{snapshot_.currentItem_ == value.item_};
-                const bool hasSuccessor{removesCurrent && navigation_target().has_value()};
+                const auto successor{navigation_target()};
+                const bool hasSuccessor{removesCurrent && successor && successor != value.item_};
                 queue_.erase(found);
                 if (!removesCurrent)
                 {
@@ -289,11 +290,14 @@ PlayerResult PlayerService::handle(const PlayerCommand& command)
                 item_.reset();
                 requestedSource_.reset();
                 exactVariant_.reset();
-                const auto revision{snapshot_.revision_};
-                const auto generation{snapshot_.generation_};
-                snapshot_             = PlaybackSnapshot::idle();
-                snapshot_.revision_   = revision;
-                snapshot_.generation_ = generation;
+                auto idle{PlaybackSnapshot::idle()};
+                idle.revision_   = snapshot_.revision_;
+                idle.generation_ = snapshot_.generation_;
+                idle.volume_     = snapshot_.volume_;
+                idle.muted_      = snapshot_.muted_;
+                idle.repeat_     = snapshot_.repeat_;
+                idle.shuffle_    = snapshot_.shuffle_;
+                snapshot_        = std::move(idle);
                 commit_change();
                 return snapshot_;
             }
@@ -427,11 +431,20 @@ PlayerResult PlayerService::load_item(const PlaybackItem& item, PlaybackState in
     return snapshot_;
 }
 
-void PlayerService::set_queue(std::vector<PlaybackQueueEntry> entries) noexcept
+void PlayerService::set_queue(std::vector<PlaybackQueueEntry> entries, domain::PlaybackOptions options) noexcept
 {
-    if (queue_ != entries)
+    for (std::size_t i{}; i < entries.size(); ++i)
+        entries[i].listPosition_ = i;
+    if (options.shuffle_)
+        std::ranges::sort(entries, {}, &PlaybackQueueEntry::shuffleRank_);
+    if (queue_ != entries || snapshot_.repeat_ != options.repeat_ || snapshot_.shuffle_ != options.shuffle_ ||
+        snapshot_.volume_ != options.volume_ || snapshot_.muted_ != options.muted_)
     {
-        queue_ = std::move(entries);
+        snapshot_.volume_  = options.volume_;
+        snapshot_.muted_   = options.muted_;
+        snapshot_.repeat_  = options.repeat_;
+        snapshot_.shuffle_ = options.shuffle_;
+        queue_             = std::move(entries);
         commit_change();
     }
 }
@@ -447,10 +460,22 @@ std::optional<domain::QueueItemId> PlayerService::navigation_target(bool previou
         if (!item_ || navigation_position().positionMs_ > kRestartAfterMs || current == queue_.end())
             return snapshot_.currentItem_;
         const auto before{std::ranges::find_last_if(queue_.begin(), current, available)};
+        if (before.empty() && snapshot_.repeat_ == domain::RepeatMode::All)
+        {
+            const auto last = std::ranges::find_last_if(queue_, available);
+            if (!last.empty())
+                return id(*last.begin());
+        }
         return before.empty() ? snapshot_.currentItem_ : std::optional{id(*before.begin())};
     }
     const auto next{
         std::ranges::find_if(current == queue_.end() ? queue_.begin() : std::next(current), queue_.end(), available)};
+    if (next == queue_.end() && current != queue_.end() && snapshot_.repeat_ == domain::RepeatMode::All)
+    {
+        const auto first = std::ranges::find_if(queue_, available);
+        if (first != queue_.end())
+            return id(*first);
+    }
     return next == queue_.end() ? std::nullopt : std::optional{id(*next)};
 }
 
@@ -467,7 +492,15 @@ PlayerService::current_after_remove(domain::QueueItemId item, std::optional<doma
                                          [](const PlaybackQueueEntry& entry) { return !entry.unavailable_; })};
     if (next != queue_.end())
         return id(*next);
-    return id(row == std::prev(queue_.end()) ? *std::prev(row) : queue_.back());
+    if (snapshot_.repeat_ == domain::RepeatMode::All)
+    {
+        const auto first =
+            std::ranges::find_if(queue_.begin(), row, [](const auto& entry) { return !entry.unavailable_; });
+        if (first != row)
+            return id(*first);
+    }
+    auto remaining = queue_ | std::views::filter([&](const auto& entry) { return entry.item_.queueItem_ != item; });
+    return id(*std::ranges::max_element(remaining, {}, &PlaybackQueueEntry::listPosition_));
 }
 
 PlayerResult PlayerService::select_queued_item(domain::QueueItemId id, bool play)
@@ -499,14 +532,19 @@ PlayerResult PlayerService::navigate_previous()
     return load_item(*item_, state, std::nullopt);
 }
 
+std::optional<domain::QueueItemId> PlayerService::natural_target() const noexcept
+{
+    const auto current =
+        std::ranges::find(queue_, snapshot_.currentItem_, [](const auto& entry) { return entry.item_.queueItem_; });
+    if (current == queue_.end())
+        return std::nullopt;
+    return snapshot_.repeat_ == domain::RepeatMode::One && !current->unavailable_ ? snapshot_.currentItem_
+                                                                                  : navigation_target();
+}
+
 void PlayerService::settle_natural_end() noexcept
 {
-    const bool hasNext{snapshot_.currentItem_ &&
-                       std::ranges::any_of(queue_,
-                                           [this](const PlaybackQueueEntry& entry) {
-                                               return entry.item_.queueItem_ == snapshot_.currentItem_;
-                                           }) &&
-                       navigation_target().has_value()};
+    const bool hasNext{natural_target().has_value()};
     stop_playback();
     if (hasNext)
     {

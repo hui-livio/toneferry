@@ -2892,3 +2892,66 @@ TEST_CASE_METHOD(NavigationFixture, "EOF plans a successor without selecting or 
 }
 
 } /* namespace */
+
+TEST_CASE_METHOD(NavigationFixture, "PLAYER-03 manual and natural navigation use the committed playback order",
+                 "[application][navigation][queue][q2]")
+{
+    const auto              repeat{GENERATE(domain::RepeatMode::Off, domain::RepeatMode::All, domain::RepeatMode::One)};
+    const bool              shuffle{GENERATE(false, true)};
+    const app::PlaybackItem a{item_, track_, std::nullopt};
+    const app::PlaybackItem b{domain::QueueItemId{domain::Uuid::random_v4()}, track_, std::nullopt};
+    const app::PlaybackItem skip{domain::QueueItemId{domain::Uuid::random_v4()}, track_, std::nullopt};
+    player_.set_queue(
+        {
+            {a,    false, 2},
+            {skip, true,  1},
+            {b,    false, 0}
+    },
+        {.repeat_ = repeat, .shuffle_ = shuffle, .volume_ = 0.25F, .muted_ = true});
+    const auto first{shuffle ? b.queueItem_ : a.queueItem_};
+    const auto last{shuffle ? a.queueItem_ : b.queueItem_};
+    CHECK_FALSE(player_.natural_target());
+    REQUIRE(apply(app::NextCommand{}).currentItem_ == first);
+    CHECK(player_.snapshot().volume_ == 0.25F);
+    CHECK(player_.snapshot().muted_);
+    CHECK(player_.navigation_target(true) == (repeat == domain::RepeatMode::All ? last : first));
+    CHECK(player_.natural_target() == (repeat == domain::RepeatMode::One ? first : last));
+    REQUIRE(apply(app::NextCommand{}).currentItem_ == last);
+    CHECK(player_.navigation_target(true) == first);
+    CHECK(player_.snapshot().canGoNext_ == (repeat == domain::RepeatMode::All));
+    CHECK(player_.natural_target() == (repeat == domain::RepeatMode::One   ? std::optional{last}
+                                       : repeat == domain::RepeatMode::All ? std::optional{first}
+                                                                           : std::nullopt));
+}
+
+TEST_CASE("AUDIO-11 zero volume and mute are independent and unmute restores only on transition",
+          "[application][queue][q2]")
+{
+    domain::PlaybackOptions options{};
+    const auto              apply = [&](domain::PlaybackOptionsPatch patch) {
+        auto changed = domain::apply_playback_options(options, patch);
+        REQUIRE(changed);
+        options = *changed;
+    };
+    apply({.volume_ = 0.0F});
+    apply({.muted_ = false});
+    CHECK(options.volume_ == 0.0F);
+    CHECK_FALSE(options.muted_);
+    apply({.muted_ = true});
+    CHECK(options.volume_ == 0.0F);
+    CHECK(options.muted_);
+    apply({.muted_ = false});
+    CHECK(options.volume_ == 0.5F);
+    apply({.muted_ = true});
+    apply({.volume_ = 0.75F});
+    CHECK_FALSE(options.muted_);
+    apply({.volume_ = 0.0F});
+    CHECK(options.lastNonzeroVolume_ == 0.75F);
+    for (const float invalid :
+         {-0.1F, 1.1F, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()})
+    {
+        const auto rejected = domain::apply_playback_options(options, {.volume_ = invalid});
+        REQUIRE_FALSE(rejected);
+        CHECK(rejected.error().code_ == domain::ErrorCode::InvalidArgument);
+    }
+}

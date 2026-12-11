@@ -247,6 +247,29 @@ public:
         transport->addWidget(&pause_);
         transport->addWidget(&next_);
         bottom->addLayout(transport);
+        auto* optionsRow{new QHBoxLayout{&optionsBar_}};
+        optionsRow->setContentsMargins(0, 0, 0, 0);
+        repeat_.addItems({text("Repeat off"), text("Repeat all"), text("Repeat one")});
+        repeat_.setAccessibleName(text("Repeat mode"));
+        repeat_.setObjectName(QStringLiteral("playbackRepeat"));
+        shuffle_.setObjectName(QStringLiteral("playbackShuffle"));
+        volume_.setAccessibleName(text("Volume percent"));
+        volume_.setObjectName(QStringLiteral("playbackVolume"));
+        volume_.setRange(0, 100);
+        volume_.setTracking(false);
+        muted_.setObjectName(QStringLiteral("playbackMuted"));
+        optionsRow->addWidget(&shuffle_);
+        optionsRow->addWidget(&repeat_);
+        optionsRow->addWidget(&volume_, 1);
+        optionsRow->addWidget(&muted_);
+        bottom->addWidget(&optionsBar_);
+        optionsBar_.hide();
+        connect(&repeat_, &QComboBox::activated, this,
+                [this](int index) { change_options({.repeat_ = static_cast<domain::RepeatMode>(index)}); });
+        connect(&shuffle_, &QCheckBox::clicked, this, [this](bool checked) { change_options({.shuffle_ = checked}); });
+        connect(&muted_, &QCheckBox::clicked, this, [this](bool checked) { change_options({.muted_ = checked}); });
+        connect(&volume_, &QSlider::valueChanged, this,
+                [this](int value) { change_options({.volume_ = static_cast<float>(value) / 100.0F}); });
         previous_.setObjectName(QStringLiteral("previousPlayback"));
         next_.setObjectName(QStringLiteral("nextPlayback"));
         connect(&previous_, &QPushButton::clicked, this, [this] { submit_queue(playback_.previous()); });
@@ -624,7 +647,9 @@ private:
 
     void show_queue_error(const domain::ServiceError& error)
     {
-        const auto message{error.messageKey_ == "queue.conflictRefreshed"
+        const auto message{error.messageKey_ == "queue.optionsNotSaved"
+                               ? text("Playback settings could not be saved. Your previous settings are still in use.")
+                           : error.messageKey_ == "queue.conflictRefreshed"
                                ? text("The queue changed. Review the new order and try again.")
                            : error.code_ == domain::ErrorCode::Conflict
                                ? text("The saved selection changed. Restart ToneFerry to reload it.")
@@ -637,9 +662,34 @@ private:
         QAccessible::updateAccessibility(&announcement);
     }
 
+    void show_options()
+    {
+        const auto&          snapshot = playback_.state().snapshot_;
+        const QSignalBlocker blocker{volume_};
+        if (!volume_.isSliderDown())
+            volume_.setValue(static_cast<int>(std::lround(snapshot.options_.volume_ * 100)));
+        shuffle_.setChecked(snapshot.options_.shuffle_);
+        muted_.setChecked(snapshot.options_.muted_);
+        repeat_.setCurrentIndex(static_cast<int>(snapshot.options_.repeat_));
+    }
+
+    void change_options(domain::PlaybackOptionsPatch patch)
+    {
+        auto result = playback_.update_options(patch);
+        /* en: Do not present a requested setting as saved before the database receipt, even on synchronous rejection.
+         * zh_CN: 在数据库回执前不把请求值呈现为已保存，同步拒绝时亦然。 */
+        show_options();
+        if (result)
+            optionsBar_.setEnabled(false);
+        submit_queue(std::move(result));
+    }
+
     void refresh_queue(const arch::LocalQueueControls& controls, bool itemChanged)
     {
         const bool visible{controls.revision_.has_value()};
+        optionsBar_.setVisible(visible);
+        optionsBar_.setEnabled(controls.editable_ && !closing_);
+        show_options();
         queueSection_.setVisible(visible);
         previous_.setVisible(visible);
         next_.setVisible(visible);
@@ -901,7 +951,10 @@ private:
         playSample_.setEnabled(enabled && !sample_.empty());
         resumeSaved_.setEnabled(enabled);
         if (!enabled)
+        {
             queueSection_.setEnabled(false);
+            optionsBar_.setEnabled(false);
+        }
     }
 
     void apply_font_scale(int percent)
@@ -1098,6 +1151,12 @@ private:
     std::optional<bool>         sourceRequest_;
     bool                        retryDisable_{};
     bool                        closing_{};
+
+    QWidget   optionsBar_{this};
+    QComboBox repeat_{&optionsBar_};
+    QCheckBox shuffle_{text("Shuffle"), &optionsBar_};
+    QSlider   volume_{Qt::Horizontal, &optionsBar_};
+    QCheckBox muted_{text("Mute"), &optionsBar_};
 
     std::optional<domain::LocalLibrarySnapshot> library_;
     QWidget                                     queueSection_{this};

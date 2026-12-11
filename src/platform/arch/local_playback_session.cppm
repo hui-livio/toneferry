@@ -74,6 +74,7 @@ struct LocalPlaybackSnapshot
     std::uint32_t                          durationMs_{};
     std::string                            messageKey_{};
     LocalQueueControls                     queue_{};
+    core::domain::PlaybackOptions          options_{};
 };
 
 /** en: Owns the composition root and provider. Call all methods on the root owner thread.
@@ -184,6 +185,11 @@ public:
      * A rejected write leaves the last committed view unchanged.
      * zh_CN: 删除指定的已知队列项。删除当前项时按顺序导航规则替换；写入被拒时保留最后已提交视图。 */
     [[nodiscard]] core::application::Status remove_queued(core::domain::QueueItemId item);
+
+    /** en: On the owner thread, posts a revision-checked options edit. Only poll publishes the committed result or error;
+     * changing gain never starts output. Persistent queue required.
+     * zh_CN: 在拥有者线程提交带修订检查的设置编辑；仅由轮询发布已提交结果或错误。增益变更不开启输出，须有持久队列。 */
+    [[nodiscard]] core::application::Status update_options(core::domain::PlaybackOptionsPatch patch);
 
     /** en: Explicitly plays the startup item from zero, including after a failed resume. Rechecks the current public
      * local source and grant before opening media. Never uses a checkpoint; poll() reports failures after admission.

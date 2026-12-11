@@ -417,6 +417,8 @@ struct Track
     std::optional<app::OutputCheckpoint>     checkpoint_{};
     bool                                     preciseDrain_{};
     std::optional<domain::ErrorCode>         stopError_{};
+    std::atomic<float>                       requestedGain_{1.0F};
+    float                                    appliedGain_{-1.0F};
     std::atomic<bool>                        startReady_{};
     std::atomic<Control>                     control_{Control::Running};
     std::mutex                               clockMutex_;
@@ -459,9 +461,24 @@ bool observe_position(Track& track, audio::AudioClock& clock, audio::OutputTimin
     return true;
 }
 
+/* en: Only Audio touches the device. Apply the committed gain before start, and before resuming retained PCM.
+ * zh_CN: 仅 Audio 域访问设备；在起播和继续保留 PCM 前应用已提交增益。 */
+app::Status apply_gain(Track& track, audio::IAudioOutput& output)
+{
+    const auto gain = track.requestedGain_.load();
+    if (gain == track.appliedGain_)
+        return {};
+    auto result = output.set_volume(gain);
+    if (result)
+        track.appliedGain_ = gain;
+    return result;
+}
+
 app::Status service_control(Track& track, audio::IAudioOutput& output, const domain::OperationContext& current,
                             audio::AudioClock* clock = nullptr, std::uint64_t padding = 0)
 {
+    if (auto gain = apply_gain(track, output); !gain)
+        return gain;
     if (track.control_.load() != Control::PauseRequested)
     {
         return {};
@@ -497,6 +514,8 @@ app::Status service_control(Track& track, audio::IAudioOutput& output, const dom
     {
         return active;
     }
+    if (auto gain = apply_gain(track, output); !gain)
+        return gain;
     if (auto resumed{output.start()}; !resumed)
     {
         return resumed;
@@ -568,7 +587,9 @@ app::Status play_track(Track& track, audio::IByteStream& stream, audio::IAudioOu
     app::Status              played;
     try
     {
-        played = output.start();
+        played = apply_gain(track, output);
+        if (played)
+            played = output.start();
         if (played)
         {
             std::optional<audio::AudioClock> clock;
@@ -1049,6 +1070,21 @@ public:
         });
     }
 
+    app::Status update_options(domain::PlaybackOptionsPatch patch)
+    {
+        if (auto ready = queue_ready(); !ready)
+            return ready;
+        if (auto checked = domain::apply_playback_options(queue_.value().options_, patch); !checked)
+            return std::unexpected{checked.error()};
+        return write_queue(
+            operation(domain::SteadyTimePoint::clock::now() + 5s),
+            [this, patch, expected = queue_.value().revision_](const domain::OperationContext& request) {
+                return services_.database().update_local_playback_options(patch, expected, request.deadline_,
+                                                                          request.cancellation_.observe());
+            },
+            [](const data::LocalQueueSnapshot&) {}, true);
+    }
+
     app::Status play_restored(bool resumeSaved)
     {
         const auto  snapshot{player_.snapshot()};
@@ -1201,7 +1237,7 @@ public:
             publish_start();
         if (!track_ && !queueEditPending_ && !stopError_ && player_.snapshot().state_ == app::PlaybackState::Ended)
         {
-            if (const auto item{player_.navigation_target()})
+            if (const auto item{player_.natural_target()})
             {
                 if (auto advanced{select_queued(*item, true)}; !advanced)
                 {
@@ -1216,6 +1252,8 @@ public:
         const auto snapshot{player_.snapshot()};
         const bool canEdit{queue_ && !stopError_ && local_source_state() == app::PluginViewState::Enabled &&
                            !queue_busy()};
+        if (queue_)
+            view.options_ = queue_->options_;
         view.queue_ = {.revision_     = queue_ ? std::optional{queue_->revision_} : std::nullopt,
                        .playbackItem_ = snapshot.currentItem_,
                        .editable_     = canEdit,
@@ -1342,19 +1380,22 @@ private:
     void commit_queue(data::LocalQueueSnapshot snapshot)
     {
         auto entries{snapshot.items_ | std::views::transform([](const data::LocalQueueItem& item) {
-                         return app::PlaybackQueueEntry{playback_item(item), item.unavailable_};
+                         return app::PlaybackQueueEntry{playback_item(item), item.unavailable_, item.shuffleRank_};
                      }) |
                      std::ranges::to<std::vector>()};
         /* en: Non-selection edits keep a checkpoint on the same item but advance its write guard.
          * zh_CN: 非选曲编辑不改变同项检查点，但须更新其写入修订号。 */
         for (const auto& track : {track_, releasedTrack_})
-            if (track && track->queueRevision_ && track->item_ == snapshot.current_)
+            if (track && track->queueRevision_ && track->queueRevision_ != snapshot.revision_ &&
+                track->item_ == snapshot.current_)
             {
                 track->queueRevision_ = snapshot.revision_;
                 track->lastQueuedPosition_.reset();
             }
         services_.update_final_queue(snapshot);
-        player_.set_queue(std::move(entries));
+        player_.set_queue(std::move(entries), snapshot.options_);
+        if (track_)
+            track_->requestedGain_ = snapshot.options_.muted_ ? 0.0F : snapshot.options_.volume_;
         queue_ = std::move(snapshot);
     }
 
@@ -1386,7 +1427,7 @@ private:
         return !before || (after != fresh.items_.end() && *before == *after && before->selection_ == after->selection_);
     }
 
-    app::Status write_queue(domain::OperationContext context, auto work, auto applied)
+    app::Status write_queue(domain::OperationContext context, auto work, auto applied, bool editingOptions = false)
     {
         auto reply{std::make_shared<std::optional<data::LocalQueueSnapshot>>()};
         auto posted{root_.post(
@@ -1405,14 +1446,19 @@ private:
                 reply->emplace(std::move(*changed));
                 return {};
             },
-            [this, reply, applied = std::move(applied)](domain::OperationId, app::Status status) noexcept {
+            [this, reply, applied = std::move(applied), editingOptions](domain::OperationId,
+                                                                        app::Status status) noexcept {
                 queueEditPending_ = false;
                 try
                 {
                     if (!status)
                     {
                         queueError_ = std::move(status.error());
-                        if (player_.snapshot().state_ == app::PlaybackState::Ended)
+                        /* en: A rejected options edit keeps the committed mode and its pending EOF handoff.
+                         * zh_CN: 设置写入遭拒时保留原模式及已在等待的曲终交接。 */
+                        if (editingOptions && queueError_->code_ != domain::ErrorCode::Conflict)
+                            queueError_->messageKey_ = "queue.optionsNotSaved";
+                        if (!editingOptions && player_.snapshot().state_ == app::PlaybackState::Ended)
                             static_cast<void>(player_.handle(app::StopCommand{}));
                         if (*reply && can_refresh_queue(**reply))
                         {
@@ -1772,6 +1818,8 @@ private:
                        std::optional<core::data::LocalQueueItem> restored = std::nullopt, bool resumeSaved = false,
                        bool sealFromStart = true)
     {
+        const auto options    = player_.snapshot();
+        track->requestedGain_ = options.muted_ ? 0.0F : options.volume_;
         const auto& attempt{track->attempt_};
         track->ioCancellation_ = attempt.cancellation_.child();
         const domain::OperationContext context{.operationId_        = *attempt.operation_,
@@ -1998,7 +2046,10 @@ private:
         }
         const auto snapshot{player_.snapshot()};
         if (!closing_ && snapshot.state_ == app::PlaybackState::Stopped && !snapshot.canGoNext_ && queue_ &&
-            queue_->current_ == track.item_ && queue_->items_.back().id_ != track.item_)
+            queue_->current_ == track.item_ &&
+            (queue_->options_.shuffle_
+                 ? std::ranges::max_element(queue_->items_, {}, &data::LocalQueueItem::shuffleRank_)->id_
+                 : queue_->items_.back().id_) != track.item_)
             queueError_ = failure(domain::ErrorCode::ResolveFailed, "queue.noPlayableSuccessor").error();
         finished_ = true;
     }
@@ -2234,6 +2285,11 @@ app::Status LocalPlaybackSession::play_queued(domain::QueueItemId item)
 app::Status LocalPlaybackSession::remove_queued(domain::QueueItemId item)
 {
     return impl_->remove_queued(item);
+}
+
+app::Status LocalPlaybackSession::update_options(domain::PlaybackOptionsPatch patch)
+{
+    return impl_->update_options(patch);
 }
 
 app::Status LocalPlaybackSession::play_restored_from_start()

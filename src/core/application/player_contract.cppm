@@ -97,8 +97,10 @@ struct PlaybackItem
  */
 struct PlaybackQueueEntry
 {
-    PlaybackItem item_;
-    bool         unavailable_{};
+    PlaybackItem                item_;
+    bool                        unavailable_{};
+    std::optional<std::int64_t> shuffleRank_{};
+    std::size_t                 listPosition_{};
 
     bool operator==(const PlaybackQueueEntry&) const = default;
 };
@@ -137,8 +139,10 @@ struct PlaybackSnapshot
     std::optional<std::uint32_t> durationMs_;
     bool                         durationMeasured_ = false; /* True only for a verified end of the bound source. */
     std::uint32_t                bufferedMs_       = 0;
-    float                        volume_           = 1.0F;
-    bool                         muted_            = false;
+    float                        volume_{1.0F};
+    bool                         muted_{};
+    domain::RepeatMode           repeat_{domain::RepeatMode::Off};
+    bool                         shuffle_{};
     bool                         pipelineRetained_ = false;
     bool atConfirmedEnd_ = false; /* EOF of the committed binding; staging a candidate does not change it. */
     bool canPlay_        = false;
@@ -529,16 +533,20 @@ public:
     }
 
     /** en: Installs owned queue metadata in committed list order without selecting, authorizing or opening media.
-     * Entries must be validated, with unique IDs. Call only on the player owner thread.
-     * zh_CN: 在播放器拥有者线程按已提交的列表顺序接管队列元数据，不选曲、不授权或开流。条目须经校验且 ID 唯一。
+     * Entries must have unique IDs and valid ranks when shuffled. Call only on the player owner thread.
+     * zh_CN: 在播放器拥有者线程按已提交的列表顺序接管队列元数据，不选曲、不授权或开流。条目 ID 须唯一，随机模式下排名须有效。
      */
-    void set_queue(std::vector<PlaybackQueueEntry> entries) noexcept;
+    void set_queue(std::vector<PlaybackQueueEntry> entries, domain::PlaybackOptions options = {}) noexcept;
 
     /** en: On the owner thread, plans navigation without changing playback. Previous may return the current ID
      * to restart it; when there is no target returns nullopt. The caller must serialize any commit with queue edits.
      * zh_CN: 在拥有者线程规划切歌，不修改播放。上一首可返回当前 ID 以从头播放；无目标时为空。提交须与队列编辑串行。
      */
     [[nodiscard]] std::optional<domain::QueueItemId> navigation_target(bool previous = false) const noexcept;
+
+    /** en: Plans automatic EOF only for a queue member. One repeats that member; manual navigation ignores One.
+     * zh_CN: 仅为队列成员规划曲终目标，单曲循环重复当前项，手动切歌不受单曲循环影响。 */
+    [[nodiscard]] std::optional<domain::QueueItemId> natural_target() const noexcept;
 
     /** en: On the owner thread, selects an existing row after the host commits it. Keeps the latest intent and
      * leaves Idle/Stopped silent unless play is requested. Missing items return InvalidState without mutation.

@@ -61,6 +61,7 @@ struct LocalQueueItem
     std::optional<LocalQueueSelection> selection_ = std::nullopt;
     bool                               unavailable_{};
     std::string                        title_{};
+    std::optional<std::int64_t>        shuffleRank_{};
 
     /** en: Compares stable entry identity, not its display metadata or routing hints.
      * zh_CN: 仅比较稳定的队列项身份，不比较显示元数据或路由提示。 */
@@ -89,6 +90,7 @@ struct LocalQueueSnapshot
     std::optional<domain::QueueItemId>  current_;
     std::optional<LocalQueueCheckpoint> checkpoint_;
     std::optional<LocalQueueSelection>  selection_;
+    domain::PlaybackOptions             options_{};
 };
 
 /** en: Host-only selection and Linux file identity. A saved path is a hint, not proof of authorization.
@@ -248,13 +250,21 @@ public:
      * StorageFailure；无效提示不返回，也不修改已存数据。 */
     [[nodiscard]] domain::Result<LocalQueueSnapshot> load_local_queue() const;
 
+    /** en: On Database, atomically saves options and shuffle order under the queue revision. Modes advance the revision;
+     * volume/mute preserve it and all checkpoints. Rejected writes return the original error and keep the old state.
+     * zh_CN: 在 Database 域按队列修订原子保存设置及随机顺序；模式递增修订，音量／静音保留修订和检查点。
+     * 写入被拒返回原始错误并保留旧状态。 */
+    [[nodiscard]] domain::Result<LocalQueueSnapshot>
+    update_local_playback_options(domain::PlaybackOptionsPatch patch, domain::AggregateRevision expectedRevision,
+                                  domain::SteadyTimePoint deadline, domain::CancellationView cancellation = {});
+
     /** en: On Database, atomically inserts a new track, public source and queue row for an active asset owned by
      * owner. PlayNow selects the new row and clears the old checkpoint; Next inserts after current (or appends
      * without an anchor); Append only appends. Returns the committed queue. Stale revisions return Conflict.
-     * This ordered slice rejects shuffle and checks deadline/cancellation before mutation and commit.
+     * List and shuffle orders are updated together; deadline/cancellation are checked before mutation and commit.
      * zh_CN: 在 Database 域为 owner 的活动资产原子新建曲目、公共来源及队列项。PlayNow 选中新项并清除旧检查点；
      * Next 插在当前项后（无锚点则追加），Append 只追加。返回已提交队列；旧修订号返回 Conflict。
-     * 本顺序切片不支持随机；变更前和提交前检查截止时间及取消。 */
+     * 同时维护列表及随机顺序；变更前和提交前检查截止时间及取消。 */
     [[nodiscard]] domain::Result<LocalQueueSnapshot>
     insert_local_playback(const LocalQueueItem& item, domain::LocalAssetId asset, domain::SourceId source,
                           const domain::ProviderId& owner, domain::AggregateRevision expectedRevision,
@@ -263,9 +273,9 @@ public:
 
     /** en: On Database, optionally removes one entry, compacts list order and selects the caller's target atomically.
      * A target must exist after removal. Only a change of current clears its checkpoint. An unchanged selection
-     * without removal is a no-op. Returns the committed view; a stale revision returns Conflict. Shuffle is rejected.
+     * without removal is a no-op. Returns the committed view; a stale revision returns Conflict. Remaining entries retain their relative shuffle order.
      * zh_CN: 在 Database 域原子删除可选队列项、压紧列表顺序并选中调用方指定的目标。目标须在删除后仍存在；
-     * 只在当前项改变时清除检查点。仅选择已有当前项时不写入。返回已提交视图；旧修订号返回 Conflict。不支持随机。 */
+     * 只在当前项改变时清除检查点。仅选择已有当前项时不写入。返回已提交视图；旧修订号返回 Conflict。随机顺序保留其余项的相对次序。 */
     [[nodiscard]] domain::Result<LocalQueueSnapshot>
     edit_local_queue_selection(std::optional<domain::QueueItemId> current, std::optional<domain::QueueItemId> removed,
                                domain::AggregateRevision expectedRevision, domain::SteadyTimePoint deadline,
