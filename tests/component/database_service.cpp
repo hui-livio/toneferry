@@ -1143,7 +1143,9 @@ TEST_CASE("DB-12 local playback history respects privacy and clears independentl
     REQUIRE(db.stage_local_asset(asset, owner, {directory.root() / "selected.flac", "Saved title", "1", "2", 100, 0}));
     REQUIRE(db.change_local_asset(asset, owner, data::LocalAssetChange::Activate));
     REQUIRE(db.insert_local_playback(item, asset, source, owner, 0,
-                                     domain::SteadyTimePoint::clock::now() + std::chrono::seconds{5}) == 1);
+                                     domain::SteadyTimePoint::clock::now() + std::chrono::seconds{5})
+                .value()
+                .revision_ == 1);
     REQUIRE(db.set_local_favorite(item.track_, true));
     REQUIRE(db.set_local_favorite(item.track_, true));
     REQUIRE(db.record_local_play(first, item.track_, domain::SourceId{domain::Uuid::random_v4()}));
@@ -1316,10 +1318,11 @@ TEST_CASE("local playback inserts only a verified selection and preserves the qu
     const auto               asset{makeAsset()};
     const domain::SourceId   source{domain::Uuid::random_v4()};
     const auto               deadline{domain::SteadyTimePoint::clock::now() + std::chrono::seconds{5}};
-    REQUIRE(db.insert_local_playback(first, asset, source, owner, 0, deadline) == 1);
+    REQUIRE(db.insert_local_playback(first, asset, source, owner, 0, deadline).value().revision_ == 1);
     const auto last{makeItem()};
-    REQUIRE(db.insert_local_playback(last, makeAsset(), domain::SourceId{domain::Uuid::random_v4()}, owner, 1,
-                                     deadline) == 2);
+    REQUIRE(db.insert_local_playback(last, makeAsset(), domain::SourceId{domain::Uuid::random_v4()}, owner, 1, deadline)
+                .value()
+                .revision_ == 2);
     sql.execute("UPDATE queue_state SET current_item_id=(SELECT item_id FROM queue_items WHERE position=0), "
                 "volume=0.75,muted=1,repeat_mode='all'");
     const data::LocalQueueCheckpoint position{
@@ -1351,10 +1354,16 @@ TEST_CASE("local playback inserts only a verified selection and preserves the qu
     sql.execute("DROP TRIGGER reject_item; UPDATE queue_state SET shuffle=1");
     CHECK_FALSE(db.insert_local_playback(next, nextAsset, nextSource, owner, 2, deadline));
     sql.execute("UPDATE queue_state SET shuffle=0");
-    REQUIRE(db.insert_local_playback(next, nextAsset, nextSource, owner, 2, deadline) == 3);
+    REQUIRE(db.insert_local_playback(next, nextAsset, nextSource, owner, 2, deadline).value().revision_ == 3);
     snapshot = db.load_local_queue();
     REQUIRE(snapshot);
-    CHECK((snapshot->items_ == std::vector{first, next, last}));
+    REQUIRE(snapshot->items_.size() == 3);
+    CHECK(snapshot->items_[0].id_ == first.id_);
+    CHECK(snapshot->items_[1].id_ == next.id_);
+    CHECK(snapshot->items_[2].id_ == last.id_);
+    CHECK(snapshot->items_[0].selection_);
+    CHECK(snapshot->items_[1].selection_->stableId_ == nextAsset.value().to_string());
+    CHECK(snapshot->items_[2].selection_);
     CHECK(snapshot->current_ == next.id_);
     CHECK(snapshot->revision_ == 3);
     CHECK_FALSE(snapshot->checkpoint_);
@@ -1362,6 +1371,80 @@ TEST_CASE("local playback inserts only a verified selection and preserves the qu
     CHECK(snapshot->selection_->stableId_ == nextAsset.value().to_string());
     CHECK(snapshot->selection_->source_ == nextSource);
     CHECK(sql.scalar("SELECT volume=0.75 AND muted=1 AND repeat_mode='all' FROM queue_state") == "1");
+
+    const data::LocalQueueCheckpoint currentPosition{
+        nextSource,
+        {.extent_ = domain::MediaExtent::FullTrack, .version_ = domain::MediaVersionId{domain::Uuid::random_v4()}},
+        900
+    };
+    REQUIRE(db.save_local_queue_checkpoint(next, 3, currentPosition, deadline));
+    const auto appended{makeItem()};
+    const auto appendedSource{domain::SourceId{domain::Uuid::random_v4()}};
+    REQUIRE(db.insert_local_playback(appended, makeAsset(), appendedSource, owner, 3, deadline, {},
+                                     data::LocalQueueInsertMode::Append)
+                .value()
+                .revision_ == 4);
+    snapshot = db.load_local_queue();
+    REQUIRE(snapshot);
+    CHECK(snapshot->current_ == next.id_);
+    REQUIRE(snapshot->checkpoint_);
+    CHECK(snapshot->checkpoint_->source_ == currentPosition.source_);
+    CHECK(snapshot->checkpoint_->edition_ == currentPosition.edition_);
+    CHECK(snapshot->checkpoint_->positionMs_ == currentPosition.positionMs_);
+    CHECK(snapshot->items_.back().id_ == appended.id_);
+
+    const auto playNext{makeItem()};
+    const auto playNextSource{domain::SourceId{domain::Uuid::random_v4()}};
+    REQUIRE(db.insert_local_playback(playNext, makeAsset(), playNextSource, owner, 4, deadline, {},
+                                     data::LocalQueueInsertMode::Next)
+                .value()
+                .revision_ == 5);
+    snapshot = db.load_local_queue();
+    REQUIRE(snapshot);
+    REQUIRE(snapshot->items_.size() == 5);
+    CHECK(snapshot->items_[2].id_ == playNext.id_);
+    CHECK(snapshot->current_ == next.id_);
+    REQUIRE(snapshot->checkpoint_);
+    CHECK(snapshot->checkpoint_->source_ == currentPosition.source_);
+    CHECK(snapshot->checkpoint_->edition_ == currentPosition.edition_);
+    CHECK(snapshot->checkpoint_->positionMs_ == currentPosition.positionMs_);
+    CHECK(snapshot->items_[2].selection_->source_ == playNextSource);
+
+    const auto staleRemoval{db.edit_local_queue_selection(next.id_, playNext.id_, 4, deadline)};
+    REQUIRE_FALSE(staleRemoval);
+    CHECK(staleRemoval.error().code_ == domain::ErrorCode::Conflict);
+    snapshot = db.load_local_queue();
+    REQUIRE(snapshot);
+    CHECK(snapshot->revision_ == 5);
+    CHECK(snapshot->current_ == next.id_);
+    CHECK(snapshot->items_.size() == 5);
+    REQUIRE(snapshot->checkpoint_);
+    CHECK(snapshot->checkpoint_->positionMs_ == 900);
+
+    const auto selected{db.edit_local_queue_selection(playNext.id_, std::nullopt, 5, deadline)};
+    REQUIRE(selected);
+    CHECK(selected->current_ == playNext.id_);
+    CHECK(selected->revision_ == 6);
+    CHECK_FALSE(selected->checkpoint_);
+    sql.execute("CREATE TRIGGER reject_current_delete BEFORE DELETE ON queue_items "
+                "WHEN OLD.item_id=(SELECT current_item_id FROM queue_state WHERE queue_id=OLD.queue_id) "
+                "BEGIN SELECT RAISE(ABORT,'release current item first'); END");
+    const auto removed{db.edit_local_queue_selection(last.id_, playNext.id_, 6, deadline)};
+    REQUIRE(removed);
+    CHECK(removed->current_ == last.id_);
+    CHECK(removed->revision_ == 7);
+    REQUIRE(removed->items_.size() == 4);
+    CHECK(removed->items_[2].id_ == last.id_);
+    CHECK(removed->items_[3].id_ == appended.id_);
+
+    sql.execute("UPDATE local_assets SET authorization_state='revoked' WHERE asset_id IN "
+                "(SELECT s.stable_id FROM track_sources s JOIN queue_items q ON q.selected_source_id=s.source_id "
+                "WHERE q.queue_id='local' AND q.position=3)");
+    const auto availability{db.load_local_queue()};
+    REQUIRE(availability);
+    CHECK(availability->items_.back().id_ == appended.id_);
+    CHECK(availability->items_.back().unavailable_);
+    CHECK_FALSE(availability->items_[2].unavailable_);
 }
 
 TEST_CASE("DB-14 queue recovery preserves one committed snapshot and repairs only the current reference",

@@ -41,13 +41,33 @@ struct PluginStorageChange
     std::optional<std::vector<std::byte>> value_;
 };
 
+/** en: An item's stored public source selection. A routing hint only; never an authorization or a checkpoint.
+ * zh_CN: 队列项保存的公共来源选择。仅作路由提示，不是授权，也不是检查点。 */
+struct LocalQueueSelection
+{
+    domain::SourceId   source_;
+    domain::ProviderId provider_;
+    std::string        stableId_;
+
+    bool operator==(const LocalQueueSelection&) const = default;
+};
+
 /** en: One local queue entry; multiple entries may reference the same saved track.
  * zh_CN: 一个本地队列项；多个队列项可引用同一已保存曲目。 */
 struct LocalQueueItem
 {
-    domain::QueueItemId id_;
-    domain::TrackId     track_;
-    bool operator==(const LocalQueueItem&) const = default;
+    domain::QueueItemId                id_;
+    domain::TrackId                    track_;
+    std::optional<LocalQueueSelection> selection_ = std::nullopt;
+    bool                               unavailable_{};
+    std::string                        title_{};
+
+    /** en: Compares stable entry identity, not its display metadata or routing hints.
+     * zh_CN: 仅比较稳定的队列项身份，不比较显示元数据或路由提示。 */
+    bool operator==(const LocalQueueItem& other) const noexcept
+    {
+        return id_ == other.id_ && track_ == other.track_;
+    }
 };
 
 /** en: A validated position for the snapshot's current item. Still only a hint until the Host revalidates the
@@ -58,15 +78,6 @@ struct LocalQueueCheckpoint
     domain::SourceId     source_;
     domain::MediaEdition edition_;
     std::uint32_t        positionMs_{};
-};
-
-/** en: Current item's stored public source selection. A routing hint only; never an authorization or a checkpoint.
- * zh_CN: 当前项保存的公共来源选择。仅作路由提示，不是授权，也不是检查点。 */
-struct LocalQueueSelection
-{
-    domain::SourceId   source_;
-    domain::ProviderId provider_;
-    std::string        stableId_;
 };
 
 /** en: Owned fixed-queue snapshot. Vector order is the stored list order; revision zero denotes the initial empty queue.
@@ -100,6 +111,16 @@ enum class LocalAssetChange
     DiscardStaged,
     Revoke,
     FinishRevocation
+};
+
+/** en: Placement and activation policy for a newly authorized local queue entry.
+ * zh_CN: 新授权本地队列项的插入位置及是否立即设为当前项。
+ */
+enum class LocalQueueInsertMode
+{
+    PlayNow,
+    Next,
+    Append
 };
 
 /**
@@ -227,17 +248,28 @@ public:
      * StorageFailure；无效提示不返回，也不修改已存数据。 */
     [[nodiscard]] domain::Result<LocalQueueSnapshot> load_local_queue() const;
 
-    /** en: On Database, inserts a new track, public local source and queue item after the current item (or at
-     * the end if none), selects it and clears the old checkpoint in one revision-checked transaction. The asset
-     * must be active and belong to owner. Stale revisions return Conflict; shuffle is not supported. Checks
-     * cancellation and deadline before the transaction and commit; acquiring the write lock may block.
-     * zh_CN: 在 Database 域同一修订校验事务内新建曲目、公共本地来源和队列项，插在当前项后（无当前项则追加），
-     * 选中新项并清除旧检查点。资产须已激活且属于 owner；修订号过时返回 Conflict。本切片不支持随机队列。
-     * 事务开始及提交前检查取消和截止时间，获取写锁时可能阻塞。 */
-    [[nodiscard]] domain::Result<domain::AggregateRevision>
+    /** en: On Database, atomically inserts a new track, public source and queue row for an active asset owned by
+     * owner. PlayNow selects the new row and clears the old checkpoint; Next inserts after current (or appends
+     * without an anchor); Append only appends. Returns the committed queue. Stale revisions return Conflict.
+     * This ordered slice rejects shuffle and checks deadline/cancellation before mutation and commit.
+     * zh_CN: 在 Database 域为 owner 的活动资产原子新建曲目、公共来源及队列项。PlayNow 选中新项并清除旧检查点；
+     * Next 插在当前项后（无锚点则追加），Append 只追加。返回已提交队列；旧修订号返回 Conflict。
+     * 本顺序切片不支持随机；变更前和提交前检查截止时间及取消。 */
+    [[nodiscard]] domain::Result<LocalQueueSnapshot>
     insert_local_playback(const LocalQueueItem& item, domain::LocalAssetId asset, domain::SourceId source,
                           const domain::ProviderId& owner, domain::AggregateRevision expectedRevision,
-                          domain::SteadyTimePoint deadline, domain::CancellationView cancellation = {});
+                          domain::SteadyTimePoint deadline, domain::CancellationView cancellation = {},
+                          LocalQueueInsertMode mode = LocalQueueInsertMode::PlayNow);
+
+    /** en: On Database, optionally removes one entry, compacts list order and selects the caller's target atomically.
+     * A target must exist after removal. Only a change of current clears its checkpoint. An unchanged selection
+     * without removal is a no-op. Returns the committed view; a stale revision returns Conflict. Shuffle is rejected.
+     * zh_CN: 在 Database 域原子删除可选队列项、压紧列表顺序并选中调用方指定的目标。目标须在删除后仍存在；
+     * 只在当前项改变时清除检查点。仅选择已有当前项时不写入。返回已提交视图；旧修订号返回 Conflict。不支持随机。 */
+    [[nodiscard]] domain::Result<LocalQueueSnapshot>
+    edit_local_queue_selection(std::optional<domain::QueueItemId> current, std::optional<domain::QueueItemId> removed,
+                               domain::AggregateRevision expectedRevision, domain::SteadyTimePoint deadline,
+                               domain::CancellationView cancellation = {});
 
     /** en: On Database, upserts the verified current item's checkpoint or clears it for nullopt, without changing
      * queue revision. Stale item or revision returns Conflict; invalid edition or unrelated source is rejected.

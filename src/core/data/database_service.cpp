@@ -775,7 +775,7 @@ Result<QueueRead> read_local_queue(sqlite3* db)
         return queue;
     auto& snapshot{queue.snapshot_};
     const auto& [revision, current, firstItem, firstTrack, firstPosition, protectedState, firstCheckpoint,
-                 firstSelection]{rows->front()};
+                 firstSelection, firstUnavailable, firstTitle]{rows->front()};
     if (revision < 0)
         return failure(ErrorCode::StorageFailure, "queue.invalidSnapshot");
     snapshot.revision_    = static_cast<domain::AggregateRevision>(revision);
@@ -791,24 +791,29 @@ Result<QueueRead> read_local_queue(sqlite3* db)
         return queue;
     snapshot.items_.reserve(rows->size());
     std::set<std::string_view> ids;
-    for (const auto& [rowRevision, rowCurrent, item, track, position, rowProtected, checkpoint, selection] : *rows)
+    for (const auto& [rowRevision, rowCurrent, item, track, position, rowProtected, checkpoint, selection, unavailable,
+                      title] : *rows)
     {
         const auto itemId{item ? domain::Uuid::parse(*item) : std::nullopt};
         const auto trackId{track ? domain::Uuid::parse(*track) : std::nullopt};
         if (!itemId || itemId->to_string() != *item || !trackId || trackId->to_string() != *track || !position ||
             !std::cmp_equal(*position, snapshot.items_.size()) || !ids.insert(*item).second)
             return failure(ErrorCode::StorageFailure, "queue.invalidSnapshot");
-        snapshot.items_.push_back({domain::QueueItemId{*itemId}, domain::TrackId{*trackId}});
-        if (checkpoint)
-            snapshot.checkpoint_ = decode_checkpoint(*checkpoint);
+        std::optional<LocalQueueSelection> selected;
         if (selection)
         {
             const auto& [source, provider, stableId]{*selection};
             const auto sourceId{source ? domain::Uuid::parse(*source) : std::nullopt};
             if (sourceId && sourceId->to_string() == *source && provider && !provider->empty() && stableId &&
                 !stableId->empty())
-                snapshot.selection_.emplace(domain::SourceId{*sourceId}, domain::ProviderId{*provider}, *stableId);
+                selected.emplace(domain::SourceId{*sourceId}, domain::ProviderId{*provider}, *stableId);
         }
+        snapshot.items_.push_back(
+            {domain::QueueItemId{*itemId}, domain::TrackId{*trackId}, selected, unavailable, title.value_or("")});
+        if (snapshot.current_ == snapshot.items_.back().id_)
+            snapshot.selection_ = selected;
+        if (checkpoint)
+            snapshot.checkpoint_ = decode_checkpoint(*checkpoint);
     }
     if (snapshot.current_ &&
         std::ranges::find(snapshot.items_, *snapshot.current_, &LocalQueueItem::id_) == snapshot.items_.end())
@@ -1438,14 +1443,18 @@ Result<LocalQueueSnapshot> DatabaseService::load_local_queue() const
     });
 }
 
-Result<domain::AggregateRevision>
+Result<LocalQueueSnapshot>
 DatabaseService::insert_local_playback(const LocalQueueItem& item, domain::LocalAssetId asset, domain::SourceId source,
                                        const domain::ProviderId& owner, domain::AggregateRevision expectedRevision,
-                                       domain::SteadyTimePoint deadline, domain::CancellationView cancellation)
+                                       domain::SteadyTimePoint deadline, domain::CancellationView cancellation,
+                                       LocalQueueInsertMode mode)
 {
+    if (mode != LocalQueueInsertMode::PlayNow && mode != LocalQueueInsertMode::Next &&
+        mode != LocalQueueInsertMode::Append)
+        return failure(ErrorCode::InvalidArgument, "queue.invalidInsertMode");
     if (auto active{check_queue_write(deadline, cancellation)}; !active)
         return std::unexpected{std::move(active.error())};
-    return transact(impl_->db_, TransactionMode::Write, [&](sqlite3* db) -> Result<domain::AggregateRevision> {
+    return transact(impl_->db_, TransactionMode::Write, [&](sqlite3* db) -> Result<LocalQueueSnapshot> {
         const auto previous{read_local_queue(db)};
         if (!previous)
             return std::unexpected{previous.error()};
@@ -1463,8 +1472,9 @@ DatabaseService::insert_local_playback(const LocalQueueItem& item, domain::Local
             return std::unexpected{grant.error()};
         if (grant->authorization_state != "active")
             return failure(ErrorCode::Forbidden, "local_media.asset_not_active");
-        auto index{static_cast<std::int64_t>(snapshot.items_.size())};
-        if (snapshot.current_)
+        const bool selectItem{mode == LocalQueueInsertMode::PlayNow};
+        auto       index{static_cast<std::int64_t>(snapshot.items_.size())};
+        if (mode != LocalQueueInsertMode::Append && snapshot.current_)
             index = std::ranges::find(snapshot.items_, *snapshot.current_, &LocalQueueItem::id_) -
                     snapshot.items_.begin() + 1;
         const auto now{
@@ -1472,18 +1482,19 @@ DatabaseService::insert_local_playback(const LocalQueueItem& item, domain::Local
         const auto itemId{item.id_.value().to_string()};
         const auto trackId{item.track_.value().to_string()};
         const auto sourceId{source.value().to_string()};
-        /* en: Remove the dependent checkpoint before changing its parent current-item key; all changes roll
-         * back together. Shift only list positions, retaining other entries and settings.
-         * zh_CN: 变更当前项父键之前先删除从属检查点，所有变更一并回滚。仅移动列表位置，保留其他项和设置。 */
-        if (auto cleared{edit_local_queue(db, "DELETE FROM queue_resume_checkpoint WHERE queue_id=?1")}; !cleared)
-            return std::unexpected{std::move(cleared.error())};
+        /* en: Only selecting a new current item invalidates its predecessor's checkpoint.
+         * zh_CN: 只有选中新当前项时才清除旧项的检查点。 */
+        if (selectItem)
+            if (auto cleared{edit_local_queue(db, "DELETE FROM queue_resume_checkpoint WHERE queue_id=?1")}; !cleared)
+                return std::unexpected{std::move(cleared.error())};
         if (auto state{edit_local_queue(
                 db,
                 "INSERT INTO "
                 "queue_state(queue_id,revision,current_item_id,repeat_mode,shuffle,volume,muted,updated_at) "
                 "VALUES(?1,?2,NULL,'off',0,1.0,0,?3) ON CONFLICT(queue_id) DO UPDATE SET "
-                "current_item_id=NULL,revision=excluded.revision,updated_at=excluded.updated_at WHERE shuffle=0",
-                next, now)};
+                "current_item_id=CASE WHEN ?4 THEN NULL ELSE queue_state.current_item_id END,"
+                "revision=excluded.revision,updated_at=excluded.updated_at WHERE shuffle=0",
+                next, now, static_cast<int>(selectItem))};
             !state)
             return std::unexpected{std::move(state.error())};
         if (sqlite3_changes(db) != 1)
@@ -1516,22 +1527,97 @@ DatabaseService::insert_local_playback(const LocalQueueItem& item, domain::Local
                 itemId, trackId, sourceId, index, now)};
             !written)
             return std::unexpected{std::move(written.error())};
-        if (auto selected{edit_local_queue(db, "UPDATE queue_state SET current_item_id=?2 WHERE queue_id=?1", itemId)};
-            !selected)
-            return std::unexpected{std::move(selected.error())};
-        const auto saved{read_local_queue(db)};
+        if (selectItem)
+            if (auto selected{
+                    edit_local_queue(db, "UPDATE queue_state SET current_item_id=?2 WHERE queue_id=?1", itemId)};
+                !selected)
+                return std::unexpected{std::move(selected.error())};
+        auto saved{read_local_queue(db)};
         if (!saved)
             return std::unexpected{saved.error()};
         auto items{snapshot.items_};
         items.insert(items.begin() + index, item);
         const auto& result{saved->snapshot_};
-        if (result.revision_ != next || result.current_ != item.id_ || result.items_ != items || result.checkpoint_ ||
-            !result.selection_ || result.selection_->source_ != source || result.selection_->provider_ != owner ||
-            result.selection_->stableId_ != assetId)
+        if (result.revision_ != next || result.current_ != (selectItem ? std::optional{item.id_} : snapshot.current_) ||
+            result.items_ != items || (selectItem && result.checkpoint_))
+            return failure(ErrorCode::StorageFailure, "queue.write");
+        const auto& inserted{result.items_[static_cast<std::size_t>(index)].selection_};
+        if (result.items_[static_cast<std::size_t>(index)].unavailable_ || !inserted || inserted->source_ != source ||
+            inserted->provider_ != owner || inserted->stableId_ != assetId)
             return failure(ErrorCode::StorageFailure, "queue.write");
         if (auto active{check_queue_write(deadline, cancellation)}; !active)
             return std::unexpected{std::move(active.error())};
-        return next;
+        return std::move(saved->snapshot_);
+    });
+}
+
+Result<LocalQueueSnapshot> DatabaseService::edit_local_queue_selection(std::optional<domain::QueueItemId> current,
+                                                                       std::optional<domain::QueueItemId> removed,
+                                                                       domain::AggregateRevision expectedRevision,
+                                                                       domain::SteadyTimePoint   deadline,
+                                                                       domain::CancellationView  cancellation)
+{
+    if (auto active{check_queue_write(deadline, cancellation)}; !active)
+        return std::unexpected{std::move(active.error())};
+    return transact(impl_->db_, TransactionMode::Write, [&](sqlite3* db) -> Result<LocalQueueSnapshot> {
+        auto previous{read_local_queue(db)};
+        if (!previous)
+            return std::unexpected{std::move(previous.error())};
+        auto& snapshot{previous->snapshot_};
+        if (snapshot.revision_ != expectedRevision)
+            return failure(ErrorCode::Conflict, "queue.conflict");
+        const auto removedRow{std::ranges::find(snapshot.items_, removed, &LocalQueueItem::id_)};
+        if ((removed && removedRow == snapshot.items_.end()) ||
+            (current && (current == removed ||
+                         std::ranges::find(snapshot.items_, *current, &LocalQueueItem::id_) == snapshot.items_.end())))
+            return failure(ErrorCode::InvalidArgument, "queue.itemNotFound");
+        if (snapshot.current_ == current && !removed)
+            return std::move(snapshot);
+        if (expectedRevision >= std::numeric_limits<std::int64_t>::max())
+            return failure(ErrorCode::StorageFailure, "queue.revisionOverflow");
+        if (auto active{check_queue_write(deadline, cancellation)}; !active)
+            return std::unexpected{std::move(active.error())};
+        if (snapshot.current_ != current)
+            if (auto cleared{edit_local_queue(db, "DELETE FROM queue_resume_checkpoint WHERE queue_id=?1")}; !cleared)
+                return std::unexpected{std::move(cleared.error())};
+        const auto next{expectedRevision + 1};
+        const auto updated{
+            edit_local_queue(db,
+                             "UPDATE queue_state SET current_item_id=NULLIF(?2,''),revision=?3,updated_at=?4 "
+                             "WHERE queue_id=?1 AND shuffle=0",
+                             current ? current->value().to_string() : std::string{}, next, wall_time_ms())};
+        if (!updated)
+            return std::unexpected{std::move(updated.error())};
+        if (sqlite3_changes(db) != 1)
+            return failure(ErrorCode::InvalidState, "queue.protectedState");
+        if (removed)
+        {
+            const auto index{removedRow - snapshot.items_.begin()};
+            if (auto deleted{edit_local_queue(db, "DELETE FROM queue_items WHERE queue_id=?1 AND item_id=?2",
+                                              removed->value().to_string())};
+                !deleted)
+                return std::unexpected{std::move(deleted.error())};
+            /* en: Two passes avoid collisions with the old positive positions during compaction.
+             * zh_CN: 分两次更新，避免压紧位置时与旧的正值冲突。 */
+            if (auto shifted{edit_local_queue(
+                    db, "UPDATE queue_items SET position=-position WHERE queue_id=?1 AND position>?2", index)};
+                !shifted)
+                return std::unexpected{std::move(shifted.error())};
+            if (auto packed{edit_local_queue(
+                    db, "UPDATE queue_items SET position=-position-1 WHERE queue_id=?1 AND position<0")};
+                !packed)
+                return std::unexpected{std::move(packed.error())};
+            snapshot.items_.erase(removedRow);
+        }
+        auto saved{read_local_queue(db)};
+        if (!saved)
+            return std::unexpected{std::move(saved.error())};
+        if (saved->snapshot_.revision_ != next || saved->snapshot_.current_ != current ||
+            saved->snapshot_.items_ != snapshot.items_)
+            return failure(ErrorCode::StorageFailure, "queue.write");
+        if (auto active{check_queue_write(deadline, cancellation)}; !active)
+            return std::unexpected{std::move(active.error())};
+        return std::move(saved->snapshot_);
     });
 }
 

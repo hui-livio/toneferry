@@ -9,6 +9,7 @@ module;
 #include <QFileInfo>
 #include <QFont>
 #include <QFrame>
+#include <QHBoxLayout>
 #include <QKeySequence>
 #include <QLabel>
 #include <QListWidget>
@@ -187,6 +188,8 @@ public:
         });
         home->addWidget(&libraryButton_);
         setup_library();
+        home->addWidget(&queueSection_);
+        setup_queue();
         home->addStretch();
         auto* player{new QFrame{this}};
         player->setFrameShape(QFrame::StyledPanel);
@@ -211,7 +214,7 @@ public:
         progress_.setPageStep(10000);
         progress_.setEnabled(false);
         const auto seek = [this](int value) {
-            if (session_.seek(static_cast<std::uint32_t>(value)))
+            if (session_.seek(static_cast<std::uint32_t>(value), playbackItem_))
             {
                 playing_ = false;
                 paused_  = false;
@@ -222,8 +225,9 @@ public:
         /* en: Commit a drag on release even if it returned to its start. Non-drag changes (e.g. keys) seek directly.
          * zh_CN: 拖回起点也在释放时定位；键盘等非拖动改值直接定位。
          */
+        connect(&progress_, &QSlider::sliderPressed, this, [this] { dragItem_ = playbackItem_; });
         connect(&progress_, &QSlider::sliderReleased, this, [this, seek] {
-            if (std::exchange(previewMoved_, false) && progress_.isEnabled())
+            if (std::exchange(previewMoved_, false) && progress_.isEnabled() && dragItem_ == playbackItem_)
             {
                 seek(progress_.sliderPosition());
             }
@@ -237,7 +241,15 @@ public:
         bottom->addWidget(&resumeSaved_);
         resumeSaved_.setObjectName(QStringLiteral("resumeSavedPlayback"));
         resumeSaved_.hide();
-        bottom->addWidget(&pause_);
+        auto* transport{new QHBoxLayout{}};
+        transport->addWidget(&previous_);
+        transport->addWidget(&pause_);
+        transport->addWidget(&next_);
+        bottom->addLayout(transport);
+        previous_.setObjectName(QStringLiteral("previousPlayback"));
+        next_.setObjectName(QStringLiteral("nextPlayback"));
+        connect(&previous_, &QPushButton::clicked, this, [this] { submit_queue(session_.previous()); });
+        connect(&next_, &QPushButton::clicked, this, [this] { submit_queue(session_.next()); });
         pause_.setObjectName(QStringLiteral("pausePlayback"));
         pause_.setEnabled(false);
         bottom->addWidget(&stop_);
@@ -249,12 +261,20 @@ public:
         picker_.setWindowModality(Qt::WindowModal);
         picker_.setFileMode(QFileDialog::ExistingFile);
         picker_.setNameFilter(text("FLAC audio (*.flac *.FLAC)"));
-        connect(&open_, &QPushButton::clicked, this, [this] { picker_.open(); });
+        connect(&open_, &QPushButton::clicked, this, [this] {
+            queueInsertion_.reset();
+            picker_.open();
+        });
         connect(&openShortcut_, &QShortcut::activated, &open_, &QPushButton::click);
         connect(&picker_, &QFileDialog::fileSelected, this, [this](const QString& path) {
             if (!path.isEmpty())
             {
-                begin(std::filesystem::path{QFile::encodeName(path).constData()}, QFileInfo{path}.fileName(), open_);
+                const auto file{std::filesystem::path{QFile::encodeName(path).constData()}};
+                const auto name{QFileInfo{path}.fileName()};
+                if (const auto insertion{std::exchange(queueInsertion_, std::nullopt)})
+                    submit_queue(session_.queue_file(file, name.toUtf8().toStdString(), *insertion));
+                else
+                    begin(file, name, open_);
             }
         });
         connect(&playSample_, &QPushButton::clicked, this,
@@ -266,12 +286,20 @@ public:
                 begin_restored(false);
                 return;
             }
+            if (queuePlay_)
+            {
+                submit_queue(session_.resume());
+                return;
+            }
             const auto result{paused_ ? session_.resume() : session_.pause()};
             if (result)
             {
                 pause_.setEnabled(false);
+                pump_.start(10);
                 show_status(paused_ ? text("Resuming…") : text("Pausing…"));
             }
+            else
+                show_status(playback_error(result.error().code_, result.error().messageKey_));
         });
         connect(&stop_, &QPushButton::clicked, this, [this] {
             if (const auto stopped{session_.stop()}; stopped)
@@ -285,11 +313,13 @@ public:
                 stop_.setEnabled(false);
                 pause_.setEnabled(false);
                 set_enabled(false);
+                pump_.start(10);
                 show_status(text("Stopping playback…"));
             }
         });
         connect(&pump_, &QTimer::timeout, this, [this] {
             const auto snapshot{session_.poll()};
+            refresh_queue(snapshot.queue_);
             if (sourceRequest_.has_value())
             {
                 using enum app::PluginViewState;
@@ -298,7 +328,10 @@ public:
                     return;
                 retryDisable_ = source == Unavailable && !*sourceRequest_;
                 sourceRequest_.reset();
-                pump_.stop();
+                /* en: A source transition can settle before the independent database edit; keep delivering its receipt.
+                 * zh_CN: 音源切换可能早于独立的数据库编辑完成；须继续轮询以交付编辑回执。 */
+                if (!snapshot.queue_.pending_)
+                    pump_.stop();
                 title_.setText(text("No track playing"));
                 progress_.setValue(0);
                 time_.clear();
@@ -341,12 +374,34 @@ public:
                 if (restored_ && source == Enabled && snapshot.state_ == arch::LocalPlaybackState::Paused)
                     show_restored(snapshot.positionMs_);
                 else
+                {
+                    show_queue_play(snapshot.queue_);
                     show_status(message);
+                }
                 return;
             }
             const auto* focusBeforeUpdate{focusWidget()};
-            const bool  canSeek{snapshot.durationMs_ > 0 && (snapshot.state_ == arch::LocalPlaybackState::Playing ||
-                                                             snapshot.state_ == arch::LocalPlaybackState::Paused)};
+            if (snapshot.state_ == arch::LocalPlaybackState::Idle)
+            {
+                progress_.setEnabled(false);
+                show_queue_play(snapshot.queue_);
+                stop_.setEnabled(false);
+                if (!snapshot.queue_.pending_)
+                    pump_.stop();
+                return;
+            }
+            if (snapshot.state_ == arch::LocalPlaybackState::Paused)
+                stop_.setEnabled(snapshot.queue_.canStop_);
+            if (snapshot.state_ == arch::LocalPlaybackState::Opening && !playing_ && !paused_ && playbackItem_ &&
+                displayedItem_ == playbackItem_ && !restored_ && !resumingSaved_)
+            {
+                queuePlay_ = false;
+                pause_.setText(text("Pause"));
+                pause_.setEnabled(true);
+                stop_.setEnabled(snapshot.queue_.canStop_);
+            }
+            const bool canSeek{snapshot.durationMs_ > 0 && (snapshot.state_ == arch::LocalPlaybackState::Playing ||
+                                                            snapshot.state_ == arch::LocalPlaybackState::Paused)};
             /* en: Change availability on poll, outside input handlers, so Qt can finish the gesture before focus moves.
              * zh_CN: 在轮询中而非输入回调内改变可用状态，让 Qt 在焦点移动前完成手势处理。
              */
@@ -375,15 +430,18 @@ public:
             if ((playing && (!playing_ || paused_)) ||
                 (snapshot.state_ == arch::LocalPlaybackState::Opening && paused_))
             {
-                playing_ = playing;
-                paused_  = false;
+                playing_   = playing;
+                paused_    = false;
+                queuePlay_ = false;
+                stop_.setEnabled(true);
                 pause_.setText(text("Pause"));
                 pause_.setEnabled(true);
                 show_status(playing ? text("Playing") : text("Opening audio…"));
             }
             else if (snapshot.state_ == arch::LocalPlaybackState::Paused && !paused_)
             {
-                paused_ = true;
+                paused_    = true;
+                queuePlay_ = false;
                 pause_.setText(text("Continue"));
                 pause_.setEnabled(true);
                 show_status(text("Paused"));
@@ -399,10 +457,13 @@ public:
                     progress_.setValue(progress_.maximum());
                     show_time(progress_.maximum());
                 }
-                pump_.stop();
-                pause_.setEnabled(false);
+                if (!snapshot.queue_.pending_)
+                    pump_.stop();
+                playing_ = paused_ = false;
+                show_queue_play(snapshot.queue_);
                 stop_.setEnabled(false);
-                const bool canOpen{snapshot.state_ != arch::LocalPlaybackState::OutputClosed};
+                const bool canOpen{snapshot.state_ != arch::LocalPlaybackState::OutputClosed &&
+                                   session_.plugins().local_source_state() == app::PluginViewState::Enabled};
                 const bool retryFromStart{std::exchange(resumingSaved_, false) &&
                                           snapshot.state_ == arch::LocalPlaybackState::Failed};
                 /* en: Preserve a usable keyboard target; only restore the launch button if focus was lost.
@@ -421,7 +482,7 @@ public:
                 {
                     const bool reselect{snapshot.error_ &&
                                         needs_file_reselection(*snapshot.error_, snapshot.messageKey_)};
-                    (reselect ? &open_ : retryFromStart ? &pause_ : returnFocus_)->setFocus();
+                    (reselect || !returnFocus_ ? &open_ : retryFromStart ? &pause_ : returnFocus_)->setFocus();
                 }
                 show_status(snapshot.error_ ? playback_error(*snapshot.error_, snapshot.messageKey_, retryFromStart)
                             : snapshot.state_ == arch::LocalPlaybackState::Stopped ? text("Playback stopped.")
@@ -468,13 +529,21 @@ public:
                     ? text("Local playback could not start. Restart ToneFerry.")
                     : text("The signed local source is unavailable. Check the installed provider package."));
         }
-        else if (const auto snapshot{session_.poll()}; snapshot.state_ == arch::LocalPlaybackState::Paused)
+        else
         {
-            show_restored(snapshot.positionMs_);
-        }
-        else if (sample_.empty())
-        {
-            status_.setText(text("The bundled sample is unavailable. You can still open a FLAC file."));
+            const auto snapshot{session_.poll()};
+            refresh_queue(snapshot.queue_);
+            if (snapshot.state_ == arch::LocalPlaybackState::Paused)
+            {
+                show_restored(snapshot.positionMs_);
+                stop_.setEnabled(snapshot.queue_.canStop_);
+            }
+            else
+            {
+                show_queue_play(snapshot.queue_);
+                if (sample_.empty())
+                    status_.setText(text("The bundled sample is unavailable. You can still open a FLAC file."));
+            }
         }
         show();
         return started;
@@ -498,6 +567,156 @@ public:
     }
 
 private:
+    void setup_queue()
+    {
+        auto* layout{new QVBoxLayout{&queueSection_}};
+        auto* label{
+            new QLabel{text("Playback &queue"), &queueSection_}
+        };
+        label->setBuddy(&queueList_);
+        layout->addWidget(label);
+        queueList_.setObjectName(QStringLiteral("localPlaybackQueue"));
+        queueList_.setAccessibleName(text("Playback queue"));
+        queueList_.setMaximumHeight(120);
+        layout->addWidget(&queueList_);
+        auto* actions{new QHBoxLayout{}};
+        for (auto* button : {&addToQueue_, &playNext_, &playQueued_, &removeQueued_})
+            actions->addWidget(button);
+        layout->addLayout(actions);
+        addToQueue_.setObjectName(QStringLiteral("addLocalToQueue"));
+        playNext_.setObjectName(QStringLiteral("playLocalNext"));
+        playQueued_.setObjectName(QStringLiteral("playQueuedItem"));
+        removeQueued_.setObjectName(QStringLiteral("removeQueuedItem"));
+        queueStatus_.setObjectName(QStringLiteral("queueStatus"));
+        queueStatus_.setTextFormat(Qt::PlainText);
+        queueStatus_.setWordWrap(true);
+        layout->addWidget(&queueStatus_);
+        connect(&addToQueue_, &QPushButton::clicked, this, [this] {
+            queueInsertion_ = app::QueueInsertion::Append;
+            picker_.open();
+        });
+        connect(&playNext_, &QPushButton::clicked, this, [this] {
+            queueInsertion_ = app::QueueInsertion::Next;
+            picker_.open();
+        });
+        connect(&queueList_, &QListWidget::currentRowChanged, this, [this](int row) {
+            playQueued_.setEnabled(queueEditable_ && row >= 0);
+            removeQueued_.setEnabled(queueEditable_ && row >= 0);
+        });
+        connect(&playQueued_, &QPushButton::clicked, this, [this] {
+            if (const auto row{queueList_.currentRow()}; row >= 0)
+                submit_queue(session_.play_queued(queueRows_[static_cast<std::size_t>(row)].id_));
+        });
+        connect(&removeQueued_, &QPushButton::clicked, this, [this] {
+            if (const auto row{queueList_.currentRow()}; row >= 0)
+                submit_queue(session_.remove_queued(queueRows_[static_cast<std::size_t>(row)].id_));
+        });
+        queueSection_.hide();
+        previous_.hide();
+        next_.hide();
+    }
+
+    void submit_queue(app::Status result)
+    {
+        if (result)
+        {
+            queueStatus_.clear();
+            pump_.start(10);
+        }
+        else
+            show_queue_error(result.error());
+    }
+
+    void show_queue_error(const domain::ServiceError& error)
+    {
+        const auto message{error.messageKey_ == "queue.conflictRefreshed"
+                               ? text("The queue changed. Review the new order and try again.")
+                           : error.code_ == domain::ErrorCode::Conflict
+                               ? text("The saved selection changed. Restart ToneFerry to reload it.")
+                           : error.code_ == domain::ErrorCode::Busy ? text("Wait for the current queue operation.")
+                           : error.messageKey_ == "queue.noPlayableSuccessor"
+                               ? text("The remaining queue items are unavailable.")
+                               : playback_error(error.code_, error.messageKey_)};
+        queueStatus_.setText(message);
+        QAccessibleAnnouncementEvent announcement{&queueStatus_, message};
+        QAccessible::updateAccessibility(&announcement);
+    }
+
+    void refresh_queue(const arch::LocalQueueControls& controls)
+    {
+        const bool visible{controls.revision_.has_value()};
+        queueSection_.setVisible(visible);
+        previous_.setVisible(visible);
+        next_.setVisible(visible);
+        queueSection_.setEnabled(visible && !closing_);
+        queueEditable_ = controls.editable_;
+        addToQueue_.setEnabled(queueEditable_);
+        playNext_.setEnabled(queueEditable_);
+        previous_.setEnabled(controls.canPrevious_);
+        next_.setEnabled(controls.canNext_);
+        if (controls.revision_ != queueRevision_)
+        {
+            const auto           oldRow{queueList_.currentRow()};
+            const auto           selected{oldRow >= 0 ? std::optional{queueRows_[static_cast<std::size_t>(oldRow)].id_}
+                                                      : std::nullopt};
+            const QSignalBlocker blocker{queueList_};
+            queueRows_ = session_.queue();
+            queueList_.clear();
+            int currentRow{-1};
+            int selectedRow{-1};
+            for (const auto& row : queueRows_)
+            {
+                auto label{QString::fromUtf8(row.title_)};
+                if (row.current_)
+                {
+                    currentRow = queueList_.count();
+                    label      = text("Current: %1").arg(label);
+                }
+                if (row.unavailable_)
+                    label = text("%1 (unavailable)").arg(label);
+                if (row.id_ == selected)
+                    selectedRow = queueList_.count();
+                queueList_.addItem(label);
+            }
+            queueList_.setCurrentRow(selectedRow >= 0     ? selectedRow
+                                     : currentRow >= 0    ? currentRow
+                                     : queueList_.count() ? 0
+                                                          : -1);
+            queueRevision_ = controls.revision_;
+        }
+        playQueued_.setEnabled(queueEditable_ && queueList_.currentRow() >= 0);
+        removeQueued_.setEnabled(queueEditable_ && queueList_.currentRow() >= 0);
+        if (controls.playbackItem_ != playbackItem_)
+        {
+            playbackItem_ = controls.playbackItem_;
+            const auto item{std::ranges::find(queueRows_, playbackItem_, &arch::LocalQueueRowView::id_)};
+            if (item != queueRows_.end())
+            {
+                displayedItem_ = item->id_;
+                title_.setText(QString::fromUtf8(item->title_));
+                playing_ = paused_ = restored_ = false;
+                resumeSaved_.hide();
+                time_.clear();
+            }
+            else if (!playbackItem_)
+            {
+                title_.setText(text("No track playing"));
+                time_.clear();
+                show_status(text("No queue item selected."));
+            }
+        }
+        if (controls.error_)
+            show_queue_error(*controls.error_);
+    }
+
+    void show_queue_play(const arch::LocalQueueControls& controls)
+    {
+        queuePlay_ = controls.canPlay_;
+        if (queuePlay_)
+            pause_.setText(text("Play"));
+        pause_.setEnabled(queuePlay_);
+    }
+
     void setup_library()
     {
         libraryButton_.setObjectName(QStringLiteral("openLocalLibrary"));
@@ -674,6 +893,8 @@ private:
         openShortcut_.setEnabled(enabled);
         playSample_.setEnabled(enabled && !sample_.empty());
         resumeSaved_.setEnabled(enabled);
+        if (!enabled)
+            queueSection_.setEnabled(false);
     }
 
     void apply_font_scale(int percent)
@@ -775,7 +996,8 @@ private:
 
     void show_restored(std::uint32_t positionMs)
     {
-        restored_ = true;
+        restored_  = true;
+        queuePlay_ = false;
         title_.setText(text("Saved queue item"));
         time_.setText(positionMs ? playback_time(positionMs) : QString{});
         pause_.setText(text("Play from start"));
@@ -793,6 +1015,7 @@ private:
             return;
         }
         restored_      = false;
+        queuePlay_     = false;
         resumingSaved_ = resumeSaved;
         playing_       = false;
         paused_        = false;
@@ -822,6 +1045,7 @@ private:
             return;
         }
         restored_      = false;
+        queuePlay_     = false;
         resumingSaved_ = false;
         resumeSaved_.hide();
         playing_ = false;
@@ -885,6 +1109,23 @@ private:
     bool                        closing_{};
 
     std::optional<domain::LocalLibrarySnapshot> library_;
+    QWidget                                     queueSection_{this};
+    QListWidget                                 queueList_{&queueSection_};
+    QPushButton                                 addToQueue_{text("Add to queue…"), &queueSection_};
+    QPushButton                                 playNext_{text("Play next…"), &queueSection_};
+    QPushButton                                 playQueued_{text("Play selected"), &queueSection_};
+    QPushButton                                 removeQueued_{text("Remove selected"), &queueSection_};
+    QLabel                                      queueStatus_{&queueSection_};
+    QPushButton                                 previous_{text("Previous"), this};
+    QPushButton                                 next_{text("Next"), this};
+    std::vector<arch::LocalQueueRowView>        queueRows_;
+    std::optional<domain::AggregateRevision>    queueRevision_;
+    std::optional<domain::QueueItemId>          playbackItem_;
+    std::optional<domain::QueueItemId>          displayedItem_;
+    std::optional<domain::QueueItemId>          dragItem_;
+    std::optional<app::QueueInsertion>          queueInsertion_;
+    bool                                        queueEditable_{};
+    bool                                        queuePlay_{};
 };
 
 LocalPlayback::LocalPlayback(arch::LocalPlaybackSession& session, std::filesystem::path sample)

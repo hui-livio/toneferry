@@ -179,6 +179,9 @@ PlayerResult PlayerService::handle(const PlayerCommand& command)
             {
                 if (!item_)
                 {
+                    if constexpr (std::same_as<Command, PlayCommand>)
+                        if (const auto first{navigation_target()})
+                            return select_queued_item(*first, true);
                     return invalid_state(snapshot_, "player.no_current_item");
                 }
                 if (is_preparing(snapshot_.state_) || (snapshot_.state_ == PlaybackState::Paused && snapshot_.session_))
@@ -203,8 +206,7 @@ PlayerResult PlayerService::handle(const PlayerCommand& command)
                 if (snapshot_.state_ == PlaybackState::Paused && snapshot_.atConfirmedEnd_ &&
                     !snapshot_.pendingSourceSwitch_)
                 {
-                    /* Single-item natural completion was deferred by Pause; resume is not a replay. */
-                    stop_playback();
+                    settle_natural_end();
                 }
                 else
                 {
@@ -234,6 +236,66 @@ PlayerResult PlayerService::handle(const PlayerCommand& command)
                 if (snapshot_.state_ != PlaybackState::Idle)
                     return invalid_state(snapshot_, "player.restore_requires_idle");
                 return load_item(value.item_, PlaybackState::Paused, std::nullopt, value.checkpoint_);
+            }
+            else if constexpr (std::same_as<Command, ReopenPausedCommand>)
+            {
+                if (snapshot_.state_ != PlaybackState::Paused || snapshot_.session_ || snapshot_.atConfirmedEnd_)
+                    return invalid_state(snapshot_, "player.reopen_paused_seek_unavailable");
+                if (!pendingSeek_)
+                {
+                    if (!recovery_.timeline_)
+                        return invalid_state(snapshot_, "player.reopen_paused_seek_unavailable");
+                    pendingSeek_ = recovery_;
+                }
+                begin_attempt();
+                snapshot_.intent_        = PlaybackIntent::Pause;
+                snapshot_.userInitiated_ = true;
+                commit_change();
+                return snapshot_;
+            }
+            else if constexpr (std::same_as<Command, NextCommand>)
+            {
+                const auto next{navigation_target()};
+                return next ? select_queued_item(*next) : invalid_state(snapshot_, "player.no_next_item");
+            }
+            else if constexpr (std::same_as<Command, PreviousCommand>)
+            {
+                return navigate_previous();
+            }
+            else if constexpr (std::same_as<Command, RemoveQueueItemCommand>)
+            {
+                const auto found{std::ranges::find(
+                    queue_, value.item_, [](const PlaybackQueueEntry& entry) { return entry.item_.queueItem_; })};
+                if (found == queue_.end())
+                    return invalid_argument(snapshot_, "player.queue_item_not_found");
+                const auto target{current_after_remove(value.item_, snapshot_.currentItem_)};
+                const bool removesCurrent{snapshot_.currentItem_ == value.item_};
+                const bool hasSuccessor{removesCurrent && navigation_target().has_value()};
+                queue_.erase(found);
+                if (!removesCurrent)
+                {
+                    commit_change();
+                    return snapshot_;
+                }
+                if (target)
+                {
+                    /* en: Without a successor the last remaining row is selected for display, not replayed.
+                     * zh_CN: 无后继时只选中最后一项供显示，不重播它。 */
+                    if (!hasSuccessor)
+                        stop_playback();
+                    return select_queued_item(*target);
+                }
+                stop_playback();
+                item_.reset();
+                requestedSource_.reset();
+                exactVariant_.reset();
+                const auto revision{snapshot_.revision_};
+                const auto generation{snapshot_.generation_};
+                snapshot_             = PlaybackSnapshot::idle();
+                snapshot_.revision_   = revision;
+                snapshot_.generation_ = generation;
+                commit_change();
+                return snapshot_;
             }
             else if constexpr (std::same_as<Command, PauseCommand>)
             {
@@ -363,6 +425,96 @@ PlayerResult PlayerService::load_item(const PlaybackItem& item, PlaybackState in
     operationDeadline_          = domain::SteadyTimePoint::max();
     commit_change();
     return snapshot_;
+}
+
+void PlayerService::set_queue(std::vector<PlaybackQueueEntry> entries) noexcept
+{
+    if (queue_ != entries)
+    {
+        queue_ = std::move(entries);
+        commit_change();
+    }
+}
+
+std::optional<domain::QueueItemId> PlayerService::navigation_target(bool previous) const noexcept
+{
+    constexpr std::uint32_t kRestartAfterMs{3000};
+    const auto              id{[](const PlaybackQueueEntry& entry) { return entry.item_.queueItem_; }};
+    const auto              available{[](const PlaybackQueueEntry& entry) { return !entry.unavailable_; }};
+    const auto              current{std::ranges::find(queue_, snapshot_.currentItem_, id)};
+    if (previous)
+    {
+        if (!item_ || navigation_position().positionMs_ > kRestartAfterMs || current == queue_.end())
+            return snapshot_.currentItem_;
+        const auto before{std::ranges::find_last_if(queue_.begin(), current, available)};
+        return before.empty() ? snapshot_.currentItem_ : std::optional{id(*before.begin())};
+    }
+    const auto next{
+        std::ranges::find_if(current == queue_.end() ? queue_.begin() : std::next(current), queue_.end(), available)};
+    return next == queue_.end() ? std::nullopt : std::optional{id(*next)};
+}
+
+std::optional<domain::QueueItemId>
+PlayerService::current_after_remove(domain::QueueItemId item, std::optional<domain::QueueItemId> current) const noexcept
+{
+    if (current != item)
+        return current;
+    const auto id{[](const PlaybackQueueEntry& entry) { return entry.item_.queueItem_; }};
+    const auto row{std::ranges::find(queue_, item, id)};
+    if (row == queue_.end() || queue_.size() < 2)
+        return std::nullopt;
+    const auto next{std::ranges::find_if(std::next(row), queue_.end(),
+                                         [](const PlaybackQueueEntry& entry) { return !entry.unavailable_; })};
+    if (next != queue_.end())
+        return id(*next);
+    return id(row == std::prev(queue_.end()) ? *std::prev(row) : queue_.back());
+}
+
+PlayerResult PlayerService::select_queued_item(domain::QueueItemId id, bool play)
+{
+    const auto selected{
+        std::ranges::find(queue_, id, [](const PlaybackQueueEntry& entry) { return entry.item_.queueItem_; })};
+    if (selected == queue_.end())
+        return invalid_state(snapshot_, "player.queue_item_not_found");
+    const bool silent{snapshot_.state_ == PlaybackState::Idle || snapshot_.state_ == PlaybackState::Stopped};
+    return load_item(selected->item_,
+                     play || (!silent && snapshot_.intent_ == PlaybackIntent::Play) ? PlaybackState::Resolving
+                     : silent                                                       ? PlaybackState::Stopped
+                                                                                    : PlaybackState::Paused,
+                     std::nullopt);
+}
+
+PlayerResult PlayerService::navigate_previous()
+{
+    const auto target{navigation_target(true)};
+    if (!target)
+        return invalid_state(snapshot_, "player.no_previous_item");
+    if (target != snapshot_.currentItem_)
+        return select_queued_item(*target);
+    if (snapshot_.canSeek_)
+        return seek_to(0);
+    const auto state{snapshot_.state_ == PlaybackState::Stopped  ? PlaybackState::Stopped
+                     : snapshot_.intent_ == PlaybackIntent::Play ? PlaybackState::Resolving
+                                                                 : PlaybackState::Paused};
+    return load_item(*item_, state, std::nullopt);
+}
+
+void PlayerService::settle_natural_end() noexcept
+{
+    const bool hasNext{snapshot_.currentItem_ &&
+                       std::ranges::any_of(queue_,
+                                           [this](const PlaybackQueueEntry& entry) {
+                                               return entry.item_.queueItem_ == snapshot_.currentItem_;
+                                           }) &&
+                       navigation_target().has_value()};
+    stop_playback();
+    if (hasNext)
+    {
+        /* en: The owner commits the successor before opening it, so EOF cannot race a rejected queue write.
+         * zh_CN: 拥有者提交后继项后才开流，避免曲终在队列写入被拒时抢先切歌。 */
+        snapshot_.state_  = PlaybackState::Ended;
+        snapshot_.intent_ = PlaybackIntent::Play;
+    }
 }
 
 bool PlayerService::awaiting_restore_resolution() const noexcept
@@ -662,7 +814,10 @@ PlayerResult PlayerService::handle(const PlayerEvent& event)
                 {
                     return invalid_state(snapshot_, "player.playback_stopped_invalid_state");
                 }
-                stop_playback();
+                if (value.naturalTail_ && snapshot_.intent_ == PlaybackIntent::Play)
+                    settle_natural_end();
+                else
+                    stop_playback();
             }
             else if constexpr (std::same_as<Event, PlaybackEnded>)
             {
@@ -1194,7 +1349,7 @@ PlayerResult PlayerService::finish_drain(std::optional<std::uint32_t>  measuredE
     }
     else
     {
-        stop_playback(); /* Single-item natural end, whether or not a first frame existed. */
+        settle_natural_end();
     }
     commit_change();
     return snapshot_;
@@ -1458,10 +1613,10 @@ bool PlayerService::seek_available() const noexcept
 
 void PlayerService::refresh_capabilities() noexcept
 {
-    snapshot_.canPlay_       = item_.has_value() && snapshot_.state_ != PlaybackState::Ended;
+    snapshot_.canGoNext_     = navigation_target().has_value();
+    snapshot_.canGoPrevious_ = snapshot_.currentItem_.has_value();
+    snapshot_.canPlay_       = snapshot_.state_ != PlaybackState::Ended && (item_ || snapshot_.canGoNext_);
     snapshot_.canSeek_       = seek_available();
-    snapshot_.canGoNext_     = false;
-    snapshot_.canGoPrevious_ = false;
 }
 
 PlaybackEventContext PlayerService::event_context() const noexcept
