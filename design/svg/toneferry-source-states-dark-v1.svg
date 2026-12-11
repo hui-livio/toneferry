@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1440" height="900" viewBox="0 0 1440 900" font-family="Inter, Noto Sans CJK SC, Noto Sans SC, sans-serif" role="img" aria-labelledby="title">
+<title id="title">ToneFerry 音源场景</title>
+<rect x="0" y="0" width="1440" height="900" rx="0" fill="#0E1524" fill-opacity="1" stroke="none"/>
+<text x="48" y="66" font-size="32" font-weight="740" text-anchor="start" fill="#F2F6FC">音源场景</text>
+<text x="48" y="100" font-size="16" font-weight="450" text-anchor="start" fill="#B5C2D4">首页主操作与搜索反馈</text>
+<rect x="48" y="128" width="660" height="162" rx="16" fill="#162033" fill-opacity="1" stroke="#27364B"/>
+<text x="70" y="161" font-size="20" font-weight="720" text-anchor="start" fill="#F2F6FC">无可用音源</text>
+<rect x="326" y="183" width="1" height="86" rx="0" fill="#27364B" fill-opacity="1" stroke="none"/>
+<text x="70" y="193" font-size="12" font-weight="450" text-anchor="start" fill="#B5C2D4">首页</text>
+<text x="344" y="193" font-size="12" font-weight="450" text-anchor="start" fill="#B5C2D4">搜索</text>
+<rect x="70" y="202" width="140" height="38" rx="10" fill="#43D6C5" fill-opacity="1" stroke="#43D6C5"/><text x="140" y="226" font-size="14" font-weight="680" text-anchor="middle" fill="#0E1524">启用本地音源</text>
+<text x="70" y="266" font-size="14" font-weight="450" text-anchor="start" fill="#B5C2D4">本地音源已停用</text>
+<text x="344" y="227" font-size="16" font-weight="680" text-anchor="start" fill="#43D6C5">没有可搜索的音源</text>
+<text x="344" y="256" font-size="14" font-weight="450" text-anchor="start" fill="#B5C2D4">提供「启用本地音源」与管理入口</text>
+<rect x="732" y="128" width="660" height="162" rx="16" fill="#162033" fill-opacity="1" stroke="#27364B"/>
+<text x="754" y="161" font-size="20" font-weight="720" text-anchor="start" fill="#F2F6FC">仅本地 · 初次使用</text>
+<rect x="1010" y="183" width="1" height="86" rx="0" fill="#27364B" fill-opacity="1" stroke="none"/>
+<text x="754" y="193" font-size="12" font-weight="450" text-anchor="start" fill="#B5C2D4">首页</text>
+<text x="1028" y="193" font-size="12" font-weight="450" text-anchor="start" fill="#B5C2D4">搜索</text>
+<rect x="754" y="202" width="140" height="38" rx="10" fill="#43D6C5" fill-opacity="1" stroke="#43D6C5"/><text x="824" y="226" font-size="14" font-weight="680" text-anchor="middle" fill="#0E1524">播放样例</text>
+<text x="754" y="266" font-size="14" font-weight="450" text-anchor="start" fill="#B5C2D4">可打开本地音频文件</text>
+<text x="1028" y="227" font-size="16" font-weight="680" text-anchor="start" fill="#43D6C5">只展示本地匹配</text>
+<text x="1028" y="256" font-size="14" font-weight="450" text-anchor="start" fill="#B5C2D4">显示「添加音源」入口</text>
+<rect x="48" y="308" width="660" height="162" rx="16" fill="#162033" fill-opacity="1" stroke="#27364B"/>
+<text x="70" y="341" font-size="20" font-weight="720" text-anchor="start" fill="#F2F6FC">仅本地 · 恢复队列</text>
+<rect x="326" y="363" width="1" height="86" rx="0" fill="#27364B" fill-opacity="1" stroke="none"/>
+<text x="70" y="373" font-size="12" font-weight="450" text-anchor="start" fill="#B5C2D4">首页</text>
+<text x="344" y="373" font-size="12" font-weight="450" text-anchor="start" fill="#B5C2D4">搜索</text>
+<rect x="70" y="382" width="140" height="38" rx="10" fill="#43D6C5" fill-opacity="1" stroke="#43D6C5"/><text x="140" y="406" font-size="14" font-weight="680" text-anchor="middle" fill="#0E1524">继续上次</text>
+<text x="70" y="446" font-size="14" font-weight="450" text-anchor="start" fill="#B5C2D4">显示曲目、来源与进度</text>
+<text x="344" y="407" font-size="16" font-weight="680" text-anchor="start" fill="#43D6C5">和仅本地首次使用相同</text>
+<text x="344" y="436" font-size="14" font-weight="450" text-anchor="start" fill="#B5C2D4">恢复后以暂停状态等待用户</text>
+<rect x="732" y="308" width="660" height="162" rx="16" fill="#162033" fill-opacity="1" stroke="#27364B"/>
+<text x="754" y="341" font-size="20" font-weight="720" text-anchor="start" fill="#F2F6FC">仅在线音源</text>
+<rect x="1010" y="363" width="1" height="86" rx="0" fill="#27364B" fill-opacity="1" stroke="none"/>
+<text x="754" y="373" font-size="12" font-weight="450" text-anchor="start" fill="#B5C2D4">首页</text>
+<text x="1028" y="373" font-size="12" font-weight="450" text-anchor="start" fill="#B5C2D4">搜索</text>
+<rect x="754" y="382" width="140" height="38" rx="10" fill="#43D6C5" fill-opacity="1" stroke="#43D6C5"/><text x="824" y="406" font-size="14" font-weight="680" text-anchor="middle" fill="#0E1524">搜索歌曲</text>
+<text x="754" y="446" font-size="14" font-weight="450" text-anchor="start" fill="#B5C2D4">提供管理音源入口</text>
+<text x="1028" y="407" font-size="16" font-weight="680" text-anchor="start" fill="#43D6C5">只展示在线结果</text>
+<text x="1028" y="436" font-size="14" font-weight="450" text-anchor="start" fill="#B5C2D4">键入仅查本地记录，提交才查在线</text>
+<rect x="48" y="488" width="660" height="162" rx="16" fill="#162033" fill-opacity="1" stroke="#27364B"/>
+<text x="70" y="521" font-size="20" font-weight="720" text-anchor="start" fill="#F2F6FC">本地 + 在线</text>
+<rect x="326" y="543" width="1" height="86" rx="0" fill="#27364B" fill-opacity="1" stroke="none"/>
+<text x="70" y="553" font-size="12" font-weight="450" text-anchor="start" fill="#B5C2D4">首页</text>
+<text x="344" y="553" font-size="12" font-weight="450" text-anchor="start" fill="#B5C2D4">搜索</text>
+<rect x="70" y="562" width="140" height="38" rx="10" fill="#43D6C5" fill-opacity="1" stroke="#43D6C5"/><text x="140" y="586" font-size="14" font-weight="680" text-anchor="middle" fill="#0E1524">继续上次</text>
+<text x="70" y="626" font-size="14" font-weight="450" text-anchor="start" fill="#B5C2D4">本地文件入口仍可用</text>
+<text x="344" y="587" font-size="16" font-weight="680" text-anchor="start" fill="#43D6C5">找到 2 首，来自 2 个音源</text>
+<text x="344" y="616" font-size="14" font-weight="450" text-anchor="start" fill="#B5C2D4">同一录音合并，显示「+1 个来源」</text>
+<rect x="732" y="488" width="660" height="162" rx="16" fill="#162033" fill-opacity="1" stroke="#27364B"/>
+<text x="754" y="521" font-size="20" font-weight="720" text-anchor="start" fill="#F2F6FC">在线失败 · 本地可用</text>
+<rect x="1010" y="543" width="1" height="86" rx="0" fill="#27364B" fill-opacity="1" stroke="none"/>
+<text x="754" y="553" font-size="12" font-weight="450" text-anchor="start" fill="#B5C2D4">首页</text>
+<text x="1028" y="553" font-size="12" font-weight="450" text-anchor="start" fill="#B5C2D4">搜索</text>
+<rect x="754" y="562" width="140" height="38" rx="10" fill="#43D6C5" fill-opacity="1" stroke="#43D6C5"/><text x="824" y="586" font-size="14" font-weight="680" text-anchor="middle" fill="#0E1524">继续上次</text>
+<text x="754" y="626" font-size="14" font-weight="450" text-anchor="start" fill="#B5C2D4">本地曲目可继续播放</text>
+<text x="1028" y="587" font-size="16" font-weight="680" text-anchor="start" fill="#43D6C5">已找到 1 首，来自 1 个音源</text>
+<text x="1028" y="616" font-size="14" font-weight="450" text-anchor="start" fill="#B5C2D4">保留结果，只重试失败音源</text>
+<rect x="48" y="668" width="660" height="162" rx="16" fill="#162033" fill-opacity="1" stroke="#27364B"/>
+<text x="70" y="701" font-size="20" font-weight="720" text-anchor="start" fill="#F2F6FC">在线音源待登录</text>
+<rect x="326" y="723" width="1" height="86" rx="0" fill="#27364B" fill-opacity="1" stroke="none"/>
+<text x="70" y="733" font-size="12" font-weight="450" text-anchor="start" fill="#B5C2D4">首页</text>
+<text x="344" y="733" font-size="12" font-weight="450" text-anchor="start" fill="#B5C2D4">搜索</text>
+<rect x="70" y="742" width="140" height="38" rx="10" fill="#43D6C5" fill-opacity="1" stroke="#43D6C5"/><text x="140" y="766" font-size="14" font-weight="680" text-anchor="middle" fill="#0E1524">登录到音源服务</text>
+<text x="70" y="806" font-size="14" font-weight="450" text-anchor="start" fill="#B5C2D4">也可启用本地音源</text>
+<text x="344" y="767" font-size="16" font-weight="680" text-anchor="start" fill="#43D6C5">登录后可搜索在线歌曲</text>
+<text x="344" y="796" font-size="14" font-weight="450" text-anchor="start" fill="#B5C2D4">授权完成后继续原查询</text>
+<rect x="732" y="668" width="660" height="162" rx="16" fill="#162033" fill-opacity="1" stroke="#27364B"/>
+<text x="754" y="701" font-size="20" font-weight="720" text-anchor="start" fill="#F2F6FC">在线不可用 · 无本地</text>
+<rect x="1010" y="723" width="1" height="86" rx="0" fill="#27364B" fill-opacity="1" stroke="none"/>
+<text x="754" y="733" font-size="12" font-weight="450" text-anchor="start" fill="#B5C2D4">首页</text>
+<text x="1028" y="733" font-size="12" font-weight="450" text-anchor="start" fill="#B5C2D4">搜索</text>
+<rect x="754" y="742" width="140" height="38" rx="10" fill="#43D6C5" fill-opacity="1" stroke="#43D6C5"/><text x="824" y="766" font-size="14" font-weight="680" text-anchor="middle" fill="#0E1524">重试在线音源</text>
+<text x="754" y="806" font-size="14" font-weight="450" text-anchor="start" fill="#B5C2D4">连接失败提示保留</text>
+<text x="1028" y="767" font-size="16" font-weight="680" text-anchor="start" fill="#43D6C5">当前无法完成搜索</text>
+<text x="1028" y="796" font-size="14" font-weight="450" text-anchor="start" fill="#B5C2D4">重试后继续原查询</text>
+</svg>
