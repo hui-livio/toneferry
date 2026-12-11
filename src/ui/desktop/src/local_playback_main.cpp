@@ -62,8 +62,9 @@ int main(int argc, char** argv)
     tone_ferry::platform::arch::LocalPlaybackSession session{
         QFile::encodeName(worker).constData(), std::move(archive), publicKey,
         tone_ferry::platform::arch::make_qt_audio_output(), dataDirectory};
-    tone_ferry::ui::desktop::LocalPlayback shell{
-        session,
+    tone_ferry::ui::desktop::PlaybackViewModel playback{session};
+    tone_ferry::ui::desktop::LocalPlayback     shell{
+        session, playback,
         sample ? std::filesystem::path{QFile::encodeName(sample->fileName()).constData()} : std::filesystem::path{}};
     const bool started{run_logged_host_operation(std::clog, HostOperation::Start, [&] { return shell.start(); })};
     const auto result{QApplication::exec()};

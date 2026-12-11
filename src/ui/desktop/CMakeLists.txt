@@ -17,7 +17,7 @@ endif()
 
 if(TARGET toneferry_arch_local_playback_session)
     add_library(toneferry_desktop_local_playback STATIC src/local_playback.cpp)
-    target_sources(toneferry_desktop_local_playback PUBLIC FILE_SET CXX_MODULES FILES local_playback.cppm)
+    target_sources(toneferry_desktop_local_playback PUBLIC FILE_SET CXX_MODULES FILES local_playback.cppm playback_view_model.cppm)
     target_link_libraries(toneferry_desktop_local_playback PUBLIC toneferry_arch_local_playback_session
         PRIVATE Qt6::Widgets)
     toneferry_enable_warnings(toneferry_desktop_local_playback)

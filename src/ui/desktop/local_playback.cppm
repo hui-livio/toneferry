@@ -4,6 +4,8 @@ import std;
 import ToneFerry.Core.Application;
 import ToneFerry.Platform.Arch.LocalPlaybackSession;
 
+export import ToneFerry.UI.Desktop.PlaybackViewModel;
+
 export namespace tone_ferry::ui::desktop
 {
 
@@ -13,10 +15,11 @@ export namespace tone_ferry::ui::desktop
 class LocalPlayback
 {
 public:
-    /** en: Borrows the session and stores the path to the bundled sample.
- * zh_CN: 借用播放会话并保存随包样例路径。
+    /** en: Borrows the session and its application-wide VM on the owner thread; both must outlive the window.
+ * zh_CN: 在拥有者线程借用会话及其应用级 VM；两者均须比窗口长寿。
  */
-    LocalPlayback(platform::arch::LocalPlaybackSession& session, std::filesystem::path sample);
+    LocalPlayback(platform::arch::LocalPlaybackSession&                    session,
+                  PlaybackViewModel<platform::arch::LocalPlaybackSession>& playback, std::filesystem::path sample);
     /** en: Shuts down the window before releasing its widgets.
  * zh_CN: 先关停窗口，再释放其控件。
  */
