@@ -33,6 +33,13 @@ domain::OperationContext operation(domain::SteadyTimePoint deadline, domain::Can
             .retryBudget_  = {}};
 }
 
+struct LocalPlayStart
+{
+    domain::PlaybackSessionId session_;
+    domain::TrackId           track_;
+    domain::SourceId          source_;
+};
+
 class LocalServices final : public app::ICompositionServices
 {
 public:
@@ -212,6 +219,21 @@ public:
         return database_->set_font_scale(percent, revision);
     }
 
+    data::DatabaseService& database()
+    {
+        return *database_;
+    }
+
+    app::Status record_play(LocalPlayStart start)
+    {
+        return database_->record_local_play(start.session_, start.track_, start.source_);
+    }
+
+    void stage_final_play(LocalPlayStart start)
+    {
+        pendingHistory_.push_back(start);
+    }
+
     void notify_closing() noexcept override
     {
     }
@@ -249,10 +271,18 @@ public:
 
     app::Status save_playback_state(app::PlaybackCheckpoint checkpoint, domain::SteadyTimePoint deadline) override
     {
-        if (!database_ || !finalQueueRevision_ || !checkpoint.item_ || !checkpoint.track_)
-            return {};
-        return write_checkpoint({*checkpoint.item_, *checkpoint.track_}, *finalQueueRevision_, checkpoint.position_,
-                                deadline);
+        app::Status result;
+        if (database_ && finalQueueRevision_ && checkpoint.item_ && checkpoint.track_)
+            result = write_checkpoint({*checkpoint.item_, *checkpoint.track_}, *finalQueueRevision_,
+                                      checkpoint.position_, deadline);
+        for (const auto start : std::exchange(pendingHistory_, {}))
+        {
+            if (domain::SteadyTimePoint::clock::now() >= deadline)
+                return result ? failure(domain::ErrorCode::DeadlineExceeded, "library.record") : result;
+            if (auto saved{record_play(start)}; !saved && result)
+                result = std::move(saved);
+        }
+        return result;
     }
 
     app::Status write_checkpoint(const data::LocalQueueItem& item, domain::AggregateRevision revision,
@@ -328,6 +358,7 @@ private:
     app::PlaybackCheckpoint                                                                        finalPlayback_{};
     std::optional<domain::AggregateRevision>       finalQueueRevision_{};
     std::optional<domain::OperationId>             finalWrite_{};
+    std::vector<LocalPlayStart>                    pendingHistory_;
     std::filesystem::path                          worker_;
     std::vector<std::byte>                         archive_;
     std::optional<plugin::Ed25519PublicKey>        key_;
@@ -396,6 +427,7 @@ struct Track
     std::optional<std::uint32_t>             lastQueuedPosition_;
     domain::CancellationToken                ioCancellation_;
     bool                                     savingItem_{};
+    bool                                     historyObserved_{};
     std::optional<domain::ServiceError>      itemSaveError_{};
     std::optional<app::Status>               deferredAudio_{};
 };
@@ -642,6 +674,7 @@ public:
                 static_cast<void>(shutdown());
                 return std::unexpected{std::move(restored.error().error_)};
             }
+            savedTrack_ = restore->item_.track_;
         }
         workerState_ = app::PluginViewState::Enabled;
         scale_       = services_.startup_scale();
@@ -701,6 +734,39 @@ public:
             })};
         savingScale_ = posted.has_value();
         return posted;
+    }
+
+    std::optional<domain::TrackId> saved_track() const
+    {
+        return !closing_ && player_.snapshot().track_ == savedTrack_ ? savedTrack_ : std::nullopt;
+    }
+
+    app::Status load_local_library(LibraryCompletion completion)
+    {
+        return post_library(&data::DatabaseService::load_local_library, std::move(completion));
+    }
+
+    app::Status set_local_favorite(domain::TrackId track, bool favorite, LibraryCompletion completion)
+    {
+        return post_library([=](data::DatabaseService& db) { return db.set_local_favorite(track, favorite); },
+                            std::move(completion));
+    }
+
+    app::Status set_play_history_enabled(bool enabled, std::int64_t revision, LibraryCompletion completion)
+    {
+        if (!completion)
+            return failure(domain::ErrorCode::InvalidArgument, "library.emptyCompletion");
+        return post_library([=](data::DatabaseService& db) { return db.set_play_history_enabled(enabled, revision); },
+                            [this, revision, completion = std::move(completion)](auto&& result) mutable noexcept {
+                                if (result && scale_ && scale_->revision_ == revision)
+                                    scale_->revision_ = result->settingsRevision_;
+                                completion(std::move(result));
+                            });
+    }
+
+    app::Status clear_play_history(LibraryCompletion completion)
+    {
+        return post_library(&data::DatabaseService::clear_play_history, std::move(completion));
     }
 
     app::PluginViewState local_source_state() const noexcept override
@@ -1068,6 +1134,34 @@ public:
     }
 
 private:
+    app::Status post_library(auto work, LibraryCompletion completion)
+    {
+        if (closing_ || !root_.accepts_commands() || !services_.persists_selection(LocalFileLifetime::UserSelection))
+            return failure(domain::ErrorCode::InvalidState, "library.unavailable");
+        if (!completion)
+            return failure(domain::ErrorCode::InvalidArgument, "library.emptyCompletion");
+        /* en: Submit already published starts before edits, so clearing or disabling observes their writes in FIFO order.
+         * zh_CN: 在编辑前投递已发布的起播事件，使清空或关闭按队列顺序处理这些写入。 */
+        if (track_ && !track_->attempt_.cancellation_.is_cancelled())
+            publish_start();
+        auto reply{std::make_shared<domain::LocalLibrarySnapshot>()};
+        return root_.post(
+            app::WorkerDomain::Database, operation(domain::SteadyTimePoint::clock::now() + 5s),
+            [this, work, reply](const domain::OperationContext&, std::stop_token) -> app::Status {
+                auto result{std::invoke(work, services_.database())};
+                if (!result)
+                    return std::unexpected{std::move(result.error())};
+                *reply = std::move(*result);
+                return {};
+            },
+            [reply, completion = std::move(completion)](domain::OperationId, app::Status status) mutable noexcept {
+                if (status)
+                    completion(std::move(*reply));
+                else
+                    completion(std::unexpected{std::move(status.error())});
+            });
+    }
+
     void publish_start()
     {
         /* en: The Audio start record is immutable once published; only completion reads the final clock.
@@ -1082,6 +1176,46 @@ private:
             save_new_item(track_, *selection);
         else
             arm_checkpoints(*track_);
+        if (started->track_ && (track_->savingItem_ || track_->queueRevision_) &&
+            !std::exchange(track_->historyObserved_, true))
+        {
+            /* en: Queue the receipt behind the selection write and keep it independent of later seeks or stops.
+             * zh_CN: 在选件写入之后排队记录起播，后续定位或停止不取消这笔记录。 */
+            const LocalPlayStart start{*started->session_, *started->track_, track_->source().id_};
+            try
+            {
+                auto posted{root_.post(
+                    app::WorkerDomain::Database, operation(domain::SteadyTimePoint::clock::now() + 5s),
+                    [this, start](const domain::OperationContext&, std::stop_token) {
+                        return services_.record_play(start);
+                    },
+                    [this, start](domain::OperationId, app::Status status) noexcept {
+                        if (status)
+                            return;
+                        /* en: Quiesce cancels queued work. Only an unstarted receipt is eligible for the final save.
+                         * zh_CN: 关停会取消排队任务。只有尚未执行的起播记录可在最终保存时补写。 */
+                        if (closing_ && status.error().code_ == domain::ErrorCode::Cancelled)
+                        {
+                            try
+                            {
+                                services_.stage_final_play(start);
+                                return;
+                            }
+                            catch (...)
+                            {
+                                std::clog << "ToneFerry: library.record_stage_failed\n";
+                            }
+                        }
+                        std::clog << "ToneFerry: " << status.error().messageKey_ << '\n';
+                    })};
+                if (!posted)
+                    std::clog << "ToneFerry: library.record: " << posted.error().messageKey_ << '\n';
+            }
+            catch (...)
+            {
+                std::clog << "ToneFerry: library.record_dispatch_failed\n";
+            }
+        }
     }
 
     void arm_checkpoints(Track& track) noexcept
@@ -1113,11 +1247,12 @@ private:
                     *revision = *saved;
                     return {};
                 },
-                [this, track, revision](domain::OperationId, app::Status saved) noexcept {
+                [this, track, revision, id = selection.item_.track_](domain::OperationId, app::Status saved) noexcept {
                     track->savingItem_ = false;
                     if (saved)
                     {
                         track->queueRevision_ = *revision;
+                        savedTrack_           = id;
                         services_.supersede_final_playback(*revision);
                         if (track == track_ && !closing_ && !track->attempt_.cancellation_.is_cancelled())
                             arm_checkpoints(*track);
@@ -1461,7 +1596,7 @@ private:
     {
         if (track_.get() == &track && !track.attempt_.cancellation_.is_cancelled())
         {
-            if (!closing_ && result && track.newItem_ && track.checkpoint_)
+            if (!closing_ && track.checkpoint_ && ((result && track.newItem_) || track.queueRevision_))
                 publish_start();
             if (track.savingItem_)
             {
@@ -1575,6 +1710,7 @@ private:
     std::optional<domain::AggregateRevision>     releasedEndRevision_{};
     std::optional<plugin::LocalFileSelection>    pendingFile_{};
     std::optional<core::data::FontScaleSnapshot> scale_;
+    std::optional<domain::TrackId>               savedTrack_;
     bool                                         savingScale_{};
     bool                                         finished_{};
     bool                                         closing_{};
@@ -1617,6 +1753,32 @@ std::optional<int> LocalPlaybackSession::font_scale() const
 app::Status LocalPlaybackSession::set_font_scale(int percent, std::function<void(app::Status)> completion)
 {
     return impl_->set_font_scale(percent, std::move(completion));
+}
+
+std::optional<domain::TrackId> LocalPlaybackSession::saved_track() const
+{
+    return impl_->saved_track();
+}
+
+app::Status LocalPlaybackSession::load_local_library(LibraryCompletion completion)
+{
+    return impl_->load_local_library(std::move(completion));
+}
+
+app::Status LocalPlaybackSession::set_local_favorite(domain::TrackId track, bool favorite, LibraryCompletion completion)
+{
+    return impl_->set_local_favorite(track, favorite, std::move(completion));
+}
+
+app::Status LocalPlaybackSession::set_play_history_enabled(bool enabled, std::int64_t expectedRevision,
+                                                           LibraryCompletion completion)
+{
+    return impl_->set_play_history_enabled(enabled, expectedRevision, std::move(completion));
+}
+
+app::Status LocalPlaybackSession::clear_play_history(LibraryCompletion completion)
+{
+    return impl_->clear_play_history(std::move(completion));
 }
 
 app::PluginApplicationService& LocalPlaybackSession::plugins() noexcept

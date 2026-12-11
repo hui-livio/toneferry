@@ -17,6 +17,7 @@ import :SettingsRows;
 import :PluginStorageRows;
 import :LocalQueueRows;
 import :LocalAssetRows;
+import :LocalLibraryRows;
 import ToneFerry.Core.Domain;
 
 namespace tone_ferry::core::data
@@ -550,6 +551,7 @@ Result<void> initialize(Database& connection)
 }
 
 constexpr char kFontScaleKey[]{"appearance.fontScale"};
+constexpr char kRecordPlayHistoryKey[]{"privacy.recordPlayHistory"};
 
 bool valid_font_scale(int percent)
 {
@@ -814,9 +816,9 @@ Result<QueueRead> read_local_queue(sqlite3* db)
     return queue;
 }
 
-Result<void> write_queue_rows(sqlite3* db, const char* sql, const auto&... bind)
+Result<void> write_rows(sqlite3* db, const char* message, const char* bindError, const char* sql, const auto&... bind)
 {
-    auto statement{prepare(db, sql, "queue.write")};
+    auto statement{prepare(db, sql, message)};
     if (!statement)
         return std::unexpected{std::move(statement.error())};
     auto*                       row{statement->get()};
@@ -833,14 +835,77 @@ Result<void> write_queue_rows(sqlite3* db, const char* sql, const auto&... bind)
     }};
     for (const auto code : {bindField(bind)...})
         if (code != SQLITE_OK)
-            return sqlite_failure(code, "queue.bind");
+            return sqlite_failure(code, bindError);
     const auto code{sqlite3_step(row)};
-    return code == SQLITE_DONE ? Result<void>{} : sqlite_failure(code, "queue.write");
+    return code == SQLITE_DONE ? Result<void>{} : sqlite_failure(code, message);
+}
+
+Result<void> write_queue_rows(sqlite3* db, const char* sql, const auto&... bind)
+{
+    return write_rows(db, "queue.write", "queue.bind", sql, bind...);
 }
 
 Result<void> edit_local_queue(sqlite3* db, const char* sql, const auto&... bind)
 {
     return write_queue_rows(db, sql, std::string_view{kLocalQueueId}, bind...);
+}
+
+Result<std::pair<bool, std::int64_t>> read_play_history_setting(sqlite3* db)
+{
+    auto rows{read_settings(db)};
+    if (!rows)
+        return sqlite_failure(rows.error(), "settings.read");
+    bool         enabled{true};
+    std::int64_t revision{};
+    for (const auto& row : *rows)
+    {
+        if (row.revision < 0)
+            return failure(ErrorCode::StorageFailure, "settings.revision");
+        revision = std::max(revision, row.revision);
+        if (row.key != kRecordPlayHistoryKey)
+            continue;
+        const std::string_view     json{row.value_json};
+        constexpr std::string_view kWhitespace{" \t\r\n"};
+        const auto                 first{json.find_first_not_of(kWhitespace)};
+        if (first == json.npos)
+            return failure(ErrorCode::StorageFailure, "settings.playHistory");
+        const auto token{json.substr(first, json.find_last_not_of(kWhitespace) - first + 1)};
+        if (token != "true" && token != "false")
+            return failure(ErrorCode::StorageFailure, "settings.playHistory");
+        enabled = token == "true";
+    }
+    return std::pair{enabled, revision};
+}
+
+Result<domain::LocalLibrarySnapshot> read_local_library(sqlite3* db)
+{
+    const auto settings{read_play_history_setting(db)};
+    if (!settings)
+        return std::unexpected{settings.error()};
+    domain::LocalLibrarySnapshot snapshot{.recordPlayHistory_ = settings->first,
+                                          .settingsRevision_  = settings->second,
+                                          .favorites_         = {},
+                                          .recentPlays_       = {}};
+    for (auto* entries : {&snapshot.favorites_, &snapshot.recentPlays_})
+    {
+        auto rows{read_local_library_rows(db, entries == &snapshot.favorites_)};
+        if (!rows)
+            return sqlite_failure(rows.error(), "library.read");
+        entries->reserve(rows->size());
+        for (auto& [id, title] : *rows)
+        {
+            const auto track{domain::Uuid::parse(id)};
+            if (!track || track->to_string() != id)
+                return failure(ErrorCode::StorageFailure, "library.trackId");
+            entries->push_back({domain::TrackId{*track}, std::move(title)});
+        }
+    }
+    return snapshot;
+}
+
+auto wall_time_ms()
+{
+    return std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now()).time_since_epoch().count();
 }
 
 Result<void> check_queue_write(domain::SteadyTimePoint deadline, const domain::CancellationView& cancellation)
@@ -1277,6 +1342,90 @@ Result<FontScaleSnapshot> DatabaseService::set_font_scale(int percent, std::int6
     }
     return transact(impl_->db_, TransactionMode::Write,
                     [=](sqlite3* db) { return write_font_scale(db, percent, expectedRevision); });
+}
+
+Result<domain::LocalLibrarySnapshot> DatabaseService::load_local_library() const
+{
+    return transact(impl_->db_, TransactionMode::Read, read_local_library);
+}
+
+Result<domain::LocalLibrarySnapshot> DatabaseService::set_local_favorite(domain::TrackId track, bool favorite)
+{
+    return transact(impl_->db_, TransactionMode::Write, [&](sqlite3* db) -> Result<domain::LocalLibrarySnapshot> {
+        const auto id{track.value().to_string()};
+        auto written{favorite ? write_rows(db, "library.favorite", "library.bind",
+                                           "INSERT INTO favorites(track_id,created_at,updated_at) VALUES(?1,?2,?2) "
+                                           "ON CONFLICT(track_id) DO NOTHING",
+                                           id, wall_time_ms())
+                              : write_rows(db, "library.favorite", "library.bind",
+                                           "DELETE FROM favorites WHERE track_id=?1", id)};
+        if (!written)
+            return std::unexpected{std::move(written.error())};
+        return read_local_library(db);
+    });
+}
+
+Result<domain::LocalLibrarySnapshot> DatabaseService::set_play_history_enabled(bool         enabled,
+                                                                               std::int64_t expectedRevision)
+{
+    return transact(impl_->db_, TransactionMode::Write, [&](sqlite3* db) -> Result<domain::LocalLibrarySnapshot> {
+        const auto settings{read_play_history_setting(db)};
+        if (!settings)
+            return std::unexpected{settings.error()};
+        if (settings->second != expectedRevision)
+            return failure(ErrorCode::Conflict, "settings.conflict");
+        if (settings->first != enabled)
+        {
+            if (expectedRevision == std::numeric_limits<std::int64_t>::max())
+                return failure(ErrorCode::StorageFailure, "settings.revisionOverflow");
+            auto written{
+                write_rows(db, "settings.playHistory", "settings.bind",
+                           "INSERT INTO settings(key,value_json,revision,updated_at) VALUES(?1,?2,?3,?4) "
+                           "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,revision=excluded.revision,"
+                           "updated_at=excluded.updated_at",
+                           kRecordPlayHistoryKey, enabled ? "true" : "false", expectedRevision + 1, wall_time_ms())};
+            if (!written)
+                return std::unexpected{std::move(written.error())};
+        }
+        return read_local_library(db);
+    });
+}
+
+Result<domain::LocalLibrarySnapshot> DatabaseService::clear_play_history()
+{
+    return transact(impl_->db_, TransactionMode::Write, [](sqlite3* db) -> Result<domain::LocalLibrarySnapshot> {
+        if (auto cleared{execute(db, "DELETE FROM play_history", "library.clear")}; !cleared)
+            return std::unexpected{std::move(cleared.error())};
+        return read_local_library(db);
+    });
+}
+
+Result<void> DatabaseService::record_local_play(domain::PlaybackSessionId session, domain::TrackId track,
+                                                domain::SourceId source)
+{
+    return transact(impl_->db_, TransactionMode::Write, [&](sqlite3* db) -> Result<void> {
+        const auto settings{read_play_history_setting(db)};
+        if (!settings)
+            return std::unexpected{settings.error()};
+        if (!settings->first)
+            return {};
+        /* en: A queued play can follow a rolled-back selection. Record only the committed source/track pair.
+         * The start receipt has no end or consumption metrics.
+         * zh_CN: 播放记录任务可能排在已回滚的选件之后，仅记录已提交的来源与曲目组合。起播回执不含曲终或消费指标。 */
+        auto recorded{write_rows(db, "library.record", "library.bind",
+                                 "INSERT INTO play_history(history_id,track_id,source_id,started_at,listened_ms,"
+                                 "completion,result) SELECT ?1,track_id,source_id,?4,0,0,'started' FROM track_sources "
+                                 "WHERE track_id=?2 AND source_id=?3 AND account_id IS NULL "
+                                 "ON CONFLICT(history_id) DO NOTHING",
+                                 session.value().to_string(), track.value().to_string(), source.value().to_string(),
+                                 wall_time_ms())};
+        if (!recorded || sqlite3_changes(db) == 0)
+            return recorded;
+        return execute(db,
+                       "DELETE FROM play_history WHERE rowid IN(SELECT rowid FROM play_history "
+                       "ORDER BY started_at DESC,rowid DESC LIMIT -1 OFFSET 10000)",
+                       "library.prune");
+    });
 }
 
 Result<LocalQueueSnapshot> DatabaseService::load_local_queue() const
