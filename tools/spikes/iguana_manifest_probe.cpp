@@ -15,15 +15,11 @@ struct RuntimeDto
     std::string version;
 };
 
-YLT_REFL(RuntimeDto, name, version);
-
 struct ManifestDto
 {
     std::uint32_t manifestVersion = 0;
     RuntimeDto    runtime;
 };
-
-YLT_REFL(ManifestDto, manifestVersion, runtime);
 
 constexpr std::string_view kValidManifest =
     R"({"manifestVersion":1,"runtime":{"name":"quickjs-ng","version":"0.18.0"}})";
