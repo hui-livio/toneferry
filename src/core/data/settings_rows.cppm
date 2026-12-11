@@ -11,8 +11,8 @@ import std;
 
 namespace tone_ferry::core::data
 {
-/* en: Member names are persisted column names. ormpp generates the explicit projection from this reflection list.
-   zh_CN: 成员名即持久化列名；ormpp 通过这份反射列表生成显式投影。 */
+/* en: The aggregate's member names are persisted column names; ormpp uses them to generate the projection.
+   zh_CN: 聚合类型的成员名即持久化列名；ormpp 据此生成投影。 */
 struct Settings
 {
     std::string  key;
@@ -20,11 +20,6 @@ struct Settings
     std::int64_t revision{};
     std::int64_t updated_at{};
 };
-
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-parameter"
-YLT_REFL(Settings, key, value_json, revision, updated_at);
-#pragma GCC diagnostic pop
 
 namespace
 {

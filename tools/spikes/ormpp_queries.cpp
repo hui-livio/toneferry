@@ -23,12 +23,6 @@ struct Setting
     bool operator==(const Setting&) const = default;
 };
 
-/* en: The upstream reflection macro declares unused parameters at the expansion site.
-   zh_CN: 上游反射宏会在展开处声明未使用的参数。 */
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-parameter"
-YLT_REFL(Setting, key_, revision_);
-#pragma GCC diagnostic pop
 } /* namespace probe */
 
 namespace

@@ -30,12 +30,6 @@ struct local_assets
     std::int64_t                updated_at{};
 };
 
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-parameter"
-YLT_REFL(local_assets, asset_id, provider_id, display_name, path_hint, device_id, inode, file_size, modified_ns,
-         content_fingerprint, media_identity_json, authorization_state, created_at, updated_at);
-#pragma GCC diagnostic pop
-
 namespace
 {
 int decode_asset_column(sqlite3_stmt* row, int column, std::string& value)
