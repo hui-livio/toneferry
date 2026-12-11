@@ -88,6 +88,7 @@ public:
 
     audio::Status start() override
     {
+        startGain_ = gain_.load();
         ++starts_;
         return mock_.start();
     }
@@ -133,6 +134,7 @@ public:
 
     audio::Status set_volume(float volume) override
     {
+        gain_ = volume;
         return mock_.set_volume(volume);
     }
 
@@ -164,6 +166,7 @@ public:
     std::atomic<unsigned>            pauses_{};
     std::vector<std::byte>           lastPcm_;
     std::atomic<unsigned>            writes_{};
+    std::atomic<float>               gain_{-1.0F}, startGain_{-1.0F};
     std::atomic<bool>                failWrites_{};
     std::atomic<bool>                failTiming_{};
     std::shared_future<void>         stopGate_;
@@ -803,6 +806,55 @@ TEST_CASE("desktop edits the ordered queue, advances at EOF and switches silentl
 
     constexpr std::size_t kTrackWithTail{134'400};
     REQUIRE(wait_for([&] { return device.frames_ == kTrackWithTail; }));
+    if (GENERATE(false, true))
+    {
+        auto* repeat  = window->findChild<QComboBox*>(QStringLiteral("playbackRepeat"));
+        auto* shuffle = window->findChild<QCheckBox*>(QStringLiteral("playbackShuffle"));
+        auto* mute    = window->findChild<QCheckBox*>(QStringLiteral("playbackMuted"));
+        auto* volume  = window->findChild<QSlider*>(QStringLiteral("playbackVolume"));
+        REQUIRE((repeat && shuffle && mute && volume));
+        const auto& view = playback.state().snapshot_;
+        shuffle->click();
+        REQUIRE(wait_for([&] { return view.options_.shuffle_ && repeat->isEnabled(); }));
+        QTest::keyClick(repeat, Qt::Key_End);
+        REQUIRE(wait_for([&] { return view.options_.repeat_ == domain::RepeatMode::One && volume->isEnabled(); }));
+        volume->setValue(45);
+        REQUIRE(wait_for([&] { return device.gain_ == 0.45F && mute->isEnabled(); }));
+        mute->click();
+        REQUIRE(wait_for([&] { return view.options_.muted_ && device.gain_ == 0 && mute->isChecked(); }));
+        REQUIRE(volume->value() == 45);
+        device.consume_ = kTrackWithTail;
+        REQUIRE(wait_for([&] { return device.starts_ == 2 && view.state_ == Playing; }));
+        CHECK(device.startGain_ == 0.0F);
+        CHECK(view.queue_.playbackItem_ == order[0].id_);
+        volume->setValue(25);
+        REQUIRE(wait_for([&] { return device.gain_ == 0.25F && !mute->isChecked(); }));
+        const auto db = open_queue_probe(directory);
+        REQUIRE(sqlite3_exec(db.get(),
+                             "CREATE TRIGGER reject_gain BEFORE UPDATE OF volume ON queue_state BEGIN SELECT "
+                             "RAISE(ABORT,'fixture'); END",
+                             nullptr, nullptr, nullptr) == SQLITE_OK);
+        REQUIRE(sqlite3_exec(db.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK);
+        REQUIRE(wait_for([&] { return device.frames_ == 2 * kTrackWithTail; }));
+        volume->setValue(65);
+        device.consume_ = kTrackWithTail;
+        REQUIRE(wait_for([&] { return view.state_ == Opening && view.queue_.pending_; }));
+        REQUIRE(sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr) == SQLITE_OK);
+        REQUIRE(wait_for([&] { return volume->isEnabled() && device.starts_ == 3 && view.state_ == Playing; }));
+        REQUIRE(window->findChild<QLabel*>(QStringLiteral("queueStatus")));
+        CHECK(window->findChild<QLabel*>(QStringLiteral("queueStatus"))
+                  ->text()
+                  .contains(QStringLiteral("could not be saved")));
+        CHECK(volume->value() == 25);
+        CHECK(device.gain_ == 0.25F);
+        REQUIRE(sqlite3_exec(db.get(), "DROP TRIGGER reject_gain", nullptr, nullptr, nullptr) == SQLITE_OK);
+        next->click();
+        REQUIRE(wait_for([&] {
+            return view.state_ == Playing && view.queue_.playbackItem_ != order[0].id_ && device.starts_ == 4;
+        }));
+        REQUIRE(shell.shutdown());
+        return;
+    }
     auto* progress{window->findChild<QSlider*>(QStringLiteral("playbackProgress"))};
     REQUIRE(progress);
     REQUIRE(progress->isEnabled());
@@ -1769,8 +1821,8 @@ TEST_CASE("DB-03 DB-14 DB-15 recover the local queue across desktop processes", 
                          "current_item_id='00000000-0000-4000-8000-000000000000' WHERE queue_id='local'",
                          nullptr, nullptr, nullptr) == SQLITE_OK);
     restart(QStringLiteral("idle"));
-    CHECK(has_queue_row(probe.get(), "SELECT 1 FROM queue_state WHERE queue_id='local' AND revision=2 "
-                                     "AND current_item_id IS NULL AND (SELECT count(*) FROM queue_items)=1 "
+    CHECK(has_queue_row(probe.get(), "SELECT 1 FROM queue_state WHERE queue_id='local' AND revision=4 "
+                                     "AND current_item_id IS NULL AND (SELECT count(*) FROM queue_items)=2 "
                                      "AND NOT EXISTS(SELECT 1 FROM queue_resume_checkpoint)"));
     restart(QStringLiteral("idle"));
 }
@@ -1801,6 +1853,20 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
             return session.poll().state_ == arch::LocalPlaybackState::Playing &&
                    has_queue_row(probe.get(), "SELECT 1 FROM queue_resume_checkpoint WHERE position_ms=100");
         }));
+        REQUIRE(session.queue_file(directory / "selected.flac", "Next",
+                                   tone_ferry::core::application::QueueInsertion::Next));
+        REQUIRE(wait_for([&] { return !session.poll().queue_.pending_ && session.queue().size() == 2; }));
+        REQUIRE(session.update_options({.repeat_ = domain::RepeatMode::One, .shuffle_ = true, .volume_ = 0.375F}));
+        REQUIRE(wait_for([&] { return session.poll().options_.shuffle_ && device.gain_ == 0.375F; }));
+        REQUIRE(session.update_options({.volume_ = 0.0F, .muted_ = true}));
+        REQUIRE(wait_for([&] { return session.poll().options_.muted_ && device.gain_ == 0.0F; }));
+        const auto savedTrack{session.saved_track()};
+        REQUIRE(savedTrack);
+        REQUIRE(session.set_local_favorite(*savedTrack, true, [](auto&&) noexcept {}));
+        REQUIRE(wait_for([&] {
+            static_cast<void>(session.poll());
+            return has_queue_row(probe.get(), "SELECT 1 FROM favorites");
+        }));
         /* en: Leave a newer write uncommitted in the crashed process; only its prior commit may survive.
          * zh_CN: 崩溃进程中保留一笔未提交的新写入，重启只能读到前一次提交。 */
         REQUIRE(sqlite3_exec(probe.get(),
@@ -1813,6 +1879,15 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
         FAIL("writer was not killed");
     }
     const auto restored{session.poll()};
+    CHECK(restored.options_.shuffle_);
+    CHECK(restored.options_.repeat_ == domain::RepeatMode::One);
+    CHECK(restored.options_.volume_ == 0.0F);
+    CHECK(restored.options_.lastNonzeroVolume_ == 0.375F);
+    CHECK(restored.options_.muted_);
+    const auto persisted = open_queue_probe(directory);
+    REQUIRE(has_queue_row(persisted.get(), "SELECT 1 FROM favorites"));
+    REQUIRE(has_queue_row(persisted.get(), "SELECT 1 FROM queue_items WHERE position=0 AND shuffle_rank=0"));
+    REQUIRE(has_queue_row(persisted.get(), "SELECT 1 FROM queue_items WHERE position=1 AND shuffle_rank=1"));
     CHECK(device.starts_ == 0);
     CHECK(device.writes_ == 0);
     if (phase == "idle")
@@ -1832,6 +1907,11 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
             CHECK(session.poll().positionMs_ == 100);
             CHECK(device.starts_ == 1);
             CHECK(device.frames_ > 0);
+            CHECK(device.startGain_ == 0.0F);
+            REQUIRE(session.update_options({.muted_ = false}));
+            REQUIRE(wait_for([&] { return session.poll().options_.volume_ == 0.375F && device.gain_ == 0.375F; }));
+            REQUIRE(session.update_options({.volume_ = 0.0F, .muted_ = true}));
+            REQUIRE(wait_for([&] { return session.poll().options_.muted_ && device.gain_ == 0.0F; }));
         }
         else
         {

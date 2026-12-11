@@ -36,6 +36,12 @@ struct RecordingTransport
         return record("open");
     }
 
+    Status update_options(domain::PlaybackOptionsPatch patch)
+    {
+        CHECK(patch.muted_ == true);
+        return record("mute");
+    }
+
     Status next()
     {
         return record("next");
@@ -119,11 +125,16 @@ TEST_CASE("desktop playback views share committed state and submit item-bound in
     snapshot.positionMs_ = 1190;
     vm.apply(snapshot, Enabled);
     CHECK(bottom.snapshot_.positionMs_ == 1190);
+    REQUIRE(vm.update_options({.muted_ = true}));
+    CHECK_FALSE(other.snapshot_.options_.muted_);
+    snapshot.options_.muted_ = true;
+    vm.apply(snapshot, Enabled);
+    CHECK(bottom.snapshot_.options_.muted_);
     REQUIRE(vm.previous());
     REQUIRE(vm.next());
     REQUIRE(vm.stop());
     CHECK(port.commands_ ==
-          std::vector<std::string>{"resume", "open", "pause", "resume", "seek", "previous", "next", "stop"});
+          std::vector<std::string>{"resume", "open", "pause", "resume", "seek", "mute", "previous", "next", "stop"});
 }
 
 TEST_CASE("desktop checkpoint restore is silent and retry preserves the service error", "[desktop-playback-vm]")

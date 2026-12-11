@@ -775,9 +775,10 @@ Result<QueueRead> read_local_queue(sqlite3* db)
         return queue;
     auto& snapshot{queue.snapshot_};
     const auto& [revision, current, firstItem, firstTrack, firstPosition, protectedState, firstCheckpoint,
-                 firstSelection, firstUnavailable, firstTitle]{rows->front()};
+                 firstSelection, firstUnavailable, firstTitle, options, firstRank]{rows->front()};
     if (revision < 0)
         return failure(ErrorCode::StorageFailure, "queue.invalidSnapshot");
+    snapshot.options_     = options;
     snapshot.revision_    = static_cast<domain::AggregateRevision>(revision);
     queue.protectedState_ = protectedState;
     if (current)
@@ -791,14 +792,17 @@ Result<QueueRead> read_local_queue(sqlite3* db)
         return queue;
     snapshot.items_.reserve(rows->size());
     std::set<std::string_view> ids;
+    std::set<std::int64_t>     ranks;
     for (const auto& [rowRevision, rowCurrent, item, track, position, rowProtected, checkpoint, selection, unavailable,
-                      title] : *rows)
+                      title, rowOptions, rank] : *rows)
     {
         const auto itemId{item ? domain::Uuid::parse(*item) : std::nullopt};
         const auto trackId{track ? domain::Uuid::parse(*track) : std::nullopt};
         if (!itemId || itemId->to_string() != *item || !trackId || trackId->to_string() != *track || !position ||
             !std::cmp_equal(*position, snapshot.items_.size()) || !ids.insert(*item).second)
             return failure(ErrorCode::StorageFailure, "queue.invalidSnapshot");
+        if (rank.has_value() != options.shuffle_ || (rank && (*rank < 0 || !ranks.insert(*rank).second)))
+            return failure(ErrorCode::StorageFailure, "queue.invalidShuffleOrder");
         std::optional<LocalQueueSelection> selected;
         if (selection)
         {
@@ -809,7 +813,7 @@ Result<QueueRead> read_local_queue(sqlite3* db)
                 selected.emplace(domain::SourceId{*sourceId}, domain::ProviderId{*provider}, *stableId);
         }
         snapshot.items_.push_back(
-            {domain::QueueItemId{*itemId}, domain::TrackId{*trackId}, selected, unavailable, title.value_or("")});
+            {domain::QueueItemId{*itemId}, domain::TrackId{*trackId}, selected, unavailable, title.value_or(""), rank});
         if (snapshot.current_ == snapshot.items_.back().id_)
             snapshot.selection_ = selected;
         if (checkpoint)
@@ -835,6 +839,8 @@ Result<void> write_rows(sqlite3* db, const char* message, const char* bindError,
             const std::string_view text{value};
             return sqlite3_bind_text64(row, index, text.data(), text.size(), SQLITE_TRANSIENT, SQLITE_UTF8);
         }
+        else if constexpr (std::floating_point<std::remove_cvref_t<decltype(value)>>)
+            return sqlite3_bind_double(row, index, value);
         else
             return sqlite3_bind_int64(row, index, value);
     }};
@@ -1443,6 +1449,100 @@ Result<LocalQueueSnapshot> DatabaseService::load_local_queue() const
     });
 }
 
+namespace
+{
+/* en: Clear old ranks before assigning a permutation: SQLite enforces the unique index row by row.
+ * zh_CN: 分配新排列前先清旧排名，因为 SQLite 逐行检查唯一索引。 */
+Result<void> store_shuffle_order(sqlite3* db, std::span<const domain::QueueItemId> order)
+{
+    if (auto reset = edit_local_queue(db, "UPDATE queue_items SET shuffle_rank=NULL WHERE queue_id=?1"); !reset)
+        return reset;
+    std::int64_t rank{};
+    for (const auto id : order)
+        if (auto written =
+                edit_local_queue(db, "UPDATE queue_items SET shuffle_rank=?3 WHERE queue_id=?1 AND item_id=?2",
+                                 id.value().to_string(), rank++);
+            !written)
+            return written;
+    return {};
+}
+
+std::vector<domain::QueueItemId> shuffle_order(const LocalQueueSnapshot& snapshot)
+{
+    auto items = snapshot.items_;
+    std::ranges::sort(items, {}, &LocalQueueItem::shuffleRank_);
+    return items | std::views::transform(&LocalQueueItem::id_) | std::ranges::to<std::vector>();
+}
+}  // namespace
+
+Result<LocalQueueSnapshot> DatabaseService::update_local_playback_options(domain::PlaybackOptionsPatch patch,
+                                                                          domain::AggregateRevision    expectedRevision,
+                                                                          domain::SteadyTimePoint      deadline,
+                                                                          domain::CancellationView     cancellation)
+{
+    return transact(impl_->db_, TransactionMode::Write, [&](sqlite3* db) -> Result<LocalQueueSnapshot> {
+        if (auto active = check_queue_write(deadline, cancellation); !active)
+            return std::unexpected{active.error()};
+        auto before = read_local_queue(db);
+        if (!before)
+            return std::unexpected{before.error()};
+        auto& snapshot = before->snapshot_;
+        if (snapshot.revision_ != expectedRevision)
+            return failure(ErrorCode::Conflict, "queue.conflict");
+        const auto options = domain::apply_playback_options(snapshot.options_, patch);
+        if (!options)
+            return std::unexpected{options.error()};
+        if (*options == snapshot.options_)
+            return std::move(snapshot);
+        const bool modeChange =
+            options->repeat_ != snapshot.options_.repeat_ || options->shuffle_ != snapshot.options_.shuffle_;
+        if (modeChange && expectedRevision >= std::numeric_limits<std::int64_t>::max())
+            return failure(ErrorCode::StorageFailure, "queue.revisionOverflow");
+        const auto next = expectedRevision + modeChange;
+        const auto mode = options->repeat_ == domain::RepeatMode::All   ? "all"
+                          : options->repeat_ == domain::RepeatMode::One ? "one"
+                                                                        : "off";
+        if (auto written = edit_local_queue(
+                db,
+                "INSERT INTO "
+                "queue_state(queue_id,revision,repeat_mode,shuffle,volume,muted,last_nonzero_volume,updated_at) "
+                "VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(queue_id) DO UPDATE SET "
+                "revision=excluded.revision,repeat_mode=excluded.repeat_mode,"
+                "shuffle=excluded.shuffle,volume=excluded.volume,muted=excluded.muted,last_nonzero_volume=excluded."
+                "last_nonzero_volume,updated_at=excluded.updated_at",
+                next, std::string_view{mode}, options->shuffle_, options->volume_, options->muted_,
+                options->lastNonzeroVolume_, wall_time_ms());
+            !written)
+            return std::unexpected{written.error()};
+        if (options->shuffle_ != snapshot.options_.shuffle_)
+        {
+            std::vector<domain::QueueItemId> order;
+            if (options->shuffle_)
+            {
+                order = snapshot.items_ | std::views::transform(&LocalQueueItem::id_) | std::ranges::to<std::vector>();
+                auto first = order.begin();
+                if (snapshot.current_)
+                {
+                    std::iter_swap(first, std::ranges::find(order, *snapshot.current_));
+                    ++first;
+                }
+                std::mt19937 random{std::random_device{}()};
+                std::shuffle(first, order.end(), random);
+            }
+            if (auto stored = store_shuffle_order(db, order); !stored)
+                return std::unexpected{stored.error()};
+        }
+        auto saved = read_local_queue(db);
+        if (!saved)
+            return std::unexpected{saved.error()};
+        if (saved->snapshot_.options_ != *options || saved->snapshot_.revision_ != next)
+            return failure(ErrorCode::StorageFailure, "queue.write");
+        if (auto active = check_queue_write(deadline, cancellation); !active)
+            return std::unexpected{active.error()};
+        return std::move(saved->snapshot_);
+    });
+}
+
 Result<LocalQueueSnapshot>
 DatabaseService::insert_local_playback(const LocalQueueItem& item, domain::LocalAssetId asset, domain::SourceId source,
                                        const domain::ProviderId& owner, domain::AggregateRevision expectedRevision,
@@ -1493,7 +1593,7 @@ DatabaseService::insert_local_playback(const LocalQueueItem& item, domain::Local
                 "queue_state(queue_id,revision,current_item_id,repeat_mode,shuffle,volume,muted,updated_at) "
                 "VALUES(?1,?2,NULL,'off',0,1.0,0,?3) ON CONFLICT(queue_id) DO UPDATE SET "
                 "current_item_id=CASE WHEN ?4 THEN NULL ELSE queue_state.current_item_id END,"
-                "revision=excluded.revision,updated_at=excluded.updated_at WHERE shuffle=0",
+                "revision=excluded.revision,updated_at=excluded.updated_at",
                 next, now, static_cast<int>(selectItem))};
             !state)
             return std::unexpected{std::move(state.error())};
@@ -1527,6 +1627,23 @@ DatabaseService::insert_local_playback(const LocalQueueItem& item, domain::Local
                 itemId, trackId, sourceId, index, now)};
             !written)
             return std::unexpected{std::move(written.error())};
+        if (snapshot.options_.shuffle_)
+        {
+            auto order = shuffle_order(snapshot);
+            auto at    = order.end();
+            if (snapshot.current_)
+            {
+                at = std::next(std::ranges::find(order, *snapshot.current_));
+                if (mode == LocalQueueInsertMode::Append)
+                {
+                    std::mt19937 random{std::random_device{}()};
+                    at += std::uniform_int_distribution<std::ptrdiff_t>{0, order.end() - at}(random);
+                }
+            }
+            order.insert(at, item.id_);
+            if (auto stored = store_shuffle_order(db, order); !stored)
+                return std::unexpected{stored.error()};
+        }
         if (selectItem)
             if (auto selected{
                     edit_local_queue(db, "UPDATE queue_state SET current_item_id=?2 WHERE queue_id=?1", itemId)};
@@ -1584,7 +1701,7 @@ Result<LocalQueueSnapshot> DatabaseService::edit_local_queue_selection(std::opti
         const auto updated{
             edit_local_queue(db,
                              "UPDATE queue_state SET current_item_id=NULLIF(?2,''),revision=?3,updated_at=?4 "
-                             "WHERE queue_id=?1 AND shuffle=0",
+                             "WHERE queue_id=?1",
                              current ? current->value().to_string() : std::string{}, next, wall_time_ms())};
         if (!updated)
             return std::unexpected{std::move(updated.error())};

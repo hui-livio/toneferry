@@ -981,11 +981,11 @@ TEST_CASE("local queue replacement preserves retained metadata and rolls back on
     REQUIRE_FALSE(missingCurrent);
     CHECK(missingCurrent.error().code_ == domain::ErrorCode::InvalidArgument);
 
-    sql.execute("UPDATE queue_state SET shuffle=1");
+    sql.execute("UPDATE queue_state SET shuffle=1; UPDATE queue_items SET shuffle_rank=position");
     const auto protectedQueue{db.replace_local_queue({}, std::nullopt, 2)};
     REQUIRE_FALSE(protectedQueue);
     CHECK(protectedQueue.error().code_ == domain::ErrorCode::InvalidState);
-    sql.execute("UPDATE queue_state SET shuffle=0");
+    sql.execute("UPDATE queue_state SET shuffle=0; UPDATE queue_items SET shuffle_rank=NULL");
     sql.execute(
         "INSERT INTO track_sources(source_id,track_id,provider_id,stable_id,quality_json,match_json,"
         "capabilities_json,availability,revision,updated_at) SELECT 'fixture-source',track_id,"
@@ -1445,6 +1445,46 @@ TEST_CASE("local playback inserts only a verified selection and preserves the qu
     CHECK(availability->items_.back().id_ == appended.id_);
     CHECK(availability->items_.back().unavailable_);
     CHECK_FALSE(availability->items_[2].unavailable_);
+    SECTION("shuffle commits ranks and preserves list order through insertion and removal")
+    {
+        auto shuffled = db.update_local_playback_options({.shuffle_ = true}, 7, deadline);
+        REQUIRE(shuffled);
+        CHECK(shuffled->revision_ == 8);
+        CHECK(shuffled->items_ == availability->items_);
+        CHECK(shuffled->items_[2].shuffleRank_ == 0);
+        const auto child = makeItem();
+        auto inserted = db.insert_local_playback(child, makeAsset(), domain::SourceId{domain::Uuid::random_v4()}, owner,
+                                                 8, deadline, {}, data::LocalQueueInsertMode::Next);
+        REQUIRE(inserted);
+        CHECK(inserted->items_[3].id_ == child.id_);
+        CHECK(inserted->items_[3].shuffleRank_ == 1);
+        auto erased = db.edit_local_queue_selection(last.id_, child.id_, 9, deadline);
+        REQUIRE(erased);
+        CHECK(erased->items_ == availability->items_);
+        sql.execute("DROP TRIGGER reject_current_delete");
+        auto reopened = data::DatabaseService::open(directory.data_directory());
+        REQUIRE(reopened);
+        auto restored = (*reopened)->load_local_queue();
+        REQUIRE(restored);
+        for (std::size_t i{}; i < erased->items_.size(); ++i)
+            CHECK(restored->items_[i].shuffleRank_ == erased->items_[i].shuffleRank_);
+        CHECK_FALSE(db.update_local_playback_options({.shuffle_ = false}, 9, deadline));
+        auto off = db.update_local_playback_options({.shuffle_ = false}, 10, deadline);
+        REQUIRE(off);
+        CHECK(std::ranges::none_of(off->items_, [](const auto& row) { return row.shuffleRank_.has_value(); }));
+    }
+    SECTION("storage rejection and invalid gain preserve the committed options")
+    {
+        sql.execute("CREATE TRIGGER no_rank BEFORE UPDATE OF shuffle_rank ON queue_items BEGIN SELECT "
+                    "RAISE(ABORT,'fixture'); END");
+        CHECK_FALSE(db.update_local_playback_options({.shuffle_ = true}, 7, deadline));
+        CHECK_FALSE(
+            db.update_local_playback_options({.volume_ = std::numeric_limits<float>::quiet_NaN()}, 7, deadline));
+        const auto old = db.load_local_queue();
+        REQUIRE(old);
+        CHECK(old->revision_ == 7);
+        CHECK(old->options_ == availability->options_);
+    }
 }
 
 TEST_CASE("DB-14 queue recovery preserves one committed snapshot and repairs only the current reference",

@@ -7,6 +7,7 @@ module;
 module ToneFerry.Core.Data:LocalQueueRows;
 
 import std;
+import ToneFerry.Core.Domain;
 
 namespace tone_ferry::core::data
 {
@@ -31,7 +32,7 @@ struct SelectionRow
 using LocalQueueRow =
     std::tuple<std::int64_t, std::optional<std::string>, std::optional<std::string>, std::optional<std::string>,
                std::optional<std::int64_t>, bool, std::optional<CheckpointRow>, std::optional<SelectionRow>, bool,
-               std::optional<std::string>>;
+               std::optional<std::string>, domain::PlaybackOptions, std::optional<std::int64_t>>;
 
 namespace
 {
@@ -72,10 +73,39 @@ struct BoundQueueQuery
         {
             if (code != SQLITE_ROW)
                 return std::unexpected{code};
-            auto& [revision, current, item, track, position, protectedState, checkpoint, selection, unavailable,
-                   title]{rows.emplace_back()};
+            auto& [revision, current, item, track, position, protectedState, checkpoint, selection, unavailable, title,
+                   options, rank]{rows.emplace_back()};
             if (sqlite3_column_type(raw, 0) != SQLITE_INTEGER || sqlite3_column_type(raw, 5) != SQLITE_INTEGER ||
                 (sqlite3_column_type(raw, 14) != SQLITE_INTEGER && sqlite3_column_type(raw, 14) != SQLITE_NULL))
+                return std::unexpected{SQLITE_MISMATCH};
+            const auto mode{queue_text(raw, 16)};
+            if (!mode || !*mode)
+                return std::unexpected{SQLITE_MISMATCH};
+            if (**mode == "off")
+                options.repeat_ = domain::RepeatMode::Off;
+            else if (**mode == "all")
+                options.repeat_ = domain::RepeatMode::All;
+            else if (**mode == "one")
+                options.repeat_ = domain::RepeatMode::One;
+            else
+                return std::unexpected{SQLITE_MISMATCH};
+            const auto volume{sqlite3_column_double(raw, 18)};
+            const auto last{sqlite3_column_double(raw, 20)};
+            const auto flag = [raw](int column) {
+                return sqlite3_column_type(raw, column) == SQLITE_INTEGER &&
+                       (sqlite3_column_int64(raw, column) == 0 || sqlite3_column_int64(raw, column) == 1);
+            };
+            if (!flag(17) || !flag(19) || sqlite3_column_type(raw, 18) != SQLITE_FLOAT ||
+                sqlite3_column_type(raw, 20) != SQLITE_FLOAT ||
+                !(volume >= 0 && volume <= 1 && last > 0 && last <= 1) || static_cast<float>(last) == 0)
+                return std::unexpected{SQLITE_MISMATCH};
+            options.shuffle_           = sqlite3_column_int(raw, 17) != 0;
+            options.muted_             = sqlite3_column_int(raw, 19) != 0;
+            options.volume_            = static_cast<float>(volume);
+            options.lastNonzeroVolume_ = static_cast<float>(last);
+            if (sqlite3_column_type(raw, 21) == SQLITE_INTEGER)
+                rank = sqlite3_column_int64(raw, 21);
+            else if (sqlite3_column_type(raw, 21) != SQLITE_NULL)
                 return std::unexpected{SQLITE_MISMATCH};
             revision       = sqlite3_column_int64(raw, 0);
             protectedState = sqlite3_column_int(raw, 5) != 0;
@@ -142,7 +172,9 @@ std::expected<std::vector<LocalQueueRow>, int> read_local_queue_rows(sqlite3* db
         "c.source_id,c.variant_id,c.media_version_id,c.position_ms,c.preview_end_ms,"
         "selected.source_id,selected.provider_id,selected.stable_id,"
         "i.unavailable OR NOT EXISTS(SELECT 1 FROM local_assets a WHERE a.asset_id=selected.stable_id "
-        "AND a.provider_id=selected.provider_id AND a.authorization_state='active'),t.title "
+        "AND a.provider_id=selected.provider_id AND "
+        "a.authorization_state='active'),t.title,q.repeat_mode,q.shuffle,q.volume,q.muted,q.last_nonzero_volume,i."
+        "shuffle_rank "
         "FROM queue_state q LEFT JOIN queue_items i ON i.queue_id=q.queue_id "
         "LEFT JOIN tracks t ON t.track_id=i.track_id "
         "LEFT JOIN queue_resume_checkpoint c ON c.queue_id=q.queue_id AND c.item_id=q.current_item_id "
