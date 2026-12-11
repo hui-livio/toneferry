@@ -36,6 +36,33 @@ enum class LocalPlaybackState
     OutputClosed
 };
 
+/** en: A committed queue row for display; contains no filesystem or authorization data.
+ * zh_CN: 用于显示的已提交队列项，不含文件路径或授权数据。 */
+struct LocalQueueRowView
+{
+    core::domain::QueueItemId id_;
+    std::string               title_;
+    bool                      current_{};
+    bool                      unavailable_{};
+
+    bool operator==(const LocalQueueRowView&) const = default;
+};
+
+/** en: The last committed local queue and owner-thread command availability. An error is reported once by poll().
+ * zh_CN: 最近提交的本地队列与拥有者线程上的命令可用性；错误由 poll() 交付一次。 */
+struct LocalQueueControls
+{
+    std::optional<core::domain::AggregateRevision> revision_{};
+    std::optional<core::domain::QueueItemId>       playbackItem_{};
+    bool                                           editable_{};
+    bool                                           pending_{};
+    bool                                           canNext_{};
+    bool                                           canPrevious_{};
+    bool                                           canPlay_{};
+    bool                                           canStop_{};
+    std::optional<core::domain::ServiceError>      error_{};
+};
+
 /** en: Read-only playback state. On failure, error_ is the code; messageKey_, when available, distinguishes causes without exposing a path.
  * zh_CN: 只读播放状态；失败时附带错误码。若有消息键，可进一步区分原因，不暴露文件路径。
  */
@@ -46,6 +73,7 @@ struct LocalPlaybackSnapshot
     std::uint32_t                          positionMs_{};
     std::uint32_t                          durationMs_{};
     std::string                            messageKey_{};
+    LocalQueueControls                     queue_{};
 };
 
 /** en: Owns the composition root and provider. Call all methods on the root owner thread.
@@ -129,6 +157,34 @@ public:
      * 旧检查点仅属于旧项。换曲收尾后只启动最后一次选择；显式停止收尾中返回 Busy。 */
     [[nodiscard]] core::application::Status open_file(std::filesystem::path path, std::string displayName,
                                                       LocalFileLifetime lifetime = LocalFileLifetime::UserSelection);
+    /** en: Authorizes and inserts a selected file without opening audio. Requires persistence. Next inserts
+     * after the committed current item; Append adds at the end. After admission, poll() reports write failures.
+     * zh_CN: 授权并插入所选文件，不打开音频。要求启用持久化；Next 插在已提交当前项之后，Append 追加到队尾。
+     * 准入后的写入失败由 poll() 报告。 */
+    [[nodiscard]] core::application::Status queue_file(std::filesystem::path path, std::string displayName,
+                                                       core::application::QueueInsertion insertion);
+
+    /** en: Copies committed display rows on the owner thread, in list order.
+     * zh_CN: 在拥有者线程按列表顺序复制已提交的显示项。 */
+    [[nodiscard]] std::vector<LocalQueueRowView> queue() const;
+
+    /** en: Selects the next eligible item, preserving playback intent. The owner polls for any write failure.
+     * zh_CN: 选中下一首合资格曲目，保留播放意图。拥有者通过轮询接收写入失败。 */
+    [[nodiscard]] core::application::Status next();
+
+    /** en: Restarts the current item after 3 seconds; otherwise selects the previous eligible item if there is one.
+     * zh_CN: 超过 3 秒时从头播放当前曲目，否则选中上一首合资格曲目（如有）。 */
+    [[nodiscard]] core::application::Status previous();
+
+    /** en: Plays a known queue row from the beginning after a revision-checked selection and grant revalidation.
+     * zh_CN: 经过修订校验和授权复验后，从头播放指定的已知队列项。 */
+    [[nodiscard]] core::application::Status play_queued(core::domain::QueueItemId item);
+
+    /** en: Removes a known queue row. A current item is replaced according to the ordered navigation rules.
+     * A rejected write leaves the last committed view unchanged.
+     * zh_CN: 删除指定的已知队列项。删除当前项时按顺序导航规则替换；写入被拒时保留最后已提交视图。 */
+    [[nodiscard]] core::application::Status remove_queued(core::domain::QueueItemId item);
+
     /** en: Explicitly plays the startup item from zero, including after a failed resume. Rechecks the current public
      * local source and grant before opening media. Never uses a checkpoint; poll() reports failures after admission.
      * zh_CN: 显式从头播放启动时恢复的当前项，包括续播失败后。开流前重验当前公共本地来源和授权。
@@ -144,13 +200,18 @@ public:
  * zh_CN: 打开中或播放中请求保留管线的暂停；准备仍可能失败，轮询至 Paused 后才能继续。
  */
     [[nodiscard]] core::application::Status pause();
-    /** en: Seek a playing or retained paused local file in milliseconds, clamped to its known duration.
-     * The owner polls for the new generation; unavailable controls return InvalidState.
-     * zh_CN: 播放或保留暂停时按毫秒定位，目标限制在已知时长内。拥有者轮询新代次；不可用时返回 InvalidState。
+    /** en: Seeks in milliseconds, clamped to the known duration. A released paused EOF may reopen after revalidation
+     * without changing Pause intent. The owner polls for the new generation; unavailable controls return InvalidState.
+     * A stale expected item is ignored.
+     * zh_CN: 按毫秒定位，目标限制在已知时长内。确认曲终且管线已释放时可重验后重开，保持暂停意图。
+     * 拥有者轮询新代次；不可用时返回 InvalidState。预期项已变更时忽略请求。
      */
-    [[nodiscard]] core::application::Status seek(std::uint32_t positionMs);
-    /** en: Continues a confirmed pause. Poll for Playing, or Finished if output had already reached confirmed EOF.
-     * zh_CN: 请求继续已确认的暂停；轮询至 Playing，若输出已确认曲终则为 Finished。 */
+    [[nodiscard]] core::application::Status seek(std::uint32_t                            positionMs,
+                                                 std::optional<core::domain::QueueItemId> expectedItem = std::nullopt);
+    /** en: Continues a confirmed pause or explicitly starts a committed idle/stopped selection. If paused at confirmed
+     * EOF, advances without reopening the outgoing item. The owner polls for the resulting state.
+     * zh_CN: 继续已确认的暂停，或显式启动空闲／停止时已提交的选曲。若暂停时已确认曲终，不重开旧项，按规则推进。
+     * 拥有者轮询后续状态。 */
     [[nodiscard]] core::application::Status resume();
     /** en: Requests cancellation without waiting. Poll for Stopped before submitting another file; OutputClosed cannot retry.
  * zh_CN: 请求取消，不等待收尾；轮询至 Stopped 后可提交下一文件，OutputClosed 则不可重试。

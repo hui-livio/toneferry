@@ -2752,4 +2752,143 @@ TEST_CASE_METHOD(NavigationFixture, "legacy start and frameless EOF do not promo
     CHECK(snapshot.activeBinding_->edition_.extent_ == domain::MediaExtent::Unknown);
 }
 
+TEST_CASE_METHOD(NavigationFixture, "an ordered queue stays idle until play or next selects an available item",
+                 "[application][navigation][queue]")
+{
+    const app::PlaybackItem unavailable{item_, track_, std::nullopt};
+    const app::PlaybackItem first{domain::QueueItemId{domain::Uuid::random_v4()}, track_, std::nullopt};
+    player_.set_queue({
+        {unavailable, true },
+        {first,       false}
+    });
+    CHECK(player_.snapshot().state_ == app::PlaybackState::Idle);
+    CHECK_FALSE(player_.snapshot().currentItem_);
+    CHECK_FALSE(player_.snapshot().session_);
+    CHECK(player_.snapshot().canGoNext_);
+    CHECK(player_.snapshot().canPlay_);
+    CHECK_FALSE(player_.snapshot().canGoPrevious_);
+    CHECK_FALSE(player_.handle(app::PreviousCommand{}));
+    SECTION("next selects silently")
+    {
+        const auto selected{apply(app::NextCommand{})};
+        CHECK(selected.currentItem_ == first.queueItem_);
+        CHECK(selected.state_ == app::PlaybackState::Stopped);
+        CHECK_FALSE(selected.session_);
+    }
+    SECTION("play starts the first eligible item")
+    {
+        const auto selected{apply(app::PlayCommand{})};
+        CHECK(selected.currentItem_ == first.queueItem_);
+        CHECK(selected.state_ == app::PlaybackState::Resolving);
+        CHECK(selected.session_);
+    }
+}
+
+TEST_CASE_METHOD(NavigationFixture, "previous uses the three-second boundary and ignores stale output after selection",
+                 "[application][navigation][queue]")
+{
+    const app::PlaybackItem first{
+        item_, track_, 90000, app::PlaybackSource{a_, true}
+    };
+    const app::PlaybackItem second{
+        domain::QueueItemId{domain::Uuid::random_v4()},
+        track_, 90000, app::PlaybackSource{b_, true}
+    };
+    player_.set_queue({
+        {first,  false},
+        {second, false}
+    });
+    apply(app::LoadCommand{second, true});
+    const auto context{player_.event_context()};
+    apply(app::BufferingStarted{context});
+    apply(app::PlaybackStarted{
+        context, time_.now(), 0, app::PlaybackSource{b_, true}
+    });
+    SECTION("at three seconds go to the first item even while paused")
+    {
+        progress(context, 3000);
+        apply(app::PauseCommand{});
+        CHECK(player_.navigation_target(true) == item_);
+        const auto previous{apply(app::PreviousCommand{})};
+        CHECK(previous.currentItem_ == item_);
+        CHECK(previous.state_ == app::PlaybackState::Paused);
+        CHECK_FALSE(previous.session_);
+        CHECK(apply(app::PlaybackStopped{context}).revision_ == previous.revision_);
+    }
+    SECTION("past three seconds keep the same item and seek to zero")
+    {
+        progress(context, 3001);
+        CHECK(player_.navigation_target(true) == second.queueItem_);
+        const auto previous{apply(app::PreviousCommand{})};
+        CHECK(previous.state_ == app::PlaybackState::Seeking);
+        CHECK(previous.currentItem_ == second.queueItem_);
+        CHECK(previous.positionMs_ == 0);
+    }
+}
+
+TEST_CASE_METHOD(NavigationFixture, "removing the current item skips unavailable rows and never starts a fallback tail",
+                 "[application][navigation][queue]")
+{
+    const app::PlaybackItem first{item_, track_, std::nullopt};
+    const app::PlaybackItem unavailable{domain::QueueItemId{domain::Uuid::random_v4()}, track_, std::nullopt};
+    const app::PlaybackItem last{domain::QueueItemId{domain::Uuid::random_v4()}, track_, std::nullopt};
+    player_.set_queue({
+        {first,       false},
+        {unavailable, true },
+        {last,        false}
+    });
+    apply(app::LoadCommand{first, true});
+    CHECK(player_.current_after_remove(item_, item_) == last.queueItem_);
+    const auto advanced{apply(app::RemoveQueueItemCommand{item_})};
+    CHECK(advanced.currentItem_ == last.queueItem_);
+    CHECK(advanced.state_ == app::PlaybackState::Resolving);
+    CHECK_FALSE(advanced.canGoNext_);
+    const auto ended{apply(app::RemoveQueueItemCommand{last.queueItem_})};
+    CHECK(ended.currentItem_ == unavailable.queueItem_);
+    CHECK(ended.state_ == app::PlaybackState::Stopped);
+    CHECK_FALSE(ended.session_);
+    const auto empty{apply(app::RemoveQueueItemCommand{unavailable.queueItem_})};
+    CHECK(empty.state_ == app::PlaybackState::Idle);
+    CHECK_FALSE(empty.currentItem_);
+    CHECK_FALSE(empty.activeBinding_);
+    CHECK_FALSE(empty.session_);
+}
+
+TEST_CASE_METHOD(NavigationFixture, "EOF plans a successor without selecting or opening it before authorization",
+                 "[application][navigation][queue]")
+{
+    const app::PlaybackItem first{item_, track_, std::nullopt};
+    const app::PlaybackItem last{domain::QueueItemId{domain::Uuid::random_v4()}, track_, std::nullopt};
+    player_.set_queue({
+        {first, false},
+        {last,  false}
+    });
+    const auto outgoing{open()};
+    const auto drained{
+        app::DrainedOutput{clock_at(outgoing, time_.now(), 0, 90000), 90000}
+    };
+    const auto pause{GENERATE(false, true)};
+    if (pause)
+        apply(app::PauseCommand{});
+    const auto ended{apply(app::PlaybackEnded{outgoing, drained})};
+    CHECK(ended.currentItem_ == item_);
+    CHECK_FALSE(ended.session_);
+    if (pause)
+    {
+        CHECK(ended.state_ == app::PlaybackState::Paused);
+        CHECK(ended.atConfirmedEnd_);
+        const auto resumed{apply(app::ResumeCommand{})};
+        CHECK(resumed.state_ == app::PlaybackState::Ended);
+        CHECK_FALSE(resumed.session_);
+    }
+    else
+        CHECK(ended.state_ == app::PlaybackState::Ended);
+    REQUIRE(player_.navigation_target() == last.queueItem_);
+    const auto started{player_.select_queued_item(last.queueItem_)};
+    REQUIRE(started);
+    CHECK(started->currentItem_ == last.queueItem_);
+    CHECK(started->state_ == app::PlaybackState::Resolving);
+    CHECK(apply(app::PlaybackEnded{outgoing, drained}).revision_ == started->revision_);
+}
+
 } /* namespace */

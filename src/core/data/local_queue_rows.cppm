@@ -30,7 +30,8 @@ struct SelectionRow
 
 using LocalQueueRow =
     std::tuple<std::int64_t, std::optional<std::string>, std::optional<std::string>, std::optional<std::string>,
-               std::optional<std::int64_t>, bool, std::optional<CheckpointRow>, std::optional<SelectionRow>>;
+               std::optional<std::int64_t>, bool, std::optional<CheckpointRow>, std::optional<SelectionRow>, bool,
+               std::optional<std::string>>;
 
 namespace
 {
@@ -71,12 +72,18 @@ struct BoundQueueQuery
         {
             if (code != SQLITE_ROW)
                 return std::unexpected{code};
-            auto& [revision, current, item, track, position, protectedState, checkpoint,
-                   selection]{rows.emplace_back()};
-            if (sqlite3_column_type(raw, 0) != SQLITE_INTEGER || sqlite3_column_type(raw, 5) != SQLITE_INTEGER)
+            auto& [revision, current, item, track, position, protectedState, checkpoint, selection, unavailable,
+                   title]{rows.emplace_back()};
+            if (sqlite3_column_type(raw, 0) != SQLITE_INTEGER || sqlite3_column_type(raw, 5) != SQLITE_INTEGER ||
+                (sqlite3_column_type(raw, 14) != SQLITE_INTEGER && sqlite3_column_type(raw, 14) != SQLITE_NULL))
                 return std::unexpected{SQLITE_MISMATCH};
             revision       = sqlite3_column_int64(raw, 0);
             protectedState = sqlite3_column_int(raw, 5) != 0;
+            unavailable    = sqlite3_column_int(raw, 14) != 0;
+            auto label{queue_text(raw, 15)};
+            if (!label)
+                return std::unexpected{label.error()};
+            title = std::move(*label);
             int column{1};
             for (auto* field : {&current, &item, &track})
             {
@@ -133,8 +140,11 @@ std::expected<std::vector<LocalQueueRow>, int> read_local_queue_rows(sqlite3* db
         "SELECT q.revision,q.current_item_id,i.item_id,i.track_id,i.position,"
         "q.shuffle!=0 OR EXISTS(SELECT 1 FROM queue_resume_checkpoint p WHERE p.queue_id=q.queue_id),"
         "c.source_id,c.variant_id,c.media_version_id,c.position_ms,c.preview_end_ms,"
-        "selected.source_id,selected.provider_id,selected.stable_id "
+        "selected.source_id,selected.provider_id,selected.stable_id,"
+        "i.unavailable OR NOT EXISTS(SELECT 1 FROM local_assets a WHERE a.asset_id=selected.stable_id "
+        "AND a.provider_id=selected.provider_id AND a.authorization_state='active'),t.title "
         "FROM queue_state q LEFT JOIN queue_items i ON i.queue_id=q.queue_id "
+        "LEFT JOIN tracks t ON t.track_id=i.track_id "
         "LEFT JOIN queue_resume_checkpoint c ON c.queue_id=q.queue_id AND c.item_id=q.current_item_id "
         "AND c.item_id=i.item_id AND c.track_id=i.track_id "
         "AND EXISTS(SELECT 1 FROM track_sources s WHERE s.source_id=c.source_id AND s.track_id=c.track_id) "
@@ -144,7 +154,7 @@ std::expected<std::vector<LocalQueueRow>, int> read_local_queue_rows(sqlite3* db
         "AND ((c.extent='full' AND c.preview_end_ms IS NULL) OR "
         "(c.extent='preview' AND typeof(c.preview_end_ms)='integer' "
         "AND c.preview_end_ms BETWEEN c.position_ms AND 4294967295)) "
-        "LEFT JOIN track_sources selected ON i.item_id=q.current_item_id AND selected.source_id=i.selected_source_id "
+        "LEFT JOIN track_sources selected ON selected.source_id=i.selected_source_id "
         "AND selected.track_id=i.track_id AND selected.account_id IS NULL "
         "AND typeof(selected.source_id)='text' AND typeof(selected.provider_id)='text' "
         "AND typeof(selected.stable_id)='text' WHERE q.queue_id=?1 ORDER BY i.position",

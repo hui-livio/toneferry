@@ -92,6 +92,17 @@ struct PlaybackItem
     bool operator==(const PlaybackItem&) const = default;
 };
 
+/** en: Queue entry metadata; unavailable entries remain visible but are skipped by automatic navigation.
+ * zh_CN: 队列项元数据；失效项仍保留显示，但自动导航会跳过。
+ */
+struct PlaybackQueueEntry
+{
+    PlaybackItem item_;
+    bool         unavailable_{};
+
+    bool operator==(const PlaybackQueueEntry&) const = default;
+};
+
 /** Only stable identity and a nonzero offset. No stored playback grant, seek capability or quality claim. */
 struct SavedPlaybackPosition
 {
@@ -158,6 +169,44 @@ struct RestoreItemCommand
     std::optional<SavedPlaybackPosition> checkpoint_ = std::nullopt;
 };
 
+/** en: Adds an item without starting it; Next inserts after the current item, Append adds at the tail.
+ * zh_CN: 仅入队而不启动；Next 插在当前项之后，Append 追加到队尾。
+ */
+enum class QueueInsertion
+{
+    Next,
+    Append
+};
+
+/** en: Reopen a released paused seek target without changing Pause intent; only after a seek on a verified timeline.
+ * zh_CN: 在已核验时间轴上定位后，为已释放的暂停管线重新开流，不改变暂停意图。
+ */
+struct ReopenPausedCommand
+{
+};
+
+/** en: Select the next available item, or select the first available item without starting when idle.
+ * zh_CN: 选择下一首可用曲目；空闲时选中第一首可用曲目但不启动。
+ */
+struct NextCommand
+{
+};
+
+/** en: Restart the current item after three seconds; otherwise select the preceding available item, if any.
+ * zh_CN: 已播放超过三秒时回到当前曲目开头，否则选择上一首可用曲目（如有）。
+ */
+struct PreviousCommand
+{
+};
+
+/** en: Remove one item; removing the current item advances to the next available entry.
+ * zh_CN: 删除指定队列项；删除当前项时推进到下一首可用曲目。
+ */
+struct RemoveQueueItemCommand
+{
+    domain::QueueItemId item_;
+};
+
 struct PlayCommand
 {
 };
@@ -210,7 +259,8 @@ struct SwitchSourceCommand
 };
 
 using PlayerCommand = std::variant<LoadCommand, PlayCommand, PauseCommand, ResumeCommand, StopCommand, SeekCommand,
-                                   SeekByCommand, SwitchSourceCommand, RestoreItemCommand>;
+                                   SeekByCommand, SwitchSourceCommand, RestoreItemCommand, ReopenPausedCommand,
+                                   NextCommand, PreviousCommand, RemoveQueueItemCommand>;
 
 struct PlaybackEventContext
 {
@@ -325,9 +375,14 @@ struct DeviceInterruption
     ResumeEpoch   observedResume_; /* Last resume received by the audio owner when the interruption occurred. */
 };
 
+/** en: Output has stopped. A settled decoder EOF on an estimating backend may advance an ordered queue but
+ * cannot confirm hardware drain or clear a saved position. Only the audio owner may report such a tail.
+ * zh_CN: 输出已停止。估算型后端的解码曲尾收尾后可推进顺序队列，但不能确认硬件排空或清除保存位置。仅音频拥有者可报告此尾部。
+ */
 struct PlaybackStopped
 {
     PlaybackEventContext context_;
+    bool                 naturalTail_{};
 };
 
 struct SwitchDrainConfirmation
@@ -454,8 +509,8 @@ struct PlayerError
 using PlayerResult = std::expected<PlaybackSnapshot, PlayerError>;
 
 /**
- * @brief Minimal single-item playback state service; asynchronous audio results return as PlayerEvent values.
- * zh_CN: 单曲播放阶段的最小状态服务；异步音频结果通过 PlayerEvent 回送。
+ * en: Owner-thread playback state machine and ordered queue navigation. Audio reports facts as PlayerEvent values.
+ * zh_CN: 拥有者线程上的播放状态机与顺序队列导航。音频端以 PlayerEvent 回送事实。
  */
 class PlayerService
 {
@@ -472,6 +527,32 @@ public:
     {
         return snapshot_;
     }
+
+    /** en: Installs owned queue metadata in committed list order without selecting, authorizing or opening media.
+     * Entries must be validated, with unique IDs. Call only on the player owner thread.
+     * zh_CN: 在播放器拥有者线程按已提交的列表顺序接管队列元数据，不选曲、不授权或开流。条目须经校验且 ID 唯一。
+     */
+    void set_queue(std::vector<PlaybackQueueEntry> entries) noexcept;
+
+    /** en: On the owner thread, plans navigation without changing playback. Previous may return the current ID
+     * to restart it; when there is no target returns nullopt. The caller must serialize any commit with queue edits.
+     * zh_CN: 在拥有者线程规划切歌，不修改播放。上一首可返回当前 ID 以从头播放；无目标时为空。提交须与队列编辑串行。
+     */
+    [[nodiscard]] std::optional<domain::QueueItemId> navigation_target(bool previous = false) const noexcept;
+
+    /** en: On the owner thread, selects an existing row after the host commits it. Keeps the latest intent and
+     * leaves Idle/Stopped silent unless play is requested. Missing items return InvalidState without mutation.
+     * zh_CN: 宿主提交后在拥有者线程选中已有队列项。保留最新意图；除非要求播放，Idle／Stopped 下保持静默。
+     * 找不到时返回 InvalidState，状态不变。
+     */
+    [[nodiscard]] PlayerResult select_queued_item(domain::QueueItemId item, bool play = false);
+
+    /** en: On the owner thread, projects a supplied committed current item after removal of a known entry.
+     * The caller persists the returned target with the removal in one transaction.
+     * zh_CN: 在拥有者线程，按给定的已提交当前项预计算删除已知队列项后的目标。调用方在同一事务保存删除和目标项。
+     */
+    [[nodiscard]] std::optional<domain::QueueItemId>
+    current_after_remove(domain::QueueItemId item, std::optional<domain::QueueItemId> current) const noexcept;
 
     /** Export the recoverable position, never an outstanding seek target or an old UI binding. */
     [[nodiscard]] std::optional<SavedPlaybackPosition> saved_position() const noexcept;
@@ -505,6 +586,8 @@ private:
     [[nodiscard]] PlayerResult load_item(const PlaybackItem& item, PlaybackState initialState,
                                          std::optional<domain::VariantId>     exactVariant,
                                          std::optional<SavedPlaybackPosition> checkpoint = std::nullopt);
+    void settle_natural_end() noexcept;
+    [[nodiscard]] PlayerResult navigate_previous();
     [[nodiscard]] bool awaiting_restore_resolution() const noexcept;
     [[nodiscard]] PlayerResult accept_resolution(const PlaybackSource& source);
     [[nodiscard]] PlayerResult resume_current_attempt();
@@ -590,10 +673,11 @@ private:
     std::optional<StagedStart>             pendingOutputStart_;
     std::optional<PlaybackStarted>         outputAnchor_;       /* Original start, not the current display position. */
     std::optional<DrainedOutput>           pendingOutputDrain_; /* At most one terminal result for the current start. */
-    domain::SteadyTimePoint     lastClockSampleAt_ = domain::SteadyTimePoint::min(); /* Physical observations. */
-    domain::SteadyTimePoint     displayAfter_      = domain::SteadyTimePoint::min(); /* Resume fence for the UI only. */
-    PlaybackSnapshot            snapshot_          = PlaybackSnapshot::idle();
-    std::optional<PlaybackItem> item_;
+    domain::SteadyTimePoint         lastClockSampleAt_ = domain::SteadyTimePoint::min(); /* Physical observations. */
+    domain::SteadyTimePoint         displayAfter_ = domain::SteadyTimePoint::min(); /* Resume fence for the UI only. */
+    PlaybackSnapshot                snapshot_     = PlaybackSnapshot::idle();
+    std::optional<PlaybackItem>     item_;
+    std::vector<PlaybackQueueEntry> queue_;
     /* User constraints survive re-resolution. The confirmed edition is only for one attempt. */
     std::optional<domain::SourceId>  requestedSource_;
     std::optional<domain::VariantId> exactVariant_;
