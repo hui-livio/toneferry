@@ -1,248 +1,414 @@
 from __future__ import annotations
 
+import base64
+import json
+from functools import cache
+from html import escape
 from pathlib import Path
 
 
-OUT = Path(__file__).resolve().parents[1] / "svg"
+DESIGN = Path(__file__).resolve().parents[1]
+TOKENS = json.loads(DESIGN.joinpath("tokens/toneferry-tokens.json").read_text(encoding="utf-8"))
+TYPE = TOKENS["typeScale"]
+WIDTH, HEIGHT = 1440, 900
+NAV_WIDTH, HEADER_HEIGHT, PLAYER_TOP = 216, 56, 812
+CONTENT_X, CONTENT_RIGHT = 252, 1404
+FONT = "Inter, Noto Sans CJK SC, Noto Sans SC, sans-serif"
 
-
-THEMES = {
-    "light": {
-        "bg": "#F6F8FC",
-        "surface": "#FFFFFF",
-        "surface2": "#F0F4FA",
-        "border": "#E3EAF3",
-        "text": "#10233D",
-        "secondary": "#60738D",
-        "muted": "#8A98AA",
-        "accent": "#0F9F93",
-        "accentSoft": "#E3F8F5",
-        "blue": "#2563EB",
-        "warning": "#C98A16",
-        "error": "#E45F45",
-        "player": "#FFFFFF",
-        "hero": "#E7F4F7",
-        "cover": "#D8EAFD",
-    },
-    "dark": {
-        "bg": "#0E1524",
-        "surface": "#162033",
-        "surface2": "#1B273A",
-        "border": "#27364B",
-        "text": "#F2F6FC",
-        "secondary": "#B5C2D4",
-        "muted": "#8F9DB1",
-        "accent": "#43D6C5",
-        "accentSoft": "#1C3E43",
-        "blue": "#5A9BFF",
-        "warning": "#E5B74A",
-        "error": "#FF9278",
-        "player": "#162033",
-        "hero": "#162D3C",
-        "cover": "#253E68",
-    },
+ICONS = {
+    "home": '<path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM9 21v-7h6v7"/>',
+    "search": '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
+    "roaming": '<circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5z"/>',
+    "queue": '<path d="M4 6h16M4 12h16M4 18h9m5-3v6m-3-3h6"/>',
+    "list": '<path d="M4 6h16M4 12h16M4 18h16"/>',
+    "heart": '<path d="M20.8 8.6c0 4.7-8.8 10.2-8.8 10.2S3.2 13.3 3.2 8.6c0-4.4 6-5.7 8.8-1.9 2.8-3.8 8.8-2.5 8.8 1.9Z"/>',
+    "settings": '<path d="M4 7h3m5 0h8M4 17h9m5 0h2"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/>',
+    "folder": '<path d="M3 7.5v11h18V9H11L9 6H4a1 1 0 0 0-1 1.5Z"/>',
+    "music": '<path d="M9 18V6l10-2v12M9 10l10-2"/><ellipse cx="6.5" cy="18" rx="2.5" ry="2"/><ellipse cx="16.5" cy="16" rx="2.5" ry="2"/>',
+    "play": '<path d="M8 4.5v15l12-7.5z" fill="currentColor" stroke="none"/>',
+    "previous": '<path d="M19 5 8 12l11 7zM5 5h2v14H5z" fill="currentColor" stroke="none"/>',
+    "next": '<path d="m5 5 11 7-11 7zM17 5h2v14h-2z" fill="currentColor" stroke="none"/>',
+    "shuffle": '<path d="M3 6h2c4 0 6 12 10 12h5m-3-3 3 3-3 3M3 18h2c1.5 0 3-2 4-4m3-4c1-2 2-4 4-4h4m-3-3 3 3-3 3"/>',
+    "repeat": '<path d="M4 10V8a3 3 0 0 1 3-3h13m-3-3 3 3-3 3m3 6v2a3 3 0 0 1-3 3H4m3-3-3 3 3 3"/>',
+    "volume": '<path d="M3 10h4l5-4v12l-5-4H3zm12.5.2a3 3 0 0 1 0 3.6M18.5 7a7 7 0 0 1 0 10"/>',
+    "device": '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6m-3-4v4"/>',
+    "expand": '<path d="M9 4H4v5m11-5h5v5m0 6v5h-5M4 15v5h5"/>',
+    "more": '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+    "left": '<path d="m14 6-6 6 6 6"/>',
+    "right": '<path d="m10 6 6 6-6 6"/>',
+    "spark": '<path d="M12 2c0 6 4 10 10 10-6 0-10 4-10 10 0-6-4-10-10-10 6 0 10-4 10-10z"/>',
+    "moon": '<path d="M21 14a9 9 0 1 1-11-11 8 8 0 0 0 11 11Z"/>',
+    "sun": '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>',
+    "headphones": '<path d="M4 14v-2a8 8 0 0 1 16 0v2M4 14h3v6H4zm13 0h3v6h-3z"/>',
+    "bolt": '<path d="M13 2 5 14h6l-1 8 9-12h-6z"/>',
+    "check": '<path d="m5 12 4 4L19 6"/>',
 }
 
-
-def esc(value: str) -> str:
-    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-
-def text(x: int, y: int, value: str, size: int = 14, fill: str = "{text}", weight: int = 400, anchor: str = "start") -> str:
-    return f'<text x="{x}" y="{y}" font-family="Inter, Noto Sans SC, sans-serif" font-size="{size}" font-weight="{weight}" text-anchor="{anchor}" fill="{fill}">{esc(value)}</text>'
+TRACKS = (
+    ("晚风里的城市", "ToneFerry Sessions", "城市来信", "city"),
+    ("晨光漫游", "岛屿来信", "日出之前", "dawn"),
+    ("专注工作流", "林间声景", "安静时刻", "forest"),
+)
 
 
-def rect(x: int, y: int, w: int, h: int, fill: str, rx: int = 0, stroke: str | None = None, sw: int = 1) -> str:
-    stroke_attr = f' stroke="{stroke}" stroke-width="{sw}"' if stroke else ""
-    return f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{rx}" fill="{fill}"{stroke_attr}/>'
-
-
-def logo(t: dict) -> str:
+def _text(
+    x: int, y: int, label: str, fill: str, *, size: int = TYPE["body"],
+    weight: int = 450, anchor: str = "start",
+) -> str:
     return (
-        rect(28, 19, 42, 42, t["text"], 13)
-        + f'<path d="M38 40h3v10h-3zM44 34h3v22h-3zM50 30h3v30h-3zM56 34h3v22h-3zM62 40h3v10h-3z" fill="{t["accent"]}"/>'
-        + f'<path d="M50 39l9 6-9 6z" fill="{t["error"]}"/>'
-        + text(84, 47, "ToneFerry", 20, t["text"], 700)
-        + text(84, 66, "音渡 · 你的桌面音乐空间", 11, t["muted"])
+        f'<text x="{x}" y="{y}" font-size="{size}" font-weight="{weight}" '
+        f'text-anchor="{anchor}" fill="{fill}">{escape(label)}</text>'
     )
 
 
-def header(t: dict) -> str:
+def _rect(
+    x: int, y: int, w: int, h: int, fill: str, *, radius: int = 0,
+    border: str = "none", opacity: float = 1,
+) -> str:
     return (
-        rect(0, 0, 1440, 82, t["surface"])
-        + f'<line x1="0" y1="82" x2="1440" y2="82" stroke="{t["border"]}"/>'
-        + logo(t)
-        + rect(500, 19, 440, 44, t["surface2"], 14, t["border"])
-        + f'<circle cx="526" cy="40" r="8" fill="none" stroke="{t["secondary"]}" stroke-width="2"/><line x1="532" y1="46" x2="538" y2="52" stroke="{t["secondary"]}" stroke-width="2" stroke-linecap="round"/>'
-        + text(552, 46, "搜索歌曲、歌手或专辑", 14, t["muted"])
-        + rect(870, 30, 48, 22, t["surface"], 8, t["border"])
-        + text(894, 45, "Ctrl K", 10, t["muted"], 600, "middle")
-        + text(1160, 47, "全局任务", 12, t["secondary"], 600)
-        + rect(1268, 29, 60, 24, t["surface2"], 8, t["border"])
-        + text(1298, 45, "菜单", 11, t["secondary"], 600, "middle")
-        + f'<circle cx="1352" cy="41" r="8" fill="{t["border"]}"/><circle cx="1378" cy="41" r="8" fill="{t["border"]}"/><circle cx="1404" cy="41" r="8" fill="{t["error"]}"/>'
+        f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{radius}" '
+        f'fill="{fill}" fill-opacity="{opacity}" stroke="{border}"/>'
     )
 
 
-def nav(t: dict, selected: str) -> str:
-    labels = [("首页", 160), ("搜索", 208), ("漫游", 256), ("队列", 304), ("收藏", 352), ("设置", 400)]
-    out = rect(0, 82, 252, 730, t["surface"]) + f'<line x1="252" y1="82" x2="252" y2="812" stroke="{t["border"]}"/>'
-    out += text(28, 124, "主导航", 11, t["muted"], 700)
-    for label, y in labels:
-        if label == selected:
-            out += rect(16, y - 28, 220, 40, t["accentSoft"], 12) + rect(16, y - 28, 4, 40, t["accent"], 2)
-        out += text(44, y - 2, label, 14, t["accent"] if label == selected else t["secondary"], 700 if label == selected else 400)
-    out += text(28, 438, "当前音源", 11, t["muted"], 700)
-    out += rect(16, 458, 220, 72, t["surface2"], 14)
-    out += text(32, 486, "本地音源", 13, t["text"], 700) + text(32, 510, "已启用 · 可离线播放", 11, t["muted"])
-    out += rect(16, 586, 220, 60, t["accentSoft"], 14)
-    out += text(32, 614, "添加音源", 13, t["accent"], 700) + text(32, 634, "管理签名插件", 11, t["secondary"])
-    return out
+def _icon(name: str, x: int, y: int, color: str, size: int = 18) -> str:
+    return (
+        f'<svg x="{x}" y="{y}" width="{size}" height="{size}" viewBox="0 0 24 24" '
+        f'fill="none" color="{color}" stroke="{color}" stroke-width="1.7" '
+        f'stroke-linecap="round" stroke-linejoin="round">{ICONS[name]}</svg>'
+    )
 
 
-def icon(name: str, x: int, y: int, color: str, size: int = 18) -> str:
-    s = size
-    if name == "previous":
-        return f'<g transform="translate({x} {y})" fill="none" stroke="{color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-label="上一首"><path d="M{int(s*.8)} 2L{int(s*.15)} {s/2}l{int(s*.65)} {int(s*.5)}z" fill="{color}" stroke="none"/><path d="M{int(s*.15)} 2v{int(s-4)}"/><path d="M{int(s*.95)} 2L{int(s*.3)} {s/2}l{int(s*.65)} {int(s*.5)}z" fill="{color}" stroke="none"/></g>'
-    if name == "next":
-        return f'<g transform="translate({x} {y})" fill="none" stroke="{color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-label="下一首"><path d="M{int(s*.2)} 2L{int(s*.85)} {s/2}l-{int(s*.65)} {int(s*.5)}z" fill="{color}" stroke="none"/><path d="M{int(s*.85)} 2v{int(s-4)}"/><path d="M{int(s*.05)} 2L{int(s*.7)} {s/2}l-{int(s*.65)} {int(s*.5)}z" fill="{color}" stroke="none"/></g>'
-    if name == "play":
-        return f'<path d="M{x+int(s*.28)} {y+int(s*.12)}L{x+int(s*.78)} {y+int(s*.5)}L{x+int(s*.28)} {y+int(s*.88)}Z" fill="{color}" aria-label="播放"/>'
-    if name == "shuffle":
-        return f'<g transform="translate({x} {y})" fill="none" stroke="{color}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-label="随机"><path d="M2 4h3c4 0 5 10 9 10h2"/><path d="M13 11l3 3-3 3"/><path d="M2 14h3c1.5 0 2.5-1 3.5-2.5"/><path d="M11.5 5.5C12.5 4.5 13 4 14 4h2"/><path d="M13 1l3 3-3 3"/></g>'
-    if name == "repeat":
-        return f'<g transform="translate({x} {y})" fill="none" stroke="{color}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-label="循环"><path d="M4 6h10l-2-2"/><path d="M14 6l-2 2"/><path d="M14 12H4l2 2"/><path d="M4 12l2-2"/></g>'
-    if name == "volume":
-        return f'<g transform="translate({x} {y})" fill="none" stroke="{color}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-label="音量"><path d="M2 8h3l4-4v12l-4-4H2z" fill="{color}" stroke="none"/><path d="M12 7c1.5 1.5 1.5 4.5 0 6"/><path d="M14.5 5c2.5 2.5 2.5 7.5 0 10"/></g>'
-    if name == "device":
-        return f'<g transform="translate({x} {y})" fill="none" stroke="{color}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-label="输出设备"><path d="M3 10l7-7 4 4-7 7H3z"/><path d="M10 14l3 3"/><path d="M5 8l2 2"/></g>'
-    if name == "queue":
-        return f'<g transform="translate({x} {y})" fill="none" stroke="{color}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-label="队列"><path d="M3 4h10M3 9h10M3 14h6"/><path d="M15 12v5M12.5 14.5h5"/></g>'
-    return ""
+@cache
+def _asset_uri(filename: Path, media_type: str) -> str:
+    content = base64.b64encode(filename.read_bytes()).decode("ascii")
+    return f"data:{media_type};base64,{content}"
 
 
-def player(t: dict) -> str:
-    out = rect(0, 812, 1440, 88, t["player"]) + f'<line x1="0" y1="812" x2="1440" y2="812" stroke="{t["border"]}"/>'
-    out += rect(30, 824, 56, 56, t["cover"], 12)
-    out += text(58, 859, "♫", 25, t["secondary"], 400, "middle")
-    out += text(102, 844, "晚风里的城市", 13, t["text"], 700) + text(102, 866, "本地音源", 11, t["muted"])
-
-    out += icon("shuffle", 638, 833, t["text"], 18)
-    out += icon("previous", 686, 834, t["text"], 18)
-    out += rect(732, 822, 52, 52, t["accentSoft"], 26)
-    out += icon("play", 750, 838, t["accent"], 18)
-    out += icon("next", 802, 834, t["text"], 18)
-    out += icon("repeat", 850, 833, t["text"], 18)
-
-    out += text(406, 877, "01:35", 10, t["muted"], 400, "end")
-    out += rect(422, 870, 658, 6, t["border"], 3) + rect(422, 870, 248, 6, t["accent"], 3)
-    out += '<circle cx="670" cy="873" r="8" fill="{surface}" stroke="{accent}" stroke-width="2"/>'.format(surface=t["surface"], accent=t["accent"])
-    out += text(1094, 877, "04:12", 10, t["muted"])
-
-    out += icon("volume", 1216, 835, t["text"], 18)
-    out += rect(1248, 842, 104, 6, t["border"], 3) + rect(1248, 842, 76, 6, t["accent"], 3)
-    out += '<circle cx="1324" cy="845" r="8" fill="{surface}" stroke="{accent}" stroke-width="2"/>'.format(surface=t["surface"], accent=t["accent"])
-    out += icon("device", 1366, 834, t["text"], 18) + icon("queue", 1404, 834, t["text"], 18)
-    return out
+def _art(name: str, x: int, y: int, w: int, h: int, radius: int) -> str:
+    clip_id = f"art-{x}-{y}"
+    uri = _asset_uri(DESIGN / "art" / f"{name}.jpg", "image/jpeg")
+    return (
+        f'<defs><clipPath id="{clip_id}">{_rect(x, y, w, h, "white", radius=radius)}</clipPath></defs>'
+        f'<image x="{x}" y="{y}" width="{w}" height="{h}" preserveAspectRatio="xMidYMid slice" '
+        f'clip-path="url(#{clip_id})" xlink:href="{uri}"/>'
+    )
 
 
-def shell(theme: str) -> str:
-    t = THEMES[theme]
-    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" viewBox="0 0 1440 900"><title>ToneFerry 首页 UX 稿</title>', rect(0, 0, 1440, 900, t["bg"]), header(t), nav(t, "首页")]
-    out.append(rect(276, 116, 1134, 224, t["hero"], 24))
-    out += [text(308, 160, "今天想听什么", 13, t["accent"], 700), text(308, 204, "把喜欢的声音，带回桌面", 30, t["text"], 700), text(308, 232, "离线播放本地文件，连接已启用音源，继续你的播放。", 14, t["secondary"]), rect(308, 262, 136, 42, t["text"], 12), text(376, 288, "播放样例", 13, t["surface"], 700, "middle"), rect(456, 262, 136, 42, t["surface"], 12, t["border"]), text(524, 288, "打开文件", 13, t["text"], 700, "middle"), rect(604, 262, 136, 42, t["accentSoft"], 12), text(672, 288, "漫游模式", 13, t["accent"], 700, "middle"), text(1268, 150, "离线可用", 11, t["accent"], 700)]
-    out += [text(276, 396, "最近播放", 22, t["text"], 700), text(276, 422, "继续播放你刚刚听过的内容", 13, t["muted"]), text(1342, 402, "查看队列", 13, t["accent"], 700, "end")]
-    cards = [(276, "晚风里的城市", "刚刚播放", t["cover"]), (546, "晨光漫游", "本地文件", t["surface2"]), (816, "专注工作流", "已收藏", t["accentSoft"]), (1086, "打开更多音乐", "搜索或导入", t["surface2"])]
-    for x, title, sub, fill in cards:
-        out.append(rect(x, 454, 248, 170, t["surface"], 18))
-        out.append(rect(x + 18, 474, 64, 64, fill, 14))
-        out.append(text(x + 100, 500, title, 14, t["text"], 700))
-        out.append(text(x + 100, 524, sub, 12, t["muted"]))
-        out.append(text(x + 100, 558, "播放", 12, t["accent"], 700))
-    out += [text(276, 684, "音源状态", 16, t["text"], 700), rect(276, 700, 1134, 46, t["surface"], 12), text(298, 729, "本地音源", 13, t["text"], 700), text(520, 729, "已启用 · 签名校验通过", 12, t["accent"], 600), text(1342, 729, "设置音源", 12, t["accent"], 700, "end"), player(t), '</svg>']
-    return "".join(out)
-
-
-def search(theme: str) -> str:
-    t = THEMES[theme]
-    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" viewBox="0 0 1440 900"><title>ToneFerry 搜索 UX 稿</title>', rect(0, 0, 1440, 900, t["bg"]), header(t), nav(t, "搜索")]
-    out += [text(276, 132, "搜索 / 周杰伦", 12, t["muted"]), text(276, 181, "搜索结果", 28, t["text"], 700), text(276, 210, "已找到 3 首歌曲，来自 2 个音源", 14, t["secondary"]), rect(276, 240, 700, 54, t["surface"], 14, t["accent"]), text(304, 274, "周杰伦", 15, t["text"], 700)]
-    out += [text(276, 338, "歌曲", 18, t["text"], 700), text(460, 338, "艺人", 13, t["muted"], 600), text(650, 338, "专辑", 13, t["muted"], 600), text(862, 338, "来源", 13, t["muted"], 600)]
-    rows = [("晴天", "周杰伦", "叶惠美", "本地音源"), ("稻香", "周杰伦", "魔杰座", "参考音源 A"), ("告白气球", "周杰伦", "周杰伦的床边故事", "参考音源 B")]
-    for i, row in enumerate(rows):
-        y = 362 + i * 66
-        if i == 0:
-            out.append(rect(276, y - 26, 700, 52, t["accentSoft"], 12))
-        out += [text(292, y + 5, str(i + 1).zfill(2), 11, t["muted"]), text(340, y + 5, row[0], 14, t["text"], 700), text(460, y + 5, row[1], 13, t["secondary"]), text(650, y + 5, row[2], 13, t["secondary"]), text(862, y + 5, row[3], 12, t["accent"] if i == 0 else t["muted"]), text(944, y + 5, "更多", 12, t["secondary"], 600)]
-    out += [rect(1012, 116, 398, 518, t["surface"], 20), text(1046, 158, "来源状态", 20, t["text"], 700), text(1046, 184, "结果会随音源状态实时更新", 12, t["muted"])]
-    providers = [("本地音源", "可用 · 1 首匹配", t["accent"]), ("参考音源 A", "部分可用 · 2 首匹配", t["warning"]), ("参考音源 B", "需要登录", t["error"])]
-    for i, (name, status, color) in enumerate(providers):
-        y = 226 + i * 92
-        out += [rect(1046, y, 330, 68, t["surface2"], 14), text(1070, y + 28, name, 13, t["text"], 700), text(1070, y + 50, status, 11, t["muted"]), text(1348, y + 36, "可用" if i == 0 else ("重试" if i == 1 else "登录"), 12, color, 700, "end")]
-    out += [text(1046, 526, "搜索只返回歌曲结果", 13, t["text"], 700), text(1046, 552, "歌手、专辑和歌单分类属于后续范围。", 12, t["muted"]), rect(1046, 578, 130, 36, t["accentSoft"], 10), text(1111, 601, "管理音源", 12, t["accent"], 700, "middle"), player(t), '</svg>']
-    return "".join(out)
-
-
-def roaming(theme: str) -> str:
-    t = THEMES[theme]
-    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" viewBox="0 0 1440 900"><title>ToneFerry 漫游模式 UX 稿</title>', rect(0, 0, 1440, 900, t["bg"]), header(t), nav(t, "漫游")]
-    out += [text(276, 132, "漫游模式", 12, t["muted"]), text(276, 181, "听歌模式", 30, t["text"], 500), text(276, 210, "按场景选歌", 16, t["secondary"]), text(276, 258, "常用模式", 22, t["text"], 500)]
-    modes = [
-        ("熟悉模式", "♡"), ("新鲜模式", "✦"), ("抖音漫游", "♫"),
-        ("DJ模式", "◉"), ("图书馆", "▣"), ("Chill 放松", "◒"),
-        ("快乐时光", "☻"), ("小酒馆", "⚱"), ("深夜 EMO", "☹"),
-        ("助眠模式", "☾"), ("动感健身", "⚡"), ("洗澡", "⌁"),
-        ("电音", "▦"), ("好运", "✧"), ("粤语", "劲"),
-        ("通勤必听", "▣"), ("失恋必听", "♥"), ("躺平", "♨"),
-        ("欧美", "En"), ("打扫", "✣"), ("国风", "⌁"),
+def _canvas(title: str, bg: str) -> list[str]:
+    return [
+        '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+        f'width="{WIDTH}" height="{HEIGHT}" viewBox="0 0 {WIDTH} {HEIGHT}" '
+        f'font-family="{FONT}" role="img" aria-labelledby="title">',
+        f'<title id="title">{escape(title)}</title>',
+        _rect(0, 0, WIDTH, HEIGHT, bg),
     ]
-    card_w, card_h = 348, 60
-    for i, (name, glyph) in enumerate(modes):
-        col, row = i % 3, i // 3
-        x, y = 276 + col * 372, 286 + row * 70
-        selected = name == "粤语"
-        out.append(rect(x, y, card_w, card_h, t["surface"], 15, t["error"] if selected else t["border"], 2 if selected else 1))
-        out.append(text(x + 30, y + 39, glyph, 22, t["text"], 700, "middle"))
-        out.append(text(x + 56, y + 39, name, 16, t["text"], 500))
-    out += [text(276, 786, "点击任一模式后，直接进入歌曲播放页并将同类型歌曲加入当前播放队列。", 12, t["muted"]), player(t), '</svg>']
+
+
+def _choice(t: dict[str, str], x: int, y: int, w: int, label: str, *, primary: bool = False, symbol: str = "") -> str:
+    bg = t["accentText"] if primary else t["surface"]
+    fg = t["onAccent"] if primary else t["textPrimary"]
+    border = bg if primary else t["border"]
+    return (
+        _rect(x, y, w, 38, bg, radius=10, border=border)
+        + (_icon(symbol, x + 12, y + 10, fg) if symbol else "")
+        + _text(x + w // 2 + (10 if symbol else 0), y + 24, label, fg, weight=680, anchor="middle")
+    )
+
+
+def _toolbar(t: dict[str, str], *, query: str = "", focused: bool = False) -> str:
+    logo = _asset_uri(DESIGN.parent / "assets/branding/toneferry-icon.svg", "image/svg+xml")
+    return (
+        _rect(0, 0, WIDTH, HEADER_HEIGHT, t["surface"], opacity=0.96, border=t["border"])
+        + f'<image x="24" y="14" width="28" height="28" xlink:href="{logo}"/>'
+        + _text(62, 35, "ToneFerry", t["textPrimary"], size=17, weight=720)
+        + (_rect(498, 8, 444, 40, t["focusRing"], radius=12) if focused else "")
+        + _rect(500, 10, 440, 36, t["elevatedSurface"], radius=10, border=t["border"])
+        + _icon("search", 512, 19, t["textSecondary"])
+        + _text(540, 33, query or "搜索歌曲、歌手或专辑", t["textPrimary"] if query else t["textSecondary"])
+        + _rect(878, 18, 52, 20, t["surface"], radius=6, border=t["border"])
+        + _text(904, 32, "Ctrl K", t["textSecondary"], size=11, anchor="middle")
+        + _icon("more", 1376, 19, t["textPrimary"])
+    )
+
+
+def _nav(t: dict[str, str], selected: str) -> str:
+    out = [_rect(0, HEADER_HEIGHT, NAV_WIDTH, PLAYER_TOP - HEADER_HEIGHT, t["surface"], border=t["border"])]
+    entries = (("首页", "home"), ("搜索", "search"), ("漫游", "roaming"), ("队列", "queue"), ("收藏", "heart"), ("设置", "settings"))
+    for index, (label, symbol) in enumerate(entries):
+        y = 78 + index * 46
+        active = label == selected
+        fg = t["accentText"] if active else t["textSecondary"]
+        if active:
+            out.extend([
+                _rect(12, y, 192, 42, t["accent"], radius=10, opacity=0.1),
+                _rect(12, y + 10, 3, 22, t["accent"], radius=2),
+            ])
+        out.extend([_icon(symbol, 24, y + 12, fg), _text(54, y + 26, label, fg, weight=680 if active else 500)])
+    out.extend([
+        _rect(12, 740, 192, 1, t["border"]), _icon("device", 24, 758, t["textSecondary"]),
+        _text(54, 772, "管理音源", t["textSecondary"]),
+    ])
     return "".join(out)
 
 
-def search_dropdown(theme: str) -> str:
-    t = THEMES[theme]
-    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" viewBox="0 0 1440 900"><title>ToneFerry 搜索下拉 UX 稿</title>', rect(0, 0, 1440, 900, t["bg"]), header(t), nav(t, "首页")]
-    out += [rect(500, 19, 440, 44, t["surface"], 14, t["accent"]), text(552, 46, "周杰伦", 14, t["text"], 700), rect(500, 68, 440, 216, t["surface"], 14, t["border"]), text(528, 102, "最近搜索", 12, t["muted"], 700), text(528, 136, "周杰伦", 13, t["text"], 600), text(528, 168, "告白气球", 13, t["secondary"]), text(528, 200, "我的收藏", 12, t["muted"], 700), text(528, 234, "晴天", 13, t["text"], 600), text(528, 266, "稻香", 13, t["secondary"]), text(944, 102, "Enter 搜索", 11, t["muted"], 600, "end"), text(276, 140, "搜索下拉", 24, t["text"], 700), text(276, 176, "输入为空显示最近搜索，有输入时显示本地匹配。", 13, t["secondary"]), rect(276, 220, 760, 180, t["surface"], 16), text(306, 260, "本地匹配", 16, t["text"], 700), text(306, 302, "晴天", 14, t["text"], 700), text(520, 302, "周杰伦 · 收藏", 12, t["muted"]), text(306, 344, "稻香", 14, t["text"], 700), text(520, 344, "周杰伦 · 播放历史", 12, t["muted"]), text(306, 386, "按 Enter 提交完整搜索", 12, t["accent"], 600), player(t), '</svg>']
+def _transport(t: dict[str, str], *, stage: bool = False, use_art: bool = False) -> str:
+    ink, secondary = t["textPrimary"], t["textSecondary"]
+    surface, accent = t["surface"], t["accent"]
+    out = [
+        _rect(0, PLAYER_TOP, WIDTH, HEIGHT - PLAYER_TOP, surface, border=t["border"], opacity=0.96),
+        _art("city", 24, 832, 48, 48, 8) if use_art else _rect(24, 832, 48, 48, t["elevatedSurface"], radius=8),
+        _text(82, 851, "晚风里的城市", ink, weight=700), _text(82, 870, "ToneFerry Sessions · 本地音源", secondary, size=12),
+    ]
+    if not use_art:
+        out.append(_icon("music", 38, 846, secondary, 20))
+    if not stage:
+        out.append(_icon("heart", 282, 847, secondary))
+    for name, x in (("shuffle", 618), ("previous", 660), ("next", 762), ("repeat", 804)):
+        out.append(_icon(name, x, 829, ink))
+    out += [
+        _rect(700, 818, 40, 40, ink, radius=20), _icon("play", 710, 828, surface, 20),
+        _text(394, 877, "01:35", secondary, size=11, anchor="end"),
+        _rect(404, 869, 632, 4, secondary, radius=2, opacity=0.32),
+        _rect(404, 869, 238, 4, accent, radius=2),
+        f'<circle cx="642" cy="871" r="5" fill="{surface}" stroke="{t["accentText"]}" stroke-width="2"/>',
+        _text(1046, 877, "04:12", secondary, size=11),
+        _icon("volume", 1160, 847, ink), _rect(1186, 854, 88, 4, secondary, radius=2, opacity=0.32),
+        _rect(1186, 854, 63, 4, accent, radius=2),
+        f'<circle cx="1249" cy="856" r="5" fill="{surface}" stroke="{t["accentText"]}" stroke-width="2"/>',
+        _icon("settings" if stage else "device", 1286, 847, ink),
+        _icon("queue", 1376, 847, ink),
+    ]
+    if not stage:
+        out.append(_icon("expand", 1331, 847, ink))
     return "".join(out)
 
 
-def settings(theme: str, category: str) -> str:
-    t = THEMES[theme]
-    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" viewBox="0 0 1440 900"><title>ToneFerry 统一设置 UX 稿</title>', rect(0, 0, 1440, 900, t["bg"]), header(t), nav(t, "设置")]
-    out += [text(276, 132, f"设置 / {category}", 12, t["muted"]), text(276, 181, "设置", 28, t["text"], 700), text(276, 210, "所有偏好集中在一个页面中，切换分类不会离开设置。", 14, t["secondary"]), rect(276, 244, 220, 470, t["surface"], 18), text(302, 284, "设置分类", 13, t["text"], 700)]
-    cats = ["通用", "播放", "设备", "网络", "音源", "账号", "外观", "诊断"]
-    for i, name in enumerate(cats):
-        y = 326 + i * 42
-        if name == category:
-            out.append(rect(294, y - 22, 184, 36, t["accentSoft"], 10))
-        out.append(text(316, y, name, 13, t["accent"] if name == category else t["secondary"], 700 if name == category else 400))
+def _workspace(
+    t: dict[str, str], page: str, *, selected: str = "", query: str = "", focused: bool = False,
+) -> list[str]:
+    return _canvas(f"ToneFerry {page}", t["background"]) + [
+        _nav(t, selected or page), _toolbar(t, query=query, focused=focused),
+        _text(CONTENT_X, 107, page, t["textPrimary"], size=TYPE["headline"], weight=740),
+    ]
+
+
+def _home(t: dict[str, str], *, dropdown: bool = False) -> list[str]:
+    x, right, y = CONTENT_X, CONTENT_RIGHT, 128
+    ink, muted, surface = t["textPrimary"], t["textSecondary"], t["surface"]
+    out = _workspace(t, "首页", query="晚风" if dropdown else "", focused=dropdown)
+    out += [
+        _rect(x, y, right - x, 232, surface, radius=16, border=t["border"]),
+        _art("city", x + 428, y, right - x - 428, 232, 16),
+        f'<defs><linearGradient id="hero-fade"><stop offset=".05" stop-color="{surface}"/><stop offset=".25" stop-color="{surface}" stop-opacity=".72"/><stop offset=".62" stop-color="{surface}" stop-opacity="0"/></linearGradient></defs>',
+        _rect(x + 425, y, right - x - 425, 232, "url(#hero-fade)", radius=16),
+        _text(x + 32, y + 64, "当前队列", muted, size=12),
+        _text(x + 32, y + 109, TRACKS[0][0], ink, size=36, weight=750),
+        _text(x + 32, y + 137, f"{TRACKS[0][1]} · 本地音源", muted),
+        _choice(t, x + 32, y + 157, 116, "继续上次", primary=True, symbol="play"),
+        _choice(t, x + 158, y + 157, 116, "打开文件", symbol="folder"),
+        _text(x, 404, "最近播放", ink, size=20, weight=720),
+        _text(right - 26, 404, "查看队列", t["accentText"], weight=680, anchor="end"),
+        _icon("right", right - 19, 391, t["accentText"], 16),
+    ]
+    for index, (title, artist, _, art) in enumerate(TRACKS):
+        left = x + index * 389
+        out += [
+            _rect(left, 420, 374, 198, surface, radius=16, border=t["border"]),
+            _art(art, left + 10, 430, 354, 132, 10),
+            _rect(left + 324, 522, 32, 32, "white", radius=16),
+            _icon("play", left + 331, 529, "#10233D"),
+            _text(left + 13, 587, title, ink, weight=700),
+            _text(left + 13, 607, artist, muted, size=12),
+        ]
+    out += [
+        _text(x, 662, "音源状态", ink, size=20, weight=720),
+        _rect(x, 678, right - x, 112, surface, radius=16, border=t["border"]),
+        _rect(x, 734, right - x, 1, t["border"]),
+        f'<circle cx="{x + 19}" cy="706" r="4" fill="{t["accent"]}"/>',
+        _text(x + 35, 704, "本地音源", ink, weight=700),
+        _text(x + 35, 722, "可用", muted, size=12),
+        _text(x + 35, 760, "参考在线音源", ink, weight=700),
+        _text(x + 35, 778, "尚未添加", muted, size=12),
+        _text(right - 18, 766, "添加音源", t["accentText"], weight=680, anchor="end"),
+        _transport(t, use_art=True),
+    ]
+    if dropdown:
+        # The popover is the last layer so the underlying workspace cannot cover options.
+        out += [
+            _rect(499, 55, 442, 139, t["scrim"][:7], radius=17, opacity=0.12),
+            _rect(500, 54, 440, 136, surface, radius=16, border=t["border"]),
+            _text(520, 79, "本地匹配", muted, size=12),
+            _rect(508, 88, 424, 48, t["elevatedSurface"], radius=8),
+            _rect(508, 98, 3, 28, t["accent"], radius=2),
+            _icon("music", 521, 102, t["accentText"]),
+            _text(549, 108, TRACKS[0][0], ink, weight=700),
+            _text(549, 126, f"{TRACKS[0][1]} · 队列", muted, size=12),
+            _rect(508, 145, 424, 1, t["border"]),
+            _text(520, 171, "Enter  搜索歌曲", muted, size=12),
+        ]
+    return out
+
+
+def _search(t: dict[str, str]) -> list[str]:
+    x = CONTENT_X
+    ink, muted, accent = t["textPrimary"], t["textSecondary"], t["accentText"]
+    out = _workspace(t, "搜索结果", selected="搜索", query="晚风")
+    out += [
+        _text(x, 132, "“晚风” · 找到 1 首，来自 1 个音源", muted),
+        _text(x, 180, "歌曲", ink, size=20, weight=700),
+        _rect(x, 194, 850, 64, t["surface"], radius=16, border=t["border"]),
+        _rect(x + 4, 198, 842, 56, t["accent"], radius=10, opacity=0.09),
+        _art("city", x + 15, 206, 40, 40, 8),
+        _text(x + 65, 222, TRACKS[0][0], ink, weight=700),
+        _text(x + 65, 241, f"当前曲目 · {TRACKS[0][1]} · {TRACKS[0][2]}", muted, size=12),
+        _text(976, 232, "本地音源", muted, anchor="end", size=12),
+        _icon("next", 998, 217, ink), _icon("queue", 1032, 217, ink), _icon("heart", 1066, 217, ink),
+        _rect(1124, 156, 280, 201, t["surface"], radius=16, border=t["border"]),
+        _text(1142, 188, "来源状态", ink, size=20, weight=700),
+        _rect(1142, 202, 244, 136, t["surface"], radius=12, border=t["border"]),
+        _rect(1142, 270, 244, 1, t["border"]),
+        f'<circle cx="1159" cy="234" r="4" fill="{t["accent"]}"/>',
+        _text(1175, 232, "本地音源", ink, weight=700), _text(1175, 250, "1 首匹配", muted, size=12),
+        _text(1175, 300, "参考在线音源", ink, weight=700), _text(1175, 318, "尚未添加", muted, size=12),
+        _text(1374, 310, "添加音源", accent, weight=680, anchor="end"),
+        _transport(t),
+    ]
+    return out
+
+
+def _roaming(t: dict[str, str]) -> list[str]:
+    modes = (
+        ("熟悉模式", "播放熟悉的歌曲", "heart"), ("新鲜模式", "发现较少播放的歌曲", "spark"), ("抖音漫游", "短视频热门风格", "music"),
+        ("DJ 模式", "连续节拍与混音感", "headphones"), ("图书馆", "低干扰、适合阅读", "list"), ("Chill 放松", "慢节奏、松弛氛围", "roaming"),
+        ("快乐时光", "明亮、轻快、适合日常", "sun"), ("小酒馆", "夜晚人声与微醺氛围", "music"), ("深夜 EMO", "深夜情绪向歌曲", "moon"),
+        ("助眠模式", "舒缓、低刺激", "moon"), ("动感健身", "高能量、适合运动", "bolt"), ("洗澡", "轻松、随手播放", "music"),
+        ("电音", "电子节拍与合成器", "bolt"), ("好运", "轻快、积极的歌曲", "spark"), ("粤语", "粤语歌曲", "music"),
+        ("通勤必听", "适合通勤路上的歌曲", "roaming"), ("失恋必听", "失恋情绪向歌曲", "heart"), ("躺平", "慢节奏、低压力", "moon"),
+        ("欧美", "欧美歌曲", "headphones"), ("打扫", "适合家务和整理", "sun"), ("国风", "国风与华语氛围", "music"),
+    )
+    out = _workspace(t, "漫游") + [_text(CONTENT_X, 134, "按场景选歌", t["textSecondary"])]
+    for index, (title, description, symbol) in enumerate(modes):
+        x, y = CONTENT_X + index % 3 * 387, 158 + index // 3 * 74
+        out += [
+            _rect(x, y, 378, 64, t["surface"], radius=12, border=t["accentText"] if index == 0 else t["border"]),
+            _rect(x + 12, y + 14, 36, 36, t["elevatedSurface"], radius=10),
+            _icon(symbol, x + 21, y + 23, t["accentText"]),
+            _text(x + 58, y + 28, title, t["textPrimary"], weight=700),
+            _text(x + 58, y + 47, description, t["textSecondary"], size=12),
+        ]
+    return out + [_transport(t)]
+
+
+def _settings(t: dict[str, str], category: str) -> list[str]:
+    x, y, panel_x = CONTENT_X, 128, 448
+    ink, muted, accent = t["textPrimary"], t["textSecondary"], t["accentText"]
+    out = _workspace(t, "设置") + [_rect(x, y, 180, 246, t["surface"], radius=16, border=t["border"])]
+    for index, label in enumerate(("播放", "设备", "音源", "外观", "诊断")):
+        top = y + 8 + index * 46
+        if label == category:
+            out += [_rect(x + 8, top, 164, 42, t["accent"], radius=10, opacity=0.1), _rect(x + 8, top + 10, 3, 22, t["accent"], radius=2)]
+        out.append(_text(x + 20, top + 27, label, accent if label == category else muted, weight=680 if label == category else 500))
     if category == "外观":
-        out += [rect(536, 244, 874, 202, t["surface"], 18), text(566, 284, "主题", 16, t["text"], 700), text(566, 314, "跟随系统、浅色、深色或高对比", 12, t["muted"]), rect(566, 338, 170, 64, t["surface2"], 12), text(651, 376, "跟随系统", 13, t["text"], 700, "middle"), rect(756, 338, 170, 64, t["accentSoft"], 12), text(841, 376, "浅色", 13, t["accent"], 700, "middle"), rect(946, 338, 170, 64, t["surface2"], 12), text(1031, 376, "深色", 13, t["secondary"], 700, "middle"), rect(1136, 338, 170, 64, t["surface2"], 12), text(1221, 376, "高对比", 13, t["secondary"], 700, "middle"), rect(536, 470, 424, 244, t["surface"], 18), text(566, 510, "强调色与文字", 16, t["text"], 700), text(566, 540, "预设颜色会自动生成可读文字颜色", 12, t["muted"]), text(566, 584, "青绿", 13, t["accent"], 700), text(680, 584, "蓝色", 13, t["blue"], 700), text(794, 584, "珊瑚", 13, t["error"], 700), text(566, 638, "字体缩放", 13, t["text"], 700), text(854, 638, "100%", 12, t["secondary"], 600, "end"), rect(566, 654, 310, 6, t["border"], 3), rect(566, 654, 110, 6, t["accent"], 3), text(566, 692, "减少动态效果", 13, t["text"], 700), text(854, 692, "跟随系统", 12, t["secondary"], 600, "end"), rect(990, 470, 420, 244, t["surface"], 18), text(1020, 510, "保存状态", 16, t["text"], 700), text(1020, 548, "已保存", 13, t["accent"], 700), text(1020, 580, "修改后立即保存。失败时恢复原值。", 12, t["muted"])]
+        out += [_rect(panel_x, y, 956, 126, t["surface"], radius=16, border=t["border"]), _text(panel_x + 18, y + 35, "主题", ink, size=20, weight=700)]
+        for index, label in enumerate(("跟随系统", "浅色", "深色", "高对比")):
+            left = panel_x + 18 + index * 232
+            bg = t["elevatedSurface"]
+            is_active = index == (1 if t["background"] == TOKENS["themes"]["light"]["background"] else 2)
+            out += [_rect(left, y + 50, 224, 58, bg, radius=10, border=accent if is_active else t["border"]), _text(left + 36, y + 86, label, accent if is_active else ink)]
+            if is_active:
+                out.append(_icon("check", left + 12, y + 73, accent))
+        out += [_rect(panel_x, 268, 956, 224, t["surface"], radius=16, border=t["border"]), _text(panel_x + 18, 303, "颜色、文字与动效", ink, size=20, weight=700)]
+        for index, (label, choice) in enumerate((("强调色", "青绿"), ("字体缩放", "100%"), ("减少动态效果", "跟随系统"))):
+            top = 316 + index * 50
+            if index:
+                out.append(_rect(panel_x + 18, top, 920, 1, t["border"]))
+            out += [_text(panel_x + 30, top + 29, label, ink, weight=620), _rect(1260, top + 9, 124, 34, t["elevatedSurface"], radius=8, border=t["border"]), _text(1272, top + 30, choice, ink, size=12), _icon("right", 1360, top + 18, muted, 14)]
     else:
-        out += [rect(536, 244, 404, 202, t["surface"], 18), rect(960, 244, 450, 202, t["surface"], 18), rect(536, 470, 404, 244, t["surface"], 18), rect(960, 470, 450, 244, t["surface"], 18)]
-        out += [text(566, 284, "播放行为", 16, t["text"], 700), text(566, 324, "启动时恢复上次队列", 13, t["text"]), text(870, 324, "开启", 12, t["accent"], 700, "end"), text(566, 374, "自动回退", 13, t["text"]), text(870, 374, "开启", 12, t["accent"], 700, "end"), text(990, 284, "输出设备", 16, t["text"], 700), text(990, 322, "当前实际设备", 12, t["muted"]), rect(990, 338, 382, 48, t["surface2"], 12, t["border"]), text(1012, 368, "系统默认输出", 13, t["text"], 700), text(566, 510, "网络与缓存", 16, t["text"], 700), text(566, 548, "跟随系统代理", 13, t["text"]), text(566, 600, "缓存用量", 13, t["text"]), text(870, 600, "1.2 GB", 13, t["accent"], 700, "end"), text(990, 510, "诊断与维护", 16, t["text"], 700), text(990, 548, "插件健康", 13, t["text"]), text(1372, 548, "查看", 12, t["accent"], 700, "end"), text(990, 600, "数据库检查与恢复", 13, t["text"]), text(1372, 600, "打开", 12, t["accent"], 700, "end"), text(990, 652, "导出脱敏诊断包", 13, t["text"]), text(1372, 652, "导出", 12, t["accent"], 700, "end")]
-    out += [player(t), '</svg>']
-    return "".join(out)
+        out += [_rect(panel_x, y, 956, 176, t["surface"], radius=16, border=t["border"]), _text(panel_x + 18, y + 35, "播放行为", ink, size=20, weight=700)]
+        for index, label in enumerate(("启动时恢复上次队列", "来源失败时自动回退")):
+            top = y + 48 + index * 56
+            if index:
+                out.append(_rect(panel_x + 18, top, 920, 1, t["border"]))
+            out += [_text(panel_x + 30, top + 35, label, ink, weight=620), _rect(1355, top + 19, 20, 20, accent, radius=5), _icon("check", 1356, top + 20, t["onAccent"])]
+    return out + [_transport(t)]
 
 
-def write(name: str, content: str) -> None:
-    OUT.joinpath(name).write_text(content, encoding="utf-8")
+def _stage() -> list[str]:
+    tokens = TOKENS["stage"]
+    t = TOKENS["themes"]["dark"] | {
+        "surface": tokens["transportSurface"][:7], "textPrimary": tokens["lyricsPrimary"],
+    }
+    ink, muted, accent = tokens["lyricsPrimary"], tokens["lyricsSecondary"], tokens["lyricsHighlight"]
+    out = _canvas("ToneFerry 全屏播放", tokens["background"])
+    out += [
+        '<defs><radialGradient id="stage-halo" cx="25%" cy="42%" r="75%">'
+        f'<stop stop-color="{t["elevatedSurface"]}"/><stop offset="1" stop-color="{tokens["background"]}"/></radialGradient></defs>',
+        _rect(0, 0, WIDTH, PLAYER_TOP, "url(#stage-halo)"),
+        _choice(t, 24, 9, 134, "返回工作区", symbol="left"),
+        _text(1404, 33, "当前曲目", muted, size=12, anchor="end"),
+        _art("city", 128, 166, 360, 360, 16),
+        _text(128, 579, TRACKS[0][0], ink, size=28, weight=740),
+        _text(128, 608, f"{TRACKS[0][1]} · 本地音源", muted),
+        _icon("heart", 138, 634, ink), _choice(t, 171, 624, 96, "来源", symbol="device"), _icon("more", 282, 634, ink),
+    ]
+    lines = ("城市的灯火，落在晚风里", "你听见了吗，远处的回声", "把喜欢的声音带回桌面", "让每一次播放都有自己的方向", "再远的夜，也有一段旋律回应你")
+    for index, line in enumerate(lines):
+        active = index == 2
+        y = 292 + index * 58
+        if active:
+            out.append(_rect(600, y - 33, 3, 45, accent, radius=2))
+        out.append(_text(618 if active else 604, y, line, ink if active else muted, size=28 if active else 25, weight=760 if active else 630))
+    return out + [_transport(t, stage=True, use_art=True)]
 
 
-for theme in THEMES:
-    suffix = "-dark" if theme == "dark" else ""
-    write(f"toneferry-shell{suffix}-v1.svg", shell(theme))
-    write(f"toneferry-search{suffix}-v1.svg", search(theme))
-    write(f"toneferry-roaming{suffix}-v1.svg", roaming(theme))
-    write(f"toneferry-search-dropdown{suffix}-v1.svg", search_dropdown(theme))
-    write(f"toneferry-settings{suffix}-v1.svg", settings(theme, "播放"))
-    write(f"toneferry-appearance{suffix}-v1.svg", settings(theme, "外观"))
+def _source_scenarios(t: dict[str, str]) -> list[str]:
+    ink, muted, accent = t["textPrimary"], t["textSecondary"], t["accentText"]
+    out = _canvas("ToneFerry 音源场景", t["background"]) + [
+        _text(48, 66, "音源场景", ink, size=32, weight=740),
+        _text(48, 100, "首页主操作与搜索反馈", muted, size=16),
+    ]
+    examples = (
+        ("无可用音源", "启用本地音源", "本地音源已停用", "没有可搜索的音源", "提供「启用本地音源」与管理入口"),
+        ("仅本地 · 初次使用", "播放样例", "可打开本地音频文件", "只展示本地匹配", "显示「添加音源」入口"),
+        ("仅本地 · 恢复队列", "继续上次", "显示曲目、来源与进度", "和仅本地首次使用相同", "恢复后以暂停状态等待用户"),
+        ("仅在线音源", "搜索歌曲", "提供管理音源入口", "只展示在线结果", "键入仅查本地记录，提交才查在线"),
+        ("本地 + 在线", "继续上次", "本地文件入口仍可用", "找到 2 首，来自 2 个音源", "同一录音合并，显示「+1 个来源」"),
+        ("在线失败 · 本地可用", "继续上次", "本地曲目可继续播放", "已找到 1 首，来自 1 个音源", "保留结果，只重试失败音源"),
+        ("在线音源待登录", "登录到音源服务", "也可启用本地音源", "登录后可搜索在线歌曲", "授权完成后继续原查询"),
+        ("在线不可用 · 无本地", "重试在线音源", "连接失败提示保留", "当前无法完成搜索", "重试后继续原查询"),
+    )
+    for index, (label, action, home, result, note) in enumerate(examples):
+        x = 48 + index % 2 * 684
+        y = 128 + index // 2 * 180
+        center = x + 296
+        out += [
+            _rect(x, y, 660, 162, t["surface"], radius=16, border=t["border"]),
+            _text(x + 22, y + 33, label, ink, size=20, weight=720),
+            _rect(center - 18, y + 55, 1, 86, t["border"]),
+            _text(x + 22, y + 65, "首页", muted, size=12),
+            _text(center, y + 65, "搜索", muted, size=12),
+            _choice(t, x + 22, y + 74, 140, action, primary=True),
+            _text(x + 22, y + 138, home, muted),
+            _text(center, y + 99, result, accent, size=16, weight=680),
+            _text(center, y + 128, note, muted),
+        ]
+    return out
+
+
+def _write(name: str, content: list[str]) -> None:
+    DESIGN.joinpath("svg", f"toneferry-{name}.svg").write_text("\n".join(content + ["</svg>\n"]), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    for theme in ("light", "dark"):
+        t = TOKENS["themes"][theme]
+        suffix = "-dark" if theme == "dark" else ""
+        _write(f"shell{suffix}-v1", _home(t))
+        _write(f"search{suffix}-v1", _search(t))
+        _write(f"search-dropdown{suffix}-v1", _home(t, dropdown=True))
+        _write(f"roaming{suffix}-v1", _roaming(t))
+        _write(f"settings{suffix}-v1", _settings(t, "播放"))
+        _write(f"appearance{suffix}-v1", _settings(t, "外观"))
+        _write(f"source-states{suffix}-v1", _source_scenarios(t))
+    _write("immersive-2d-v2", _stage())

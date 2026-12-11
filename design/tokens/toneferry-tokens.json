@@ -20,8 +20,8 @@
       "elevatedSurface": "#F0F4FA",
       "border": "#E3EAF3",
       "textPrimary": "#10233D",
-      "textSecondary": "#60738D",
-      "textMuted": "#8A98AA",
+      "textSecondary": "#526681",
+      "textMuted": "#5C6F87",
       "accent": "#0F9F93",
       "accentText": "#0F766E",
       "onAccent": "#FFFFFF",
@@ -73,8 +73,8 @@
     "background": "#0E1524",
     "overlaySurface": "#0E1524CC",
     "lyricsPrimary": "#FFFFFF",
-    "lyricsSecondary": "#FFFFFF80",
-    "lyricsHighlight": "#43D6C566",
+    "lyricsSecondary": "#C3CFDF",
+    "lyricsHighlight": "#43D6C5",
     "transportSurface": "#0E1524CC"
   },
   "motion": {

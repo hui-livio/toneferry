@@ -1,0 +1,1188 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>ToneFerry 交互原型</title>
+  <link rel="icon" href="../assets/branding/toneferry-icon.svg" type="image/svg+xml">
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f6f8fc; --surface: #fff; --raised: #f0f4fa; --line: #e3eaf3;
+      --ink: #10233d; --muted: #526681; --accent: #0f9f93; --accent-ink: #0f766e;
+      --on-accent: #fff; --focus: #2563eb; --error-ink: #a93221; --warning-ink: #855a04; --scrim: #10233d99;
+      --stage-bg: #0e1524; --stage-glass: #0e1524cc; --stage-accent: #43d6c5;
+      --shadow: 0 14px 36px #10233d1f, 0 2px 6px #10233d0a;
+      --size: 1; --motion: 160ms; --sidebar: 216px;
+      font: 450 calc(14px * var(--size))/1.5 Inter, system-ui, "Noto Sans CJK SC", sans-serif;
+    }
+    [data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #0e1524; --surface: #162033; --raised: #1b273a; --line: #27364b;
+      --ink: #f2f6fc; --muted: #b5c2d4; --accent: #43d6c5; --accent-ink: #43d6c5;
+      --on-accent: #0e1524; --focus: #5a9bff; --error-ink: #ff9278; --warning-ink: #e5b74a; --scrim: #0009;
+      --shadow: 0 14px 36px #0004;
+    }
+    [data-theme="contrast"] {
+      color-scheme: dark;
+      --bg: #000; --surface: #000; --raised: #111; --line: #fff;
+      --ink: #fff; --muted: #fff; --accent: #0ff; --accent-ink: #0ff;
+      --on-accent: #000; --focus: #ff0; --error-ink: #ff7f7f; --warning-ink: #ff0; --scrim: #000c;
+      --stage-bg: #000; --stage-glass: #000; --stage-accent: #0ff; --shadow: none;
+    }
+    :root[data-accent="blue"] { --accent: #2563eb; --accent-ink: #1d4ed8; }
+    :root[data-accent="coral"] { --accent: #e45f45; --accent-ink: #ad3e2b; }
+    [data-theme="dark"][data-accent="blue"] { --accent: #5a9bff; --accent-ink: #86b5ff; }
+    [data-theme="dark"][data-accent="coral"] { --accent: #ff9278; --accent-ink: #ffab98; }
+    [data-reduce="true"] { --motion: 0ms; }
+    [data-reduce="true"] :where(.icon-button, .button, .nav-button, .suggestion, .mode):active { transform: none; }
+    *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html, body { margin: 0; height: 100%; }
+    body { background: var(--bg); color: var(--ink); overflow: hidden; }
+    button, input, select { color: inherit; font: inherit; }
+    button { border: 0; background: none; cursor: pointer; padding: 0; }
+    button:disabled { opacity: .48; cursor: default; }
+    button, select, input { -webkit-tap-highlight-color: transparent; }
+    :focus-visible, main:focus-visible h1 { outline: 2px solid var(--focus); outline-offset: 3px; }
+    main:focus { outline: none; }
+    img { display: block; max-width: 100%; }
+    h1, h2, h3, p { margin: 0; }
+    h1 { font-size: 2rem; line-height: 1.18; letter-spacing: -.035em; }
+    h2 { font-size: 1.43rem; line-height: 1.24; letter-spacing: -.02em; }
+    h3 { font-size: 1.14rem; line-height: 1.3; }
+    small, .small, kbd { font-size: .86rem; }
+    .muted { color: var(--muted); }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .icon { width: 18px; height: 18px; flex: 0 0 auto; vertical-align: middle; }
+    .icon-button, .button, .nav-button, .suggestion, .mode {
+      transition: background-color var(--motion) ease-out, color var(--motion) ease-out, transform var(--motion) ease-out;
+    }
+    .icon-button { display: inline-grid; place-items: center; position: relative; flex: 0 0 auto; width: 36px; height: 36px; border-radius: 10px; transition-property: background-color, transform; }
+    .icon-button:hover:not(:disabled), .nav-button:hover, .suggestion:hover, .mode:hover { background: var(--raised); }
+    .icon-button[aria-pressed="true"], .nav-button[aria-current="page"] { color: var(--accent-ink); background: color-mix(in srgb, var(--accent) 11%, var(--surface)); }
+    .button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 38px; padding: 6px 14px; border-radius: 10px; font-weight: 650; text-align: center; }
+    .button.primary { background: var(--accent-ink); color: var(--on-accent); }
+    .button.secondary { background: var(--surface); border: 1px solid var(--line); }
+    .button.quiet { color: var(--accent-ink); }
+    .button.quiet:hover, .button.secondary:hover { background: var(--raised); }
+    :where(.icon-button, .button, .nav-button, .suggestion, .mode):active:not(:disabled) { transition-duration: 0ms; transform: scale(.975); }
+    .material { background: var(--surface); background: color-mix(in srgb, var(--surface) 94%, transparent); backdrop-filter: blur(18px) saturate(115%); }
+    [data-theme="dark"] .material { box-shadow: none; }
+    [data-theme="contrast"] .material { background: var(--surface); backdrop-filter: none; }
+    @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+      .material { background: var(--surface); backdrop-filter: none; }
+    }
+    .topbar { position: absolute; inset: 0 0 auto; height: 56px; display: grid; grid-template-columns: 1fr minmax(240px, 440px) 1fr; align-items: center; gap: 16px; padding: 0 24px; z-index: 4; border-bottom: 1px solid var(--line); }
+    .branding, .top-actions, .controls, .player-left, .player-right, .section-header, .actions { display: flex; align-items: center; gap: 10px; }
+    .branding img { width: 28px; height: 28px; }
+    .wordmark { font-size: 1.16rem; letter-spacing: -.035em; font-weight: 720; }
+    .top-actions { justify-content: flex-end; }
+    .scenario-label { color: var(--muted); font-size: .86rem; white-space: nowrap; }
+    .scenario { font-size: .86rem; width: min(12.5rem, 100%); }
+    .search-form { position: relative; min-width: 0; }
+    .search-field { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 8px 0 12px; border-radius: 10px; background: var(--raised); border: 1px solid var(--line); color: var(--muted); }
+    .search-field:focus-within { box-shadow: 0 0 0 2px var(--focus); }
+    .search-field input { flex: 1; min-width: 0; padding: 5px 0; border: 0; background: transparent; outline: none; color: var(--ink); }
+    .search-field input::placeholder { color: var(--muted); opacity: 1; }
+    kbd { font-family: inherit; padding: 1px 5px; border: 1px solid var(--line); border-radius: 5px; white-space: nowrap; }
+    .suggestions { position: absolute; inset: calc(100% + 8px) 0 auto; max-height: min(60vh, 390px); overflow: auto; border: 1px solid var(--line); border-radius: 16px; padding: 8px; background: var(--surface); box-shadow: var(--shadow); transform-origin: top; animation: suggest-in var(--motion) ease-out; }
+    @keyframes suggest-in { from { opacity: 0; transform: translateY(-4px); } }
+    .suggestion-group, .suggestion-footer { padding: 8px 10px; color: var(--muted); font-size: .86rem; }
+    .suggestion-footer { border-top: 1px solid var(--line); margin-top: 4px; }
+    .suggestion { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 42px; padding: 6px 10px; text-align: left; border-radius: 8px; }
+    .suggestion[aria-selected="true"] { background: var(--raised); box-shadow: inset 2px 0 var(--accent); }
+    .suggestion strong, .suggestion small { display: block; }
+    .sidebar { position: absolute; inset: 56px auto 88px 0; width: var(--sidebar); padding: 22px 12px; background: var(--surface); border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; overflow: auto; }
+    .nav-button { min-height: 42px; padding: 6px 12px; border-radius: 10px; display: flex; align-items: center; gap: 12px; text-align: left; color: var(--muted); }
+    .nav-button[aria-current="page"] { box-shadow: inset 3px 0 var(--accent); font-weight: 700; }
+    .sidebar-source { margin-top: auto; border-top: 1px solid var(--line); }
+    main { position: absolute; inset: 56px 0 72px var(--sidebar); overflow: auto; padding: 24px 36px 44px; scrollbar-gutter: stable; }
+    .content { max-width: 1480px; margin: 0 auto; }
+    .page-heading { margin-bottom: 20px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .page-heading p { margin-top: 6px; }
+    .hero { position: relative; overflow: hidden; isolation: isolate; display: flex; align-items: center; min-height: 232px; padding: 32px; border-radius: 16px; border: 1px solid var(--line); background: var(--surface); }
+    .hero-photo { position: absolute; z-index: -2; inset: 0 0 0 auto; width: 61%; height: 100%; object-fit: cover; object-position: 50% 57%; }
+    .hero:has(.hero-photo)::after { content: ""; position: absolute; z-index: -1; inset: 0; background: linear-gradient(90deg, var(--surface) 40%, color-mix(in srgb, var(--surface) 88%, transparent) 46%, transparent 74%); }
+    [data-theme="contrast"] .hero-photo { display: none; }
+    [data-large="true"] .hero:has(.hero-photo)::after { background: linear-gradient(90deg, var(--surface) 76%, transparent); }
+    .hero-content { width: min(100%, 26rem); }
+    .hero h2 { margin: 6px 0 8px; font-size: clamp(1.6rem, 3vw, 2.55rem); line-height: 1.15; letter-spacing: -.045em; overflow-wrap: anywhere; }
+    .hero .actions { flex-wrap: wrap; margin-top: 18px; }
+    .section { margin-top: 24px; }
+    .section-header { justify-content: space-between; margin-bottom: 10px; }
+    .cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+    .album-card { display: grid; gap: 10px; padding: 10px; min-width: 0; text-align: left; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; }
+    .album-card:hover { border-color: var(--accent); }
+    .album-photo { position: relative; overflow: hidden; border-radius: 10px; background: var(--raised); }
+    .album-photo img, .album-photo .cover { width: 100%; height: clamp(92px, 14vh, 132px); border-radius: 0; object-fit: cover; }
+    .album-copy { padding: 0 3px 3px; display: grid; gap: 3px; }
+    .album-copy strong, .album-copy small, .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+    .photo-play { position: absolute; bottom: 8px; right: 8px; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; color: #10233d; background: #fff; }
+    .surface, .rows { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; }
+    .surface { padding: 18px; }
+    .source-row, .track-row, .setting-row { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 14px; }
+    .source-row .button, .setting-row > :last-child { margin-left: auto; }
+    .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); display: inline-block; flex: 0 0 auto; }
+    .status-dot.off { background: var(--error-ink); }
+    .status-dot.attention { background: var(--warning-ink); }
+    .provider-copy { min-width: 0; flex: 1; }
+    .provider-copy p { overflow-wrap: anywhere; }
+    .source-action { flex-shrink: 0; }
+    .source-badge { display: inline-block; flex: 0 0 auto; color: var(--muted); font-size: .86rem; white-space: nowrap; }
+    .rows > * + *, .setting-row + .setting-row { border-top: 1px solid var(--line); }
+    .track-row.current { background: color-mix(in srgb, var(--accent) 9%, var(--surface)); border-radius: 10px; }
+    .track-main { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; text-align: left; border-radius: 8px; }
+    .track-main:hover strong { color: var(--accent-ink); }
+    .track-main span:not(.cover) { min-width: 0; }
+    .track-main strong, .track-main small { display: block; }
+    .track-actions { display: flex; align-items: center; gap: 3px; }
+    .cover { width: 40px; height: 40px; border-radius: 8px; object-fit: cover; background: var(--raised); display: grid; place-items: center; flex: 0 0 auto; }
+    .search-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 280px); gap: 20px; align-items: start; }
+    .search-layout .surface p { margin: 8px 0; }
+    .source-toggle { display: none; }
+    .result-kicker { margin: 0 0 10px; }
+    .empty { text-align: center; padding: 36px 18px; }
+    .empty p { margin: 8px auto 12px; max-width: 38ch; }
+    .modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+    .mode { min-width: 0; min-height: 64px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; color: var(--ink); background: var(--surface); display: flex; align-items: center; gap: 10px; text-align: left; }
+    .mode[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+    .mode strong, .mode small { display: block; }
+    .mode-icon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; background: var(--raised); color: var(--accent-ink); flex: 0 0 auto; }
+    .settings-grid { display: grid; grid-template-columns: minmax(128px, 180px) minmax(0, 1fr); gap: 16px; align-items: start; }
+    .settings-nav { padding: 6px; display: grid; gap: 4px; }
+    .preferences { display: grid; gap: 14px; }
+    .preferences h2 { margin-bottom: 10px; }
+    .setting-row:first-child { border-top: 0; }
+    .setting-row label { font-weight: 620; }
+    select { border: 1px solid var(--line); background: var(--raised); border-radius: 8px; min-height: 34px; padding: 4px 8px; max-width: 100%; }
+    input[type="checkbox"] { accent-color: var(--accent-ink); width: 18px; height: 18px; }
+    .theme-choices { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+    .theme-choice { text-align: left; min-height: 58px; padding: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); }
+    .theme-choice[aria-pressed="true"] { color: var(--accent-ink); border-color: var(--accent-ink); box-shadow: inset 0 0 0 1px var(--accent-ink); font-weight: 700; }
+    .player { position: absolute; inset: auto 0 0; height: 88px; z-index: 3; border-top: 1px solid var(--line); padding: 7px 24px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, 2fr) minmax(0, 1fr); gap: 14px; align-items: center; }
+    .player-left { min-width: 0; }
+    .track-open { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; text-align: left; gap: 10px; border-radius: 10px; }
+    .track-open .cover { width: 48px; height: 48px; }
+    .track-open strong, .track-open small { display: block; }
+    .transport { min-width: 0; }
+    .controls { justify-content: center; gap: 6px; }
+    .main-play { width: 40px; height: 40px; border-radius: 50%; background: var(--ink); color: var(--surface); }
+    .main-play:hover:not(:disabled) { background: var(--accent-ink); color: var(--on-accent); }
+    .progress { display: flex; align-items: center; gap: 8px; }
+    .progress output { font: 520 .8rem/1 Inter, system-ui, sans-serif; font-variant-numeric: tabular-nums; color: var(--muted); }
+    .range { width: 100%; min-width: 32px; height: 24px; appearance: none; background: transparent; margin: 0; cursor: pointer; touch-action: none; }
+    .range:disabled { opacity: .48; cursor: default; }
+    .range::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--accent) var(--fraction, 0%), var(--track) var(--fraction, 0%)); }
+    .range::-moz-range-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--accent) var(--fraction, 0%), var(--track) var(--fraction, 0%)); }
+    .range::-webkit-slider-thumb { appearance: none; width: 12px; height: 12px; margin-top: -4px; border-radius: 50%; border: 2px solid var(--accent-ink); background: var(--surface); }
+    .range::-moz-range-thumb { width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--accent-ink); background: var(--surface); }
+    .range { --track: color-mix(in srgb, var(--muted) 32%, var(--surface)); }
+    .player-right { justify-content: flex-end; gap: 3px; }
+    .volume { max-width: 92px; }
+    .status { position: fixed; z-index: 6; bottom: 100px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 32px); border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow); padding: 8px 14px; }
+    .player-error { position: fixed; z-index: 6; bottom: 92px; inset-inline: 20px; border: 1px solid var(--error-ink); border-radius: 10px; color: var(--error-ink); background: var(--surface); padding: 6px 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .stage {
+      position: absolute; inset: 0; background: var(--stage-bg); color: #fff; isolation: isolate; overflow: hidden;
+      --surface: var(--stage-bg); --raised: #ffffff18; --line: #ffffff33; --muted: #c3cfdf; --accent-ink: var(--stage-accent);
+    }
+    .stage::before { content: ""; position: absolute; inset: -60px; z-index: -1; background: linear-gradient(90deg, #0e1524c9, #0e1524f2 63%), var(--stage-art, none) center / cover; filter: blur(30px); }
+    [data-theme="contrast"] .stage::before { display: none; }
+    .stage-top { min-height: 56px; padding: 8px 24px; display: flex; align-items: center; justify-content: space-between; }
+    .stage-top .button:hover { background: #ffffff19; }
+    .stage-body { position: absolute; inset: 56px 0 104px; margin: auto; width: min(100%, 1296px); padding: 26px 56px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); gap: clamp(24px, 6vw, 96px); align-items: center; overflow: auto; }
+    .stage-album { max-width: 360px; }
+    .stage-album .cover { width: 100%; height: auto; aspect-ratio: 1; border-radius: 16px; box-shadow: 0 14px 40px #0004; }
+    .stage-album h1 { margin: 16px 0 4px; }
+    .stage-album p { color: #c3cfdf; }
+    .stage-album .actions { margin-top: 12px; flex-wrap: wrap; }
+    .stage-album .icon-button:hover { background: #ffffff19; }
+    .stage-empty { grid-column: 1 / -1; max-width: 600px; width: 100%; justify-self: center; }
+    .lyric { display: block; padding: 9px 0; margin: 3px 0; border-radius: 6px; text-align: left; color: #c3cfdf; font-size: var(--lyric-font, 1.8rem); font-weight: 630; line-height: 1.3; transition: color var(--motion) ease-out; }
+    .lyric[aria-current="true"] { color: #fff; font-weight: 760; box-shadow: -3px 0 var(--stage-accent); padding-left: 14px; }
+    .lyric:hover { color: #fff; }
+    body[data-stage="true"] .player {
+      color-scheme: dark; color: #f2f6fc; background: var(--stage-glass); border-color: #ffffff22;
+      --ink: #f2f6fc; --muted: #c3cfdf; --accent: var(--stage-accent); --accent-ink: var(--stage-accent);
+      --on-accent: #0e1524; --surface: var(--stage-bg); --raised: #ffffff18;
+    }
+    [data-stage="true"] .player .main-play { color: var(--stage-bg); }
+    [data-stage="true"] .player .track-open { cursor: default; }
+    [data-stage="true"] .stage :focus-visible, [data-stage="true"] .player :focus-visible { outline-color: var(--stage-accent); }
+    @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+      body[data-stage="true"] .player { background: var(--stage-bg); backdrop-filter: none; }
+    }
+    dialog { color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 16px; width: min(440px, calc(100% - 32px)); max-height: calc(100% - 32px); padding: 0; box-shadow: var(--shadow); }
+    dialog::backdrop { background: var(--scrim); }
+    dialog.drawer { position: fixed; inset: 64px 12px 96px auto; margin: 0; height: auto; z-index: 5; }
+    [data-stage="true"] dialog { color-scheme: dark; --ink: #f2f6fc; --muted: #c3cfdf; --surface: #162033; --raised: #1b273a; --line: #27364b; --accent: var(--stage-accent); --accent-ink: var(--stage-accent); --on-accent: #0e1524; --focus: var(--stage-accent); }
+    [data-theme="contrast"] [data-stage="true"] dialog { --surface: #000; --raised: #111; --line: #fff; }
+    dialog[open] { animation: panel-in var(--motion) ease-out; }
+    @keyframes panel-in { from { opacity: 0; transform: translateX(6px); } }
+    .dialog-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; background: var(--surface); border-bottom: 1px solid var(--line); }
+    .dialog-body { padding: 14px; }
+    .dialog-body p + .actions { margin-top: 14px; }
+    .dialog-body .track-row { flex-wrap: wrap; }
+    .dialog-body .track-main { flex-basis: 45%; }
+    .dialog-body .track-row .source-badge { display: none; }
+    @media (max-width: 1199px) {
+      :root { --sidebar: 64px; }
+      .scenario-label { display: none; }
+      .sidebar { padding-inline: 8px; }
+      .sidebar .nav-button { justify-content: center; padding-inline: 0; }
+      .sidebar .nav-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    }
+    @media (max-width: 1099px) {
+      .search-layout { grid-template-columns: minmax(0, 1fr); }
+      .source-status { display: none; }
+      .source-toggle { display: inline-flex; }
+    }
+    @media (max-width: 1023px) { .volume { max-width: 56px; } }
+    @media (max-width: 720px) {
+      .topbar { grid-template-columns: auto minmax(0, 1fr) auto; padding: 0 8px; gap: 8px; }
+      .wordmark, .search-field kbd { display: none; }
+      .scenario { max-width: 136px; }
+      .source-badge { display: none; }
+      main { padding: 16px 12px 50px; }
+      .hero { padding: 16px; }
+      .hero:has(.hero-photo)::after { background: linear-gradient(90deg, var(--surface) 55%, transparent); }
+      .cards, .modes { grid-template-columns: 1fr; }
+      .settings-grid { grid-template-columns: 1fr; }
+      .settings-nav { display: flex; flex-wrap: wrap; }
+      .theme-choices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .player { grid-template-columns: minmax(0, 1fr) auto; gap: 3px; padding: 4px 8px; }
+      .player-left { display: none; }
+      .player-right { flex-wrap: wrap; max-width: 132px; gap: 0; }
+      .player-right .icon-button { width: 28px; height: 28px; }
+      .stage-body { padding: 16px; grid-template-columns: 1fr; }
+      .stage-album .cover { max-width: 140px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar material" id="topbar">
+    <div class="branding"><img src="../assets/branding/toneferry-icon.svg" alt=""><span class="wordmark">ToneFerry</span></div>
+    <form class="search-form" id="search-form" role="search">
+      <label class="sr-only" for="search-input">搜索歌曲、歌手或专辑</label>
+      <div class="search-field">
+        <span id="search-icon" aria-hidden="true"></span>
+        <input id="search-input" type="text" role="combobox" aria-autocomplete="list" aria-controls="suggestions" aria-expanded="false" autocomplete="off" placeholder="搜索歌曲、歌手或专辑">
+        <kbd aria-hidden="true">Ctrl K</kbd>
+      </div>
+      <div class="suggestions" id="suggestions" role="listbox" aria-label="搜索建议" hidden></div>
+    </form>
+    <div class="top-actions">
+      <label class="sr-only" for="scenario">原型音源场景</label>
+      <span class="scenario-label" aria-hidden="true">音源场景</span>
+      <select class="scenario" id="scenario" title="切换演示音源场景"></select>
+      <span id="top-actions"></span>
+    </div>
+  </header>
+  <nav class="sidebar" id="sidebar" aria-label="主导航"></nav>
+  <main id="workspace" tabindex="-1"><div class="content" id="content"></div></main>
+  <section class="stage" id="stage" aria-label="全屏播放" hidden>
+    <header class="stage-top" id="stage-top"></header>
+    <div class="stage-body">
+      <div class="stage-album" id="stage-album"></div>
+      <div id="lyrics" aria-label="歌词"></div>
+    </div>
+  </section>
+  <footer class="player material" id="player" aria-label="播放控制栏">
+    <div class="player-left" id="track-info"></div>
+    <div class="transport">
+      <div class="controls" id="controls"></div>
+      <div class="progress">
+        <output id="elapsed" aria-hidden="true">00:00</output>
+        <input class="range" id="progress" type="range" min="0" max="252" step="0.1" value="95" aria-label="播放进度">
+        <output id="duration" aria-hidden="true">04:12</output>
+      </div>
+    </div>
+    <div class="player-right">
+      <span id="mute-control"></span>
+      <input class="range volume" id="volume" type="range" min="0" max="100" value="72" aria-label="音量">
+      <span id="player-actions" class="actions"></span>
+    </div>
+  </footer>
+  <div id="status" class="status" hidden></div>
+  <div id="announcement" class="sr-only" role="status"></div>
+  <div id="player-error" class="player-error" role="alert" hidden></div>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <div class="dialog-head"><h2 id="dialog-title"></h2><span id="dialog-close"></span></div>
+    <div class="dialog-body" id="dialog-body"></div>
+  </dialog>
+  <input id="files" type="file" accept="audio/*,.flac,.opus,.m4a,.ogg" multiple hidden>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const icons = {
+      home: '<path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 21v-7h6v7"/>',
+      search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
+      roaming: '<circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5z"/>',
+      queue: '<path d="M4 6h16M4 12h16M4 18h9m5-3v6m-3-3h6"/>',
+      list: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+      heart: '<path d="M20.8 8.6c0 4.7-8.8 10.2-8.8 10.2S3.2 13.3 3.2 8.6c0-4.4 6-5.7 8.8-1.9 2.8-3.8 8.8-2.5 8.8 1.9Z"/>',
+      settings: '<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.5" fill="var(--surface)"/><circle cx="15" cy="17" r="2.5" fill="var(--surface)"/>',
+      folder: '<path d="M3 7.5v11h18V9H11L9 6H4a1 1 0 0 0-1 1.5Z"/>',
+      music: '<path d="M9 18V6l10-2v12M9 10l10-2"/><ellipse cx="6.5" cy="18" rx="2.5" ry="2"/><ellipse cx="16.5" cy="16" rx="2.5" ry="2"/>',
+      clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+      play: '<path d="M8 4.5v15l12-7.5z" fill="currentColor" stroke="none"/>',
+      pause: '<path d="M8 5h3v14H8zm6 0h3v14h-3z" fill="currentColor" stroke="none"/>',
+      previous: '<path d="M19 5 8 12l11 7zM5 5h2v14H5z" fill="currentColor" stroke="none"/>',
+      next: '<path d="m5 5 11 7-11 7zM17 5h2v14h-2z" fill="currentColor" stroke="none"/>',
+      shuffle: '<path d="M3 6h2c4 0 6 12 10 12h5m-3-3 3 3-3 3M3 18h2c1.5 0 3-2 4-4m3-4c1-2 2-4 4-4h4m-3-3 3 3-3 3"/>',
+      repeat: '<path d="M4 10V8a3 3 0 0 1 3-3h13m-3-3 3 3-3 3m3 6v2a3 3 0 0 1-3 3H4m3-3-3 3 3 3"/>',
+      repeatOne: '<path d="M4 10V8a3 3 0 0 1 3-3h13m-3-3 3 3-3 3m3 6v2a3 3 0 0 1-3 3H4m3-3-3 3 3 3M11 11l2-1v5"/>',
+      volume: '<path d="M3 10h4l5-4v12l-5-4H3zm12.5.2a3 3 0 0 1 0 3.6M18.5 7a7 7 0 0 1 0 10"/>',
+      muted: '<path d="M3 10h4l5-4v12l-5-4H3zm13 0 5 5m0-5-5 5"/>',
+      device: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6m-3-4v4"/>',
+      expand: '<path d="M9 4H4v5m11-5h5v5m0 6v5h-5M4 15v5h5"/>',
+      more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+      left: '<path d="m14 6-6 6 6 6"/>',
+      right: '<path d="m10 6 6 6-6 6"/>',
+      up: '<path d="m6 14 6-6 6 6"/>',
+      down: '<path d="m6 10 6 6 6-6"/>',
+      close: '<path d="m6 6 12 12m0-12L6 18"/>',
+      remove: '<path d="M4 7h16m-14 0 1 13h10l1-13M9 7V4h6v3m-5 4v5m4-5v5"/>',
+      spark: '<path d="M12 2c0 6 4 10 10 10-6 0-10 4-10 10 0-6-4-10-10-10 6 0 10-4 10-10z"/>',
+      moon: '<path d="M21 14a9 9 0 1 1-11-11 8 8 0 0 0 11 11Z"/>',
+      sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>',
+      headphones: '<path d="M4 14v-2a8 8 0 0 1 16 0v2M4 14h3v6H4zm13 0h3v6h-3z"/>',
+      bolt: '<path d="M13 2 5 14h6l-1 8 9-12h-6z"/>',
+      check: '<path d="m5 12 4 4L19 6"/>',
+    };
+    const icon = (name) => `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
+    const escape = (text) => String(text).replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
+    const control = (name, label, action, value = '', extra = '') => `<button type="button" class="icon-button" data-act="${action}" data-value="${escape(value)}" aria-label="${label}" title="${label}" ${extra}>${icon(name)}</button>`;
+    const button = (label, action, value = '', style = 'quiet', name = '') => `<button type="button" class="button ${style}" data-act="${action}" data-value="${escape(value)}">${name ? icon(name) : ''}${label}</button>`;
+    const navItems = { home: '首页', search: '搜索', roaming: '漫游', queue: '队列', heart: '收藏', settings: '设置' };
+    const settingsItems = { playback: '播放', device: '设备', sources: '音源', appearance: '外观', diagnostics: '诊断' };
+    const songs = new Map([
+      ['city', { id: 'city', title: '晚风里的城市', artist: 'ToneFerry Sessions', album: '城市来信', art: 'city', duration: 252, sources: ['local', 'online'] }],
+      ['dawn', { id: 'dawn', title: '晨光漫游', artist: '岛屿来信', album: '日出之前', art: 'dawn', duration: 217 }],
+      ['forest', { id: 'forest', title: '专注工作流', artist: '林间声景', album: '安静时刻', art: 'forest', duration: 328 }],
+      ['bay', { id: 'bay', title: '海边的晚风', artist: '岛屿来信', album: '潮汐', art: 'dawn', duration: 224, sources: ['online'] }],
+      ['sample', { id: 'sample', title: 'ToneFerry 样例', artist: 'ToneFerry', duration: 1.8, url: '../assets/audio/sample.flac' }],
+    ]);
+    const modes = [
+      ['熟悉模式', '播放熟悉的歌曲', 'heart', 'city'], ['新鲜模式', '发现较少播放的歌曲', 'spark', 'dawn'], ['抖音漫游', '短视频热门风格', 'music'],
+      ['DJ 模式', '连续节拍与混音感', 'headphones'], ['图书馆', '低干扰、适合阅读', 'list', 'forest'], ['Chill 放松', '慢节奏、松弛氛围', 'roaming', 'dawn'],
+      ['快乐时光', '明亮、轻快、适合日常', 'sun', 'dawn'], ['小酒馆', '夜晚人声与微醺氛围', 'music', 'city'], ['深夜 EMO', '深夜情绪向歌曲', 'moon', 'city'],
+      ['助眠模式', '舒缓、低刺激', 'moon', 'forest'], ['动感健身', '高能量、适合运动', 'bolt'], ['洗澡', '轻松、随手播放', 'music'],
+      ['电音', '电子节拍与合成器', 'bolt'], ['好运', '轻快、积极的歌曲', 'spark', 'dawn'], ['粤语', '粤语歌曲', 'music'],
+      ['通勤必听', '适合通勤路上的歌曲', 'roaming', 'city'], ['失恋必听', '失恋情绪向歌曲', 'heart'], ['躺平', '慢节奏、低压力', 'moon', 'forest'],
+      ['欧美', '欧美歌曲', 'headphones'], ['打扫', '适合家务和整理', 'sun'], ['国风', '国风与华语氛围', 'music'],
+    ];
+    const lyricLines = [
+      [12, '城市的灯火，落在晚风里'], [47, '你听见了吗，远处的回声'], [89, '把喜欢的声音带回桌面'],
+      [133, '让每一次播放都有自己的方向'], [182, '再远的夜，也有一段旋律回应你'],
+    ];
+    const state = {
+      page: 'home', category: 'playback', query: '', didSearch: false, stage: false, mode: '', roamingEmpty: false,
+      current: 'city', currentSource: 'local', time: 95, playing: false, muted: false, volume: 72, shuffle: false, repeat: 0,
+      queue: ['city', 'dawn', 'forest'], recent: ['city', 'dawn', 'forest'], favorites: new Set(['forest']), searches: ['晚风', 'ToneFerry'],
+      theme: 'system', accent: 'teal', size: '100', reduce: 'system', local: 'ready', online: 'absent', restore: true, fallback: true, device: 'default',
+      lyricSize: 'mid', lyricOffsets: new Map(), panel: '', panelTrack: null,
+    };
+    const providers = { local: '本地音源', online: '参考在线音源' };
+    const scenarios = {
+      none: { label: '无可用音源', local: 'disabled', online: 'absent' },
+      local: { label: '仅本地 · 恢复队列', local: 'ready', online: 'absent', resume: true },
+      fresh: { label: '仅本地 · 初次使用', local: 'ready', online: 'absent' },
+      online: { label: '仅在线音源', local: 'disabled', online: 'ready' },
+      mixed: { label: '本地 + 在线', local: 'ready', online: 'ready', resume: true },
+      partial: { label: '在线失败 · 本地可用', local: 'ready', online: 'failed', resume: true },
+      login: { label: '在线音源待登录', local: 'disabled', online: 'login' },
+      offline: { label: '在线不可用 · 无本地', local: 'disabled', online: 'failed' },
+    };
+    const themes = { system: '跟随系统', light: '浅色', dark: '深色', contrast: '高对比' };
+    const darkPreference = matchMedia('(prefers-color-scheme: dark)');
+    const motionPreference = matchMedia('(prefers-reduced-motion: reduce)');
+    const audio = new Audio();
+    let audioId = null;
+    let preview = null;
+    let statusTimer;
+    let focusedSuggestion = -1;
+    let searchOrigin;
+    let stageOrigin;
+    let dialogOrigin;
+    let openFileCount = 0;
+    const current = () => songs.get(state.current);
+    const sourceIds = (track) => track?.sources ?? ['local'];
+    const readySources = (track) => sourceIds(track).filter((id) => state[id] === 'ready');
+    const providerStatus = (id) => ({ ready: '可用', disabled: '已停用', absent: '尚未添加', failed: '连接失败', login: '需要登录' })[state[id]];
+    const timeLabel = (seconds) => `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+    const cover = (track) => track?.art ? `<img class="cover" src="art/${track.art}.jpg" alt="">` : `<span class="cover" aria-hidden="true">${icon('music')}</span>`;
+    const heading = (title, meta = '', action = '') => `<header class="page-heading"><div><h1>${title}</h1>${meta ? `<p class="muted">${meta}</p>` : ''}</div>${action}</header>`;
+    const empty = (title, message, action = '') => `<div class="surface empty"><h2>${title}</h2><p class="muted">${message}</p>${action}</div>`;
+    const importAction = (style = 'primary') => state.local === 'ready' ? button('打开文件', 'open-file', '', style, 'folder') : button('启用本地音源', 'enable-local', '', style);
+    const volume = $('volume');
+    const progress = $('progress');
+    const search = $('search-input');
+    const suggestions = $('suggestions');
+    const dialog = $('dialog');
+
+    function applyAppearance() {
+      const root = document.documentElement;
+      const theme = state.theme === 'system' ? (darkPreference.matches ? 'dark' : 'light') : state.theme;
+      root.dataset.theme = theme;
+      root.dataset.accent = theme === 'contrast' ? 'teal' : state.accent;
+      root.dataset.reduce = state.reduce === 'on' || (state.reduce === 'system' && motionPreference.matches);
+      root.dataset.large = Number(state.size) >= 150;
+      root.style.setProperty('--size', Number(state.size) / 100);
+    }
+
+    function inform(message, visual = true) {
+      $('announcement').textContent = message;
+      if (!visual) return;
+      $('status').textContent = message;
+      $('status').hidden = false;
+      clearTimeout(statusTimer);
+      statusTimer = setTimeout(() => { $('status').hidden = true; }, 2400);
+    }
+
+    function renderNav() {
+      $('sidebar').innerHTML = Object.entries(navItems).map(([id, label]) => `<button type="button" class="nav-button" data-act="nav" data-value="${id}" title="${label}" ${state.page === id ? 'aria-current="page"' : ''}>${icon(id)}<span class="nav-label">${label}</span></button>`).join('')
+        + `<button type="button" class="nav-button sidebar-source" data-act="settings" data-value="sources" title="管理音源">${icon('device')}<span class="nav-label">管理音源</span></button>`;
+    }
+
+    function providerAction(id) {
+      if (state[id] === 'login') return button('登录', 'panel', 'login');
+      if (state[id] === 'failed') return button('重试', 'retry-online');
+      if (state[id] === 'disabled') return button('启用', 'enable-local');
+      if (state[id] === 'absent') return button('添加音源', 'add-online');
+      return '';
+    }
+
+    function providerRows(results = null) {
+      return `<div class="rows">${Object.entries(providers).map(([id, name]) => {
+        const count = results?.filter((track) => readySources(track).includes(id)).length;
+        const note = count === undefined || state[id] !== 'ready' ? providerStatus(id) : `${count} 首匹配`;
+        const statusClass = { ready: '', failed: 'off', login: 'attention' }[state[id]];
+        return `<div class="source-row"><span class="status-dot ${statusClass ?? ''}" style="${statusClass === undefined ? 'visibility:hidden' : ''}" aria-hidden="true"></span><div class="provider-copy"><strong>${name}</strong><p class="muted small">${note}</p></div><span class="source-action">${providerAction(id)}</span></div>`;
+      }).join('')}</div>`;
+    }
+
+    function homeView() {
+      const track = current();
+      const visits = state.recent.map((id) => songs.get(id));
+      const localReady = state.local === 'ready';
+      const onlineReady = state.online === 'ready';
+      const localFile = button('打开文件', 'open-file', '', 'secondary', 'folder');
+      const searchSongs = button('搜索歌曲', 'focus-search', '', 'primary', 'search');
+      const manageSources = button('管理音源', 'settings', 'sources', 'secondary');
+      let title, label, message, primary, secondary;
+      if (track) {
+        const available = state[state.currentSource] === 'ready';
+        title = escape(track.title);
+        label = '当前队列';
+        message = `${escape(track.artist)} · ${providers[state.currentSource]}${available ? '' : ' · 当前来源不可用'}`;
+        primary = available ? button(state.playing ? '查看正在播放' : '继续上次', state.playing ? 'stage' : 'toggle', '', 'primary', 'play')
+          : button('查看可用来源', 'track-sources', track.id, 'primary');
+        secondary = localReady ? localFile : manageSources;
+      } else if (state.queue.length && (localReady || onlineReady)) {
+        [title, label, message] = ['继续你的队列', '当前队列', `${state.queue.length} 首待播歌曲`];
+        primary = button('打开队列', 'nav', 'queue', 'primary', 'queue');
+        secondary = localReady ? localFile : manageSources;
+      } else if (localReady) {
+        [title, label, message] = ['播放你的本地音乐', '本地音乐', '打开音频文件，或先试听随包样例。'];
+        primary = button('播放样例', 'play-track', 'sample', 'primary', 'play');
+        secondary = localFile;
+      } else if (onlineReady) {
+        [title, label, message] = ['搜索在线音乐', '在线音乐', '输入歌曲、歌手或专辑名开始查找。'];
+        primary = searchSongs;
+        secondary = manageSources;
+      } else {
+        label = '';
+        secondary = manageSources;
+        if (state.online === 'login') {
+          [title, message] = ['在线音源需要登录', '登录后可以搜索和播放。也可以启用本地音源。'];
+          primary = button('登录到音源服务', 'panel', 'login', 'primary');
+        } else if (state.online === 'failed') {
+          [title, message] = ['在线音源暂不可用', '连接未成功。可以重试，或启用本地音源。'];
+          primary = button('重试在线音源', 'retry-online', '', 'primary');
+        } else {
+          [title, message] = ['没有可用音源', '本地音源已停用。启用后可以打开文件或播放样例。'];
+          primary = button('启用本地音源', 'enable-local', '', 'primary');
+        }
+      }
+      return heading('首页') + `<section class="hero" aria-labelledby="hero-title">${track?.art ? `<img class="hero-photo" src="art/${track.art}.jpg" alt="">` : ''}
+        <div class="hero-content">${label ? `<p class="small muted">${label}</p>` : ''}
+          <h2 id="hero-title">${title}</h2><p class="muted">${message}</p>
+          <div class="actions">${primary}${secondary}</div>
+        </div></section>
+        ${visits.length ? `<section class="section" aria-labelledby="recent-title"><header class="section-header"><h2 id="recent-title">最近播放</h2>${button('查看队列', 'nav', 'queue', 'quiet', 'right')}</header><div class="cards">${visits.map((item) => {
+          const usable = readySources(item).length > 0;
+          return `<button type="button" class="album-card" data-act="${usable ? 'play-track' : 'track-sources'}" data-value="${item.id}" aria-label="${usable ? '播放' : '查看来源 '}${escape(item.title)}"><span class="album-photo">${cover(item)}<span class="photo-play">${icon(usable ? 'play' : 'list')}</span></span><span class="album-copy"><strong>${escape(item.title)}</strong><small class="muted">${usable ? escape(item.artist) : '来源不可用'}</small></span></button>`;
+        }).join('')}</div></section>` : ''}
+        <section class="section" aria-labelledby="source-title"><header class="section-header"><h2 id="source-title">音源状态</h2></header>
+          ${providerRows()}
+        </section>`;
+    }
+
+    function matches(track, query) {
+      return [track.title, track.artist, track.album].some((text) => text?.toLowerCase().includes(query.toLowerCase()));
+    }
+
+    function trackRows(ids, list = '') {
+      return `<div class="rows">${ids.map((id, index) => {
+        const track = songs.get(id);
+        const isCurrent = state.current === id;
+        const isFavorite = state.favorites.has(id);
+        const sources = readySources(track);
+        const label = sources.length ? providers[sources[0]] : '来源不可用';
+        const description = `${isCurrent ? '当前曲目 · ' : ''}${escape(track.artist)}${track.album ? ` · ${escape(track.album)}` : ''}`;
+        return `<div class="track-row ${isCurrent ? 'current' : ''}">
+          <button class="track-main" type="button" data-act="${sources.length ? 'play-track' : 'track-sources'}" data-value="${id}" aria-label="${sources.length ? '播放' : '查看来源 '}${escape(track.title)}" ${isCurrent ? 'aria-current="true"' : ''}>${cover(track)}<span><strong class="truncate">${escape(track.title)}</strong><small class="muted truncate">${description}</small></span></button>
+          <span class="source-badge">${label}</span>${sources.length > 1 ? button(`+${sources.length - 1} 个来源`, 'track-sources', id) : ''}
+          <div class="track-actions">${list === 'queue' ? control('up', '上移', 'move-up', id, index === 0 ? 'disabled' : '') + control('down', '下移', 'move-down', id, index === ids.length - 1 ? 'disabled' : '') + control('remove', '从队列移除', 'remove-track', id) : control('next', '下一首播放', 'up-next', id) + control('queue', '加入队列', 'add-track', id) + control('heart', isFavorite ? '取消收藏' : '收藏', 'favorite', id, `aria-pressed="${isFavorite}"`)}</div>
+        </div>`;
+      }).join('')}</div>`;
+    }
+
+    function searchMatches() {
+      return [...songs.values()].filter((track) => readySources(track).length && matches(track, state.query));
+    }
+
+    function searchView() {
+      const ready = Object.keys(providers).filter((id) => state[id] === 'ready');
+      let result;
+      const resultTracks = state.didSearch ? searchMatches() : [];
+      const hits = new Set(resultTracks.flatMap(readySources)).size;
+      const count = resultTracks.length;
+      const limited = state.online === 'failed' || state.online === 'login';
+      if (!ready.length) {
+        if (state.online === 'login') result = empty('登录后可搜索在线歌曲', '当前没有可搜索的音源。', button('登录到音源服务', 'panel', 'login'));
+        else if (state.online === 'failed') result = empty('当前无法完成搜索', '在线音源连接失败。重试后将继续本次查询。', button('重试在线音源', 'retry-online'));
+        else result = empty('没有可搜索的音源', '启用本地音源后，就可以按歌曲、歌手或专辑名查找。', button('启用本地音源', 'enable-local'));
+      } else if (!state.didSearch) {
+        const scope = ready.length === 2 ? '本地与在线音源' : providers[ready[0]];
+        result = empty('找一首歌', `按歌曲、歌手或专辑名搜索${scope}。`, button('搜索歌曲', 'focus-search', '', 'primary', 'search'));
+      } else if (!count) {
+        result = empty(limited ? '可用音源暂时没有匹配' : '没有匹配的歌曲', '试试更短的关键词，或检查歌曲名称。', button('修改搜索', 'focus-search'));
+      } else {
+        result = `<h2 class="result-kicker">歌曲</h2>${trackRows(resultTracks.map((track) => track.id))}`;
+      }
+      const outcome = count ? ` · ${limited ? '已找到' : '找到'} ${count} 首，来自 ${hits} 个音源` : '';
+      return heading(state.didSearch ? '搜索结果' : '搜索', state.didSearch ? `“${escape(state.query)}”${outcome}` : '', `<span class="source-toggle">${button('来源状态', 'panel', 'search-sources', 'secondary')}</span>`)
+        + `<div class="search-layout"><section aria-label="歌曲结果">${result}</section><aside class="surface source-status"><h2>来源状态</h2>${providerRows(state.didSearch ? resultTracks : null)}</aside></div>`;
+    }
+
+    function roamingView() {
+      if (state.online !== 'ready') return heading('漫游') + empty(
+        state.online === 'failed' ? '漫游暂不可用' : '没有支持漫游的音源',
+        state.online === 'login' ? '登录参考在线音源后可以按场景选歌。' : '漫游需要能按主题查找歌曲的音源。',
+        providerAction('online'),
+      );
+      return heading('漫游', '按场景选歌') + `<div class="modes">${modes.map(([label, description, name]) => `<button class="mode" type="button" data-act="mode" data-value="${label}" aria-pressed="${state.mode === label}"><span class="mode-icon">${icon(name)}</span><span><strong>${label}</strong><small class="muted">${description}</small></span></button>`).join('')}</div>`;
+    }
+
+    function queueView() {
+      return heading('队列', `${state.queue.length} 首歌曲`, state.queue.length ? button('清空队列', 'panel', 'clear', 'secondary') : '')
+        + (state.queue.length ? trackRows(state.queue, 'queue') : empty('队列为空', '打开音频文件或从搜索结果添加歌曲。', state.online === 'ready' && state.local !== 'ready' ? button('搜索歌曲', 'focus-search', '', 'primary', 'search') : importAction()));
+    }
+
+    function favoritesView() {
+      return heading('收藏', `${state.favorites.size} 首歌曲`) + (state.favorites.size ? trackRows([...state.favorites]) : empty('还没有收藏', '在播放栏或搜索结果中收藏歌曲。', button('搜索歌曲', 'focus-search')));
+    }
+
+    function settingsView() {
+      const row = (label, input) => `<div class="setting-row"><label for="pref-${label[0]}">${label[1]}</label>${input}</div>`;
+      const check = (key, label) => row([key, label], `<input id="pref-${key}" type="checkbox" data-pref="${key}" ${state[key] ? 'checked' : ''}>`);
+      const select = (key, label, options) => row([key, label], `<select id="pref-${key}" data-pref="${key}">${Object.entries(options).map(([name, title]) => `<option value="${name}" ${state[key] === name ? 'selected' : ''}>${title}</option>`).join('')}</select>`);
+      const sections = {
+        playback: () => `<div class="surface"><h2>播放行为</h2>${check('restore', '启动时恢复上次队列')}${check('fallback', '来源失败时自动回退')}</div>`,
+        device: () => `<div class="surface"><h2>输出设备</h2>${select('device', '设备偏好', { default: '系统默认输出', headphones: '耳机（示例）' })}<p class="muted small">实际设备由桌面应用管理。</p></div>`,
+        sources: () => `<section class="surface"><h2>已配置音源</h2>${providerRows()}${state.local === 'ready' ? `<div class="setting-row"><strong>本地文件</strong>${button('停用本地音源', 'disable-local', '', 'secondary')}</div>` : ''}</section>`,
+        appearance: () => `<section class="surface"><h2>主题</h2><div class="theme-choices">${Object.entries(themes).map(([id, label]) => `<button class="theme-choice" type="button" data-act="theme" data-value="${id}" aria-pressed="${state.theme === id}">${state.theme === id ? `${icon('check')} ` : ''}${label}</button>`).join('')}</div></section>
+          <section class="surface"><h2>颜色、文字与动效</h2>${select('accent', '强调色', { teal: '青绿', blue: '蓝色', coral: '珊瑚色' })}${select('size', '字体缩放', { 100: '100%', 125: '125%', 150: '150%', 175: '175%', 200: '200%' })}${select('reduce', '减少动态效果', { system: '跟随系统', on: '开启', off: '关闭' })}</section>`,
+        diagnostics: () => `<section class="surface"><h2>原型会话</h2><p class="muted">内置曲目使用演示数据。本地文件由浏览器读取和播放。</p></section>`,
+      };
+      return heading('设置') + `<div class="settings-grid"><nav class="surface settings-nav" aria-label="设置分类">${Object.entries(settingsItems).map(([id, label]) => `<button class="nav-button" type="button" data-act="settings" data-value="${id}" ${state.category === id ? 'aria-current="page"' : ''}>${label}</button>`).join('')}</nav><div class="preferences">${sections[state.category]()}</div></div>`;
+    }
+
+    const views = { home: homeView, search: searchView, roaming: roamingView, queue: queueView, heart: favoritesView, settings: settingsView };
+
+    function renderWorkspace() {
+      const focus = document.activeElement?.closest('#content [data-act]');
+      $('content').innerHTML = views[state.page]();
+      if (focus) findAction($('content'), focus.dataset.act, focus.dataset.value)?.focus({ preventScroll: true });
+    }
+
+    function findAction(root, action, value) {
+      return [...root.querySelectorAll('[data-act]')].find((item) => item.dataset.act === action && item.dataset.value === value);
+    }
+
+    function navigate(page, category = state.category) {
+      if (dialog.open) dialog.close();
+      if (state.stage) setStage(false, false);
+      closeSuggestions();
+      state.page = page;
+      state.category = category;
+      renderNav();
+      renderWorkspace();
+      $('workspace').scrollTop = 0;
+      $('workspace').focus({ preventScroll: true });
+    }
+
+    function sliderFill(input, value) {
+      input.style.setProperty('--fraction', `${input.max > 0 ? 100 * value / Number(input.max) : 0}%`);
+    }
+
+    function syncTime() {
+      const total = current()?.duration ?? 0;
+      const shown = Math.min(preview ?? state.time, total);
+      progress.max = total;
+      progress.value = shown;
+      progress.disabled = total <= 0;
+      progress.setAttribute('aria-valuetext', `${timeLabel(shown)} / ${timeLabel(total)}`);
+      sliderFill(progress, shown);
+      $('elapsed').value = timeLabel(shown);
+      $('duration').value = timeLabel(total);
+      if (state.stage && state.current === 'city') {
+        const offset = (state.lyricOffsets.get(state.current) ?? 0) / 1000;
+        const active = lyricLines.findLastIndex(([time]) => time + offset <= shown);
+        $('lyrics').querySelectorAll('.lyric').forEach((line, index) => { line.setAttribute('aria-current', String(index === active)); });
+      }
+    }
+
+    function syncVolume() {
+      volume.value = state.volume;
+      volume.setAttribute('aria-valuetext', `${state.volume}%`);
+      sliderFill(volume, state.volume);
+      audio.volume = state.volume / 100;
+      audio.muted = state.muted;
+      const toggle = $('mute-control').firstElementChild;
+      const label = state.muted ? '取消静音' : '静音';
+      toggle.innerHTML = icon(state.muted ? 'muted' : 'volume');
+      toggle.setAttribute('aria-pressed', String(state.muted));
+      toggle.setAttribute('aria-label', label);
+      toggle.title = label;
+    }
+
+    function renderPlayer() {
+      const track = current();
+      const lastFocus = document.activeElement?.closest('#player button');
+      const origin = providers[state.currentSource];
+      const availability = state[state.currentSource] === 'ready' ? origin : `${origin}不可用`;
+      if (track) {
+        const details = `${cover(track)}<span class="truncate"><strong class="truncate">${escape(track.title)}</strong><small class="muted truncate">${escape(track.artist)} · ${availability}</small></span>`;
+        $('track-info').innerHTML = state.stage ? `<div class="track-open">${details}</div>` : `<button type="button" class="track-open" data-act="stage" data-value="" title="全屏播放" aria-label="全屏播放 ${escape(track.title)}">${details}</button>${control('heart', '收藏当前曲目', 'favorite', track.id, `aria-pressed="${state.favorites.has(track.id)}"`)}`;
+      } else {
+        $('track-info').innerHTML = `<span class="muted truncate">${state.queue.length ? '尚未选择曲目' : '没有正在播放的歌曲'}</span>${!state.queue.length && state.local === 'ready' && !state.stage ? importAction('quiet') : ''}`;
+      }
+      const selected = state.queue.indexOf(state.current);
+      const repeating = ['循环关闭', '列表循环', '单曲循环'][state.repeat];
+      $('controls').innerHTML = control('shuffle', '随机播放', 'shuffle', '', `aria-pressed="${state.shuffle}" ${!state.queue.length ? 'disabled' : ''}`)
+        + control('previous', '上一首', 'previous', '', selected <= 0 && !(state.repeat === 1 && state.queue.length > 1) ? 'disabled' : '')
+        + `<button class="icon-button main-play" type="button" data-act="toggle" data-value="" aria-label="${state.playing ? '暂停' : '播放'}" title="${state.playing ? '暂停' : '播放'}" ${!state.queue.length ? 'disabled' : ''}>${icon(state.playing ? 'pause' : 'play')}</button>`
+        + control('next', '下一首', 'next', '', selected >= state.queue.length - 1 && !(state.queue.length > 1 && (state.shuffle || state.repeat === 1)) ? 'disabled' : '')
+        + control(state.repeat === 2 ? 'repeatOne' : 'repeat', repeating, 'repeat', '', `aria-pressed="${state.repeat > 0}" ${!state.queue.length ? 'disabled' : ''}`);
+      $('player-actions').innerHTML = control(state.stage ? 'settings' : 'device', state.stage ? '歌词设置' : '输出设备', state.stage ? 'panel' : 'settings', state.stage ? 'lyrics' : 'device')
+        + (!state.stage ? control('expand', '全屏播放', 'stage', '', track ? '' : 'disabled') : '')
+        + control('queue', state.stage ? '打开队列面板' : '打开队列', state.stage ? 'panel' : 'nav', 'queue');
+      if (lastFocus) findAction($('player'), lastFocus.dataset.act, lastFocus.dataset.value)?.focus({ preventScroll: true });
+      syncTime();
+    }
+
+    function setPlayback(playing) {
+      const track = current();
+      if (!track) return;
+      state.playing = playing;
+      if (track.url) {
+        if (audioId !== track.id) {
+          audio.src = track.url;
+          audioId = track.id;
+        }
+        if (playing) {
+          audio.play().catch((error) => {
+            if (error.name !== 'AbortError' && audioId === track.id && state.current === track.id && state.playing) playbackError('浏览器无法播放该文件。请选择支持的音频格式后重试。');
+          });
+        } else {
+          audio.pause();
+        }
+      }
+      renderPlayer();
+    }
+
+    function selectTrack(id, preferredSource) {
+      const track = songs.get(id);
+      const candidates = readySources(track);
+      const source = preferredSource ?? (id === state.current && candidates.includes(state.currentSource) ? state.currentSource : candidates[0]);
+      if (!candidates.includes(source)) return showPanel('track-source', id);
+      if (!state.queue.includes(id)) state.queue.splice(state.queue.indexOf(state.current) + 1, 0, id);
+      state.recent = [id, ...state.recent.filter((item) => item !== id)].slice(0, 3);
+      if (state.current !== id) {
+        audio.pause();
+        if (audioId !== null) {
+          audio.removeAttribute('src');
+          audio.load();
+          audioId = null;
+        }
+        state.current = id;
+        state.time = 0;
+        preview = null;
+      }
+      state.currentSource = source;
+      clearPlaybackError();
+      setPlayback(true);
+      renderWorkspace();
+      if (state.stage) renderStage();
+      refreshQueuePanel();
+      inform(`正在播放 ${current().title}`, false);
+    }
+
+    function playbackError(message) {
+      setPlayback(false);
+      const recovery = current() && state[state.currentSource] !== 'ready' ? button('查看来源', 'track-sources', state.current) : importAction('quiet');
+      $('player-error').innerHTML = `<span>${escape(message)}</span><div class="actions">${recovery}${control('close', '关闭播放提示', 'dismiss-error')}</div>`;
+      $('player-error').hidden = false;
+    }
+
+    function clearPlaybackError() {
+      $('player-error').hidden = true;
+    }
+
+    function advance(delta, ended = false) {
+      if (!state.queue.length) return;
+      if (ended && state.repeat === 2) {
+        seek(0);
+        setPlayback(true);
+        return;
+      }
+      const index = state.queue.indexOf(state.current);
+      let next = index + delta;
+      if (delta > 0 && state.shuffle && state.queue.length > 1) {
+        next = (index + 1 + Math.floor(Math.random() * (state.queue.length - 1))) % state.queue.length;
+      }
+      if (state.repeat === 1 && state.queue.length) next = (next + state.queue.length) % state.queue.length;
+      const item = state.queue[next];
+      if (item) {
+        if (ended && !readySources(songs.get(item)).length) {
+          setPlayback(false);
+          inform('下一首的来源暂不可用，可在队列查看。');
+          return;
+        }
+        if (item === state.current && ended) seek(0);
+        selectTrack(item);
+      } else if (ended) {
+        setPlayback(false);
+      }
+    }
+
+    function seek(time) {
+      state.time = Math.max(0, Math.min(time, current()?.duration ?? 0));
+      if (audioId !== null && audioId === state.current && Number.isFinite(audio.duration)) audio.currentTime = state.time;
+      preview = null;
+      syncTime();
+    }
+
+    function togglePlayback() {
+      if (state.current && state[state.currentSource] !== 'ready') return showPanel('track-source', state.current);
+      clearPlaybackError();
+      if (!current() && state.queue[0]) return selectTrack(state.queue[0]);
+      if (!state.playing && state.time >= current()?.duration) seek(0);
+      setPlayback(!state.playing);
+      if (state.page === 'home') renderWorkspace();
+    }
+
+    function renderStage() {
+      const track = current();
+      const origin = document.activeElement?.closest('#stage [data-act]');
+      $('stage').style.setProperty('--stage-art', track?.art && !state.roamingEmpty ? `url(art/${track.art}.jpg)` : 'none');
+      const title = state.mode && state.page === 'roaming' ? escape(state.mode) : '当前曲目';
+      $('stage-top').innerHTML = button('返回工作区', 'stage', '', 'secondary', 'left') + `<span class="small">${title}</span>`;
+      $('stage-album').classList.toggle('stage-empty', state.roamingEmpty);
+      $('lyrics').hidden = state.roamingEmpty;
+      if (state.roamingEmpty) {
+        $('stage-album').innerHTML = empty('暂无匹配歌曲', '当前音源没有返回这个主题的歌曲。', button('打开音源设置', 'settings', 'sources', 'secondary'));
+        return;
+      }
+      $('stage-album').innerHTML = `${cover(track)}<h1>${escape(track.title)}</h1><p>${escape(track.artist)} · ${providers[state.currentSource]}</p>
+        <div class="actions">${control('heart', '收藏当前曲目', 'favorite', track.id, `aria-pressed="${state.favorites.has(track.id)}"`)}${button('来源', 'track-sources', track.id, 'secondary', 'device')}${control('more', '曲目更多操作', 'panel', 'track-menu')}</div>`;
+      $('lyrics').innerHTML = track.id === 'city' ? lyricLines.map(([time, line]) => `<button type="button" class="lyric" data-act="seek" data-value="${time}">${line}</button>`).join('') : '<p class="muted">此曲目暂无歌词</p>';
+      $('lyrics').style.setProperty('--lyric-font', { small: '1.35rem', mid: '1.8rem', large: '2.2rem' }[state.lyricSize]);
+      if (origin) findAction($('stage'), origin.dataset.act, origin.dataset.value)?.focus({ preventScroll: true });
+      syncTime();
+    }
+
+    function setStage(open, restoreFocus = true) {
+      if (open && !current() && !state.roamingEmpty) return;
+      if (dialog.open) dialog.close();
+      if (open) stageOrigin = document.activeElement;
+      state.stage = open;
+      document.body.dataset.stage = open;
+      $('stage').hidden = !open;
+      for (const region of ['topbar', 'sidebar', 'workspace']) $(region).hidden = open;
+      closeSuggestions();
+      renderPlayer();
+      if (open) {
+        renderStage();
+        $('stage-top').querySelector('button').focus();
+      } else if (restoreFocus) {
+        if (stageOrigin?.isConnected && stageOrigin.getClientRects().length) stageOrigin.focus();
+        else if (state.page === 'roaming' && state.mode) findAction($('content'), 'mode', state.mode)?.focus();
+        else $('track-info').querySelector('button')?.focus();
+      }
+      if (!open) state.roamingEmpty = false;
+    }
+
+    function renderSuggestions() {
+      const query = search.value.trim();
+      const saved = [...new Set([...state.favorites, ...state.recent, ...state.queue])];
+      const results = query ? saved.filter((id) => {
+        const track = songs.get(id);
+        return readySources(track).length && matches(track, query);
+      }).slice(0, 5) : state.searches;
+      focusedSuggestion = -1;
+      search.removeAttribute('aria-activedescendant');
+      suggestions.innerHTML = `<div class="suggestion-group" role="presentation">${query ? '本地匹配' : '最近搜索'}</div>
+        ${results.map((item, index) => {
+          const track = query ? songs.get(item) : null;
+          return `<button class="suggestion" role="option" type="button" id="suggestion-${index}" tabindex="-1" aria-selected="false" data-act="${track ? 'suggest-play' : 'submit-search'}" data-value="${escape(item)}">${icon(track ? 'music' : 'clock')}<span><strong>${escape(track?.title ?? item)}</strong>${track ? `<small class="muted">${escape(track.artist)} · ${state.favorites.has(item) ? '收藏' : state.queue.includes(item) ? '队列' : '播放历史'}</small>` : ''}</span></button>`;
+        }).join('') || `<p class="suggestion-group" role="presentation">${query ? '没有本地匹配' : '没有最近搜索'}</p>`}
+        <div class="suggestion-footer" role="presentation"><kbd>Enter</kbd> 搜索歌曲</div>`;
+      suggestions.hidden = false;
+      search.setAttribute('aria-expanded', 'true');
+    }
+
+    function closeSuggestions() {
+      suggestions.hidden = true;
+      focusedSuggestion = -1;
+      search.setAttribute('aria-expanded', 'false');
+      search.removeAttribute('aria-activedescendant');
+    }
+
+    function focusSearch() {
+      if (dialog.open) dialog.close();
+      if (state.stage) setStage(false, false);
+      if (document.activeElement !== search) searchOrigin = document.activeElement;
+      search.focus();
+      search.select();
+      if (suggestions.hidden) renderSuggestions();
+    }
+
+    function submitSearch(query) {
+      if (!query.trim()) return;
+      state.query = query.trim();
+      search.value = state.query;
+      state.searches = [state.query, ...state.searches.filter((item) => item !== state.query)].slice(0, 5);
+      state.didSearch = true;
+      navigate('search');
+    }
+
+    function showPanel(name, trackId = state.current) {
+      const track = songs.get(trackId);
+      const trackSources = () => track ? `<p><strong>${escape(track.title)}</strong></p><div class="rows section">${sourceIds(track).map((id) => {
+        const selected = state.current === track.id && state.currentSource === id;
+        const action = state[id] === 'ready' ? button(selected && !state.playing ? '继续播放' : '用此来源播放', 'play-source', `${track.id}|${id}`) : providerAction(id);
+        return `<div class="source-row"><div class="provider-copy"><strong>${providers[id]}</strong><p class="muted small">${providerStatus(id)}${selected ? ' · 当前来源' : ''}</p></div><span class="source-action">${action}</span></div>`;
+      }).join('')}</div>` : '';
+      const content = {
+        queue: ['播放队列', state.queue.length ? trackRows(state.queue, 'queue') : empty('队列为空', '可以从工作区添加曲目。', importAction())],
+        'search-sources': ['来源状态', providerRows(state.didSearch ? searchMatches() : null)],
+        'track-source': ['曲目来源', trackSources()],
+        'track-menu': ['曲目更多操作', track ? `<div class="actions">${button(state.favorites.has(track.id) ? '取消收藏' : '收藏曲目', 'favorite', track.id)}${button('打开队列', 'panel', 'queue')}</div>` : ''],
+        lyrics: ['歌词设置', `<div class="setting-row"><label for="lyric-size">歌词字号</label><select id="lyric-size" data-pref="lyricSize">${Object.entries({ small: '小', mid: '中', large: '大' }).map(([id, label]) => `<option value="${id}" ${id === state.lyricSize ? 'selected' : ''}>${label}</option>`).join('')}</select></div>
+          <div class="setting-row"><strong>歌词偏移</strong><output id="lyric-offset">${state.lyricOffsets.get(state.current) ?? 0} ms</output></div><div class="actions">${button('−100 ms', 'offset', '-100', 'secondary')}${button('+100 ms', 'offset', '100', 'secondary')}${button('重置', 'offset', '0')}</div>`],
+        clear: ['清空队列？', `<p>会移除队列中的全部歌曲并停止播放。</p><div class="actions">${button('取消', 'close-panel', '', 'secondary')}${button('清空队列', 'clear', '', 'primary')}</div>`],
+        menu: ['应用菜单', `<div class="actions">${importAction('secondary')}${button('设置', 'nav', 'settings', 'secondary', 'settings')}${button('原型说明', 'settings', 'diagnostics')}</div>`],
+        login: ['登录到音源服务', `<p>参考在线音源使用演示账号。可模拟授权完成并返回当前页面。</p><div class="actions">${button('取消', 'close-panel', '', 'secondary')}${button('模拟登录成功', 'finish-login', '', 'primary')}</div>`],
+        'add-online': ['添加参考在线音源', `<p>添加后可在本原型演示在线搜索、换源与漫游。</p><div class="actions">${button('取消', 'close-panel', '', 'secondary')}${button('添加参考音源', 'add-provider', '', 'primary')}</div>`],
+      }[name];
+      if (!dialog.open) dialogOrigin = document.activeElement;
+      state.panel = name;
+      state.panelTrack = trackId;
+      const drawer = ['queue', 'lyrics', 'track-source', 'search-sources'].includes(name);
+      if (dialog.open && dialog.matches(':modal') === drawer) dialog.close();
+      dialog.classList.toggle('drawer', drawer);
+      $('dialog-title').textContent = content[0];
+      $('dialog-body').innerHTML = content[1];
+      if (!dialog.open) {
+        if (drawer) dialog.show();
+        else dialog.showModal();
+      }
+      $('dialog-close').querySelector('button').focus();
+    }
+
+    function refreshQueuePanel() {
+      if (dialog.open && state.panel === 'queue') {
+        const action = document.activeElement?.dataset;
+        $('dialog-body').innerHTML = state.queue.length ? trackRows(state.queue, 'queue') : empty('队列为空', '可以从工作区添加曲目。', importAction());
+        const focus = action?.act && findAction($('dialog-body'), action.act, action.value);
+        if (focus && !focus.disabled) focus.focus();
+        else $('dialog-close').querySelector('button').focus();
+      }
+    }
+
+    function setProvider(id, status, message) {
+      const origin = document.activeElement;
+      state[id] = status;
+      if (state.current && state.currentSource === id && status !== 'ready') setPlayback(false);
+      renderWorkspace();
+      renderPlayer();
+      if (state.stage) renderStage();
+      if (dialog.open) {
+        if (state.panel === 'login' || state.panel === 'menu') dialog.close();
+        else showPanel(state.panel, state.panelTrack);
+      }
+      if (!dialog.open && !origin.isConnected && !state.stage && document.activeElement === document.body) $('workspace').focus({ preventScroll: true });
+      inform(message);
+    }
+
+    function switchScenario(id) {
+      const scene = scenarios[id];
+      audio.pause();
+      if (audioId !== null) {
+        audioId = null;
+        audio.removeAttribute('src');
+        audio.load();
+      }
+      for (const [id, track] of songs) {
+        if (id.startsWith('file-')) {
+          URL.revokeObjectURL(track.url);
+          songs.delete(id);
+        }
+      }
+      Object.assign(state, {
+        local: scene.local, online: scene.online, current: scene.resume ? 'city' : null, currentSource: 'local',
+        queue: scene.resume ? ['city', 'dawn', 'forest'] : [], recent: scene.resume ? ['city', 'dawn', 'forest'] : [],
+        favorites: new Set(scene.resume ? ['forest'] : []), searches: scene.resume ? ['晚风', 'ToneFerry'] : [],
+        time: scene.resume ? 95 : 0, playing: false, shuffle: false, repeat: 0, query: '', didSearch: false, mode: '',
+      });
+      preview = null;
+      search.value = '';
+      clearTimeout(statusTimer);
+      $('status').hidden = true;
+      clearPlaybackError();
+      navigate('home');
+      renderPlayer();
+      inform(`音源场景 · ${scene.label}`, false);
+    }
+
+    function updateQueue(action, id) {
+      const index = state.queue.indexOf(id);
+      if (action === 'add-track') {
+        if (index === -1) state.queue.push(id);
+        inform(index === -1 ? '已加入队列' : '已在队列中');
+      } else if (action === 'up-next') {
+        if (id === state.current) return inform('这首歌曲正在播放');
+        if (index !== -1) state.queue.splice(index, 1);
+        state.queue.splice(state.queue.indexOf(state.current) + 1, 0, id);
+        inform('已设为下一首');
+      } else if (action === 'remove-track') {
+        state.queue.splice(index, 1);
+        if (id === state.current) {
+          setPlayback(false);
+          state.current = null;
+          state.time = 0;
+          if (state.stage) setStage(false);
+        }
+        inform('已从队列移除');
+      } else {
+        const target = index + (action === 'move-up' ? -1 : 1);
+        [state.queue[index], state.queue[target]] = [state.queue[target], state.queue[index]];
+      }
+      renderWorkspace();
+      renderPlayer();
+      refreshQueuePanel();
+    }
+
+    const actions = {
+      nav: (page) => navigate(page),
+      settings: (category) => navigate('settings', category),
+      'focus-search': focusSearch,
+      'submit-search': submitSearch,
+      'suggest-play': (id) => { closeSuggestions(); selectTrack(id); },
+      'open-file': () => { if (dialog.open) dialog.close(); if (state.local === 'ready') $('files').click(); },
+      'play-track': selectTrack,
+      'add-track': (id) => updateQueue('add-track', id),
+      'up-next': (id) => updateQueue('up-next', id),
+      'remove-track': (id) => updateQueue('remove-track', id),
+      'move-up': (id) => updateQueue('move-up', id),
+      'move-down': (id) => updateQueue('move-down', id),
+      toggle: togglePlayback,
+      previous: () => advance(-1),
+      next: () => advance(1),
+      shuffle: () => { state.shuffle = !state.shuffle; renderPlayer(); },
+      repeat: () => { state.repeat = (state.repeat + 1) % 3; renderPlayer(); },
+      mute: () => { state.muted = !state.muted; syncVolume(); },
+      seek: (value) => seek(Number(value) + (state.lyricOffsets.get(state.current) ?? 0) / 1000),
+      stage: () => setStage(!state.stage),
+      'track-sources': (id) => showPanel('track-source', id),
+      'play-source': (value) => {
+        const [id, source] = value.split('|');
+        dialog.close();
+        selectTrack(id, source);
+      },
+      favorite: (id) => {
+        const saved = state.favorites.has(id);
+        if (saved) state.favorites.delete(id);
+        else state.favorites.add(id);
+        renderWorkspace(); renderPlayer();
+        if (state.stage) renderStage();
+        if (state.panel === 'track-menu') dialog.close();
+        inform(saved ? '已取消收藏' : '已收藏');
+      },
+      mode: (label) => {
+        const mode = modes.find(([name]) => name === label);
+        state.mode = label;
+        const id = mode[3];
+        state.roamingEmpty = !id;
+        if (id) selectTrack(id === 'city' ? 'city' : 'bay');
+        else renderWorkspace();
+        setStage(true);
+      },
+      panel: (name) => dialog.open && state.panel === name ? dialog.close() : showPanel(name),
+      'close-panel': () => dialog.close(),
+      'dismiss-error': clearPlaybackError,
+      'enable-local': () => setProvider('local', 'ready', '本地音源已启用'),
+      'disable-local': () => setProvider('local', 'disabled', '本地音源已停用，队列已保留'),
+      'add-online': () => showPanel('add-online'),
+      'add-provider': () => { setProvider('online', 'login', '已添加参考在线音源'); showPanel('login'); },
+      'finish-login': () => setProvider('online', 'ready', '在线音源已登录'),
+      'retry-online': () => setProvider('online', 'ready', '在线音源已恢复'),
+      theme: (value) => { state.theme = value; applyAppearance(); renderWorkspace(); },
+      offset: (value) => {
+        const proposed = Number(value) === 0 ? 0 : (state.lyricOffsets.get(state.current) ?? 0) + Number(value);
+        const offset = Math.min(10000, Math.max(-10000, proposed));
+        state.lyricOffsets.set(state.current, offset);
+        $('lyric-offset').value = `${offset} ms`;
+        syncTime();
+      },
+      clear: () => {
+        dialog.close();
+        setPlayback(false);
+        state.current = null;
+        state.queue = [];
+        state.time = 0;
+        renderWorkspace(); renderPlayer(); inform('已清空队列');
+      },
+    };
+
+    document.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-act]');
+      if (button && !button.disabled) actions[button.dataset.act](button.dataset.value);
+      if (!event.target.closest('#search-form') && button?.dataset.act !== 'focus-search') closeSuggestions();
+    });
+    $('search-form').addEventListener('submit', (event) => { event.preventDefault(); submitSearch(search.value); });
+    search.addEventListener('focus', renderSuggestions);
+    search.addEventListener('input', (event) => { if (!event.isComposing) renderSuggestions(); });
+    search.addEventListener('compositionend', renderSuggestions);
+    search.addEventListener('blur', closeSuggestions);
+    suggestions.addEventListener('pointerdown', (event) => { if (event.target.closest('button')) event.preventDefault(); });
+    search.addEventListener('keydown', (event) => {
+      if (event.isComposing) return;
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        if (suggestions.hidden) renderSuggestions();
+        const options = [...suggestions.querySelectorAll('[role="option"]')];
+        if (!options.length) return;
+        event.preventDefault();
+        const delta = event.key === 'ArrowDown' ? 1 : -1;
+        focusedSuggestion = (focusedSuggestion < 0 ? (delta < 0 ? options.length - 1 : 0) : (focusedSuggestion + delta + options.length) % options.length);
+        options.forEach((option, index) => { option.setAttribute('aria-selected', String(index === focusedSuggestion)); });
+        search.setAttribute('aria-activedescendant', options[focusedSuggestion].id);
+        options[focusedSuggestion].scrollIntoView({ block: 'nearest' });
+      } else if (event.key === 'Enter' && focusedSuggestion >= 0) {
+        event.preventDefault();
+        $(search.getAttribute('aria-activedescendant')).click();
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        const wasOpen = !suggestions.hidden;
+        closeSuggestions();
+        if (!wasOpen) search.value = '';
+        else if (searchOrigin?.isConnected && searchOrigin.getClientRects().length) searchOrigin.focus();
+      }
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      const key = event.key.toLowerCase();
+      if (dialog.open && key === 'escape') {
+        event.preventDefault();
+        dialog.close();
+        return;
+      }
+      if (dialog.matches(':modal')) return;
+      if ((event.ctrlKey || event.metaKey) && key === 'k') {
+        event.preventDefault();
+        focusSearch();
+      } else if (event.ctrlKey && event.shiftKey && key === 'f') {
+        event.preventDefault();
+        setStage(!state.stage);
+      } else if (key === 'escape' && state.stage) {
+        setStage(false);
+      } else if (key === ' ' && !event.target.closest('button, input, select, textarea, [contenteditable]')) {
+        event.preventDefault();
+        togglePlayback();
+      }
+    });
+    dialog.addEventListener('close', () => {
+      if (dialog.open) return;
+      state.panel = '';
+      if (document.activeElement === document.body && dialogOrigin?.isConnected) dialogOrigin.focus();
+    });
+    document.addEventListener('change', (event) => {
+      const key = event.target.dataset.pref;
+      if (!key) return;
+      state[key] = event.target.type === 'checkbox' ? event.target.checked : event.target.value;
+      if (key === 'lyricSize') renderStage();
+      else applyAppearance();
+      inform('已更新本次会话设置');
+    });
+    progress.addEventListener('input', () => { preview = Number(progress.value); syncTime(); });
+    progress.addEventListener('change', () => seek(Number(progress.value)));
+    progress.addEventListener('pointercancel', () => { preview = null; syncTime(); });
+    volume.addEventListener('input', () => { state.volume = Number(volume.value); syncVolume(); });
+    $('files').addEventListener('change', (event) => {
+      const files = [...event.target.files];
+      if (!files.length) return;
+      const imported = files.filter((file) => file.type.startsWith('audio/') || /\.(flac|mp3|wav|opus|ogg|m4a|aac)$/i.test(file.name));
+      event.target.value = '';
+      if (state.local !== 'ready') return playbackError('本地音源已停用。启用后可以打开文件。');
+      if (!imported.length) return playbackError('没有可播放的音频文件。请选择 FLAC、MP3 或 WAV 等音频文件。');
+      for (const file of imported) {
+        const id = `file-${++openFileCount}`;
+        songs.set(id, { id, title: file.name.replace(/\.[^.]+$/, ''), artist: '本地文件', duration: 0, url: URL.createObjectURL(file) });
+      }
+      selectTrack(`file-${openFileCount - imported.length + 1}`);
+      for (let index = openFileCount - imported.length + 2; index <= openFileCount; index++) state.queue.push(`file-${index}`);
+      renderWorkspace(); renderPlayer();
+    });
+    audio.addEventListener('loadedmetadata', () => {
+      if (audioId === state.current && current() && Number.isFinite(audio.duration)) {
+        current().duration = audio.duration;
+        syncTime();
+      }
+    });
+    audio.addEventListener('timeupdate', () => {
+      if (audioId === state.current) { state.time = audio.currentTime; syncTime(); }
+    });
+    audio.addEventListener('ended', () => { if (audioId === state.current && state.playing) advance(1, true); });
+    darkPreference.addEventListener('change', applyAppearance);
+    motionPreference.addEventListener('change', applyAppearance);
+    let lastTick = performance.now();
+    setInterval(() => {
+      const now = performance.now();
+      const elapsed = (now - lastTick) / 1000;
+      lastTick = now;
+      const track = current();
+      if (!track || !state.playing || track.url) return;
+      state.time = Math.min(state.time + elapsed, track.duration);
+      syncTime();
+      if (state.time >= track.duration) advance(1, true);
+    }, 200);
+
+    applyAppearance();
+    $('search-icon').innerHTML = icon('search');
+    $('top-actions').innerHTML = control('more', '应用菜单', 'panel', 'menu');
+    $('scenario').innerHTML = Object.entries(scenarios).map(([id, scene]) => `<option value="${id}">${scene.label}</option>`).join('');
+    $('scenario').value = 'local';
+    $('scenario').addEventListener('change', (event) => switchScenario(event.target.value));
+    $('dialog-close').innerHTML = control('close', '关闭面板', 'close-panel');
+    $('mute-control').innerHTML = control('volume', '静音', 'mute');
+    renderNav();
+    renderWorkspace();
+    renderPlayer();
+    syncVolume();
+  </script>
+</body>
+</html>
