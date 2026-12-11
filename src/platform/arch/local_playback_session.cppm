@@ -87,6 +87,37 @@ public:
      */
     [[nodiscard]] core::application::Status set_font_scale(int                                            percent,
                                                            std::function<void(core::application::Status)> completion);
+
+    /** en: Owner-thread callback receiving a committed view or an error. Must not throw.
+     * zh_CN: 在拥有者线程接收已提交视图或错误的回调，不得抛异常。 */
+    using LibraryCompletion =
+        std::move_only_function<void(core::domain::Result<core::domain::LocalLibrarySnapshot>&&) noexcept>;
+
+    /** en: Returns the durable track matching the current selection, if any. A temporary sample has no saved ID.
+     * zh_CN: 返回与当前选择相符的已保存曲目标识（若有）。临时样例没有已保存标识。 */
+    [[nodiscard]] std::optional<core::domain::TrackId> saved_track() const;
+
+    /** en: Posts a database read. A rejected request returns synchronously. Otherwise poll or shutdown
+     * delivers completion once on the owner thread, including cancellation.
+     * zh_CN: 投递数据库读取。拒绝请求时同步返回，否则由轮询或关停在拥有者线程交付一次回调，包括取消。 */
+    [[nodiscard]] core::application::Status load_local_library(LibraryCompletion completion);
+
+    /** en: Adds or removes an already saved track without changing its queue membership. Same admission and
+     * completion rules as load_local_library.
+     * zh_CN: 添加或移除已保存曲目的收藏，队列成员保持原状。准入和回调规则同 load_local_library。 */
+    [[nodiscard]] core::application::Status set_local_favorite(core::domain::TrackId track, bool favorite,
+                                                               LibraryCompletion completion);
+
+    /** en: Changes future history recording with an expected settings revision. Same completion rules
+     * as load_local_library. A conflict requires the caller to reload before retrying.
+     * zh_CN: 按预期设置修订号变更后续历史记录行为。回调规则同 load_local_library，冲突后须先重新读取。 */
+    [[nodiscard]] core::application::Status set_play_history_enabled(bool enabled, std::int64_t expectedRevision,
+                                                                     LibraryCompletion completion);
+
+    /** en: Clears existing play history. Same admission and completion rules as load_local_library.
+     * zh_CN: 清空已有播放历史。准入和回调规则同 load_local_library。 */
+    [[nodiscard]] core::application::Status clear_play_history(LibraryCompletion completion);
+
     /** en: Borrows the local provider controls for the lifetime of this owner-thread session.
      * zh_CN: 在本会话存活期间借用本地源控制接口，仅供拥有者线程调用。
      */

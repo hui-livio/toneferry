@@ -1122,6 +1122,106 @@ TEST_CASE("DB-04 persisted local grants recheck the selected file and retain rev
     CHECK(fresh->asset_ != *id);
 }
 
+TEST_CASE("DB-12 local playback history respects privacy and clears independently", "[database][local-library]")
+{
+    const DatabaseDirectory directory;
+    auto                    opened{data::DatabaseService::open(directory.data_directory())};
+    REQUIRE(opened);
+    const domain::ProviderId        owner{"toneferry.local-file"};
+    const domain::LocalAssetId      asset{domain::Uuid::random_v4()};
+    const domain::SourceId          source{domain::Uuid::random_v4()};
+    const domain::PlaybackSessionId first{domain::Uuid::random_v4()};
+    const domain::PlaybackSessionId second{domain::Uuid::random_v4()};
+    const data::LocalQueueItem      item{domain::QueueItemId{domain::Uuid::random_v4()},
+                                         domain::TrackId{domain::Uuid::random_v4()}};
+    auto&                           db{**opened};
+    const auto                      initial{db.load_local_library()};
+    REQUIRE(initial);
+    CHECK(initial->recordPlayHistory_);
+    CHECK(initial->favorites_.empty());
+    CHECK(initial->recentPlays_.empty());
+    REQUIRE(db.stage_local_asset(asset, owner, {directory.root() / "selected.flac", "Saved title", "1", "2", 100, 0}));
+    REQUIRE(db.change_local_asset(asset, owner, data::LocalAssetChange::Activate));
+    REQUIRE(db.insert_local_playback(item, asset, source, owner, 0,
+                                     domain::SteadyTimePoint::clock::now() + std::chrono::seconds{5}) == 1);
+    REQUIRE(db.set_local_favorite(item.track_, true));
+    REQUIRE(db.set_local_favorite(item.track_, true));
+    REQUIRE(db.record_local_play(first, item.track_, domain::SourceId{domain::Uuid::random_v4()}));
+    const auto withoutSource{db.load_local_library()};
+    REQUIRE(withoutSource);
+    CHECK(withoutSource->recentPlays_.empty());
+    REQUIRE(db.record_local_play(first, item.track_, source));
+    REQUIRE(db.record_local_play(first, item.track_, source));
+
+    Probe sql{directory.database_path()};
+    sql.execute("INSERT INTO search_history VALUES('query','query',0,1)");
+    const auto font{db.set_font_scale(125, initial->settingsRevision_)};
+    REQUIRE(font);
+    const auto stale{db.set_play_history_enabled(false, initial->settingsRevision_)};
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code_ == domain::ErrorCode::Conflict);
+    const auto disabled{db.set_play_history_enabled(false, font->revision_)};
+    REQUIRE(disabled);
+    CHECK_FALSE(disabled->recordPlayHistory_);
+    REQUIRE(db.record_local_play(second, item.track_, source));
+    opened->reset();
+
+    const auto reopened{data::DatabaseService::open(directory.data_directory())};
+    REQUIRE(reopened);
+    const auto restored{(*reopened)->load_local_library()};
+    REQUIRE(restored);
+    CHECK_FALSE(restored->recordPlayHistory_);
+    CHECK(restored->settingsRevision_ == disabled->settingsRevision_);
+    REQUIRE(restored->favorites_.size() == 1);
+    CHECK(restored->favorites_.front().track_ == item.track_);
+    CHECK(restored->favorites_.front().title_ == "Saved title");
+    REQUIRE(restored->recentPlays_.size() == 1);
+    CHECK(restored->recentPlays_.front().track_ == item.track_);
+    CHECK(sql.scalar("SELECT count(*) FROM play_history") == "1");
+
+    const auto cleared{(*reopened)->clear_play_history()};
+    REQUIRE(cleared);
+    CHECK(cleared->recentPlays_.empty());
+    CHECK(cleared->favorites_.size() == 1);
+    CHECK_FALSE(cleared->recordPlayHistory_);
+    CHECK(sql.scalar("SELECT count(*) FROM search_history") == "1");
+    const auto queue{(*reopened)->load_local_queue()};
+    REQUIRE(queue);
+    CHECK(queue->current_ == item.id_);
+    CHECK(queue->revision_ == 1);
+    const auto fontAfter{(*reopened)->load_font_scale()};
+    REQUIRE(fontAfter);
+    CHECK(fontAfter->percent_ == 125);
+
+    REQUIRE((*reopened)->set_play_history_enabled(true, cleared->settingsRevision_));
+    REQUIRE((*reopened)->record_local_play(second, item.track_, source));
+    const auto removed{(*reopened)->set_local_favorite(item.track_, false)};
+    REQUIRE(removed);
+    CHECK(removed->favorites_.empty());
+    CHECK(removed->recentPlays_.size() == 1);
+
+    SECTION("a malformed preference prevents recording")
+    {
+        sql.execute("UPDATE settings SET value_json='\"true\"' WHERE key='privacy.recordPlayHistory'");
+        const auto malformed{(*reopened)->record_local_play(first, item.track_, source)};
+        REQUIRE_FALSE(malformed);
+        CHECK(malformed.error().code_ == domain::ErrorCode::StorageFailure);
+        CHECK(sql.scalar("SELECT count(*) FROM play_history") == "1");
+    }
+    SECTION("retention removes the oldest records in the append transaction")
+    {
+        sql.execute("WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<10000) "
+                    "INSERT INTO play_history(history_id,track_id,started_at,listened_ms,completion,result) "
+                    "SELECT 'fixture-'||n,track_id,n,0,0,'started' FROM tracks CROSS JOIN seq");
+        REQUIRE((*reopened)->record_local_play(first, item.track_, source));
+        CHECK(sql.scalar("SELECT count(*) FROM play_history") == "10000");
+        CHECK(sql.scalar("SELECT min(started_at) FROM play_history") == "3");
+        const auto latest{(*reopened)->load_local_library()};
+        REQUIRE(latest);
+        CHECK(latest->recentPlays_.size() == 50);
+    }
+}
+
 TEST_CASE("checkpoint writes preserve queue revision and roll back on failure",
           "[database][local-queue][checkpoint-write]")
 {

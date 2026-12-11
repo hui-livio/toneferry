@@ -169,6 +169,33 @@ public:
      */
     [[nodiscard]] domain::Result<FontScaleSnapshot> set_font_scale(int percent, std::int64_t expectedRevision);
 
+    /** en: On Database, reads the preference, favorites and recent plays in one snapshot. A missing
+     * preference means enabled; failures return an error rather than an empty view.
+     * zh_CN: 在 Database 执行域读取同一快照中的偏好、收藏与最近播放。缺少偏好时默认开启，失败时返回错误。 */
+    [[nodiscard]] domain::Result<domain::LocalLibrarySnapshot> load_local_library() const;
+
+    /** en: On Database, idempotently sets membership by saved track ID. Returns the committed view.
+     * Adding an unknown track fails, removing an absent favorite succeeds.
+     * zh_CN: 在 Database 执行域按已保存的曲目标识幂等设置收藏，返回已提交视图。添加未知曲目失败，移除不存在的收藏成功。 */
+    [[nodiscard]] domain::Result<domain::LocalLibrarySnapshot> set_local_favorite(domain::TrackId track, bool favorite);
+
+    /** en: On Database, commits the preference against the expected settings revision and preserves
+     * existing history. A stale revision returns Conflict.
+     * zh_CN: 在 Database 执行域按预期修订号提交偏好并保留已有历史。修订号过期返回 Conflict。 */
+    [[nodiscard]] domain::Result<domain::LocalLibrarySnapshot> set_play_history_enabled(bool         enabled,
+                                                                                        std::int64_t expectedRevision);
+
+    /** en: On Database, clears only play history and returns the committed view.
+     * zh_CN: 在 Database 执行域仅清空播放历史，返回已提交视图。 */
+    [[nodiscard]] domain::Result<domain::LocalLibrarySnapshot> clear_play_history();
+
+    /** en: On Database, records a first accepted frame once per session when history is enabled and the public
+     * source matches the saved track. Otherwise succeeds without inserting. Keeps the newest 10,000 plays.
+     * zh_CN: 在 Database 执行域于历史开启且公共来源匹配已保存曲目时，按会话记录一次已接纳的首帧。
+     * 其他情况直接返回成功，保留最近一万次播放。 */
+    [[nodiscard]] domain::Result<void> record_local_play(domain::PlaybackSessionId session, domain::TrackId track,
+                                                         domain::SourceId source);
+
     /**
      * en: On the Database domain reads owned bytes, or nullopt for a missing key in an authorized scope.
      * Denied access and corrupt/incomplete reads return errors, not missing values.

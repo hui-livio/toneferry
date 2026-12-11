@@ -1,4 +1,5 @@
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QDir>
@@ -9,6 +10,8 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
+#include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
 #include <QSlider>
@@ -986,11 +989,9 @@ TEST_CASE("desktop explicitly starts a saved local item only after revalidation"
         REQUIRE(session.shutdown());
     }
 
-    sqlite3*   raw{};
-    const auto opened{sqlite3_open_v2((directory / "toneferry.db").c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr)};
-    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db{raw, sqlite3_close};
-    REQUIRE(opened == SQLITE_OK);
-    const auto exec{
+    const auto  db{open_queue_probe(directory)};
+    auto* const raw{db.get()};
+    const auto  exec{
         [raw](const char* sql) { REQUIRE(sqlite3_exec(raw, sql, nullptr, nullptr, nullptr) == SQLITE_OK); }};
     exec("PRAGMA foreign_keys=ON;"
          "INSERT INTO queue_resume_checkpoint(queue_id,item_id,track_id,source_id,media_version_id,extent,position_ms) "
@@ -1496,6 +1497,152 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
     REQUIRE(session.shutdown());
 }
 
+TEST_CASE("desktop library restores favorites and applies playback history privacy", "[desktop-local-library]")
+{
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    for (const auto& phase : {QStringLiteral("write"), QStringLiteral("reopen"), QStringLiteral("shutdown")})
+    {
+        QProcess child;
+        auto     env{QProcessEnvironment::systemEnvironment()};
+        env.insert(QStringLiteral("TONEFERRY_LIBRARY_PROFILE"), directory.path());
+        env.insert(QStringLiteral("TONEFERRY_LIBRARY_PHASE"), phase);
+        child.setProcessEnvironment(env);
+        child.setProcessChannelMode(QProcess::MergedChannels);
+        child.start(QCoreApplication::applicationFilePath(), {QStringLiteral("[local-library-child]")});
+        REQUIRE(child.waitForFinished(7000));
+        INFO(child.readAll().toStdString());
+        REQUIRE(child.exitStatus() == QProcess::NormalExit);
+        REQUIRE(child.exitCode() == 0);
+    }
+}
+
+TEST_CASE("local library restart child", "[.][local-library-child]")
+{
+    const std::filesystem::path profile{qgetenv("TONEFERRY_LIBRARY_PROFILE").toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(profile)};
+    REQUIRE(lock);
+    const auto                 phase{qgetenv("TONEFERRY_LIBRARY_PHASE")};
+    const fixture::FixtureKey  key{1};
+    auto                       output{std::make_unique<RecordingOutput>()};
+    auto&                      device{*output};
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       profile};
+    desktop::LocalPlayback     shell{session, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    if (phase == "shutdown")
+    {
+        device.manualDrain_    = true;
+        device.blockFromFrame_ = 0;
+        device.block_          = true;
+        REQUIRE(session.play_restored_from_start());
+        REQUIRE(wait_for([&] {
+            static_cast<void>(session.poll());
+            return device.writes_ > 0;
+        }));
+        const auto db{open_queue_probe(profile)};
+        REQUIRE(sqlite3_exec(db.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK);
+        REQUIRE(session.set_font_scale(125, [](auto) {}));
+        device.block_ = false;
+        REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Playing; }));
+        REQUIRE_FALSE(has_queue_row(db.get(), "SELECT 1 FROM play_history"));
+        /* en: Hold the competing writer until audio observes shutdown and the queued history task is cancelled.
+         * zh_CN: 持有竞争写锁，直到音频收到关停请求，排队的历史任务已被取消。 */
+        int          unlockCode{};
+        std::jthread unlock{[&](std::stop_token stop) {
+            while (!device.stopAttempts_ && !stop.stop_requested())
+                std::this_thread::sleep_for(2ms);
+            unlockCode = sqlite3_exec(db.get(), "ROLLBACK", nullptr, nullptr, nullptr);
+        }};
+        const auto   stopped{shell.shutdown()};
+        unlock.request_stop();
+        unlock.join();
+        REQUIRE(stopped);
+        REQUIRE(unlockCode == SQLITE_OK);
+        CHECK(has_queue_row(db.get(), "SELECT 1 WHERE (SELECT count(*) FROM play_history)=1"));
+        return;
+    }
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* library{window->findChild<QDialog*>(QStringLiteral("localLibraryDialog"))};
+    REQUIRE(library);
+    auto* openLibrary{window->findChild<QPushButton*>(QStringLiteral("openLocalLibrary"))};
+    auto* openFile{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
+    auto* playSample{window->findChild<QPushButton*>(QStringLiteral("playSample"))};
+    auto* addFavorite{library->findChild<QPushButton*>(QStringLiteral("addLocalFavorite"))};
+    auto* removeFavorite{library->findChild<QPushButton*>(QStringLiteral("removeLocalFavorite"))};
+    auto* favorites{library->findChild<QListWidget*>(QStringLiteral("localFavorites"))};
+    auto* recent{library->findChild<QListWidget*>(QStringLiteral("localRecentPlays"))};
+    auto* record{library->findChild<QCheckBox*>(QStringLiteral("recordPlayHistory"))};
+    auto* clear{library->findChild<QPushButton*>(QStringLiteral("clearPlayHistory"))};
+    REQUIRE((openLibrary && openFile && playSample && addFavorite && removeFavorite && favorites && recent && record &&
+             clear));
+
+    if (phase == "write")
+    {
+        QTest::mouseClick(playSample, Qt::LeftButton);
+        REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
+        QTest::mouseClick(openLibrary, Qt::LeftButton);
+        REQUIRE(wait_for([&] { return library->isVisible() && record->isEnabled(); }));
+        CHECK(recent->count() == 0);
+        CHECK_FALSE(addFavorite->isEnabled());
+        library->reject();
+
+        REQUIRE(select_file(*openFile, QString::fromUtf8(TONE_FERRY_SAMPLE)));
+        REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
+        QTest::mouseClick(openLibrary, Qt::LeftButton);
+        REQUIRE(wait_for([&] { return library->isVisible() && addFavorite->isEnabled(); }));
+        REQUIRE(recent->count() == 1);
+        QTest::mouseClick(addFavorite, Qt::LeftButton);
+        REQUIRE(wait_for([&] { return favorites->count() == 1 && record->isEnabled(); }));
+        CHECK(favorites->item(0)->text() == recent->item(0)->text());
+        CHECK_FALSE(addFavorite->isEnabled());
+        REQUIRE(record->isChecked());
+        QTest::keyClick(record, Qt::Key_Space);
+        REQUIRE(wait_for([&] { return record->isEnabled() && !record->isChecked(); }));
+        CHECK_FALSE(recent->isVisible());
+    }
+    else
+    {
+        CHECK(session.poll().state_ == arch::LocalPlaybackState::Paused);
+        CHECK(device.starts_ == 0);
+        QTest::mouseClick(openLibrary, Qt::LeftButton);
+        REQUIRE(wait_for([&] { return library->isVisible() && record->isEnabled(); }));
+        REQUIRE(favorites->count() == 1);
+        CHECK_FALSE(record->isChecked());
+        library->reject();
+        REQUIRE(session.play_restored_from_start());
+        REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
+        QTest::mouseClick(openLibrary, Qt::LeftButton);
+        REQUIRE(wait_for([&] { return library->isVisible() && record->isEnabled(); }));
+        CHECK(recent->count() == 1);
+
+        QTest::mouseClick(clear, Qt::LeftButton);
+        auto* confirmation{library->findChild<QMessageBox*>()};
+        REQUIRE(confirmation);
+        REQUIRE(confirmation->defaultButton() == confirmation->button(QMessageBox::No));
+        QTest::keyClick(confirmation, Qt::Key_Escape);
+        REQUIRE(wait_for([&] { return !library->findChild<QMessageBox*>(); }));
+        CHECK(recent->count() == 1);
+        QTest::mouseClick(clear, Qt::LeftButton);
+        confirmation = library->findChild<QMessageBox*>();
+        REQUIRE(confirmation);
+        QTest::mouseClick(confirmation->button(QMessageBox::Yes), Qt::LeftButton);
+        REQUIRE(wait_for([&] { return !clear->isEnabled() && record->isEnabled(); }));
+        CHECK(recent->count() == 0);
+        REQUIRE(favorites->count() == 1);
+        favorites->setCurrentRow(0);
+        REQUIRE(removeFavorite->isEnabled());
+        QTest::mouseClick(removeFavorite, Qt::LeftButton);
+        REQUIRE(wait_for([&] { return favorites->count() == 0 && record->isEnabled(); }));
+        const auto db{open_queue_probe(profile)};
+        CHECK(has_queue_row(db.get(), "SELECT 1 FROM queue_state WHERE current_item_id IS NOT NULL"));
+        QTest::keyClick(record, Qt::Key_Space);
+        REQUIRE(wait_for([&] { return record->isEnabled() && record->isChecked(); }));
+    }
+    REQUIRE(shell.shutdown());
+}
+
 TEST_CASE("desktop font size survives a process restart")
 {
     const QTemporaryDir directory;
@@ -1954,7 +2101,7 @@ TEST_CASE("desktop worker applies atomic SQLite storage batches and observes dis
     const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> authResult{authRows, sqlite3_finalize};
     REQUIRE(authPrepared == SQLITE_OK);
     REQUIRE(sqlite3_step(authRows) == SQLITE_ROW);
-    for (const auto [column, value] : {
+    for (const auto& [column, value] : {
              std::pair{0, "toneferry.local-file"},
              {1, "Storage probe"       },
              {2, "active"              }

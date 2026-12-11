@@ -1,14 +1,18 @@
 module;
 
 #include <QAccessible>
+#include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFont>
 #include <QFrame>
 #include <QKeySequence>
 #include <QLabel>
+#include <QListWidget>
+#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPointer>
 #include <QPushButton>
@@ -181,6 +185,8 @@ public:
                 static_cast<void>(session_.poll());
             }
         });
+        home->addWidget(&libraryButton_);
+        setup_library();
         home->addStretch();
         auto* player{new QFrame{this}};
         player->setFrameShape(QFrame::StyledPanel);
@@ -444,6 +450,7 @@ public:
         fontScaleLabel_.setVisible(canEditScale);
         fontScale_.setVisible(canEditScale);
         fontScale_.setEnabled(canEditScale);
+        libraryButton_.setVisible(canEditScale);
         if (percent)
         {
             apply_font_scale(*percent);
@@ -477,6 +484,8 @@ public:
     {
         closing_ = true;
         fontPump_.stop();
+        libraryPump_.stop();
+        libraryDialog_.reject();
         fontScale_.setEnabled(false);
         toggle_.setEnabled(false);
         progress_.setEnabled(false);
@@ -489,6 +498,161 @@ public:
     }
 
 private:
+    void setup_library()
+    {
+        libraryButton_.setObjectName(QStringLiteral("openLocalLibrary"));
+        libraryButton_.hide();
+        libraryDialog_.setObjectName(QStringLiteral("localLibraryDialog"));
+        libraryDialog_.setWindowTitle(text("Favorites and recent plays"));
+        libraryDialog_.resize(460, 450);
+        auto* layout{new QVBoxLayout{&libraryDialog_}};
+        auto* controls{new QVBoxLayout{&libraryControls_}};
+        auto* favoritesLabel{
+            new QLabel{text("&Favorites"), &libraryControls_}
+        };
+        favoritesLabel->setBuddy(&favorites_);
+        favorites_.setAccessibleName(text("Favorites"));
+        favorites_.setObjectName(QStringLiteral("localFavorites"));
+        controls->addWidget(favoritesLabel);
+        controls->addWidget(&favorites_);
+        addFavorite_.setObjectName(QStringLiteral("addLocalFavorite"));
+        removeFavorite_.setObjectName(QStringLiteral("removeLocalFavorite"));
+        controls->addWidget(&addFavorite_);
+        controls->addWidget(&removeFavorite_);
+        recentLabel_.setBuddy(&recentPlays_);
+        recentPlays_.setAccessibleName(text("Recent plays"));
+        recentPlays_.setObjectName(QStringLiteral("localRecentPlays"));
+        controls->addWidget(&recentLabel_);
+        controls->addWidget(&recentPlays_);
+        recordHistory_.setObjectName(QStringLiteral("recordPlayHistory"));
+        clearHistory_.setObjectName(QStringLiteral("clearPlayHistory"));
+        controls->addWidget(&recordHistory_);
+        controls->addWidget(&clearHistory_);
+        layout->addWidget(&libraryControls_);
+        libraryStatus_.setWordWrap(true);
+        libraryStatus_.setFocusPolicy(Qt::ClickFocus);
+        layout->addWidget(&libraryStatus_);
+        auto* close{
+            new QDialogButtonBox{QDialogButtonBox::Close, &libraryDialog_}
+        };
+        layout->addWidget(close);
+        connect(close, &QDialogButtonBox::rejected, &libraryDialog_, &QDialog::reject);
+        for (auto* action : {&addFavorite_, &removeFavorite_, &clearHistory_})
+            action->setAutoDefault(false);
+
+        connect(&libraryPump_, &QTimer::timeout, this, [this] {
+            if (!pump_.isActive())
+                static_cast<void>(session_.poll());
+        });
+        connect(&libraryButton_, &QPushButton::clicked, this, [this] {
+            if (!libraryPump_.isActive())
+                library_.reset();
+            libraryDialog_.open();
+            request_library([this](auto complete) { return session_.load_local_library(std::move(complete)); });
+        });
+        connect(&favorites_, &QListWidget::currentRowChanged, &removeFavorite_,
+                [button = &removeFavorite_](int row) { button->setEnabled(row >= 0); });
+        connect(&addFavorite_, &QPushButton::clicked, this, [this] {
+            if (const auto track{session_.saved_track()})
+                change_favorite(*track, true);
+        });
+        connect(&removeFavorite_, &QPushButton::clicked, this, [this] {
+            if (library_ && favorites_.currentRow() >= 0)
+                change_favorite(library_->favorites_[static_cast<std::size_t>(favorites_.currentRow())].track_, false);
+        });
+        connect(&recordHistory_, &QCheckBox::toggled, this, [this](bool enabled) {
+            if (!library_)
+                return;
+            const QSignalBlocker blocker{&recordHistory_};
+            recordHistory_.setChecked(library_->recordPlayHistory_);
+            request_library([this, enabled](auto complete) {
+                return session_.set_play_history_enabled(enabled, library_->settingsRevision_, std::move(complete));
+            });
+        });
+        connect(&clearHistory_, &QPushButton::clicked, this, [this] {
+            auto* confirm{
+                new QMessageBox{QMessageBox::Question, text("Clear playback history"),
+                                text("Delete all playback history?"), QMessageBox::Yes | QMessageBox::No,
+                                &libraryDialog_}
+            };
+            confirm->setAttribute(Qt::WA_DeleteOnClose);
+            confirm->setDefaultButton(QMessageBox::No);
+            connect(confirm, &QMessageBox::finished, this, [this](int answer) {
+                if (answer == QMessageBox::Yes)
+                    request_library([this](auto complete) { return session_.clear_play_history(std::move(complete)); });
+            });
+            confirm->open();
+        });
+    }
+
+    void update_library()
+    {
+        favorites_.clear();
+        recentPlays_.clear();
+        libraryControls_.setEnabled(library_.has_value());
+        if (!library_)
+            return;
+        for (const auto& entry : library_->favorites_)
+            favorites_.addItem(QString::fromStdString(entry.title_));
+        for (const auto& entry : library_->recentPlays_)
+            recentPlays_.addItem(QString::fromStdString(entry.title_));
+        const QSignalBlocker blocker{&recordHistory_};
+        recordHistory_.setChecked(library_->recordPlayHistory_);
+        recentLabel_.setVisible(library_->recordPlayHistory_);
+        recentPlays_.setVisible(library_->recordPlayHistory_);
+        clearHistory_.setEnabled(!library_->recentPlays_.empty());
+        removeFavorite_.setEnabled(favorites_.currentRow() >= 0);
+        const auto track{session_.saved_track()};
+        addFavorite_.setEnabled(track &&
+                                std::ranges::find(library_->favorites_, *track, &domain::LocalLibraryTrack::track_) ==
+                                    library_->favorites_.end());
+    }
+
+    void change_favorite(domain::TrackId track, bool favorite)
+    {
+        request_library([this, track, favorite](auto complete) {
+            return session_.set_local_favorite(track, favorite, std::move(complete));
+        });
+    }
+
+    void request_library(auto submit)
+    {
+        if (closing_ || libraryPump_.isActive())
+            return;
+        const QPointer<QWidget> focus{libraryDialog_.focusWidget()};
+        if (focus && libraryControls_.isAncestorOf(focus))
+            libraryStatus_.setFocus();
+        libraryControls_.setEnabled(false);
+        libraryStatus_.setText(text("Reading local library…"));
+        libraryPump_.start(10);
+        const auto complete{[window = QPointer<Impl>{this},
+                             focus](domain::Result<domain::LocalLibrarySnapshot>&& result) noexcept {
+            if (!window || window->closing_)
+                return;
+            window->libraryPump_.stop();
+            if (result)
+                window->library_ = std::move(*result);
+            window->update_library();
+            window->libraryStatus_.clear();
+            if (!result)
+            {
+                const auto message{result.error().code_ == domain::ErrorCode::Conflict
+                                       ? text("Settings changed. Reopen this window and try again.")
+                                       : text("Favorites and recent plays could not be updated.")};
+                window->libraryStatus_.setText(message);
+                QAccessibleAnnouncementEvent announcement{&window->libraryStatus_, message};
+                QAccessible::updateAccessibility(&announcement);
+            }
+            if (window->libraryStatus_.hasFocus() && window->library_)
+            {
+                auto* next{focus && focus->isEnabled() && focus->isVisible() ? focus.data() : &window->recordHistory_};
+                next->setFocus();
+            }
+        }};
+        if (auto submitted{submit(complete)}; !submitted)
+            complete(std::unexpected{std::move(submitted.error())});
+    }
+
     void closeEvent(QCloseEvent* event) override
     {
         try
@@ -690,6 +854,18 @@ private:
     QComboBox                   fontScale_{this};
     QLabel                      fontScaleStatus_{this};
     QTimer                      fontPump_;
+    QPushButton                 libraryButton_{text("Favorites and recent plays…"), this};
+    QDialog                     libraryDialog_{this};
+    QWidget                     libraryControls_{&libraryDialog_};
+    QListWidget                 favorites_{&libraryControls_};
+    QListWidget                 recentPlays_{&libraryControls_};
+    QLabel                      recentLabel_{text("&Recent plays"), &libraryControls_};
+    QPushButton                 addFavorite_{text("Add current track to favorites"), &libraryControls_};
+    QPushButton                 removeFavorite_{text("Remove selected favorite"), &libraryControls_};
+    QCheckBox                   recordHistory_{text("Record playback history"), &libraryControls_};
+    QPushButton                 clearHistory_{text("Clear playback history…"), &libraryControls_};
+    QLabel                      libraryStatus_{&libraryDialog_};
+    QTimer                      libraryPump_;
     QPushButton                 resumeSaved_{text("Resume saved playback"), this};
     QPushButton                 pause_{text("Pause"), this};
     QPushButton                 stop_{text("Stop playback"), this};
@@ -707,6 +883,8 @@ private:
     std::optional<bool>         sourceRequest_;
     bool                        retryDisable_{};
     bool                        closing_{};
+
+    std::optional<domain::LocalLibrarySnapshot> library_;
 };
 
 LocalPlayback::LocalPlayback(arch::LocalPlaybackSession& session, std::filesystem::path sample)
