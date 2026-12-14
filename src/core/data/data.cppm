@@ -194,6 +194,17 @@ public:
      */
     [[nodiscard]] domain::Result<FontScaleSnapshot> set_font_scale(int percent, std::int64_t expectedRevision);
 
+    /** en: On Database, read the saved per-track offset in milliseconds. Returns zero for an existing track
+     * with no custom offset, NotFound for an unknown track, or an error on read failure.
+     * zh_CN: 在 Database 执行域读取曲目的毫秒偏移。现存曲目未设置时返回零，未知曲目返回 NotFound，读取失败返回错误。 */
+    [[nodiscard]] domain::Result<std::int32_t> load_lyrics_offset(domain::TrackId track) const;
+
+    /** en: On Database, atomically save an existing track's offset in the inclusive range ±10000 ms.
+     * Returns InvalidArgument outside the range and NotFound for an unknown track; failures do not replace the old offset.
+     * zh_CN: 在 Database 执行域原子保存现存曲目的偏移，允许 ±10000 毫秒（含端点）。越界返回 InvalidArgument，
+     * 曲目未知返回 NotFound；失败时不覆盖旧偏移。 */
+    [[nodiscard]] domain::Result<void> set_lyrics_offset(domain::TrackId track, std::int32_t offsetMs);
+
     /** en: On Database, reads the preference, favorites and recent plays in one snapshot. A missing
      * preference means enabled; failures return an error rather than an empty view.
      * zh_CN: 在 Database 执行域读取同一快照中的偏好、收藏与最近播放。缺少偏好时默认开启，失败时返回错误。 */

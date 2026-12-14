@@ -11,10 +11,30 @@ import std;
 namespace tone_ferry::core::data
 {
 
-using LibraryRow = std::tuple<std::string, std::string>;
+using LibraryRow      = std::tuple<std::string, std::string>;
+using LyricsOffsetRow = std::tuple<std::int64_t>;
 
 namespace
 {
+int decode_field(sqlite3_stmt* row, int column, std::string& field)
+{
+    if (sqlite3_column_type(row, column) != SQLITE_TEXT)
+        return SQLITE_MISMATCH;
+    const auto* value{sqlite3_column_text(row, column)};
+    if (!value)
+        return SQLITE_NOMEM;
+    field.assign(reinterpret_cast<const char*>(value), static_cast<std::size_t>(sqlite3_column_bytes(row, column)));
+    return SQLITE_OK;
+}
+
+int decode_field(sqlite3_stmt* row, int column, std::int64_t& field)
+{
+    if (sqlite3_column_type(row, column) != SQLITE_INTEGER)
+        return SQLITE_MISMATCH;
+    field = sqlite3_column_int64(row, column);
+    return SQLITE_OK;
+}
+
 struct LibraryQuery
 {
     sqlite3* db_;
@@ -23,7 +43,8 @@ struct LibraryQuery
     {
     }
 
-    template <std::same_as<LibraryRow> Row>
+    template <typename Row>
+        requires std::same_as<Row, LibraryRow> || std::same_as<Row, LyricsOffsetRow>
     std::expected<std::vector<Row>, int> query_s(const std::string& sql, const auto&... values)
     {
         sqlite3_stmt* raw{};
@@ -31,7 +52,8 @@ struct LibraryQuery
         const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> statement{raw, sqlite3_finalize};
         if (code != SQLITE_OK)
             return std::unexpected{code};
-        if (sqlite3_column_count(raw) != 2 || !std::cmp_equal(sqlite3_bind_parameter_count(raw), sizeof...(values)))
+        if (!std::cmp_equal(sqlite3_column_count(raw), std::tuple_size_v<Row>) ||
+            !std::cmp_equal(sqlite3_bind_parameter_count(raw), sizeof...(values)))
             return std::unexpected{SQLITE_MISMATCH};
         [[maybe_unused]] int parameter{};
         for (const int bound : std::array<int, sizeof...(values)>{
@@ -43,19 +65,13 @@ struct LibraryQuery
         {
             if (step != SQLITE_ROW)
                 return std::unexpected{step};
-            auto& [id, title]{rows.emplace_back()};
-            int column{};
-            for (auto* field : {&id, &title})
-            {
-                if (sqlite3_column_type(raw, column) != SQLITE_TEXT)
-                    return std::unexpected{SQLITE_MISMATCH};
-                const auto* value{sqlite3_column_text(raw, column)};
-                if (!value)
-                    return std::unexpected{SQLITE_NOMEM};
-                field->assign(reinterpret_cast<const char*>(value),
-                              static_cast<std::size_t>(sqlite3_column_bytes(raw, column)));
-                ++column;
-            }
+            int        column{};
+            const auto decoded{
+                std::apply([&](auto&... fields) { return std::array{decode_field(raw, column++, fields)...}; },
+                           rows.emplace_back())};
+            if (const auto error{std::ranges::find_if(decoded, [](int result) { return result != SQLITE_OK; })};
+                error != decoded.end())
+                return std::unexpected{*error};
         }
         return rows;
     }
@@ -80,5 +96,13 @@ std::expected<std::vector<LibraryRow>, int> read_favorite_route(sqlite3* db, con
         "SELECT s.source_id,s.stable_id FROM favorites f JOIN track_sources s USING(track_id) "
         "WHERE f.track_id=?1 AND s.provider_id=?2 AND s.account_id IS NULL ORDER BY s.rowid DESC LIMIT 1",
         track, owner);
+}
+
+std::expected<std::vector<LyricsOffsetRow>, int> read_lyrics_offset_rows(sqlite3* db, const std::string& track)
+{
+    ormpp::dbng<LibraryQuery> reader{db};
+    return reader.query_s<LyricsOffsetRow>(
+        "SELECT COALESCE(o.offset_ms,0) FROM tracks t LEFT JOIN lyrics_offsets o USING(track_id) WHERE t.track_id=?1",
+        track);
 }
 } /* namespace tone_ferry::core::data */

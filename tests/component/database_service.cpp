@@ -1661,3 +1661,61 @@ TEST_CASE("DB-14 queue recovery preserves one committed snapshot and repairs onl
     CHECK(sql.scalar("SELECT volume=0.75 AND muted=1 AND repeat_mode='all' FROM queue_state WHERE queue_id='local'") ==
           "1");
 }
+
+TEST_CASE("lyrics offset is scoped by track and survives reopening the database", "[database][lyrics]")
+{
+    DatabaseDirectory files;
+    const auto        track{domain::TrackId{domain::Uuid::random_v4()}};
+    const auto        other{domain::TrackId{domain::Uuid::random_v4()}};
+    const auto        unknown{domain::TrackId{domain::Uuid::random_v4()}};
+    {
+        const auto service{data::DatabaseService::open(files.data_directory())};
+        REQUIRE(service);
+        Probe sql{files.database_path()};
+        for (const auto& id : {track, other})
+            sql.execute(std::format("INSERT INTO tracks(track_id,title,version_json,created_at,updated_at) "
+                                    "VALUES ('{}','song','{{}}',0,0)",
+                                    id.value().to_string())
+                            .c_str());
+        REQUIRE((*service)->load_lyrics_offset(track) == 0);
+        const auto missing{(*service)->load_lyrics_offset(unknown)};
+        REQUIRE_FALSE(missing);
+        CHECK(missing.error().code_ == domain::ErrorCode::NotFound);
+        const auto rejected{(*service)->set_lyrics_offset(unknown, 100)};
+        REQUIRE_FALSE(rejected);
+        CHECK(rejected.error().code_ == domain::ErrorCode::NotFound);
+        REQUIRE((*service)->set_lyrics_offset(track, 10'000));
+        CHECK((*service)->load_lyrics_offset(track) == 10'000);
+        REQUIRE((*service)->set_lyrics_offset(track, -10'000));
+        for (const auto invalid : {-10'001, 10'001})
+        {
+            const auto outOfRange{(*service)->set_lyrics_offset(track, invalid)};
+            REQUIRE_FALSE(outOfRange);
+            CHECK(outOfRange.error().code_ == domain::ErrorCode::InvalidArgument);
+        }
+        sql.execute("CREATE TRIGGER fail_offset BEFORE UPDATE ON lyrics_offsets "
+                    "BEGIN SELECT RAISE(ABORT,'test failure'); END");
+        const auto failed{(*service)->set_lyrics_offset(track, 200)};
+        REQUIRE_FALSE(failed);
+        CHECK(failed.error().code_ == domain::ErrorCode::StorageFailure);
+        sql.execute("DROP TRIGGER fail_offset");
+        CHECK((*service)->load_lyrics_offset(track) == -10'000);
+        CHECK((*service)->load_lyrics_offset(other) == 0);
+    }
+    const auto reopened{data::DatabaseService::open(files.data_directory())};
+    REQUIRE(reopened);
+    CHECK((*reopened)->load_lyrics_offset(track) == -10'000);
+    CHECK((*reopened)->load_lyrics_offset(other) == 0);
+}
+
+TEST_CASE("lyrics offset does not turn a failed database read into a zero default", "[database][lyrics]")
+{
+    DatabaseDirectory files;
+    const auto        service{data::DatabaseService::open(files.data_directory())};
+    REQUIRE(service);
+    Probe sql{files.database_path()};
+    sql.execute("DROP TABLE lyrics_offsets");
+    const auto failed{(*service)->load_lyrics_offset(domain::TrackId{domain::Uuid::random_v4()})};
+    REQUIRE_FALSE(failed);
+    CHECK(failed.error().code_ == domain::ErrorCode::StorageFailure);
+}
