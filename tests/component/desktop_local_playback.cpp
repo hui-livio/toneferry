@@ -779,7 +779,9 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     REQUIRE(QFile::copy(QStringLiteral(TONE_FERRY_SAMPLE), plain));
     {
         std::ofstream file{plainSidecar.toStdString()};
-        REQUIRE(file << "纯文本第一行\n纯文本第二行");
+        REQUIRE(file << "纯文本第一行\n");
+        for (int line{2}; line <= 24; ++line)
+            REQUIRE(file << "纯文本第" << line << "行\n");
     }
     {
         std::ofstream file{sidecar.toStdString()};
@@ -967,6 +969,19 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     }));
     REQUIRE(*current);
     CHECK((*current)->offsetMs_ == 0);
+    /* en: At 1100 ms, −100 ms lands exactly on the first timestamp; one more step precedes it.
+       zh_CN: 播放位置为 1100 ms 时，−100 ms 恰好命中首句，再调一步就早于首句。 */
+    later->click();
+    REQUIRE(wait_for([&] { return offsetValue->text() == QStringLiteral("Lyrics offset: -100 ms"); }));
+    CHECK(lines->item(0)->font().bold());
+    later->click();
+    REQUIRE(wait_for([&] { return offsetValue->text() == QStringLiteral("Lyrics offset: -200 ms"); }));
+    CHECK_FALSE(playback.state().lyrics_.currentLine_);
+    CHECK_FALSE(lines->item(0)->font().bold());
+    CHECK_FALSE(lines->item(1)->font().bold());
+    reset->click();
+    REQUIRE(wait_for(
+        [&] { return offsetValue->text() == QStringLiteral("Lyrics offset: 0 ms") && lines->item(0)->font().bold(); }));
     CHECK(device.starts_ == editStarts);
     CHECK(progress->value() == 1100);
     window->activateWindow();
@@ -1112,7 +1127,7 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
                               std::filesystem::path{plainSidecar.toStdString()}));
     REQUIRE(wait_for([&] { return session.poll().state_ == Playing && device.starts_ == startsBeforeChange + 2; }));
     REQUIRE(wait_for([&] { return lines->isVisible() && lyricsStatus->text() == QStringLiteral("Unsynced lyrics"); }));
-    REQUIRE(lines->count() == 2);
+    REQUIRE(lines->count() == 24);
     REQUIRE(files->count() == 1);
     CHECK(files->item(0)->text() == QStringLiteral("Plain"));
     CHECK(lines->item(0)->text() == QStringLiteral("纯文本第一行"));
@@ -1124,6 +1139,36 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     CHECK_FALSE(offsetValue->isVisible());
     CHECK_FALSE(later->isVisible());
     CHECK(device.starts_ == startsBeforeChange + 2);
+    timing->click();
+    pause->click();
+    REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == Paused && progress->isEnabled(); }));
+    auto* scroll{lines->verticalScrollBar()};
+    REQUIRE(scroll->maximum() > 0);
+    scroll->triggerAction(QAbstractSlider::SliderPageStepAdd);
+    const auto readingPosition{scroll->value()};
+    REQUIRE(readingPosition > 0);
+    for (const int target : {1400, 200})
+    {
+        progress->setValue(target);
+        REQUIRE(wait_for([&] {
+            return playback.state().snapshot_.state_ == Paused &&
+                   playback.state().snapshot_.positionMs_ == static_cast<std::uint32_t>(target) &&
+                   progress->isEnabled();
+        }));
+        CHECK(scroll->value() == readingPosition);
+        CHECK_FALSE(playback.state().lyrics_.currentLine_);
+        for (int row{}; row < lines->count(); ++row)
+            CHECK_FALSE(lines->item(row)->font().bold());
+    }
+    /* en: Outlast the five-second manual-scroll grace period before testing live progress.
+       zh_CN: 等手动滚动的五秒保护期结束后，再检查实际播放进度推进时的行为。 */
+    QTest::qWait(5500);
+    pause->click();
+    REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == Playing; }));
+    device.consume_ = 4800;
+    REQUIRE(wait_for([&] { return playback.state().snapshot_.positionMs_ >= 300; }));
+    CHECK(scroll->value() == readingPosition);
+    CHECK_FALSE(playback.state().lyrics_.currentLine_);
     using tone_ferry::core::application::PluginViewState;
     REQUIRE(session.plugins().set_local_source_enabled(false));
     REQUIRE(wait_for([&] {
