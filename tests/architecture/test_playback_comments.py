@@ -17,20 +17,22 @@ INTERFACES = {
     ),
     "platform/arch/qt_audio_output.cppm": ("make_qt_audio_output();",),
     "platform/ffmpeg/local_flac_decoder.cppm": ("using PcmSink", "struct FlacPosition", "decode_local_flac(", "submit_local_flac("),
-    "ui/desktop/local_playback.cppm": (
+    "ui/desktop/view/local_playback.cppm": (
         "class LocalPlayback", "LocalPlayback(platform::arch", "~LocalPlayback();", "Status start();",
         "Status shutdown();",
     ),
 }
 CORE_STEPS = {
-    "platform/arch/src/local_playback_session.cpp": (
-        "const std::array<std::byte, 8192> silence", "auto admitted{root_.post(",
-        "auto queued{root_.post_audio(", "try\n    {\n        auto stopped{output.stop()}",
+    "platform/arch/detail/local_playback_services.cppm": (
+        "const std::array<std::byte, 8192> silence", "try\n    {\n        auto stopped{output.stop()}",
+    ),
+    "platform/arch/src/local_playback_transport.cpp": (
+        "auto admitted{root_.post(", "auto queued{root_.post_audio(",
     ),
     "platform/ffmpeg/src/local_flac_output.cpp": (
         "pcm.bytes_ =", "progressDeadline =", "while (resampler.context_)",
     ),
-    "ui/desktop/src/local_playback_main.cpp": ("const auto worker",),
+    "ui/desktop/app/local_playback_main.cpp": ("const auto worker",),
 }
 BLOCK = re.compile(r"/\*.*?\*/", re.DOTALL)
 
@@ -63,7 +65,12 @@ class PlaybackComments(unittest.TestCase):
                         self.assertTrue(bilingual(comment.group()), "Expected en: and zh_CN: text")
 
     def test_explanatory_blocks_are_bilingual(self):
-        for path in INTERFACES.keys() | CORE_STEPS.keys() | {"ui/desktop/src/local_playback.cpp"}:
+        desktop_view = {
+            unit.relative_to(ROOT).as_posix()
+            for unit in (ROOT / "ui/desktop/view").glob("*.*")
+            if unit.suffix in {".cpp", ".cppm", ".hpp"} and not unit.name.startswith("desktop_shell")
+        }
+        for path in INTERFACES.keys() | CORE_STEPS.keys() | desktop_view:
             source = (ROOT / path).read_text(encoding="utf-8")
             for comment in BLOCK.finditer(source):
                 if re.fullmatch(r"/\* namespace(?: [\w:]+)? \*/", comment.group()):

@@ -1,4 +1,4 @@
-export module ToneFerry.Platform.QuickJS.Worker;
+export module ToneFerry.Platform.QuickJS.Worker:Api;
 
 import std;
 import ToneFerry.Core.Domain;

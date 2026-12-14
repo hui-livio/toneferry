@@ -4,6 +4,7 @@ import std;
 import ToneFerry.Core.Application;
 import ToneFerry.Core.Domain;
 import ToneFerry.Platform.Arch.LocalPlaybackSession;
+import ToneFerry.UI.Desktop.LocalRoutes;
 import ToneFerry.UI.Desktop.PlaybackViewModel;
 
 namespace
@@ -84,6 +85,75 @@ struct RecordingTransport
         soughtMs_   = ms;
         soughtItem_ = item;
         return record("seek");
+    }
+};
+
+struct RecordingQueueTransport
+{
+    using Insertion = tone_ferry::core::application::QueueInsertion;
+    std::vector<arch::LocalQueueRowView>                     rows_;
+    std::vector<std::pair<std::string, domain::QueueItemId>> commands_;
+    mutable int                                              reads_{};
+    Status                                                   result_{};
+
+    std::vector<arch::LocalQueueRowView> queue() const
+    {
+        ++reads_;
+        return rows_;
+    }
+
+    Status play_queued(domain::QueueItemId item)
+    {
+        commands_.emplace_back("play", item);
+        return result_;
+    }
+
+    Status remove_queued(domain::QueueItemId item)
+    {
+        commands_.emplace_back("remove", item);
+        return result_;
+    }
+
+    Status queue_file(std::filesystem::path, std::string, Insertion, std::optional<std::filesystem::path>)
+    {
+        return result_;
+    }
+
+    Status use_favorite(domain::TrackId, bool)
+    {
+        return result_;
+    }
+
+    Status reselect_favorite(domain::TrackId, std::filesystem::path, std::optional<std::filesystem::path>)
+    {
+        return result_;
+    }
+};
+
+struct RecordingLyricsTransport : RecordingTransport
+{
+    std::vector<arch::LocalPlaybackSession::LyricsCompletion> reads_;
+    ui::LyricsOffsetCompletion                                write_;
+    std::optional<arch::LocalLyricsSelection>                 writtenSelection_;
+    std::int32_t                                              writtenOffset_{};
+
+    Status load_current_lyrics(arch::LocalPlaybackSession::LyricsCompletion complete)
+    {
+        if (result_)
+            reads_.push_back(std::move(complete));
+        return result_;
+    }
+
+    Status set_current_lyrics_offset(arch::LocalLyricsSelection selection, std::int32_t offset,
+                                     ui::LyricsOffsetCompletion complete)
+    {
+        if (result_)
+        {
+            writtenSelection_ = selection;
+            writtenOffset_    = offset;
+            write_            = std::move(complete);
+        }
+        return result_;
     }
 };
 }  // namespace
@@ -265,4 +335,135 @@ TEST_CASE("shared playback projection follows committed lyrics positions and ign
     CHECK_FALSE(vm.state().lyrics_.document_);
     CHECK_FALSE(vm.begin_lyrics());
     CHECK(port.commands_.empty());
+}
+
+TEST_CASE("Local library view model settles stale receipts without refreshing the route", "[desktop-playback-vm]")
+{
+    ui::LibraryRequests requests;
+    const auto          older{requests.begin()};
+    const auto          newer{requests.begin()};
+    const auto          current{requests.finish(newer)};
+    CHECK(current.current_);
+    CHECK_FALSE(current.idle_);
+
+    requests.invalidate();
+    const auto stale{requests.finish(older)};
+    CHECK_FALSE(stale.current_);
+    CHECK(stale.idle_);
+
+    const auto rejected{requests.finish(requests.begin())};
+    CHECK(rejected.current_);
+    CHECK(rejected.idle_);
+}
+
+TEST_CASE("desktop queue selection is read only and activation targets committed rows", "[desktop-playback-vm]")
+{
+    RecordingQueueTransport   service;
+    const domain::QueueItemId first{domain::Uuid::random_v4()}, second{domain::Uuid::random_v4()};
+    service.rows_ = {
+        {first,  "First",  {}, {}  },
+        {second, "Second", {}, true}
+    };
+    ui::QueueViewModel       vm{service};
+    arch::LocalQueueControls controls{.revision_ = 1, .editable_ = true};
+    REQUIRE(vm.apply(controls));
+    CHECK_FALSE(vm.apply(controls));
+    CHECK(service.reads_ == 1);
+    CHECK(vm.selected(0) == first);
+    CHECK(vm.can_play_in_stage(0));
+    CHECK_FALSE(vm.can_play_in_stage(1));
+    CHECK_FALSE(vm.play_selected(-1));
+    CHECK_FALSE(vm.remove_selected(2));
+    CHECK(service.commands_.empty());
+
+    const auto play{vm.play_selected(0)};
+    REQUIRE(play);
+    CHECK(play->has_value());
+    CHECK(service.commands_ == decltype(service.commands_){
+                                   {"play", first}
+    });
+    service.result_ = std::unexpected(
+        domain::ServiceError{.code_ = domain::ErrorCode::Busy, .messageKey_ = "test.busy", .safeDetails_ = {}});
+    const auto remove{vm.remove_selected(1)};
+    REQUIRE(remove);
+    REQUIRE_FALSE(remove->has_value());
+    CHECK(remove->error().code_ == domain::ErrorCode::Busy);
+    CHECK(service.commands_ == decltype(service.commands_){
+                                   {"play",   first },
+                                   {"remove", second}
+    });
+    CHECK(vm.selected(1) == second);
+
+    controls.revision_ = 2;
+    controls.editable_ = false;
+    service.rows_      = {
+        {second, "Second", {}, {}}
+    };
+    REQUIRE(vm.apply(controls));
+    CHECK(vm.selected(0) == second);
+    CHECK_FALSE(vm.can_play_in_stage(0));
+    CHECK(service.reads_ == 2);
+}
+
+TEST_CASE("desktop lyrics intents handle synchronous rejection and ignore late service receipts",
+          "[desktop-playback-vm]")
+{
+    using enum ui::LyricsSubmission;
+    RecordingLyricsTransport         service;
+    const arch::LocalLyricsSelection first{domain::QueueItemId{domain::Uuid::random_v4()},
+                                           domain::TrackId{domain::Uuid::random_v4()},
+                                           domain::SourceId{domain::Uuid::random_v4()}};
+    auto                             second{first};
+    second.source_ = domain::SourceId{domain::Uuid::random_v4()};
+    arch::LocalPlaybackSnapshot snapshot{.state_ = Playing, .lyricsSelection_ = first};
+    const auto                  document{[](arch::LocalLyricsSelection selection) {
+        auto timeline{tone_ferry::core::application::LyricsTimeline::parse("[00:00.500]line")};
+        REQUIRE(timeline);
+        return arch::LocalLyricsDocument{selection.item_, selection.track_, selection.source_, std::move(*timeline),
+                                         -100};
+    }};
+
+    {
+        ui::PlaybackViewModel vm{service};
+        vm.apply(snapshot, Enabled);
+        service.result_ = std::unexpected(domain::ServiceError{
+            .code_ = domain::ErrorCode::NotFound, .messageKey_ = "test.lyrics", .safeDetails_ = {}});
+        CHECK(vm.request_lyrics() == Rejected);
+        CHECK(service.reads_.empty());
+        CHECK(vm.state().lyrics_.phase_ == ui::LyricsPhase::Missing);
+        service.result_ = {};
+        REQUIRE(vm.request_lyrics() == Admitted);
+        CHECK(vm.request_lyrics() == Ignored);
+        snapshot.lyricsSelection_ = second;
+        vm.apply(snapshot, Enabled);
+        REQUIRE(vm.request_lyrics() == Admitted);
+        REQUIRE(service.reads_.size() == 2);
+        std::move(service.reads_[0])(document(first));
+        CHECK(vm.state().lyrics_.phase_ == ui::LyricsPhase::Loading);
+        std::move(service.reads_[1])(document(second));
+        REQUIRE(vm.state().lyrics_.document_);
+        CHECK(vm.state().lyrics_.document_->source_ == second.source_);
+        CHECK(vm.state().lyrics_.document_->offsetMs_ == -100);
+
+        service.result_ = std::unexpected(domain::ServiceError{
+            .code_ = domain::ErrorCode::StorageFailure, .messageKey_ = "test.offset", .safeDetails_ = {}});
+        CHECK(vm.adjust_lyrics_offset(100) == Rejected);
+        CHECK_FALSE(service.write_);
+        CHECK(vm.state().lyrics_.offsetFailed_);
+        CHECK(vm.state().lyrics_.document_->offsetMs_ == -100);
+        service.result_ = {};
+        REQUIRE(vm.adjust_lyrics_offset(std::numeric_limits<std::int32_t>::max()) == Admitted);
+        CHECK(vm.adjust_lyrics_offset(100) == Ignored);
+        CHECK(service.writtenSelection_ == second);
+        CHECK(service.writtenOffset_ == domain::kMaxLyricsOffsetMs);
+        REQUIRE(service.write_);
+        std::exchange(service.write_, {})({});
+        CHECK(vm.state().lyrics_.document_->offsetMs_ == domain::kMaxLyricsOffsetMs);
+
+        snapshot.lyricsSelection_ = first;
+        vm.apply(snapshot, Enabled);
+        REQUIRE(vm.request_lyrics() == Admitted);
+    }
+    REQUIRE(service.reads_.size() == 3);
+    std::move(service.reads_.back())(document(first));
 }

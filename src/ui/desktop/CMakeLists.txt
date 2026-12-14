@@ -1,5 +1,5 @@
 if(TONEFERRY_BUILD_SAMPLE_PREVIEW)
-    add_executable(toneferry_sample_preview src/sample_preview_main.cpp)
+    add_executable(toneferry_sample_preview app/sample_preview_main.cpp)
     target_link_libraries(toneferry_sample_preview PRIVATE
         toneferry_platform_arch_sample_playback toneferry_sample_resource Qt6::Widgets)
     toneferry_enable_warnings(toneferry_sample_preview)
@@ -7,8 +7,8 @@ endif()
 
 if(TONEFERRY_BUILD_DESKTOP)
     qt_standard_project_setup(REQUIRES 6.8)
-    qt_add_library(toneferry_desktop_shell STATIC src/desktop_shell.cpp)
-    target_sources(toneferry_desktop_shell PUBLIC FILE_SET CXX_MODULES FILES desktop_shell.cppm)
+    qt_add_library(toneferry_desktop_shell STATIC view/desktop_shell.cpp)
+    target_sources(toneferry_desktop_shell PUBLIC FILE_SET CXX_MODULES FILES view/desktop_shell.cppm)
     target_link_libraries(toneferry_desktop_shell PUBLIC toneferry::core_application PRIVATE Qt6::Widgets)
     toneferry_enable_warnings(toneferry_desktop_shell)
 
@@ -20,8 +20,13 @@ if(TONEFERRY_ENABLE_FLUENT_QT AND NOT TARGET toneferry_arch_local_playback_sessi
 endif()
 
 if(TARGET toneferry_arch_local_playback_session)
-    add_library(toneferry_desktop_local_playback STATIC src/local_playback.cpp)
-    target_sources(toneferry_desktop_local_playback PUBLIC FILE_SET CXX_MODULES FILES local_playback.cppm playback_view_model.cppm local_routes.cppm)
+    add_library(toneferry_desktop_local_playback STATIC
+        view/local_playback.cpp view/local_playback_controls.cpp view/playback_workspace.cpp view/playback_settings.cpp
+        view/playback_stage.cpp view/playback_queue.cpp view/playback_library.cpp)
+    target_sources(toneferry_desktop_local_playback
+        PUBLIC FILE_SET CXX_MODULES FILES view/local_playback.cppm
+            view_model/playback_view_model.cppm view_model/local_routes.cppm services/playback_service.cppm
+            services/local_library_service.cppm)
     target_link_libraries(toneferry_desktop_local_playback PUBLIC toneferry_arch_local_playback_session
         PRIVATE Qt6::Widgets)
     if(TONEFERRY_ENABLE_FLUENT_QT)
@@ -48,7 +53,7 @@ if(TONEFERRY_BUILD_DESKTOP)
                 message(FATAL_ERROR "Set both TONEFERRY_LOCAL_PROVIDER_ARCHIVE (signed ZIP) and a 64-digit TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY.")
             endif()
         endif()
-        qt_add_executable(toneferry_desktop src/local_playback_main.cpp)
+        qt_add_executable(toneferry_desktop app/local_playback_main.cpp)
         target_link_libraries(toneferry_desktop PRIVATE
             toneferry_desktop_local_playback toneferry_arch_qt_audio_output toneferry_arch_instance_lock Qt6::Widgets)
         add_dependencies(toneferry_desktop toneferry_quickjs_startup_worker)
@@ -66,7 +71,7 @@ if(TONEFERRY_BUILD_DESKTOP)
                 PREFIX "/toneferry" FILES "${TONEFERRY_LOCAL_PROVIDER_ARCHIVE}")
         endif()
     else()
-        qt_add_executable(toneferry_desktop src/desktop_main.cpp)
+        qt_add_executable(toneferry_desktop app/desktop_main.cpp)
         target_link_libraries(toneferry_desktop PRIVATE toneferry_desktop_shell toneferry_smoke_session Qt6::Widgets)
     endif()
     toneferry_enable_warnings(toneferry_desktop)

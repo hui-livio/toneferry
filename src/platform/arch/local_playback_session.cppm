@@ -1,4 +1,4 @@
-export module ToneFerry.Platform.Arch.LocalPlaybackSession;
+export module ToneFerry.Platform.Arch.LocalPlaybackSession:Api;
 
 import std;
 import ToneFerry.Core.Application;
