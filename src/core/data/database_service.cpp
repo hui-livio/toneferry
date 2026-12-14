@@ -1543,13 +1543,72 @@ Result<LocalQueueSnapshot> DatabaseService::update_local_playback_options(domain
     });
 }
 
+namespace
+{
+Result<LocalQueueSelection> favorite_route(sqlite3* db, domain::TrackId track, const domain::ProviderId& owner)
+{
+    auto rows = read_favorite_route(db, track.value().to_string(), owner.value());
+    if (!rows)
+        return sqlite_failure(rows.error(), "library.read");
+    if (rows->empty())
+        return failure(ErrorCode::NotFound, "library.favoriteSourceMissing");
+    auto& [source, asset] = rows->front();
+    const auto id         = domain::Uuid::parse(source);
+    if (!id || id->to_string() != source)
+        return failure(ErrorCode::StorageFailure, "library.sourceId");
+    return LocalQueueSelection{domain::SourceId{*id}, owner, std::move(asset)};
+}
+} /* namespace */
+
+Result<LocalQueueSelection> DatabaseService::local_favorite_source(domain::TrackId           track,
+                                                                   const domain::ProviderId& owner) const
+{
+    return transact(impl_->db_, TransactionMode::Read, [&](sqlite3* db) { return favorite_route(db, track, owner); });
+}
+
+Result<LocalQueueSnapshot> DatabaseService::reselect_local_favorite(domain::TrackId track, domain::LocalAssetId asset,
+                                                                    const domain::ProviderId&       owner,
+                                                                    domain::AggregateRevision       expectedRevision,
+                                                                    const domain::OperationContext& request)
+{
+    return transact(impl_->db_, TransactionMode::Write, [&](sqlite3* db) -> Result<LocalQueueSnapshot> {
+        if (auto active = request.check_active(domain::SteadyTimePoint::clock::now()); !active)
+            return std::unexpected{active.error()};
+        auto queue = read_local_queue(db);
+        if (!queue)
+            return std::unexpected{queue.error()};
+        if (queue->snapshot_.revision_ != expectedRevision)
+            return failure(ErrorCode::Conflict, "queue.conflict");
+        const auto id = asset.value().to_string();
+        /* en: Append a binding, never rewrite the source of an existing queue item or saved checkpoint.
+         * zh_CN: 只追加来源，不改写已有队列项或检查点对应的来源。 */
+        auto saved = write_queue_rows(
+            db,
+            "INSERT INTO "
+            "track_sources(source_id,track_id,provider_id,stable_id,quality_json,match_json,capabilities_json,"
+            "availability,revision,updated_at) "
+            "SELECT ?1,f.track_id,a.provider_id,a.asset_id,'{}','{}','{}','available',0,?4 FROM favorites f JOIN "
+            "local_assets a "
+            "ON a.asset_id=?1 AND a.provider_id=?3 AND a.authorization_state='active' WHERE f.track_id=?2",
+            id, track.value().to_string(), owner.value(), wall_time_ms());
+        if (!saved)
+            return std::unexpected{saved.error()};
+        if (sqlite3_changes(db) != 1)
+            return failure(ErrorCode::NotFound, "library.favoriteSourceMissing");
+        if (auto active = request.check_active(domain::SteadyTimePoint::clock::now()); !active)
+            return std::unexpected{active.error()};
+        return std::move(queue->snapshot_);
+    });
+}
+
 Result<LocalQueueSnapshot>
 DatabaseService::insert_local_playback(const LocalQueueItem& item, domain::LocalAssetId asset, domain::SourceId source,
                                        const domain::ProviderId& owner, domain::AggregateRevision expectedRevision,
                                        domain::SteadyTimePoint deadline, domain::CancellationView cancellation,
                                        LocalQueueInsertMode mode)
 {
-    if (mode != LocalQueueInsertMode::PlayNow && mode != LocalQueueInsertMode::Next &&
+    const bool favorite{mode == LocalQueueInsertMode::PlayFavorite || mode == LocalQueueInsertMode::AppendFavorite};
+    if (!favorite && mode != LocalQueueInsertMode::PlayNow && mode != LocalQueueInsertMode::Next &&
         mode != LocalQueueInsertMode::Append)
         return failure(ErrorCode::InvalidArgument, "queue.invalidInsertMode");
     if (auto active{check_queue_write(deadline, cancellation)}; !active)
@@ -1572,9 +1631,9 @@ DatabaseService::insert_local_playback(const LocalQueueItem& item, domain::Local
             return std::unexpected{grant.error()};
         if (grant->authorization_state != "active")
             return failure(ErrorCode::Forbidden, "local_media.asset_not_active");
-        const bool selectItem{mode == LocalQueueInsertMode::PlayNow};
+        const bool selectItem{mode == LocalQueueInsertMode::PlayNow || mode == LocalQueueInsertMode::PlayFavorite};
         auto       index{static_cast<std::int64_t>(snapshot.items_.size())};
-        if (mode != LocalQueueInsertMode::Append && snapshot.current_)
+        if (mode != LocalQueueInsertMode::Append && mode != LocalQueueInsertMode::AppendFavorite && snapshot.current_)
             index = std::ranges::find(snapshot.items_, *snapshot.current_, &LocalQueueItem::id_) -
                     snapshot.items_.begin() + 1;
         const auto now{
@@ -1607,19 +1666,31 @@ DatabaseService::insert_local_playback(const LocalQueueItem& item, domain::Local
                 edit_local_queue(db, "UPDATE queue_items SET position=-position WHERE queue_id=?1 AND position<0")};
             !moved)
             return std::unexpected{std::move(moved.error())};
-        if (auto written{write_queue_rows(
-                db, "INSERT INTO tracks(track_id,title,version_json,created_at,updated_at) VALUES(?1,?2,'{}',?3,?3)",
-                trackId, grant->display_name, now)};
-            !written)
-            return std::unexpected{std::move(written.error())};
-        if (auto written{write_queue_rows(
-                db,
-                "INSERT INTO track_sources(source_id,track_id,provider_id,stable_id,quality_json,match_json,"
-                "capabilities_json,availability,revision,updated_at) "
-                "VALUES(?1,?2,?3,?4,'{}','{}','{}','available',0,?5)",
-                sourceId, trackId, owner.value(), assetId, now)};
-            !written)
-            return std::unexpected{std::move(written.error())};
+        if (favorite)
+        {
+            auto latest = favorite_route(db, item.track_, owner);
+            if (!latest)
+                return std::unexpected{latest.error()};
+            if (latest->source_ != source || latest->stableId_ != assetId)
+                return failure(ErrorCode::Conflict, "library.favoriteSourceChanged");
+        }
+        else
+        {
+            if (auto written{write_queue_rows(
+                    db,
+                    "INSERT INTO tracks(track_id,title,version_json,created_at,updated_at) VALUES(?1,?2,'{}',?3,?3)",
+                    trackId, grant->display_name, now)};
+                !written)
+                return std::unexpected{std::move(written.error())};
+            if (auto written{write_queue_rows(
+                    db,
+                    "INSERT INTO track_sources(source_id,track_id,provider_id,stable_id,quality_json,match_json,"
+                    "capabilities_json,availability,revision,updated_at) "
+                    "VALUES(?1,?2,?3,?4,'{}','{}','{}','available',0,?5)",
+                    sourceId, trackId, owner.value(), assetId, now)};
+                !written)
+                return std::unexpected{std::move(written.error())};
+        }
         if (auto written{edit_local_queue(
                 db,
                 "INSERT INTO queue_items(queue_id,item_id,track_id,selected_source_id,origin,position,added_at) "
@@ -1634,7 +1705,7 @@ DatabaseService::insert_local_playback(const LocalQueueItem& item, domain::Local
             if (snapshot.current_)
             {
                 at = std::next(std::ranges::find(order, *snapshot.current_));
-                if (mode == LocalQueueInsertMode::Append)
+                if (mode == LocalQueueInsertMode::Append || mode == LocalQueueInsertMode::AppendFavorite)
                 {
                     std::mt19937 random{std::random_device{}()};
                     at += std::uniform_int_distribution<std::ptrdiff_t>{0, order.end() - at}(random);

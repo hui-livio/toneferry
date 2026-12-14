@@ -191,6 +191,16 @@ public:
      * zh_CN: 在拥有者线程提交带修订检查的设置编辑；仅由轮询发布已提交结果或错误。增益变更不开启输出，须有持久队列。 */
     [[nodiscard]] core::application::Status update_options(core::domain::PlaybackOptionsPatch patch);
 
+    /** en: On the owner thread, revalidate the favorite's source and append a new queue entry. Play selects it after commit;
+     * enqueue leaves playback untouched. Failures arrive once via poll; missing files require explicit reselection.
+     * zh_CN: 在拥有者线程复验收藏来源后新建队列项；播放在提交后选中新项，入队不影响现有播放。失败由轮询交付，文件缺失须显式重选。 */
+    [[nodiscard]] core::application::Status use_favorite(core::domain::TrackId track, bool play);
+
+    /** en: Explicitly authorize a replacement file for the existing favorite. Preserve its identity and every queued binding;
+     * never starts audio. Errors are delivered by poll on the owner thread.
+     * zh_CN: 明确授权替换文件并关联至现有收藏，保留收藏身份和所有已有队列绑定，不起播；拥有者线程轮询交付错误。 */
+    [[nodiscard]] core::application::Status reselect_favorite(core::domain::TrackId track, std::filesystem::path path);
+
     /** en: Explicitly plays the startup item from zero, including after a failed resume. Rechecks the current public
      * local source and grant before opening media. Never uses a checkpoint; poll() reports failures after admission.
      * zh_CN: 显式从头播放启动时恢复的当前项，包括续播失败后。开流前重验当前公共本地来源和授权。

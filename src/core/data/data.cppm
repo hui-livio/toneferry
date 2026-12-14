@@ -122,7 +122,9 @@ enum class LocalQueueInsertMode
 {
     PlayNow,
     Next,
-    Append
+    Append,
+    PlayFavorite,
+    AppendFavorite
 };
 
 /**
@@ -258,13 +260,25 @@ public:
     update_local_playback_options(domain::PlaybackOptionsPatch patch, domain::AggregateRevision expectedRevision,
                                   domain::SteadyTimePoint deadline, domain::CancellationView cancellation = {});
 
+    /** en: Read the last public source of an existing favorite for this provider on Database. Identifiers grant no access.
+     * zh_CN: 在 Database 域读取现存收藏在指定音源下最新的公共来源；标识不授予访问权限。 */
+    [[nodiscard]] domain::Result<LocalQueueSelection> local_favorite_source(domain::TrackId           track,
+                                                                            const domain::ProviderId& owner) const;
+
+    /** en: Attach an explicitly authorized new asset to an existing favorite without changing any queue row or checkpoint.
+     * On Database, return the committed queue for delivery, or roll back on cancellation, stale favorite or write failure.
+     * zh_CN: 在 Database 域将用户明确授权的新资产关联至现有收藏，不改队列项或检查点。返回已提交队列，取消、收藏消失或写入失败时回滚。 */
+    [[nodiscard]] domain::Result<LocalQueueSnapshot>
+    reselect_local_favorite(domain::TrackId track, domain::LocalAssetId asset, const domain::ProviderId& owner,
+                            domain::AggregateRevision expectedRevision, const domain::OperationContext& request);
+
     /** en: On Database, atomically inserts a new track, public source and queue row for an active asset owned by
      * owner. PlayNow selects the new row and clears the old checkpoint; Next inserts after current (or appends
      * without an anchor); Append only appends. Returns the committed queue. Stale revisions return Conflict.
-     * List and shuffle orders are updated together; deadline/cancellation are checked before mutation and commit.
+     * Favorite modes reuse the existing track and recheck its latest source. List and shuffle orders are updated together; deadline/cancellation are checked before mutation and commit.
      * zh_CN: 在 Database 域为 owner 的活动资产原子新建曲目、公共来源及队列项。PlayNow 选中新项并清除旧检查点；
      * Next 插在当前项后（无锚点则追加），Append 只追加。返回已提交队列；旧修订号返回 Conflict。
-     * 同时维护列表及随机顺序；变更前和提交前检查截止时间及取消。 */
+     * 收藏模式复用已有曲目并复核最新来源。同时维护列表及随机顺序；变更前和提交前检查截止时间及取消。 */
     [[nodiscard]] domain::Result<LocalQueueSnapshot>
     insert_local_playback(const LocalQueueItem& item, domain::LocalAssetId asset, domain::SourceId source,
                           const domain::ProviderId& owner, domain::AggregateRevision expectedRevision,
