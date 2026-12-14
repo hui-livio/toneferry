@@ -878,6 +878,27 @@ public:
         return posted;
     }
 
+    app::Status set_current_lyrics_offset(LocalLyricsSelection expected, std::int32_t offsetMs,
+                                          std::move_only_function<void(app::Status) noexcept> completion)
+    {
+        if (!completion || offsetMs < -domain::kMaxLyricsOffsetMs || offsetMs > domain::kMaxLyricsOffsetMs)
+            return failure(domain::ErrorCode::InvalidArgument, "lyrics.offsetArgument");
+        if (closing_ || !root_.accepts_commands() || local_source_state() != app::PluginViewState::Enabled)
+            return failure(domain::ErrorCode::InvalidState, "lyrics.offsetUnavailable");
+        if (lyrics_selection(player_.snapshot().currentItem_) != expected)
+            return failure(domain::ErrorCode::Conflict, "lyrics.staleSource");
+        /* en: The accepted edit belongs to the saved track, never to whatever is playing when Database runs.
+           zh_CN: 已受理的编辑属于已保存的原曲目，不随 Database 执行时的播放项变化。 */
+        return root_.post(
+            app::WorkerDomain::Database, operation(domain::SteadyTimePoint::clock::now() + 5s),
+            [this, track = expected.track_, offsetMs](const domain::OperationContext&, std::stop_token) {
+                return services_.database().set_lyrics_offset(track, offsetMs);
+            },
+            [completion = std::move(completion)](domain::OperationId, app::Status status) mutable noexcept {
+                completion(std::move(status));
+            });
+    }
+
     app::Status load_local_library(LibraryCompletion completion)
     {
         return post_library(&data::DatabaseService::load_local_library, std::move(completion));
@@ -1492,21 +1513,19 @@ public:
                            !queue_busy()};
         if (queue_)
             view.options_ = queue_->options_;
-        view.queue_ = {.revision_     = queue_ ? std::optional{queue_->revision_} : std::nullopt,
-                       .playbackItem_ = snapshot.currentItem_,
-                       .editable_     = canEdit,
-                       .pending_      = queueEditPending_,
-                       .canNext_      = canEdit && snapshot.canGoNext_,
-                       .canPrevious_  = canEdit && snapshot.canGoPrevious_,
-                       .canPlay_      = canEdit && (snapshot.state_ == app::PlaybackState::Idle
-                                                        ? snapshot.canGoNext_
-                                                        : find_queue_item(snapshot.currentItem_) != nullptr),
-                       .canStop_      = snapshot.currentItem_.has_value() && !stopError_ &&
-                                        snapshot.state_ != app::PlaybackState::Stopped,
-                       .error_        = std::exchange(queueError_, std::nullopt)};
-        if (const auto* saved{find_queue_item(snapshot.currentItem_)};
-            saved && saved->selection_ && !saved->unavailable_)
-            view.lyricsSelection_.emplace(saved->id_, saved->track_, saved->selection_->source_);
+        view.queue_           = {.revision_     = queue_ ? std::optional{queue_->revision_} : std::nullopt,
+                                 .playbackItem_ = snapshot.currentItem_,
+                                 .editable_     = canEdit,
+                                 .pending_      = queueEditPending_,
+                                 .canNext_      = canEdit && snapshot.canGoNext_,
+                                 .canPrevious_  = canEdit && snapshot.canGoPrevious_,
+                                 .canPlay_      = canEdit && (snapshot.state_ == app::PlaybackState::Idle
+                                                                  ? snapshot.canGoNext_
+                                                                  : find_queue_item(snapshot.currentItem_) != nullptr),
+                                 .canStop_      = snapshot.currentItem_.has_value() && !stopError_ &&
+                                                  snapshot.state_ != app::PlaybackState::Stopped,
+                                 .error_        = std::exchange(queueError_, std::nullopt)};
+        view.lyricsSelection_ = lyrics_selection(snapshot.currentItem_);
         return view;
     }
 
@@ -1608,6 +1627,14 @@ private:
     static app::PlaybackItem playback_item(const data::LocalQueueItem& item)
     {
         return {.queueItem_ = item.id_, .track_ = item.track_, .durationMs_ = std::nullopt};
+    }
+
+    std::optional<LocalLyricsSelection> lyrics_selection(std::optional<domain::QueueItemId> item) const noexcept
+    {
+        const auto* saved{find_queue_item(item)};
+        if (!saved || !saved->selection_ || saved->unavailable_)
+            return std::nullopt;
+        return LocalLyricsSelection{saved->id_, saved->track_, saved->selection_->source_};
     }
 
     const data::LocalQueueItem* find_queue_item(std::optional<domain::QueueItemId> id) const noexcept
@@ -2469,6 +2496,13 @@ std::optional<domain::TrackId> LocalPlaybackSession::saved_track() const
 app::Status LocalPlaybackSession::load_current_lyrics(LyricsCompletion completion)
 {
     return impl_->load_current_lyrics(std::move(completion));
+}
+
+app::Status
+LocalPlaybackSession::set_current_lyrics_offset(LocalLyricsSelection expected, std::int32_t offsetMs,
+                                                std::move_only_function<void(app::Status) noexcept> completion)
+{
+    return impl_->set_current_lyrics_offset(expected, offsetMs, std::move(completion));
 }
 
 app::Status LocalPlaybackSession::load_local_library(LibraryCompletion completion)

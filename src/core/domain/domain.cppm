@@ -10,6 +10,10 @@ export import :OperationContext;
 export namespace tone_ferry::core::domain
 {
 
+/** en: Inclusive absolute limit for a persisted user lyrics offset, in milliseconds.
+ * zh_CN: 持久化用户歌词偏移的绝对值上限（含端点），单位为毫秒。 */
+inline constexpr std::int32_t kMaxLyricsOffsetMs{10'000};
+
 /** en: Repeat One affects natural completion only; explicit navigation still follows queue order.
  * zh_CN: 单曲循环仅影响自然结束，显式导航仍按队列顺序。 */
 enum class RepeatMode : std::uint8_t

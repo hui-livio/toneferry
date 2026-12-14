@@ -160,6 +160,15 @@ public:
      * 和关停使在途结果失效；同步错误表示拒绝准入且不调用回调。 */
     [[nodiscard]] core::application::Status load_current_lyrics(LyricsCompletion completion);
 
+    /** en: On the owner, save an absolute offset for the expected current saved selection. Reject stale selections
+     * and values outside ±10 s during admission without calling completion. After admission the write targets the
+     * original track even after switching. Poll or shutdown delivers the committed result once; completion must not throw.
+     * zh_CN: 在拥有者线程为预期的当前已保存选件写入绝对偏移。准入时拒绝过期选件及 ±10 秒外的值，且不调用回调。
+     * 准入后即使切歌也只写原曲目。轮询或关停交付一次提交结果；回调不得抛异常。 */
+    [[nodiscard]] core::application::Status
+    set_current_lyrics_offset(LocalLyricsSelection expected, std::int32_t offsetMs,
+                              std::move_only_function<void(core::application::Status) noexcept> completion);
+
     /** en: Posts a database read. A rejected request returns synchronously. Otherwise poll or shutdown
      * delivers completion once on the owner thread, including cancellation.
      * zh_CN: 投递数据库读取。拒绝请求时同步返回，否则由轮询或关停在拥有者线程交付一次回调，包括取消。 */

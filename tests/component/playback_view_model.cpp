@@ -213,6 +213,39 @@ TEST_CASE("shared playback projection follows committed lyrics positions and ign
     vm.apply(snapshot, Enabled);
     CHECK(vm.state().lyrics_.currentLine_ == 0);
 
+    CHECK_FALSE(vm.begin_lyrics_offset(domain::kMaxLyricsOffsetMs + 1));
+    CHECK_FALSE(vm.begin_lyrics_offset(-100));
+    const auto edit{vm.begin_lyrics_offset(300)};
+    REQUIRE(edit);
+    CHECK(edit->selection_ == selected);
+    CHECK_FALSE(vm.begin_lyrics_offset(500));
+    CHECK(vm.state().lyrics_.document_->offsetMs_ == -100);
+    CHECK(vm.state().lyrics_.currentLine_ == 0);
+    const Status rejected{std::unexpected(domain::ServiceError{
+        .code_ = domain::ErrorCode::StorageFailure, .messageKey_ = "test.write", .safeDetails_ = {}})};
+    vm.complete_lyrics_offset(edit->token_, rejected);
+    CHECK(vm.state().lyrics_.offsetFailed_);
+    CHECK(vm.state().lyrics_.document_->offsetMs_ == -100);
+    CHECK(vm.state().lyrics_.currentLine_ == 0);
+
+    const auto retry{vm.begin_lyrics_offset(300)};
+    REQUIRE(retry);
+    vm.complete_lyrics_offset(edit->token_, {});
+    CHECK(vm.lyrics_offset_pending());
+    vm.complete_lyrics_offset(retry->token_, {});
+    CHECK(vm.state().lyrics_.document_->offsetMs_ == 300);
+    CHECK(vm.state().lyrics_.currentLine_ == 1);
+    const auto lateEdit{vm.begin_lyrics_offset(0)};
+    REQUIRE(lateEdit);
+    CHECK_FALSE(vm.begin_lyrics());
+    snapshot.lyricsSelection_->source_ = domain::SourceId{domain::Uuid::random_v4()};
+    vm.apply(snapshot, Enabled);
+    CHECK(vm.lyrics_offset_pending());
+    vm.complete_lyrics_offset(lateEdit->token_, {});
+    CHECK_FALSE(vm.lyrics_offset_pending());
+    CHECK_FALSE(vm.state().lyrics_.document_);
+    snapshot.lyricsSelection_ = selected;
+    vm.apply(snapshot, Enabled);
     const auto old{vm.begin_lyrics()};
     REQUIRE(old);
     snapshot.lyricsSelection_->source_ = domain::SourceId{domain::Uuid::random_v4()};
@@ -227,6 +260,7 @@ TEST_CASE("shared playback projection follows committed lyrics positions and ign
     vm.complete_lyrics(*fresh, std::move(plain));
     CHECK(vm.state().lyrics_.phase_ == ui::LyricsPhase::Ready);
     CHECK_FALSE(vm.state().lyrics_.currentLine_);
+    CHECK_FALSE(vm.begin_lyrics_offset(0));
     vm.apply(snapshot, Disabled);
     CHECK_FALSE(vm.state().lyrics_.document_);
     CHECK_FALSE(vm.begin_lyrics());

@@ -430,7 +430,8 @@ public:
                 sourceRequest_.reset();
                 /* en: A source transition can settle before the independent database edit; keep delivering its receipt.
                  * zh_CN: 音源切换可能早于独立的数据库编辑完成；须继续轮询以交付编辑回执。 */
-                if (!snapshot.queue_.pending_ && playback_.state().lyrics_.phase_ != LyricsPhase::Loading)
+                if (!snapshot.queue_.pending_ && playback_.state().lyrics_.phase_ != LyricsPhase::Loading &&
+                    !playback_.lyrics_offset_pending())
                     pump_.stop();
                 title_.setText(text("No track playing"));
                 progress_.setValue(0);
@@ -487,7 +488,8 @@ public:
                 progress_.setEnabled(false);
                 show_primary();
                 stop_.setEnabled(false);
-                if (!snapshot.queue_.pending_ && playback_.state().lyrics_.phase_ != LyricsPhase::Loading)
+                if (!snapshot.queue_.pending_ && playback_.state().lyrics_.phase_ != LyricsPhase::Loading &&
+                    !playback_.lyrics_offset_pending())
                     pump_.stop();
                 return;
             }
@@ -546,7 +548,8 @@ public:
                     progress_.setValue(progress_.maximum());
                     show_time(progress_.maximum());
                 }
-                if (!snapshot.queue_.pending_ && playback_.state().lyrics_.phase_ != LyricsPhase::Loading)
+                if (!snapshot.queue_.pending_ && playback_.state().lyrics_.phase_ != LyricsPhase::Loading &&
+                    !playback_.lyrics_offset_pending())
                     pump_.stop();
                 stop_.setEnabled(false);
                 const bool canOpen{snapshot.state_ != arch::LocalPlaybackState::OutputClosed &&
@@ -675,6 +678,18 @@ private:
         lyricsStatus_.setObjectName(QStringLiteral("fullscreenLyricsStatus"));
         lyricsList_.setObjectName(QStringLiteral("fullscreenLyrics"));
         retryLyrics_.setObjectName(QStringLiteral("retryFullscreenLyrics"));
+        lyricsTiming_.setObjectName(QStringLiteral("fullscreenLyricsTiming"));
+        lyricsOffsetPanel_.setObjectName(QStringLiteral("fullscreenLyricsOffsetPanel"));
+        lyricsOffsetValue_.setObjectName(QStringLiteral("fullscreenLyricsOffset"));
+        lyricsOffsetStatus_.setObjectName(QStringLiteral("fullscreenLyricsOffsetStatus"));
+        lyricsEarlier_.setObjectName(QStringLiteral("fullscreenLyricsEarlier"));
+        lyricsLater_.setObjectName(QStringLiteral("fullscreenLyricsLater"));
+        resetLyricsOffset_.setObjectName(QStringLiteral("fullscreenLyricsOffsetReset"));
+        lyricsEarlier_.setAccessibleName(text("Show lyrics 100 milliseconds earlier"));
+        lyricsLater_.setAccessibleName(text("Show lyrics 100 milliseconds later"));
+        resetLyricsOffset_.setAccessibleName(text("Reset lyrics timing"));
+        lyricsOffsetStatus_.setWordWrap(true);
+        lyricsOffsetStatus_.setTextFormat(Qt::PlainText);
         lyricsList_.setAccessibleName(text("Lyrics"));
         lyricsList_.setSelectionMode(QAbstractItemView::NoSelection);
         lyricsList_.setWordWrap(true);
@@ -694,7 +709,19 @@ private:
         header->addWidget(&closeFullscreen_);
         header->addStretch();
         header->addWidget(new QLabel{text("Now playing"), &fullscreen_});
+        header->addWidget(&lyricsTiming_);
         stage->addLayout(header);
+        auto* timing{new QVBoxLayout{&lyricsOffsetPanel_}};
+        timing->setContentsMargins(0, 0, 0, 0);
+        timing->addWidget(&lyricsOffsetValue_);
+        auto* offsetActions{new QHBoxLayout{}};
+        offsetActions->addWidget(&lyricsLater_);
+        offsetActions->addWidget(&resetLyricsOffset_);
+        offsetActions->addWidget(&lyricsEarlier_);
+        timing->addLayout(offsetActions);
+        timing->addWidget(&lyricsOffsetStatus_);
+        stage->addWidget(&lyricsOffsetPanel_);
+        lyricsOffsetPanel_.hide();
         stage->addWidget(&lyricsStatus_);
         stage->addWidget(&lyricsList_, 1);
         stage->addWidget(&retryLyrics_, 0, Qt::AlignLeft);
@@ -705,7 +732,27 @@ private:
         connect(&closeFullscreen_, &QPushButton::clicked, this, [this] { show_fullscreen(false); });
         connect(&fullscreenShortcut_, &QShortcut::activated, this,
                 [this] { show_fullscreen(!fullscreen_.isVisible()); });
-        connect(&leaveFullscreenShortcut_, &QShortcut::activated, this, [this] { show_fullscreen(false); });
+        connect(&leaveFullscreenShortcut_, &QShortcut::activated, this, [this] {
+            if (lyricsOffsetPanel_.isVisible())
+                close_lyrics_timing();
+            else
+                show_fullscreen(false);
+        });
+        connect(&lyricsTiming_, &QPushButton::clicked, this, [this] {
+            if (lyricsOffsetPanel_.isVisible())
+                close_lyrics_timing();
+            else
+            {
+                lyricsOffsetPanel_.show();
+                if (lyricsEarlier_.isEnabled())
+                    lyricsEarlier_.setFocus();
+                else if (lyricsLater_.isEnabled())
+                    lyricsLater_.setFocus();
+            }
+        });
+        connect(&lyricsEarlier_, &QPushButton::clicked, this, [this] { adjust_lyrics_offset(100); });
+        connect(&lyricsLater_, &QPushButton::clicked, this, [this] { adjust_lyrics_offset(-100); });
+        connect(&resetLyricsOffset_, &QPushButton::clicked, this, [this] { adjust_lyrics_offset(std::nullopt); });
         leaveFullscreenShortcut_.setEnabled(false);
         connect(&windowFullscreenShortcut_, &QShortcut::activated, this,
                 [this] { setWindowState(windowState() ^ Qt::WindowFullScreen); });
@@ -752,6 +799,8 @@ private:
         else
         {
             followLyrics_.stop();
+            lyricsOffsetPanel_.hide();
+            offsetFocus_.clear();
             if (workspaceFocus_ && workspaceFocus_->isVisible() && workspaceFocus_->isEnabled())
                 workspaceFocus_->setFocus();
             else
@@ -773,6 +822,85 @@ private:
             complete(domain::Result<arch::LocalLyricsDocument>{std::unexpected(std::move(accepted.error()))});
         else if (!pump_.isActive())
             pump_.start(10);
+    }
+
+    void close_lyrics_timing()
+    {
+        offsetFocus_.clear();
+        lyricsOffsetPanel_.hide();
+        lyricsTiming_.setFocus();
+    }
+
+    void adjust_lyrics_offset(std::optional<std::int32_t> step)
+    {
+        const auto& lyrics{playback_.state().lyrics_};
+        if (!lyrics.document_)
+            return;
+        using domain::kMaxLyricsOffsetMs;
+        const auto offset{
+            step ? std::clamp(lyrics.document_->offsetMs_ + *step, -kMaxLyricsOffsetMs, kMaxLyricsOffsetMs) : 0};
+        const auto edit{playback_.begin_lyrics_offset(offset)};
+        if (!edit)
+            return;
+        auto complete{[window = QPointer<Impl>{this}, token = edit->token_](app::Status result) noexcept {
+            if (window && !window->closing_)
+                window->playback_.complete_lyrics_offset(token, result);
+        }};
+        if (auto accepted{session_.set_current_lyrics_offset(edit->selection_, edit->offsetMs_, complete)}; !accepted)
+            complete(std::move(accepted));
+        else if (!pump_.isActive())
+            pump_.start(10);
+        refresh_lyrics_timing();
+    }
+
+    void refresh_lyrics_timing()
+    {
+        const auto& lyrics{playback_.state().lyrics_};
+        const bool  synced{lyrics.document_ && lyrics.document_->timeline_.kind() == app::LyricsKind::Synced};
+        if (!synced || lyrics.revision_ != shownLyricsRevision_)
+        {
+            if (lyricsTiming_.hasFocus() || lyricsOffsetPanel_.isAncestorOf(focusWidget()))
+                closeFullscreen_.setFocus();
+            lyricsOffsetPanel_.hide();
+            offsetFocus_.clear();
+        }
+        lyricsTiming_.setVisible(synced);
+        if (!synced)
+            return;
+        const auto offset{lyrics.document_->offsetMs_};
+        const auto value{
+            text("Lyrics offset: %1 ms")
+                .arg(offset > 0 ? QStringLiteral("+") + QString::number(offset) : QString::number(offset))};
+        if (lyricsOffsetValue_.text() != value)
+            lyricsOffsetValue_.setText(value);
+        if (lyrics.offsetSaving_ && lyricsOffsetPanel_.isAncestorOf(focusWidget()))
+        {
+            offsetFocus_ = focusWidget();
+            lyricsTiming_.setFocus();
+        }
+        const auto saving{playback_.lyrics_offset_pending()};
+        lyricsEarlier_.setEnabled(!saving && offset < domain::kMaxLyricsOffsetMs);
+        lyricsLater_.setEnabled(!saving && offset > -domain::kMaxLyricsOffsetMs);
+        resetLyricsOffset_.setEnabled(!saving && offset != 0);
+        if (!saving && offsetFocus_)
+        {
+            if (lyricsTiming_.hasFocus() && offsetFocus_->isVisible() && offsetFocus_->isEnabled())
+                offsetFocus_->setFocus();
+            offsetFocus_.clear();
+        }
+        const auto message{lyrics.offsetSaving_   ? text("Saving lyrics timing…")
+                           : lyrics.offsetFailed_ ? text("Lyrics timing could not be saved. Try again.")
+                                                  : QString{}};
+        if (lyricsOffsetStatus_.text() != message)
+        {
+            lyricsOffsetStatus_.setText(message);
+            lyricsOffsetStatus_.setVisible(!message.isEmpty());
+            if (lyrics.offsetFailed_)
+            {
+                QAccessibleAnnouncementEvent announcement{&lyricsOffsetStatus_, message};
+                QAccessible::updateAccessibility(&announcement);
+            }
+        }
     }
 
     void refresh_fullscreen()
@@ -802,6 +930,7 @@ private:
         if (lyricsStatus_.text() != message)
             lyricsStatus_.setText(message);
         retryLyrics_.setVisible(lyrics.phase_ == LyricsPhase::Failed);
+        refresh_lyrics_timing();
         if (shownLyricsRevision_ != lyrics.revision_ || (ready && lyricsList_.count() == 0))
         {
             lyricsList_.clear();
@@ -1528,10 +1657,18 @@ private:
     QLabel                         lyricsStatus_{&fullscreen_};
     QListWidget                    lyricsList_{&fullscreen_};
     QPushButton                    retryLyrics_{text("Retry lyrics"), &fullscreen_};
+    QPushButton                    lyricsTiming_{text("Lyrics timing…"), &fullscreen_};
+    QWidget                        lyricsOffsetPanel_{&fullscreen_};
+    QLabel                         lyricsOffsetValue_{&lyricsOffsetPanel_};
+    QLabel                         lyricsOffsetStatus_{&lyricsOffsetPanel_};
+    QPushButton                    lyricsEarlier_{text("Earlier +100 ms"), &lyricsOffsetPanel_};
+    QPushButton                    lyricsLater_{text("Later −100 ms"), &lyricsOffsetPanel_};
+    QPushButton                    resetLyricsOffset_{text("Reset"), &lyricsOffsetPanel_};
     QShortcut                      fullscreenShortcut_{QKeySequence{Qt::CTRL | Qt::SHIFT | Qt::Key_F}, this};
     QShortcut                      leaveFullscreenShortcut_{QKeySequence{Qt::Key_Escape}, this};
     QShortcut                      windowFullscreenShortcut_{QKeySequence{Qt::Key_F11}, this};
     QPointer<QWidget>              workspaceFocus_;
+    QPointer<QWidget>              offsetFocus_;
     QTimer                         followLyrics_;
     std::uint64_t                  shownLyricsRevision_{};
     std::optional<std::size_t>     shownLine_;

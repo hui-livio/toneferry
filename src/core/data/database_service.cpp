@@ -30,10 +30,9 @@ using Database  = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
 using Statement = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
 using Backup    = std::unique_ptr<sqlite3_backup, decltype(&sqlite3_backup_finish)>;
 
-constexpr std::int32_t kMaxLyricsOffsetMs{10'000};
-constexpr auto         kDataDirectoryMode{S_IRWXU};
-constexpr auto         kDataFileMode{S_IRUSR | S_IWUSR};
-constexpr auto         kPermissionBits{S_ISUID | S_ISGID | S_ISVTX | S_IRWXU | S_IRWXG | S_IRWXO};
+constexpr auto kDataDirectoryMode{S_IRWXU};
+constexpr auto kDataFileMode{S_IRUSR | S_IWUSR};
+constexpr auto kPermissionBits{S_ISUID | S_ISGID | S_ISVTX | S_IRWXU | S_IRWXG | S_IRWXO};
 
 std::unexpected<domain::ServiceError> failure(ErrorCode code, const char* message)
 {
@@ -1364,14 +1363,14 @@ Result<std::int32_t> DatabaseService::load_lyrics_offset(domain::TrackId track) 
     if (rows->empty())
         return failure(ErrorCode::NotFound, "lyrics.trackMissing");
     const auto value{std::get<0>(rows->front())};
-    if (rows->size() != 1 || value < -kMaxLyricsOffsetMs || value > kMaxLyricsOffsetMs)
+    if (rows->size() != 1 || value < -domain::kMaxLyricsOffsetMs || value > domain::kMaxLyricsOffsetMs)
         return failure(ErrorCode::StorageFailure, "lyrics.invalidStoredOffset");
     return static_cast<std::int32_t>(value);
 }
 
 Result<void> DatabaseService::set_lyrics_offset(domain::TrackId track, std::int32_t offsetMs)
 {
-    if (offsetMs < -kMaxLyricsOffsetMs || offsetMs > kMaxLyricsOffsetMs)
+    if (offsetMs < -domain::kMaxLyricsOffsetMs || offsetMs > domain::kMaxLyricsOffsetMs)
         return failure(ErrorCode::InvalidArgument, "lyrics.offsetRange");
     return transact(impl_->db_, TransactionMode::Write, [&](sqlite3* db) -> Result<void> {
         /* en: The SELECT distinguishes an unknown track from a write failure inside the same transaction.
