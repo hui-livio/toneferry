@@ -40,10 +40,30 @@ jobs:
         with:
           submodules: true
 
+      - name: Build QuickJS-NG 0.18.0 for the desktop presets
+        if: matrix.preset == 'debug' || matrix.preset == 'release'
+        run: |
+          set -euo pipefail
+          pacman -S --needed --noconfirm qt6-base qt6-multimedia qt6-multimedia-ffmpeg ffmpeg libpipewire
+          rev=d7215b0ad3fc2c562e8317fd9bca058fd4863804 # v0.18.0
+          archive="$RUNNER_TEMP/quickjs-ng.tar.gz"
+          curl --retry 3 -fsSL "https://codeload.github.com/quickjs-ng/quickjs/tar.gz/$rev" -o "$archive"
+          echo "a49defe70cbcae9226d9fac025af116e87ebae2440dcff1ca3c80b79e1cdef0b  $archive" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/quickjs-ng-src"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/quickjs-ng-src" --strip-components=1
+          cmake -S "$RUNNER_TEMP/quickjs-ng-src" -B "$RUNNER_TEMP/quickjs-ng-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/quickjs-ng"
+          cmake --build "$RUNNER_TEMP/quickjs-ng-build" --parallel
+          cmake --install "$RUNNER_TEMP/quickjs-ng-build"
+
       - name: Configure
         run: |
           mkdir -p "build/${{ matrix.preset }}"
-          cmake --preset "${{ matrix.preset }}" -DTONEFERRY_EXPORT_DEPENDENCY_AUDIT=ON \
+          args=()
+          if [[ "${{ matrix.preset }}" == debug || "${{ matrix.preset }}" == release ]]; then
+            args+=(-DCMAKE_PREFIX_PATH="$RUNNER_TEMP/quickjs-ng" -DCMAKE_INSTALL_RPATH="$RUNNER_TEMP/quickjs-ng/lib")
+          fi
+          cmake --preset "${{ matrix.preset }}" "${args[@]}" -DTONEFERRY_EXPORT_DEPENDENCY_AUDIT=ON \
             --trace-expand --trace-format=json-v1 --trace-redirect="build/${{ matrix.preset }}/core-audit-trace.jsonl"
 
       - name: Check Core target dependencies
@@ -87,7 +107,6 @@ jobs:
       - name: Test Qt and FFmpeg module consumers without a device
         if: matrix.preset == 'debug'
         run: |
-          pacman -S --needed --noconfirm qt6-base qt6-multimedia qt6-multimedia-ffmpeg ffmpeg libpipewire
           cmake --preset sample-preview
           cmake --build --preset sample-preview --parallel
           ctest --preset sample-preview -R '^toneferry[.]sample[.]' --no-tests=error
@@ -99,45 +118,21 @@ jobs:
           cmake --build --preset desktop --target toneferry_desktop toneferry_desktop_lifecycle --parallel
           ctest --preset desktop -R '^toneferry[.]desktop[.]' --no-tests=error
 
-      - name: Build QuickJS-NG 0.18.0 for startup tests
+      - name: Verify the installed desktop and Worker
         if: matrix.preset == 'debug'
         run: |
-          set -euo pipefail
-          rev=d7215b0ad3fc2c562e8317fd9bca058fd4863804 # v0.18.0
-          archive="$RUNNER_TEMP/quickjs-ng.tar.gz"
-          curl --retry 3 -fsSL "https://codeload.github.com/quickjs-ng/quickjs/tar.gz/$rev" -o "$archive"
-          echo "a49defe70cbcae9226d9fac025af116e87ebae2440dcff1ca3c80b79e1cdef0b  $archive" | sha256sum --check
-          mkdir -p "$RUNNER_TEMP/quickjs-ng-src"
-          tar -xzf "$archive" -C "$RUNNER_TEMP/quickjs-ng-src" --strip-components=1
-          cmake -S "$RUNNER_TEMP/quickjs-ng-src" -B "$RUNNER_TEMP/quickjs-ng-build" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/quickjs-ng"
-          cmake --build "$RUNNER_TEMP/quickjs-ng-build" --parallel
-          cmake --install "$RUNNER_TEMP/quickjs-ng-build"
-
-      - name: Test signed local FLAC playback and the Qt output boundary
-        if: matrix.preset == 'debug'
-        run: |
-          mkdir -p build/quickjs
-          cmake --preset quickjs -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/quickjs-ng" \
-            -DCMAKE_INSTALL_RPATH="$RUNNER_TEMP/quickjs-ng/lib" \
-            -DTONEFERRY_BUILD_FFMPEG_ADAPTER=ON -DTONEFERRY_BUILD_QT_AUDIO_OUTPUT=ON -DTONEFERRY_BUILD_DESKTOP=ON \
-            -DTONEFERRY_EXPORT_DEPENDENCY_AUDIT=ON \
-            --trace-expand --trace-format=json-v1 --trace-redirect=build/quickjs/core-audit-trace.jsonl
-          python3 tools/check_core_dependencies.py build/quickjs
-          cmake --build --preset quickjs --target toneferry_quickjs_tests toneferry_tests toneferry_qt_audio_tests toneferry_desktop toneferry_desktop_local_playback_tests --parallel
-          ctest --preset quickjs -R '^toneferry\.(quickjs\.|qt_audio\.|local FLAC |desktop\.local_playback$)' --no-tests=error
           prefix="$RUNNER_TEMP/desktop-prefix"
-          cmake --install build/quickjs --prefix "$prefix" --component ToneFerryDesktop
+          cmake --install build/debug --prefix "$prefix" --component ToneFerryDesktop
           for exe in toneferry_desktop toneferry_quickjs_startup_worker; do
             if [[ ! -f "$prefix/bin/$exe" || ! -x "$prefix/bin/$exe" ]]; then
               echo "Missing executable from top-level install: $prefix/bin/$exe" >&2
               exit 1
             fi
           done
-          manifest=build/quickjs/install_manifest_ToneFerryDesktop.txt
+          manifest=build/debug/install_manifest_ToneFerryDesktop.txt
           cp "$manifest" "$RUNNER_TEMP/desktop-install-manifest.txt"
           report=$(mktemp "$RUNNER_TEMP/installed-runtime.XXXXXX")
-          ctest --preset quickjs -R '^toneferry[.](desktop[.]installed_runtime|local_media[.]installed_(revocation|provider_isolation|file_replacement))$' --no-tests=error --output-junit "$report"
+          ctest --preset debug -R '^toneferry[.](desktop[.]installed_runtime|local_media[.]installed_(revocation|provider_isolation|file_replacement))$' --no-tests=error --output-junit "$report"
           python3 - "$report" <<'PYTHON'
           import sys
           import xml.etree.ElementTree as ET
@@ -172,4 +167,4 @@ jobs:
             sleep 0.1
           done
           pactl set-default-sink toneferry_ci
-          timeout 15s build/quickjs/toneferry_qt_audio_tests '[qt-pulseaudio]'
+          timeout 15s build/debug/toneferry_qt_audio_tests '[qt-pulseaudio]'
