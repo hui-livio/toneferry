@@ -1,0 +1,220 @@
+export module ToneFerry.UI.Desktop.LocalRoutes;
+
+import std;
+import ToneFerry.Core.Application;
+import ToneFerry.Core.Domain;
+import ToneFerry.Platform.Arch.LocalPlaybackSession;
+import ToneFerry.UI.Desktop.PlaybackViewModel;
+
+export namespace tone_ferry::ui::desktop
+{
+/** en: The primary local action on Home, derived without submitting a command.
+ * zh_CN: 首页本地主操作，仅从状态推导，不提交命令。 */
+enum class HomeAction
+{
+    OpenFile,
+    ContinueSaved,
+    OpenQueue,
+    EnableSource,
+    RepairSource
+};
+
+/** en: One owner-thread Home projection; recent rows are present only while history is enabled.
+ * zh_CN: 每个首页实例的拥有者线程投影；仅在历史记录开启时保留最近播放行。 */
+struct HomeViewModel
+{
+    std::vector<core::domain::LocalLibraryTrack> recent_;
+
+    /** en: Saved playback wins over a nonempty queue; a disabled/unavailable provider takes precedence over either.
+     * zh_CN: 可恢复的播放优先于已有队列，停用或不可用的音源优先于两者。 */
+    [[nodiscard]] HomeAction action(core::application::PluginViewState source, const PlaybackViewState& state,
+                                    bool hasRows) const noexcept
+    {
+        using enum core::application::PluginViewState;
+        if (source == Disabled || source == Enabling || source == Disabling)
+            return HomeAction::EnableSource;
+        if (source != Enabled)
+            return HomeAction::RepairSource;
+        if (state.primary_ == PlaybackAction::PlayFromStart)
+            return HomeAction::ContinueSaved;
+        if (hasRows && !state.snapshot_.queue_.playbackItem_)
+            return HomeAction::OpenQueue;
+        return HomeAction::OpenFile;
+    }
+
+    /** en: Replace visible titles with the delivered snapshot, discarding private history when recording is off.
+     * zh_CN: 以交付的快照替换标题，关闭记录时丢弃私有历史。 */
+    void apply(core::domain::LocalLibrarySnapshot snapshot)
+    {
+        recent_ = snapshot.recordPlayHistory_ ? std::move(snapshot.recentPlays_)
+                                              : std::vector<core::domain::LocalLibraryTrack>{};
+    }
+};
+
+/** en: Shared owner-thread projection for both queue views. It owns display rows, not a second playback queue.
+ * zh_CN: 两处队列视图共享的拥有者线程投影；仅拥有显示行，不存储第二份播放队列。 */
+template <QueueTransport Transport> class QueueViewModel
+{
+    using Status = core::application::Status;
+
+public:
+    /** en: Borrow the owner-thread service, which must outlive this projection.
+     * zh_CN: 借用拥有者线程上的服务，服务必须比投影长寿。 */
+    explicit QueueViewModel(Transport& service) noexcept : service_{service}
+    {
+    }
+
+    /** en: Apply delivered controls. Refresh rows only when their committed revision changes; return whether rows changed.
+     * zh_CN: 应用已交付的控制状态。仅当已提交修订号变化时重新读取行，并返回是否刷新了行。 */
+    [[nodiscard]] bool apply(const platform::arch::LocalQueueControls& controls)
+    {
+        editable_ = controls.editable_;
+        if (controls.revision_ == revision_)
+            return false;
+        rows_     = service_.queue();
+        revision_ = controls.revision_;
+        return true;
+    }
+
+    /** en: Committed row revision, absent when no persistent queue is available.
+     * zh_CN: 已提交队列行的修订号；没有可用持久队列时为空。 */
+    [[nodiscard]] auto revision() const noexcept
+    {
+        return revision_;
+    }
+
+    /** en: Read the display rows, borrowed until the next apply or destruction.
+     * zh_CN: 借用显示行，直至下次 apply 或析构。 */
+    [[nodiscard]] const auto& rows() const noexcept
+    {
+        return rows_;
+    }
+
+    /** en: Whether the most recently delivered controls permit editing.
+     * zh_CN: 最近一次交付的控制状态是否允许编辑。 */
+    [[nodiscard]] bool editable() const noexcept
+    {
+        return editable_;
+    }
+
+    /** en: Resolve a selection to a stable ID without dispatching; stale indices yield no target.
+     * zh_CN: 将选中行解析为稳定标识而不提交命令，过期索引不产生目标。 */
+    [[nodiscard]] std::optional<core::domain::QueueItemId> selected(int row) const noexcept
+    {
+        return row >= 0 && std::cmp_less(row, rows_.size()) ? std::optional{rows_[static_cast<std::size_t>(row)].id_}
+                                                            : std::nullopt;
+    }
+
+    /** en: Whether the selected row is playable from the stage; editing must be available and its source not missing.
+     * zh_CN: 舞台选中行能否播放：允许编辑，且来源未标记为不可用。 */
+    [[nodiscard]] bool can_play_in_stage(int row) const noexcept
+    {
+        return editable_ && selected(row) && !rows_[static_cast<std::size_t>(row)].unavailable_;
+    }
+
+    /** en: Submit one explicit play action. No command is sent for an invalid row; otherwise preserve service errors.
+     * zh_CN: 提交一次显式播放；无效行不提交命令，其余情况保留服务错误。 */
+    [[nodiscard]] std::optional<Status> play_selected(int row)
+    {
+        if (const auto id{selected(row)})
+            return service_.play_queued(*id);
+        return std::nullopt;
+    }
+
+    /** en: Submit one explicit removal. An invalid row has no admission or side effects.
+     * zh_CN: 提交一次显式删除；无效行不提交、不产生副作用。 */
+    [[nodiscard]] std::optional<Status> remove_selected(int row)
+    {
+        if (const auto id{selected(row)})
+            return service_.remove_queued(*id);
+        return std::nullopt;
+    }
+
+    /** en: Enqueue an explicitly selected file and its optional co-selected lyrics path; preserve service errors.
+     * zh_CN: 将明确选中的文件及可选同选歌词入队，保留服务错误。 */
+    [[nodiscard]] Status queue_file(std::filesystem::path path, std::string title,
+                                    core::application::QueueInsertion    insertion,
+                                    std::optional<std::filesystem::path> lyrics)
+    {
+        return service_.queue_file(std::move(path), std::move(title), insertion, std::move(lyrics));
+    }
+
+    /** en: Append a favorite, requesting playback only when play is true; no optimistic row is created.
+     * zh_CN: 将收藏入队，仅在 play 为真时请求播放，不预先创建显示行。 */
+    [[nodiscard]] Status use_favorite(core::domain::TrackId track, bool play)
+    {
+        return service_.use_favorite(track, play);
+    }
+
+    /** en: Pass an explicitly selected replacement file to the service without starting playback.
+     * zh_CN: 向服务转交明确选择的替换文件，不请求启动播放。 */
+    [[nodiscard]] Status reselect_favorite(core::domain::TrackId track, std::filesystem::path path,
+                                           std::optional<std::filesystem::path> lyrics)
+    {
+        return service_.reselect_favorite(track, std::move(path), std::move(lyrics));
+    }
+
+private:
+    Transport&                                     service_;
+    std::optional<core::domain::AggregateRevision> revision_;
+    std::vector<platform::arch::LocalQueueRowView> rows_;
+    bool                                           editable_{};
+};
+
+/** en: Favorites-page snapshot. Selection is local; inspecting a row cannot affect playback.
+ * zh_CN: 收藏页快照，选中行属于页面本地状态，读取条目不影响播放。 */
+struct FavoritesViewModel
+{
+    std::optional<core::domain::LocalLibrarySnapshot> snapshot_;
+
+    /** en: Return the selected saved track, not a queue entry, filesystem path or access grant.
+     * zh_CN: 返回所选收藏曲目标识，而非队列项、文件路径或访问授权。 */
+    [[nodiscard]] std::optional<core::domain::TrackId> selected(int row) const noexcept
+    {
+        if (!snapshot_ || row < 0 || !std::cmp_less(row, snapshot_->favorites_.size()))
+            return std::nullopt;
+        return snapshot_->favorites_[static_cast<std::size_t>(row)].track_;
+    }
+};
+
+/** en: Owner-thread admission and stale-receipt tracking shared by the Home and Favorites routes.
+ * zh_CN: 首页与收藏页共享的拥有者线程准入与过期回执跟踪。 */
+class LibraryRequests
+{
+public:
+    /** en: On completion, a stale receipt may drain the request count but cannot refresh the active route.
+     * zh_CN: 回执完成时，过期回执可减少在途计数，但不能刷新当前页面。 */
+    struct Receipt
+    {
+        bool idle_{};
+        bool current_{};
+    };
+
+    /** en: Allocate a ticket for one submission; call finish once even on synchronous rejection.
+     * zh_CN: 为一次提交分配票据；同步拒绝时也须调用一次 finish。 */
+    [[nodiscard]] std::uint64_t begin() noexcept
+    {
+        ++pending_;
+        return ++revision_;
+    }
+
+    /** en: Invalidate the current route's tickets without discarding outstanding completions.
+     * zh_CN: 使当前页面的票据过期，但保留在途回执的计数。 */
+    void invalidate() noexcept
+    {
+        ++revision_;
+    }
+
+    /** en: Settle a previously issued ticket exactly once, on the owner thread.
+     * zh_CN: 在拥有者线程结清此前发出的票据，同一票据只结清一次。 */
+    [[nodiscard]] Receipt finish(std::uint64_t ticket) noexcept
+    {
+        return {.idle_ = --pending_ == 0, .current_ = ticket == revision_};
+    }
+
+private:
+    std::uint64_t revision_{};
+    std::size_t   pending_{};
+};
+
+} /* namespace tone_ferry::ui::desktop */

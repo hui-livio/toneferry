@@ -9,8 +9,8 @@ export import ToneFerry.UI.Desktop.PlaybackViewModel;
 export namespace tone_ferry::ui::desktop
 {
 
-/** en: Single-file window for the Qt application thread. The session and sample must outlive shutdown.
- * zh_CN: 在 Qt 应用线程使用的单文件窗口；会话和样例文件须存活到关停完成。
+/** en: Local playback window for the Qt application thread. The session and sample must outlive shutdown.
+ * zh_CN: 在 Qt 应用线程使用的本地播放窗口；会话和样例文件须存活到关停完成。
  */
 class LocalPlayback
 {

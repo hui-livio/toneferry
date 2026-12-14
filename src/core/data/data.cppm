@@ -1,4 +1,4 @@
-export module ToneFerry.Core.Data;
+export module ToneFerry.Core.Data:Api;
 
 import std;
 import ToneFerry.Core.Domain;

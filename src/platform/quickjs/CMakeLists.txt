@@ -25,8 +25,8 @@ target_link_libraries(toneferry_quickjs_adapter PUBLIC toneferry::core_plugin PR
 toneferry_enable_warnings(toneferry_quickjs_adapter)
 
 # Share the real worker entry point with the fault-injection executable in tests/support.
-add_library(toneferry_quickjs_worker_main OBJECT src/startup_worker.cpp src/startup_runtime.cpp)
-target_sources(toneferry_quickjs_worker_main PRIVATE FILE_SET CXX_MODULES FILES detail/worker.cppm)
+add_library(toneferry_quickjs_worker_main OBJECT src/startup_worker.cpp src/startup_runtime.cpp src/runtime_media.cpp)
+target_sources(toneferry_quickjs_worker_main PRIVATE FILE_SET CXX_MODULES FILES detail/worker_module.cppm detail/worker.cppm detail/runtime_state.cppm)
 target_link_libraries(toneferry_quickjs_worker_main PRIVATE toneferry_quickjs_protocol PUBLIC toneferry::core_plugin qjs)
 toneferry_enable_warnings(toneferry_quickjs_worker_main)
 

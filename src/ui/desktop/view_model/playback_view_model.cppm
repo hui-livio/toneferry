@@ -5,6 +5,8 @@ import ToneFerry.Core.Application;
 import ToneFerry.Core.Domain;
 import ToneFerry.Platform.Arch.LocalPlaybackSession;
 
+export import ToneFerry.UI.Desktop.PlaybackService;
+
 export namespace tone_ferry::ui::desktop
 {
 /** en: Meaning of the primary transport button, not an optimistic playback phase.
@@ -27,6 +29,15 @@ enum class LyricsPhase
     Ready,
     Missing,
     Failed
+};
+
+/** en: Whether a lyrics intent did nothing, was accepted for polling, or failed during admission.
+ * zh_CN: 歌词意图的提交状态：没有操作、已受理并等待轮询，或准入失败。 */
+enum class LyricsSubmission
+{
+    Ignored,
+    Admitted,
+    Rejected
 };
 
 /** en: An absolute offset edit, captured for the current document and identified across asynchronous delivery.
@@ -59,27 +70,6 @@ struct PlaybackViewState
     bool                                  canSeek_{};
     LyricsViewState                       lyrics_{};
 };
-
-/** en: Synchronous owner-thread commands of the local application facade; admission errors retain their original status.
- * zh_CN: 本地应用门面的拥有者线程同步命令；保留原始准入错误。 */
-template <typename T>
-concept PlaybackTransport =
-    requires(T& t, std::filesystem::path path, std::string title, platform::arch::LocalFileLifetime lifetime,
-             std::optional<core::domain::QueueItemId> item, std::uint32_t ms,
-             std::optional<std::filesystem::path> lyrics) {
-        {
-            t.open_file(std::move(path), std::move(title), lifetime, std::move(lyrics))
-        } -> std::same_as<core::application::Status>;
-        { t.pause() } -> std::same_as<core::application::Status>;
-        { t.resume() } -> std::same_as<core::application::Status>;
-        { t.resume_restored() } -> std::same_as<core::application::Status>;
-        { t.play_restored_from_start() } -> std::same_as<core::application::Status>;
-        { t.update_options(core::domain::PlaybackOptionsPatch{}) } -> std::same_as<core::application::Status>;
-        { t.next() } -> std::same_as<core::application::Status>;
-        { t.previous() } -> std::same_as<core::application::Status>;
-        { t.stop() } -> std::same_as<core::application::Status>;
-        { t.seek(ms, item) } -> std::same_as<core::application::Status>;
-    };
 
 /** en: One VM per desktop application. It borrows the transport; it never polls, starts a clock or owns a queue.
  * zh_CN: 每个桌面应用只有一个 VM；借用播放端口，不轮询、不启动时钟、不拥有队列。 */
@@ -159,6 +149,53 @@ public:
         reset_lyrics();
         state_.lyrics_.phase_ = LyricsPhase::Loading;
         return state_.lyrics_.revision_;
+    }
+
+    /** en: Submit a read for the current selection when eligible. Rejection settles immediately; an admitted request
+     * is delivered through the service on the owner thread. Delivery after VM destruction is ignored.
+     * zh_CN: 当前选件符合条件时提交读取。拒绝立即结清，获准后由服务在拥有者线程交付；VM 析构后忽略回执。 */
+    [[nodiscard]] LyricsSubmission request_lyrics()
+        requires LyricsTransport<Transport>
+    {
+        const auto token{begin_lyrics()};
+        if (!token)
+            return LyricsSubmission::Ignored;
+        auto accepted{transport_.load_current_lyrics(
+            [this, weak = std::weak_ptr{lyricsReceiptLifetime_},
+             revision = *token](core::domain::Result<platform::arch::LocalLyricsDocument>&& result) noexcept {
+                if (!weak.expired())
+                    complete_lyrics(revision, std::move(result));
+            })};
+        if (accepted)
+            return LyricsSubmission::Admitted;
+        complete_lyrics(*token, std::unexpected(std::move(accepted.error())));
+        return LyricsSubmission::Rejected;
+    }
+
+    /** en: Submit a relative step, or reset when absent, against the current synchronized document. Only a successful
+     * receipt for that selection changes the displayed offset. Rejection settles before returning.
+     * zh_CN: 针对当前同步文档提交相对调整，缺省时重置。仅该选件的成功回执改变显示偏移；拒绝在返回前结清。 */
+    [[nodiscard]] LyricsSubmission adjust_lyrics_offset(std::optional<std::int32_t> step)
+        requires LyricsTransport<Transport>
+    {
+        const auto& document{state_.lyrics_.document_};
+        if (!document)
+            return LyricsSubmission::Ignored;
+        constexpr std::int64_t kLimit{core::domain::kMaxLyricsOffsetMs};
+        const auto offset{step ? std::clamp(std::int64_t{document->offsetMs_} + *step, -kLimit, kLimit) : 0};
+        const auto edit{begin_lyrics_offset(static_cast<std::int32_t>(offset))};
+        if (!edit)
+            return LyricsSubmission::Ignored;
+        const auto accepted{transport_.set_current_lyrics_offset(
+            edit->selection_, edit->offsetMs_,
+            [this, weak = std::weak_ptr{lyricsReceiptLifetime_}, token = edit->token_](Status result) noexcept {
+                if (!weak.expired())
+                    complete_lyrics_offset(token, result);
+            })};
+        if (accepted)
+            return LyricsSubmission::Admitted;
+        complete_lyrics_offset(edit->token_, accepted);
+        return LyricsSubmission::Rejected;
     }
 
     /** en: Deliver one owned result on the owner thread; ignore stale requests and documents for another source.
@@ -358,10 +395,17 @@ private:
         return result;
     }
 
+    struct LyricsReceiptLifetime
+    {
+    };
+
     Transport&                      transport_;
     PlaybackViewState               state_{};
     Saved                           saved_{Saved::None};
     std::optional<LyricsOffsetEdit> pendingOffset_;
     std::uint64_t                   offsetToken_{};
+    /* en: Owner-thread delivery cannot race VM destruction; destroy this token before any projected state.
+       zh_CN: 拥有者线程上回执不会与 VM 析构并发；先销毁票据，再释放投影状态。 */
+    std::shared_ptr<LyricsReceiptLifetime> lyricsReceiptLifetime_{std::make_shared<LyricsReceiptLifetime>()};
 };
 } /* namespace tone_ferry::ui::desktop */
