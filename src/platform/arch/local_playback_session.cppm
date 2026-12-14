@@ -63,6 +63,17 @@ struct LocalQueueControls
     std::optional<core::domain::ServiceError>      error_{};
 };
 
+/** en: Owned lyrics for a saved queue item and its committed source. Offset belongs to the saved track.
+ * zh_CN: 已保存队列项及其已提交来源的自有歌词。偏移属于已保存的曲目。 */
+struct LocalLyricsDocument
+{
+    core::domain::QueueItemId         item_;
+    core::domain::TrackId             track_;
+    core::domain::SourceId            source_;
+    core::application::LyricsTimeline timeline_;
+    std::int32_t                      offsetMs_{};
+};
+
 /** en: Read-only playback state. On failure, error_ is the code; messageKey_, when available, distinguishes causes without exposing a path.
  * zh_CN: 只读播放状态；失败时附带错误码。若有消息键，可进一步区分原因，不暴露文件路径。
  */
@@ -126,6 +137,17 @@ public:
      * zh_CN: 返回与当前选择相符的已保存曲目标识（若有）。临时样例没有已保存标识。 */
     [[nodiscard]] std::optional<core::domain::TrackId> saved_track() const;
 
+    /** en: Non-throwing owner-thread callback. After admission poll or shutdown delivers one result.
+     * zh_CN: 不抛异常的拥有者线程回调。准入后由轮询或关停交付一次结果。 */
+    using LyricsCompletion = std::move_only_function<void(core::domain::Result<LocalLyricsDocument>&&) noexcept>;
+
+    /** en: Load lyrics for the currently selected saved item through the signed Provider and read its track offset.
+     * Does not open audio or change playback. New requests, item changes, provider disable and shutdown invalidate
+     * outstanding results. An immediate error rejects admission without invoking completion.
+     * zh_CN: 经已签名音源读取当前已保存队列项的歌词和曲目偏移。不打开音频或改变播放。新请求、换曲、停用音源
+     * 和关停使在途结果失效；同步错误表示拒绝准入且不调用回调。 */
+    [[nodiscard]] core::application::Status load_current_lyrics(LyricsCompletion completion);
+
     /** en: Posts a database read. A rejected request returns synchronously. Otherwise poll or shutdown
      * delivers completion once on the owner thread, including cancellation.
      * zh_CN: 投递数据库读取。拒绝请求时同步返回，否则由轮询或关停在拥有者线程交付一次回调，包括取消。 */
@@ -153,17 +175,22 @@ public:
     [[nodiscard]] core::application::PluginApplicationService& plugins() noexcept;
     /** en: Selects an absolute file path or trusted sample. With storage enabled, only user selections are persisted,
      * after the first accepted PCM frame; poll() reports a failed transaction. The outgoing checkpoint belongs to
-     * its own item. Only the latest choice starts after teardown; explicit stop teardown returns Busy.
+     * its own item. Only the latest choice starts after teardown; explicit stop teardown returns Busy. Only
+     * forward a lyrics path explicitly chosen in the same selection; samples do not accept companion paths.
      * zh_CN: 选择绝对路径的文件或可信样例。启用存储时只在首帧 PCM 被接收后持久化用户选件；事务失败通过 poll() 交付。
-     * 旧检查点仅属于旧项。换曲收尾后只启动最后一次选择；显式停止收尾中返回 Busy。 */
+     * 旧检查点仅属于旧项。换曲收尾后只启动最后一次选择；显式停止收尾中返回 Busy。
+     * 仅转交同次明确选择的歌词路径；样例不接受伴随文件。 */
     [[nodiscard]] core::application::Status open_file(std::filesystem::path path, std::string displayName,
-                                                      LocalFileLifetime lifetime = LocalFileLifetime::UserSelection);
+                                                      LocalFileLifetime lifetime = LocalFileLifetime::UserSelection,
+                                                      std::optional<std::filesystem::path> lyrics = {});
     /** en: Authorizes and inserts a selected file without opening audio. Requires persistence. Next inserts
      * after the committed current item; Append adds at the end. After admission, poll() reports write failures.
+     * Any lyrics path must come from the same explicit selection.
      * zh_CN: 授权并插入所选文件，不打开音频。要求启用持久化；Next 插在已提交当前项之后，Append 追加到队尾。
-     * 准入后的写入失败由 poll() 报告。 */
+     * 准入后的写入失败由 poll() 报告。歌词路径须来自同一次明确选件。 */
     [[nodiscard]] core::application::Status queue_file(std::filesystem::path path, std::string displayName,
-                                                       core::application::QueueInsertion insertion);
+                                                       core::application::QueueInsertion    insertion,
+                                                       std::optional<std::filesystem::path> lyrics = {});
 
     /** en: Copies committed display rows on the owner thread, in list order.
      * zh_CN: 在拥有者线程按列表顺序复制已提交的显示项。 */
@@ -197,9 +224,11 @@ public:
     [[nodiscard]] core::application::Status use_favorite(core::domain::TrackId track, bool play);
 
     /** en: Explicitly authorize a replacement file for the existing favorite. Preserve its identity and every queued binding;
-     * never starts audio. Errors are delivered by poll on the owner thread.
-     * zh_CN: 明确授权替换文件并关联至现有收藏，保留收藏身份和所有已有队列绑定，不起播；拥有者线程轮询交付错误。 */
-    [[nodiscard]] core::application::Status reselect_favorite(core::domain::TrackId track, std::filesystem::path path);
+     * never starts audio. Errors are delivered by poll on the owner thread. Any lyrics path must be co-selected.
+     * zh_CN: 明确授权替换文件并关联至现有收藏，保留收藏身份和所有已有队列绑定，不起播；拥有者线程轮询交付错误。
+     * 歌词路径须来自同一次明确选件。 */
+    [[nodiscard]] core::application::Status reselect_favorite(core::domain::TrackId track, std::filesystem::path path,
+                                                              std::optional<std::filesystem::path> lyrics = {});
 
     /** en: Explicitly plays the startup item from zero, including after a failed resume. Rechecks the current public
      * local source and grant before opening media. Never uses a checkpoint; poll() reports failures after admission.

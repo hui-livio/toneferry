@@ -32,8 +32,11 @@ struct PlaybackViewState
 template <typename T>
 concept PlaybackTransport =
     requires(T& t, std::filesystem::path path, std::string title, platform::arch::LocalFileLifetime lifetime,
-             std::optional<core::domain::QueueItemId> item, std::uint32_t ms) {
-        { t.open_file(std::move(path), std::move(title), lifetime) } -> std::same_as<core::application::Status>;
+             std::optional<core::domain::QueueItemId> item, std::uint32_t ms,
+             std::optional<std::filesystem::path> lyrics) {
+        {
+            t.open_file(std::move(path), std::move(title), lifetime, std::move(lyrics))
+        } -> std::same_as<core::application::Status>;
         { t.pause() } -> std::same_as<core::application::Status>;
         { t.resume() } -> std::same_as<core::application::Status>;
         { t.resume_restored() } -> std::same_as<core::application::Status>;
@@ -128,12 +131,14 @@ public:
         }
     }
 
-    /** en: Explicitly open an authorized selection or the temporary sample; preserve its lifetime and admission error.
-     * zh_CN: 显式打开授权选件或临时样例，保留其生命周期及准入错误。 */
+    /** en: Open the explicit selection or temporary sample, forwarding only a co-selected lyrics path and
+     * preserving the lifetime and admission error.
+     * zh_CN: 打开明确的选件或临时样例，只转发同选的歌词路径，保留生命周期及准入错误。 */
     [[nodiscard]] Status open_file(std::filesystem::path path, std::string title,
-                                   platform::arch::LocalFileLifetime lifetime)
+                                   platform::arch::LocalFileLifetime    lifetime,
+                                   std::optional<std::filesystem::path> lyrics = {})
     {
-        return opening(transport_.open_file(std::move(path), std::move(title), lifetime), false);
+        return opening(transport_.open_file(std::move(path), std::move(title), lifetime, std::move(lyrics)), false);
     }
 
     /** en: Explicit checkpoint resume; a rejected command does not consume the saved selection.

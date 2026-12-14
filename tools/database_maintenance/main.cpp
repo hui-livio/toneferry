@@ -36,7 +36,8 @@ void usage(std::ostream& output)
 {
     output << "Usage\n"
            << "  toneferry-db backup\n"
-           << "  toneferry-db restore <backup-path>\n";
+           << "  toneferry-db restore <backup-path>\n"
+           << "  toneferry-db prepare-lyrics-rollback\n";
 }
 
 int report(const char* operation, const tone_ferry::core::domain::ServiceError& error)
@@ -48,8 +49,11 @@ int report(const char* operation, const tone_ferry::core::domain::ServiceError& 
 
 int main(int argc, char** argv)
 {
-    if ((argc != 2 && argc != 3) || (std::string_view{argv[1]} != "backup" && std::string_view{argv[1]} != "restore") ||
-        (std::string_view{argv[1]} == "backup" && argc != 2) || (std::string_view{argv[1]} == "restore" && argc != 3))
+    const std::string_view command{argc >= 2 ? argv[1] : ""};
+    const bool             backup{command == "backup" && argc == 2};
+    const bool             restore{command == "restore" && argc == 3};
+    const bool             lyricsRollback{command == "prepare-lyrics-rollback" && argc == 2};
+    if (!backup && !restore && !lyricsRollback)
     {
         usage(std::cerr);
         return EXIT_FAILURE;
@@ -67,31 +71,35 @@ int main(int argc, char** argv)
         return report("lock", lock.error());
     }
 
-    if (std::string_view{argv[1]} == "backup")
+    if (backup || lyricsRollback)
     {
         auto service{data::DatabaseService::open(*directory)};
         if (!service)
         {
             return report("open", service.error());
         }
-        const auto backup{(*service)->create_backup()};
-        if (!backup)
+        const auto saved{(*service)->create_backup()};
+        if (!saved)
+            return report("backup", saved.error());
+        std::cout << "Backup created at " << saved->string() << '\n';
+        if (lyricsRollback)
         {
-            return report("backup", backup.error());
+            if (auto prepared{(*service)->prepare_lyrics_rollback()}; !prepared)
+                return report("lyrics rollback", prepared.error());
+            std::cout << "Local LRC associations cleared; audio grants and offsets were left unchanged\n";
         }
-        std::cout << "Backup created at " << backup->string() << '\n';
         return EXIT_SUCCESS;
     }
 
     std::error_code error;
-    const auto      backup{fs::absolute(argv[2], error)};
+    const auto      source{fs::absolute(argv[2], error)};
     if (error)
     {
         std::cerr << "ToneFerry database restore requires a valid backup path\n";
         return EXIT_FAILURE;
     }
     const auto destination{*directory / "toneferry.db.restore"};
-    if (auto restored{data::DatabaseService::restore_backup(backup, destination)}; !restored)
+    if (auto restored{data::DatabaseService::restore_backup(source, destination)}; !restored)
     {
         return report("restore", restored.error());
     }

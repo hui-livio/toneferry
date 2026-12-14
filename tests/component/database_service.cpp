@@ -1719,3 +1719,50 @@ TEST_CASE("lyrics offset does not turn a failed database read into a zero defaul
     REQUIRE_FALSE(failed);
     CHECK(failed.error().code_ == domain::ErrorCode::StorageFailure);
 }
+
+TEST_CASE("lyrics rollback command backs up and preserves the legacy audio grant", "[lyrics][database][backup]")
+{
+    DatabaseDirectory files;
+    const auto        media{files.root() / "song.flac"};
+    std::ofstream{media} << "audio";
+    const domain::LocalAssetId asset{domain::Uuid::random_v4()};
+    const domain::TrackId      track{domain::Uuid::random_v4()};
+    const domain::ProviderId   owner{"toneferry.local-file"};
+    const auto                 original{
+        data::LocalAssetSelection{media, "Song", "1", "2", 5, 4, data::LocalLyricsIdentity{1, 3, 6, -5}}
+    };
+    {
+        auto service{data::DatabaseService::open(files.data_directory())};
+        REQUIRE(service);
+        REQUIRE((*service)->stage_local_asset(asset, owner, original));
+        REQUIRE((*service)->change_local_asset(asset, owner, data::LocalAssetChange::Activate));
+        Probe sql{files.database_path()};
+        sql.execute(std::format("INSERT INTO tracks(track_id,title,version_json,created_at,updated_at) "
+                                "VALUES ('{}','song','{{}}',0,0)",
+                                track.value().to_string())
+                        .c_str());
+        REQUIRE((*service)->set_lyrics_offset(track, -700));
+        const auto lock{tone_ferry::platform::arch::InstanceLock::acquire(files.data_directory())};
+        REQUIRE(lock);
+        CHECK(run_database_maintenance(files.root(), {"prepare-lyrics-rollback"}) != 0);
+        CHECK(sql.scalar("SELECT media_identity_json FROM local_assets") == R"({"lrc":[1,3,6,-5]})");
+    }
+    REQUIRE(run_database_maintenance(files.root(), {"prepare-lyrics-rollback"}) == 0);
+    auto service{data::DatabaseService::open(files.data_directory())};
+    REQUIRE(service);
+    const auto loaded{(*service)->load_active_local_asset(asset, owner)};
+    REQUIRE(loaded);
+    CHECK_FALSE(loaded->lyrics_);
+    CHECK(loaded->path_ == original.path_);
+    CHECK(loaded->inode_ == original.inode_);
+    CHECK((*service)->load_lyrics_offset(track) == -700);
+    const auto backups{files.data_directory() / "backups"};
+    const auto first{fs::directory_iterator{backups}};
+    REQUIRE(first != fs::directory_iterator{});
+    Probe backup{first->path()};
+    CHECK(backup.scalar("SELECT media_identity_json FROM local_assets") == R"({"lrc":[1,3,6,-5]})");
+    Probe live{files.database_path()};
+    CHECK(live.scalar("SELECT media_identity_json FROM local_assets WHERE authorization_state='active'") == "{}");
+    REQUIRE((*service)->prepare_lyrics_rollback());
+    CHECK((*service)->load_active_local_asset(asset, owner));
+}

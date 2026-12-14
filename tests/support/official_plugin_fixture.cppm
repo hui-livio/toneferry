@@ -65,6 +65,10 @@ std::string signature_record(const FixtureKey& key, Files payload, std::string_v
  * zh_CN: 使用测试密钥为内存中的载荷生成签名记录，并将 Manifest 与签名记录加入文件集合。
  */
 Files sign_files(const FixtureKey& key, Files files, FixtureManifest fixture = {});
+/** en: Signs test payloads with the additional local lyrics capability without changing legacy fixtures.
+ * zh_CN: 为测试载荷附加本地歌词能力后签名，不改变旧测试包。 */
+Files sign_lyrics_files(const FixtureKey& key, Files files);
+
 Files signed_files(const FixtureKey& key, FixtureManifest fixture = {});
 
 /**

@@ -185,6 +185,13 @@ public:
     [[nodiscard]] static domain::Result<void> restore_backup(const std::filesystem::path& backup,
                                                              const std::filesystem::path& destination);
 
+    /** en: With the application instance lock held, remove local LRC associations atomically before
+     * downgrading to a build that only understands empty media identity JSON. Leaves audio grants, queue,
+     * and per-track offsets intact. Safe to repeat; back up first to retain associations for a future upgrade.
+     * zh_CN: 持有应用实例锁时，在降级到只识别空媒体身份 JSON 的构建之前原子移除本地 LRC 关联。
+     * 保留音频授权、队列和曲目偏移。可重复执行；如需日后升级时保留关联，先备份。 */
+    [[nodiscard]] domain::Result<void> prepare_lyrics_rollback();
+
     /**
      * en: On the Database domain, copy committed WAL frames to the main file without waiting on readers.
      * A pinned reader or competing checkpointer returns Busy; an exhausted shutdown budget returns DeadlineExceeded.

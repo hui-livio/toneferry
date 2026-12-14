@@ -3,6 +3,7 @@ module ToneFerry.Platform.Arch.LocalPlaybackSession;
 import ToneFerry.Core.Data;
 import ToneFerry.Platform.Arch.Detail.DatabaseCall;
 import ToneFerry.Platform.Arch.LocalFileHost;
+import ToneFerry.Platform.Arch.LocalLyrics;
 import ToneFerry.Platform.FFmpeg.LocalFlacDecoder;
 import ToneFerry.Platform.QuickJS;
 
@@ -59,6 +60,9 @@ public:
             }};
         readQueue_ = [this, post](const domain::OperationContext& context) {
             return detail::on_database(post, context, [this] { return database_->load_local_queue(); });
+        };
+        readLyricsOffset_ = [this, post](domain::TrackId track, const domain::OperationContext& context) {
+            return detail::on_database(post, context, [this, track] { return database_->load_lyrics_offset(track); });
         };
         readFavorite_ = [this, post](domain::TrackId track, const domain::ProviderId& owner,
                                      const domain::OperationContext& request) {
@@ -199,6 +203,11 @@ public:
     auto read_queue(const domain::OperationContext& context) const
     {
         return readQueue_(context);
+    }
+
+    auto lyrics_offset(domain::TrackId track, const domain::OperationContext& context) const
+    {
+        return readLyricsOffset_(track, context);
     }
 
     auto favorite_source(domain::TrackId track, const domain::ProviderId& owner,
@@ -354,6 +363,7 @@ private:
     std::function<domain::Result<data::LocalQueueSelection>(domain::TrackId, const domain::ProviderId&,
                                                             const domain::OperationContext&)>
                                                                                                    readFavorite_;
+    std::function<domain::Result<std::int32_t>(domain::TrackId, const domain::OperationContext&)>  readLyricsOffset_;
     std::function<domain::Result<core::data::LocalQueueSnapshot>(const domain::OperationContext&)> readQueue_;
     LocalAssetStore                                                                                assetStore_;
     quickjs::StorageWriter                                                                         storageWriter_;
@@ -779,6 +789,82 @@ public:
         return !closing_ && saved ? std::optional{saved->track_} : std::nullopt;
     }
 
+    app::Status load_current_lyrics(LyricsCompletion completion)
+    {
+        if (!completion)
+            return failure(domain::ErrorCode::InvalidArgument, "lyrics.emptyCompletion");
+        if (closing_ || !root_.accepts_commands() || local_source_state() != app::PluginViewState::Enabled)
+            return failure(domain::ErrorCode::ProviderUnavailable, "lyrics.providerUnavailable");
+        const auto  snapshot{player_.snapshot()};
+        const auto* item{find_queue_item(snapshot.currentItem_)};
+        if (!item || !item->selection_)
+            return failure(domain::ErrorCode::NotFound, "lyrics.noSavedSource");
+        auto context{operation(domain::SteadyTimePoint::clock::now() + 5s)};
+        context.provider_ = domain::ProviderId{std::string{plugin::kOfficialLocalPluginId}};
+        const auto& route{*item->selection_};
+        const auto  asset{domain::Uuid::parse(route.stableId_)};
+        if (route.provider_ != *context.provider_ || !asset || asset->to_string() != route.stableId_)
+            return failure(domain::ErrorCode::NotFound, "lyrics.noSavedSource");
+        auto reply{std::make_shared<std::optional<LocalLyricsDocument>>()};
+        auto stale{failure(domain::ErrorCode::Cancelled, "lyrics.staleSource", context.operationId_).error()};
+        auto posted{root_.post(
+            app::WorkerDomain::Plugin, context,
+            [this, reply, item = item->id_, track = item->track_, route, asset = domain::LocalAssetId{*asset}](
+                const domain::OperationContext& request, std::stop_token stop) -> app::Status {
+                const std::stop_callback cancel{stop, [&request] { request.cancellation_.cancel(); }};
+                /* en: A UI snapshot is a hint; check the committed source before granting access on Plugin.
+                   zh_CN: 界面快照仅作提示，Plugin 域先核对已提交来源，再签发访问引用。 */
+                const auto queue{services_.read_queue(request)};
+                if (!queue)
+                    return std::unexpected(queue.error());
+                if (queue->current_ != item || queue->selection_ != route)
+                    return failure(domain::ErrorCode::Cancelled, "lyrics.staleSource", request.operationId_);
+                if (auto ready{services_.ensure_provider(request)}; !ready)
+                    return ready;
+                const auto host{services_.make_track_host(LocalFileLifetime::UserSelection)};
+                auto       ref{host->reissue_asset_ref(asset, request)};
+                if (!ref)
+                    return std::unexpected(std::move(ref.error()));
+                std::optional<app::LyricsTimeline> timeline;
+                auto loaded{services_.provider().get_lyrics(request,
+                                                            [&](const domain::OperationContext& scoped) -> app::Status {
+                                                                auto parsed{load_local_lyrics(*host, *ref, scoped)};
+                                                                if (!parsed)
+                                                                    return std::unexpected(std::move(parsed.error()));
+                                                                timeline.emplace(std::move(*parsed));
+                                                                return {};
+                                                            })};
+                if (!loaded)
+                {
+                    services_.discard_failed_provider(loaded.error().code_);
+                    return loaded;
+                }
+                auto offset{services_.lyrics_offset(track, request)};
+                if (!offset)
+                    return std::unexpected(std::move(offset.error()));
+                reply->emplace(item, track, route.source_, std::move(*timeline), *offset);
+                return {};
+            },
+            [this, reply, completion = std::move(completion), item = item->id_, route, stale = std::move(stale),
+             generation  = snapshot.generation_,
+             sourceEpoch = sourceEpoch_](domain::OperationId id, app::Status result) mutable noexcept {
+                const auto  now{player_.snapshot()};
+                const auto* current{find_queue_item(now.currentItem_)};
+                if (closing_ || sourceEpoch != sourceEpoch_ || lyricsRequest_ != id || now.generation_ != generation ||
+                    !current || current->id_ != item || current->selection_ != route)
+                {
+                    completion(std::unexpected(std::move(stale)));
+                }
+                else if (!result)
+                    completion(std::unexpected(std::move(result.error())));
+                else
+                    completion(std::move(**reply));
+            })};
+        if (posted)
+            lyricsRequest_ = context.operationId_;
+        return posted;
+    }
+
     app::Status load_local_library(LibraryCompletion completion)
     {
         return post_library(&data::DatabaseService::load_local_library, std::move(completion));
@@ -878,7 +964,8 @@ public:
         return posted;
     }
 
-    app::Status open_file(std::filesystem::path path, std::string displayName, LocalFileLifetime lifetime)
+    app::Status open_file(std::filesystem::path path, std::string displayName, LocalFileLifetime lifetime,
+                          std::optional<std::filesystem::path> lyrics)
     {
         if (closing_ || !root_.accepts_commands())
         {
@@ -930,7 +1017,9 @@ public:
              * zh_CN: 整轨及后续定位共用一小时上限，待读写具备独立截止后移除。
              */
             track->attempt_.deadline_ = domain::SteadyTimePoint::clock::now() + 1h;
-            plugin::LocalFileSelection selection{std::move(path), std::move(displayName)};
+            plugin::LocalFileSelection selection{std::move(path), std::move(displayName),
+                                                 lifetime == LocalFileLifetime::UserSelection ? std::move(lyrics)
+                                                                                              : std::nullopt};
             if (track_)
             {
                 /* en: Load cancelled the outgoing attempt. Publish the new track to controls now, but only
@@ -955,7 +1044,8 @@ public:
         }
     }
 
-    app::Status queue_file(std::filesystem::path path, std::string displayName, app::QueueInsertion insertion)
+    app::Status queue_file(std::filesystem::path path, std::string displayName, app::QueueInsertion insertion,
+                           std::optional<std::filesystem::path> lyrics)
     {
         if (auto ready{queue_ready()}; !ready)
             return ready;
@@ -969,7 +1059,8 @@ public:
         const auto expected{queue_->revision_};
         auto       posted{root_.post(
             app::WorkerDomain::Plugin, context,
-            [this, asset, selection = plugin::LocalFileSelection{std::move(path), std::move(displayName)}](
+            [this, asset,
+             selection = plugin::LocalFileSelection{std::move(path), std::move(displayName), std::move(lyrics)}](
                 const domain::OperationContext& current, std::stop_token stop) -> app::Status {
                 const std::stop_callback cancel{stop, [&current] { current.cancellation_.cancel(); }};
                 if (auto ready{services_.ensure_provider(current)}; !ready)
@@ -1084,7 +1175,8 @@ public:
         });
     }
 
-    app::Status favorite_command(domain::TrackId track, bool play, std::optional<std::filesystem::path> replacement)
+    app::Status favorite_command(domain::TrackId track, bool play,
+                                 std::optional<plugin::LocalFileSelection> replacement)
     {
         if (auto ready = queue_ready(); !ready)
             return ready;
@@ -1113,8 +1205,7 @@ public:
                 auto grant = [&]() -> domain::Result<plugin::AssetRef> {
                     if (replacement)
                     {
-                        auto authorized = host->authorize(
-                            plugin::LocalFileSelection{*replacement, replacement->filename().string()}, request);
+                        auto authorized = host->authorize(*replacement, request);
                         if (!authorized)
                             return std::unexpected{authorized.error()};
                         prepared->asset_  = authorized->asset_;
@@ -2309,6 +2400,7 @@ private:
     std::shared_ptr<Track>                       releasedTrack_;
     bool                                         queueEditPending_{};
     std::uint64_t                                sourceEpoch_{};
+    std::optional<domain::OperationId>           lyricsRequest_;
     bool                                         savingScale_{};
     bool                                         finished_{};
     bool                                         closing_{};
@@ -2358,6 +2450,11 @@ std::optional<domain::TrackId> LocalPlaybackSession::saved_track() const
     return impl_->saved_track();
 }
 
+app::Status LocalPlaybackSession::load_current_lyrics(LyricsCompletion completion)
+{
+    return impl_->load_current_lyrics(std::move(completion));
+}
+
 app::Status LocalPlaybackSession::load_local_library(LibraryCompletion completion)
 {
     return impl_->load_local_library(std::move(completion));
@@ -2385,15 +2482,15 @@ app::PluginApplicationService& LocalPlaybackSession::plugins() noexcept
 }
 
 app::Status LocalPlaybackSession::open_file(std::filesystem::path path, std::string displayName,
-                                            LocalFileLifetime lifetime)
+                                            LocalFileLifetime lifetime, std::optional<std::filesystem::path> lyrics)
 {
-    return impl_->open_file(std::move(path), std::move(displayName), lifetime);
+    return impl_->open_file(std::move(path), std::move(displayName), lifetime, std::move(lyrics));
 }
 
 app::Status LocalPlaybackSession::queue_file(std::filesystem::path path, std::string displayName,
-                                             app::QueueInsertion insertion)
+                                             app::QueueInsertion insertion, std::optional<std::filesystem::path> lyrics)
 {
-    return impl_->queue_file(std::move(path), std::move(displayName), insertion);
+    return impl_->queue_file(std::move(path), std::move(displayName), insertion, std::move(lyrics));
 }
 
 std::vector<LocalQueueRowView> LocalPlaybackSession::queue() const
@@ -2426,9 +2523,12 @@ app::Status LocalPlaybackSession::use_favorite(domain::TrackId track, bool play)
     return impl_->favorite_command(track, play, std::nullopt);
 }
 
-app::Status LocalPlaybackSession::reselect_favorite(domain::TrackId track, std::filesystem::path path)
+app::Status LocalPlaybackSession::reselect_favorite(domain::TrackId track, std::filesystem::path path,
+                                                    std::optional<std::filesystem::path> lyrics)
 {
-    return impl_->favorite_command(track, false, std::move(path));
+    auto title{path.filename().string()};
+    return impl_->favorite_command(track, false,
+                                   plugin::LocalFileSelection{std::move(path), std::move(title), std::move(lyrics)});
 }
 
 app::Status LocalPlaybackSession::update_options(domain::PlaybackOptionsPatch patch)

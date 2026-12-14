@@ -2200,3 +2200,87 @@ TEST_CASE("startup observes preflight cancellation and deadline", "[plugin][quic
 }
 
 } /* namespace */
+
+TEST_CASE("local provider dispatches lyrics only with the signed capability and an exact receipt",
+          "[plugin][quickjs][lyrics]")
+{
+    std::ifstream source{TONE_FERRY_LOCAL_FILE_PROVIDER_SOURCE, std::ios::binary};
+    REQUIRE(source);
+    std::string code{std::istreambuf_iterator<char>{source}, {}};
+    auto        context{operation()};
+    context.provider_ = domain::ProviderId{std::string{fixture::plugin::kOfficialLocalPluginId}};
+    const fixture::FixtureKey key{1};
+    int                       calls{};
+    auto                      loader{[&](const domain::OperationContext& request) -> domain::Result<void> {
+        ++calls;
+        CHECK(request.operationId_ == context.operationId_);
+        CHECK(request.deadline_ <= context.deadline_);
+        return {};
+    }};
+
+    SECTION("an undeclared capability does not call the loader")
+    {
+        const auto archive{
+            fixture::archive_bytes(fixture::sign_files(key, {{"index.js", code}}
+             ))
+        };
+        const auto session{runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive,
+                                                                key.publicKey_, operation())};
+        REQUIRE(session);
+        const auto unsupported{(*session)->get_lyrics(context, loader)};
+        REQUIRE_FALSE(unsupported);
+        CHECK(unsupported.error().code_ == domain::ErrorCode::Unsupported);
+        CHECK(calls == 0);
+        REQUIRE((*session)->shutdown(operation()));
+    }
+    SECTION("signed capability returns a host denial intact and keeps the worker usable")
+    {
+        const auto archive{
+            fixture::archive_bytes(fixture::sign_lyrics_files(key, {{"index.js", code}}
+             ))
+        };
+        const auto session{runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive,
+                                                                key.publicKey_, operation())};
+        REQUIRE(session);
+        const auto missing{(*session)->get_lyrics(context, [](const auto&) -> domain::Result<void> {
+            return std::unexpected(domain::ServiceError{
+                .code_ = domain::ErrorCode::NotFound, .messageKey_ = "lyrics.empty", .safeDetails_ = {}});
+        })};
+        REQUIRE_FALSE(missing);
+        CHECK(missing.error().code_ == domain::ErrorCode::NotFound);
+        auto foreign{context};
+        foreign.provider_ = domain::ProviderId{"wrong"};
+        const auto denied{(*session)->get_lyrics(foreign, loader)};
+        REQUIRE_FALSE(denied);
+        CHECK(denied.error().code_ == domain::ErrorCode::Forbidden);
+        REQUIRE((*session)->get_lyrics(context, loader));
+        CHECK(calls == 1);
+        REQUIRE((*session)->shutdown(operation()));
+    }
+    SECTION("a stale receipt cannot approve a later call")
+    {
+        code = R"(let first;
+            export default {
+                initialize() {}, importLocal() {}, resolvePlayback() {},
+                async getLyrics(ctx, {assetRef}) {
+                    const reply = await ctx.localMedia.getLyrics(assetRef);
+                    if (typeof reply.value !== 'string' || reply.value.length !== 36 || 'storage' in ctx) throw Error();
+                    first ??= reply;
+                    return first;
+                }
+            };)";
+        const auto archive{
+            fixture::archive_bytes(fixture::sign_lyrics_files(key, {{"index.js", code}}
+             ))
+        };
+        const auto session{runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive,
+                                                                key.publicKey_, operation())};
+        INFO((session ? "worker started" : session.error().messageKey_));
+        REQUIRE(session);
+        REQUIRE((*session)->get_lyrics(context, loader));
+        const auto stale{(*session)->get_lyrics(context, loader)};
+        REQUIRE_FALSE(stale);
+        CHECK(stale.error().code_ == domain::ErrorCode::PluginFailure);
+        CHECK(calls == 2);
+    }
+}

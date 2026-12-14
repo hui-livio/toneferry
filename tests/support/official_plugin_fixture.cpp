@@ -103,6 +103,17 @@ Files sign_files(const FixtureKey& key, Files files, FixtureManifest fixture)
     return files;
 }
 
+Files sign_lyrics_files(const FixtureKey& key, Files files)
+{
+    constexpr std::string_view kOld{R"(["importLocal","playback"])"};
+    constexpr std::string_view kWithLyrics{R"(["importLocal","playback","lyrics"])"};
+    auto                       raw{std::string{kManifest}};
+    auto                       canonical{std::string{kCanonicalManifest}};
+    raw.replace(raw.find(kOld), kOld.size(), kWithLyrics);
+    canonical.replace(canonical.find(kOld), kOld.size(), kWithLyrics);
+    return sign_files(key, std::move(files), {raw, canonical});
+}
+
 Files signed_files(const FixtureKey& key, FixtureManifest fixture)
 {
     return sign_files(key,
