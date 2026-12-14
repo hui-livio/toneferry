@@ -7,13 +7,14 @@ export namespace tone_ferry::core::data
 {
 
 /**
- * en: Font scale in percent and the maximum revision across all settings (zero for an empty table).
- * zh_CN: 字体缩放百分比，以及所有设置的最大修订号（空表为零）。
+ * en: A consistent appearance snapshot and the maximum revision across all settings (zero for an empty table).
+ * zh_CN: 一致的外观快照及所有设置的最大修订号（空表为零）。
  */
 struct FontScaleSnapshot
 {
-    int          percent_{100};
-    std::int64_t revision_{};
+    int                           percent_{100};
+    std::int64_t                  revision_{};
+    domain::AppearancePreferences appearance_{};
 };
 
 /**
@@ -213,6 +214,13 @@ public:
      * 聚合修订号过期返回 Conflict，保留其他键。
      */
     [[nodiscard]] domain::Result<FontScaleSnapshot> set_font_scale(int percent, std::int64_t expectedRevision);
+
+    /** en: On Database, atomically save theme and motion against the settings revision, preserving font size.
+     * Invalid enums fail with InvalidArgument; a stale revision fails with Conflict without changing either value.
+     * zh_CN: 在 Database 执行域按照设置修订号原子保存主题与动效，保留字号。无效枚举返回 InvalidArgument；
+     * 修订过期返回 Conflict，两个值均不改变。 */
+    [[nodiscard]] domain::Result<FontScaleSnapshot> set_appearance(domain::AppearancePreferences preferences,
+                                                                   std::int64_t                  expectedRevision);
 
     /** en: On Database, read the saved per-track offset in milliseconds. Returns zero for an existing track
      * with no custom offset, NotFound for an unknown track, or an error on read failure.
