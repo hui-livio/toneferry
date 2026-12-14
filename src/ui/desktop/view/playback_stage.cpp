@@ -71,13 +71,14 @@ void LocalPlaybackView::setup_stage_content(QGridLayout& body)
     stageTrackTitle_.setTextFormat(Qt::PlainText);
     stageTrackTitle_.setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     stageTrackSource_.setObjectName(QStringLiteral("fullscreenTrackSource"));
-    stageTrackSource_.setProperty("toneferryMuted", true);
+    stageTrackSource_.setAccessibleName(text("Show local source"));
+    stageTrackSource_.setEnabled(false);
     stageTrackSource_.hide();
     auto* details{new QVBoxLayout{&stageTrackDetails_}};
     details->setContentsMargins(0, 0, 0, 0);
     details->setSpacing(4);
     details->addWidget(&stageTrackTitle_);
-    details->addWidget(&stageTrackSource_);
+    details->addWidget(&stageTrackSource_, 0, Qt::AlignLeft);
     stageTrackLayout_ = new QBoxLayout{QBoxLayout::LeftToRight, &stageTrack_};
     stageTrackLayout_->setContentsMargins(0, 0, 0, 0);
     stageTrackLayout_->addWidget(&stageArtwork_, 0, Qt::AlignVCenter);
@@ -227,6 +228,24 @@ void LocalPlaybackView::setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player)
     lyrics->addWidget(&lyricsList_, 1);
     lyrics->addWidget(&retryLyrics_, 0, Qt::AlignLeft);
     setup_stage_content(*body);
+    stageSource_.setObjectName(QStringLiteral("fullscreenSourcePanel"));
+    stageSource_.setAccessibleName(text("Track sources"));
+    stageSource_.setMinimumWidth(240);
+    closeStageSource_.setObjectName(QStringLiteral("closeFullscreenSource"));
+    stageSourceList_.setObjectName(QStringLiteral("fullscreenSourceList"));
+    stageSourceList_.setAccessibleName(text("Saved local track"));
+    stageSourceList_.setSelectionMode(QAbstractItemView::NoSelection);
+    stageSourceList_.setWordWrap(true);
+    stageSourceState_.setWordWrap(true);
+    auto* sources{new QVBoxLayout{&stageSource_}};
+    sources->addWidget(&closeStageSource_, 0, Qt::AlignRight);
+    sources->addWidget(new QLabel{text("Local source"), &stageSource_});
+    sources->addWidget(&stageSourceState_);
+    sources->addWidget(&stageSourceList_, 1);
+    body->addWidget(&stageSource_, 0, 0, Qt::AlignRight);
+    stageSource_.hide();
+    connect(&stageTrackSource_, &QPushButton::clicked, this, [this] { show_stage_source(!stageSource_.isVisible()); });
+    connect(&closeStageSource_, &QPushButton::clicked, this, [this] { show_stage_source(false); });
     body->addWidget(&stageQueue_, 0, 0, Qt::AlignRight);
     setup_stage_queue();
     stage->addWidget(&stageBody_, 1);
@@ -239,6 +258,8 @@ void LocalPlaybackView::setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player)
     connect(&leaveFullscreenShortcut_, &QShortcut::activated, this, [this] {
         if (stageQueue_.isVisible())
             show_stage_queue(false);
+        else if (stageSource_.isVisible())
+            show_stage_source(false);
         else if (lyricsSettingsPanel_.isVisible())
         {
             /* en: The Fluent flyout is nonmodal. Let the first Escape dismiss only the expanded choice.
@@ -261,6 +282,7 @@ void LocalPlaybackView::setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player)
         else
         {
             show_stage_queue(false, false);
+            show_stage_source(false, false);
             lyricsSettingsPanel_.show();
             lyricsSize_.setFocus();
         }
@@ -339,6 +361,7 @@ void LocalPlaybackView::show_fullscreen(bool visible, QWidget* opener)
     {
         followLyrics_.stop();
         show_stage_queue(false, false);
+        show_stage_source(false, false);
         lyricsSize_.hidePopup();
         lyricsSettingsPanel_.hide();
         offsetFocus_.clear();
@@ -350,6 +373,23 @@ void LocalPlaybackView::show_fullscreen(bool visible, QWidget* opener)
             openFullscreen_.setFocus();
         workspaceFocus_.clear();
     }
+}
+
+void LocalPlaybackView::show_stage_source(bool visible, bool restoreFocus)
+{
+    if (stageSource_.isHidden() != visible)
+        return;
+    if (visible && lyricsSettingsPanel_.isVisible())
+        close_lyrics_settings();
+    stageSource_.setVisible(visible);
+    stageLyrics_.setEnabled(!visible);
+    if (visible)
+    {
+        stageSource_.raise();
+        closeStageSource_.setFocus();
+    }
+    else if (restoreFocus)
+        stageTrackSource_.setFocus();
 }
 
 void LocalPlaybackView::request_lyrics()

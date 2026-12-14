@@ -54,7 +54,9 @@ extern "C++"
     class StageControls final : public QObject, private QAccessible::ActivationObserver
     {
     public:
-        StageControls(QWidget& owner, QWidget& slot, QWidget& frame, QWidget& stage, QWidget& queue, QWidget& timing,
+        /** en: On the UI thread, borrow the window and its widgets until destruction; any visible panel blocks fading.
+         * zh_CN: 在界面线程借用窗口及其控件直至析构；任一面板可见时阻止淡出。 */
+        StageControls(QWidget& owner, QWidget& slot, QWidget& frame, QWidget& stage, std::array<QWidget*, 3> panels,
                       QCheckBox& reduceMotion);
 
         ~StageControls() override;
@@ -82,7 +84,7 @@ extern "C++"
         QWidget&                slot_;
         QWidget&                frame_;
         QWidget&                stage_;
-        std::array<QWidget*, 2> panels_;
+        std::array<QWidget*, 3> panels_;
         const QCheckBox&        reduceMotion_;
         QGraphicsOpacityEffect* effect_{new QGraphicsOpacityEffect{&frame_}};
         QPropertyAnimation      fade_{effect_, "opacity"};
@@ -186,6 +188,8 @@ extern "C++"
         bool eventFilter(QObject* target, QEvent* event) override;
 
         void show_fullscreen(bool visible, QWidget* opener = nullptr);
+
+        void show_stage_source(bool visible, bool restoreFocus = true);
 
         void request_lyrics();
 
@@ -383,13 +387,17 @@ extern "C++"
         QLabel                     stageArtwork_{&stageTrack_};
         QWidget                    stageTrackDetails_{&stageTrack_};
         QLabel                     stageTrackTitle_{&stageTrackDetails_};
-        QLabel                     stageTrackSource_{text("Local source"), &stageTrackDetails_};
+        ShellButton                stageTrackSource_{text("Local source"), &stageTrackDetails_};
         QBoxLayout*                stageTrackLayout_{};
         QBoxLayout*                stageContentLayout_{};
         QWidget                    stageLyrics_{&stageContent_};
         QLabel                     lyricsStatus_{&stageLyrics_};
         QListWidget                lyricsList_{&stageLyrics_};
         ShellButton                retryLyrics_{text("Retry lyrics"), &stageLyrics_};
+        QFrame                     stageSource_{&stageBody_};
+        ShellButton                closeStageSource_{text("Close sources"), &stageSource_};
+        QLabel                     stageSourceState_{&stageSource_};
+        QListWidget                stageSourceList_{&stageSource_};
         QFrame                     stageQueue_{&stageBody_};
         QLabel                     stageQueueCount_{text("Queue (0)"), &stageQueue_};
         QLabel                     stageQueueEmpty_{text("Queue is empty."), &stageQueue_};

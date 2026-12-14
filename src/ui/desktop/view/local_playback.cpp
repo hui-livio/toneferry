@@ -669,8 +669,9 @@ extern "C++"
         update_theme();
         update_heading_fonts();
         arrange_player_columns();
-        stageControls_ = std::make_unique<StageControls>(*this, *playerSlot, *player, fullscreen_, stageQueue_,
-                                                         lyricsSettingsPanel_, reduceStageMotion_);
+        stageControls_ = std::make_unique<StageControls>(
+            *this, *playerSlot, *player, fullscreen_,
+            std::array<QWidget*, 3>{&stageQueue_, &stageSource_, &lyricsSettingsPanel_}, reduceStageMotion_);
     }
 
     LocalPlaybackView::~LocalPlaybackView()

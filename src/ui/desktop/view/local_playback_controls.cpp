@@ -150,7 +150,8 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name)
             "QFrame[toneferryStageEntry=\"true\"] { border:2px solid transparent; border-radius:8px; }"
             "QFrame[toneferryStageEntry=\"true\"][toneferryFocused=\"true\"] { border-color:%5; }"
             "QLabel#fullscreenArtwork { background:%3; border:1px solid %2; border-radius:16px; }"
-            "QFrame#fullscreenQueuePanel { background:%3; border:1px solid %6; border-radius:12px; }"
+            "QFrame#fullscreenQueuePanel, QFrame#fullscreenSourcePanel { background:%3; border:1px solid %6; "
+            "border-radius:12px; }"
             "QPushButton[toneferryRoute=\"true\"] { text-align:left; padding:8px 12px; border-radius:8px; border:1px "
             "solid transparent; }"
             "QPushButton[toneferryRoute=\"true\"]:checked { background:%3; border-left:3px solid %4; }"
@@ -252,9 +253,9 @@ QSize StageEntryButton::minimumSizeHint() const
     return layout() ? layout()->totalMinimumSize().expandedTo(QSize{40, 24}) : ShellButton::minimumSizeHint();
 }
 
-StageControls::StageControls(QWidget& owner, QWidget& slot, QWidget& frame, QWidget& stage, QWidget& queue,
-                             QWidget& timing, QCheckBox& reduceMotion)
-    : QObject{&owner}, owner_{owner}, slot_{slot}, frame_{frame}, stage_{stage}, panels_{&queue, &timing},
+StageControls::StageControls(QWidget& owner, QWidget& slot, QWidget& frame, QWidget& stage,
+                             std::array<QWidget*, 3> panels, QCheckBox& reduceMotion)
+    : QObject{&owner}, owner_{owner}, slot_{slot}, frame_{frame}, stage_{stage}, panels_{panels},
       reduceMotion_{reduceMotion}
 {
     frame_.setObjectName(QStringLiteral("playbackControls"));

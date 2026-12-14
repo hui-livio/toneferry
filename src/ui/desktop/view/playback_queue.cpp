@@ -220,16 +220,31 @@ void LocalPlaybackView::refresh_queue(const arch::LocalQueueControls& controls, 
     update_stage_queue_actions();
     playQueued_.setEnabled(queueVM_.editable() && queueList_.currentRow() >= 0);
     removeQueued_.setEnabled(queueVM_.editable() && queueList_.currentRow() >= 0);
-    if (itemChanged)
+    if (itemChanged || rowsChanged)
     {
         const auto item{std::ranges::find(queueVM_.rows(), controls.playbackItem_, &arch::LocalQueueRowView::id_)};
-        if (item != queueVM_.rows().end())
+        /* en: A sample or an uncommitted open must not inherit the previous saved file.
+           zh_CN: 样例或尚未提交的打开请求不能沿用上一个已保存文件。 */
+        const bool saved{item != queueVM_.rows().end() && item->current_};
+        if (!saved && !stageSource_.isHidden())
+        {
+            show_stage_source(false, false);
+            closeFullscreen_.setFocus();
+        }
+        stageTrackSource_.setEnabled(saved);
+        stageSourceList_.clear();
+        if (saved)
+        {
+            const auto name{QString::fromUtf8(item->title_)};
+            stageSourceList_.addItem(item->unavailable_ ? text("%1 (unavailable)").arg(name) : name);
+        }
+        if (itemChanged && item != queueVM_.rows().end())
         {
             set_playback_title(QString::fromUtf8(item->title_));
             resumeSaved_.hide();
             time_.clear();
         }
-        else if (!controls.playbackItem_)
+        else if (itemChanged && !controls.playbackItem_)
         {
             set_playback_title();
             time_.clear();
@@ -348,8 +363,10 @@ void LocalPlaybackView::show_stage_queue(bool visible, bool restoreFocus)
        zh_CN: 同时只打开一个辅助面板；显示队列浮层只改焦点，不改队列或播放。 */
     if (visible && lyricsSettingsPanel_.isVisible())
         close_lyrics_settings();
+    if (visible)
+        show_stage_source(false, false);
     stageQueue_.setVisible(visible);
-    stageLyrics_.setEnabled(!visible);
+    stageContent_.setEnabled(!visible);
     if (visible)
     {
         stageQueue_.raise();

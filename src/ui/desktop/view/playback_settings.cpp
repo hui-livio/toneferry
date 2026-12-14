@@ -468,6 +468,7 @@ void LocalPlaybackView::refresh_settings_source()
                        : state == Enabling || state == Disabling ? text("Changing source state…")
                                                                  : text("Unavailable · Check the local provider")};
     sourceState_.setText(summary);
+    stageSourceState_.setText(summary);
     settingsSourceState_.setText(summary);
     settingsSourceAction_.setText(toggle_.isHidden() ? text("Local source unavailable") : toggle_.text());
     const bool enabled{!closing_ && toggle_.isEnabled() && !toggle_.isHidden() && !sourceRequest_};
