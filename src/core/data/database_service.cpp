@@ -2055,6 +2055,44 @@ Result<void> DatabaseService::apply_plugin_storage(const PluginStorageScope&    
     });
 }
 
+namespace
+{
+constexpr std::string_view kLyricsIdentityPrefix{"{\"lrc\":["};
+constexpr std::string_view kLyricsIdentitySuffix{"]}"};
+
+std::string encode_media_identity(const std::optional<LocalLyricsIdentity>& lyrics)
+{
+    if (!lyrics)
+        return "{}";
+    return std::format("{}{},{},{},{}{}", kLyricsIdentityPrefix, lyrics->device_, lyrics->inode_, lyrics->size_,
+                       lyrics->modifiedNs_, kLyricsIdentitySuffix);
+}
+
+std::optional<LocalLyricsIdentity> decode_media_identity(std::string_view json)
+{
+    if (!json.starts_with(kLyricsIdentityPrefix) || !json.ends_with(kLyricsIdentitySuffix) ||
+        json.size() < kLyricsIdentityPrefix.size() + kLyricsIdentitySuffix.size())
+        return std::nullopt;
+    json.remove_prefix(kLyricsIdentityPrefix.size());
+    json.remove_suffix(kLyricsIdentitySuffix.size());
+    const auto          consume{[&](auto& field, bool last = false) {
+        if (json.empty())
+            return false;
+        const auto* end{json.data() + json.size()};
+        const auto  parsed{std::from_chars(json.data(), end, field)};
+        if (parsed.ec != std::errc{} || (last ? parsed.ptr != end : parsed.ptr == end || *parsed.ptr != ','))
+            return false;
+        json.remove_prefix(static_cast<std::size_t>(parsed.ptr - json.data()) + (last ? 0U : 1U));
+        return true;
+    }};
+    LocalLyricsIdentity lyrics;
+    if (!consume(lyrics.device_) || !consume(lyrics.inode_) || !consume(lyrics.size_) ||
+        !consume(lyrics.modifiedNs_, true))
+        return std::nullopt;
+    return lyrics;
+}
+} /* namespace */
+
 Result<void> DatabaseService::stage_local_asset(domain::LocalAssetId asset, const domain::ProviderId& owner,
                                                 const LocalAssetSelection& selection)
 {
@@ -2075,9 +2113,10 @@ Result<void> DatabaseService::stage_local_asset(domain::LocalAssetId asset, cons
             db,
             "INSERT INTO local_assets(asset_id,provider_id,display_name,path_hint,device_id,inode,file_size,"
             "modified_ns,media_identity_json,authorization_state,created_at,updated_at) "
-            "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'{}','staged',?9,?9)",
+            "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'staged',?10,?10)",
             id, owner.value(), selection.displayName_, selection.path_.native(), selection.deviceId_, selection.inode_,
-            static_cast<std::int64_t>(selection.size_), selection.modifiedNs_, now);
+            static_cast<std::int64_t>(selection.size_), selection.modifiedNs_, encode_media_identity(selection.lyrics_),
+            now);
     });
 }
 
@@ -2093,14 +2132,17 @@ Result<LocalAssetSelection> DatabaseService::load_active_local_asset(domain::Loc
         const std::filesystem::path path{row->path_hint};
         if (!path.is_absolute() || row->path_hint.contains('\0') || !row->device_id || row->device_id->empty() ||
             !row->inode || row->inode->empty() || !row->file_size || *row->file_size < 0 || !row->modified_ns ||
-            row->content_fingerprint || row->media_identity_json != "{}")
+            row->content_fingerprint)
             return failure(ErrorCode::StorageFailure, "local_media.asset_identity_invalid");
+        /* en: An unrecognized optional lyric identity must neither grant sibling access nor invalidate audio.
+           zh_CN: 无法识别的可选歌词身份既不授予相邻文件访问，也不使音频授权失效。 */
         return LocalAssetSelection{path,
                                    std::move(row->display_name),
                                    std::move(*row->device_id),
                                    std::move(*row->inode),
                                    static_cast<std::uint64_t>(*row->file_size),
-                                   *row->modified_ns};
+                                   *row->modified_ns,
+                                   decode_media_identity(row->media_identity_json)};
     });
 }
 

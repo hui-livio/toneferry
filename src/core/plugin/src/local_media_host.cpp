@@ -649,6 +649,43 @@ domain::Result<LocalMediaHost::ByteStream> LocalMediaHost::open_stream(const Pla
     return stream;
 }
 
+domain::Result<LocalMediaHost::LyricsInput>
+LocalMediaHost::do_open_lyrics_input(domain::LocalAssetId asset, const domain::OperationContext& context)
+{
+    return do_open_stream(asset, context).transform([](ByteStream stream) {
+        return LyricsInput{LyricsInputKind::Embedded, std::move(stream)};
+    });
+}
+
+domain::Result<std::string> LocalMediaHost::read_lyrics(const AssetRef&                 assetRef,
+                                                        const domain::OperationContext& context,
+                                                        const LyricsReader&             reader)
+{
+    if (!reader)
+        return std::unexpected(error(domain::ErrorCode::InvalidArgument, "lyrics.reader_missing", context));
+    const auto asset{capabilityStore_.validate_asset_ref(assetRef, context, clock_())};
+    if (!asset)
+        return std::unexpected(asset.error());
+    auto input{do_open_lyrics_input(*asset, context)};
+    if (!input)
+        return std::unexpected(std::move(input.error()));
+    if (!input->stream_)
+        return std::unexpected(error(domain::ErrorCode::StreamOpenFailed, "lyrics.stream_missing", context));
+    /* en: Do not start a reader after revocation or publish a result that lost the race while it was reading.
+       zh_CN: 授权撤销后不得启动读取器，读取期间若撤销先完成也不得交付结果。 */
+    if (const auto checked{capabilityStore_.validate_asset_ref(assetRef, context, clock_())}; !checked)
+        return std::unexpected(checked.error());
+    auto text{reader(input->kind_, *input->stream_)};
+    /* en: Durable grants can also be revoked by another host instance; recheck their backing store on success.
+       zh_CN: 持久授权也可能被其他宿主实例撤销，成功时再核对其持久记录。 */
+    if (text)
+        if (auto active{do_check_authorization(*asset, context)}; !active)
+            return std::unexpected(std::move(active.error()));
+    if (const auto checked{capabilityStore_.validate_asset_ref(assetRef, context, clock_())}; !checked)
+        return std::unexpected(checked.error());
+    return text;
+}
+
 domain::Result<void> LocalMediaHost::revoke(const AssetRef& assetRef, const domain::OperationContext& context)
 {
     std::scoped_lock lock(authorizationMutex_);

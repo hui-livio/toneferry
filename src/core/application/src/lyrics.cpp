@@ -7,7 +7,6 @@ namespace tone_ferry::core::application
 {
 namespace
 {
-constexpr std::size_t kMaxTextBytes{256 * 1024};
 constexpr std::size_t kMaxLines{8192};
 
 std::unexpected<domain::ServiceError> failure(domain::ErrorCode code, const char* key)
@@ -95,13 +94,13 @@ bool is_metadata(std::string_view tag)
 
 bool fits(std::size_t alreadyUsed, std::size_t times, std::size_t bytesPerLine)
 {
-    return bytesPerLine == 0 || times <= (kMaxTextBytes - alreadyUsed) / bytesPerLine;
+    return bytesPerLine == 0 || times <= (kMaxLyricsTextBytes - alreadyUsed) / bytesPerLine;
 }
 } /* namespace */
 
 domain::Result<LyricsTimeline> LyricsTimeline::parse(std::string_view input)
 {
-    if (input.size() > kMaxTextBytes)
+    if (input.size() > kMaxLyricsTextBytes)
         return failure(domain::ErrorCode::InvalidArgument, "lyrics.limit");
     if (!valid_utf8(input))
         return failure(domain::ErrorCode::InvalidArgument, "lyrics.encoding");

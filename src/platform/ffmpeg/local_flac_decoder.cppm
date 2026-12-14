@@ -37,6 +37,16 @@ extern "C++"
         core::audio::IByteStream& stream, const core::domain::CancellationToken& cancellation, const PcmSink& sink,
         core::domain::SteadyTimePoint deadline = core::domain::SteadyTimePoint::max(), FlacPosition position = {});
 
+    /** en: Read the LYRICS (or UNSYNCEDLYRICS) FLAC comment from a dedicated authorized stream at byte zero.
+     * Does not decode audio or open other inputs. Returns owned text, NotFound for a missing tag, or an error
+     * on cancellation, invalid input, failed I/O or a value exceeding maxBytes. Use outside the Audio domain.
+     * zh_CN: 从位于字节零的专用授权流读取 FLAC 的 LYRICS（或 UNSYNCEDLYRICS）标签。不解码音频，
+     * 不打开其他输入。返回自有文本；缺少标签返回 NotFound；取消、坏输入、读取失败或超出 maxBytes 返回错误。
+     * 在 Audio 域外调用。 */
+    [[nodiscard]] core::domain::Result<std::string>
+    read_local_flac_lyrics(core::audio::IByteStream& stream, const core::domain::OperationContext& context,
+                           std::size_t maxBytes);
+
     /**
  * en: Submit authorized FLAC in the started output's negotiated format. Success means submission, not drain. The caller stops the output and discards the tail on failure; onFirstPcm fires once after acceptance.
  * zh_CN: 用已启动输出协商的格式提交经授权的 FLAC。

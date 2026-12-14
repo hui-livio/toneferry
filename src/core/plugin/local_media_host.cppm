@@ -68,14 +68,16 @@ private:
     std::string value_;
 };
 
-/**
- * @brief Carries an explicit local file selection.
- * zh_CN: 输入来自文件选择器或等效的明确用户操作，仅宿主使用，不得传给 Provider 或 JavaScript。
- */
+/** en: A trusted picker selection. The optional lyrics path must come from the same explicit selection,
+ * never from directory discovery or a plugin. The Arch host only associates a regular, exact-name .lrc sibling;
+ * an ineligible companion does not deny the audio grant. Neither path crosses into JavaScript.
+ * zh_CN: 可信文件选择器的选件。可选歌词路径必须来自同一次明确选件，不得通过扫描或插件取得。Arch 宿主只关联
+ * 同目录、同主体名称的普通 .lrc 文件；伴随文件不符合条件不影响音频授权。两个路径均不传给 JS。 */
 struct LocalFileSelection
 {
-    std::filesystem::path path_;
-    std::string           displayName_;
+    std::filesystem::path                path_;
+    std::string                          displayName_;
+    std::optional<std::filesystem::path> selectedLyrics_{};
 };
 
 /**
@@ -249,6 +251,20 @@ class LocalMediaHost
 public:
     using ByteStream = std::unique_ptr<audio::IByteStream>;
 
+    /** en: Distinguishes bytes of a co-selected UTF-8 file from the authorized audio container.
+     * zh_CN: 区分同选的 UTF-8 歌词文件与已授权的音频容器字节。 */
+    enum class LyricsInputKind : std::uint8_t
+    {
+        Embedded,
+        Sidecar,
+    };
+
+    /** en: Host-only synchronous reader. The stream starts at zero, is borrowed only for the call, and contains
+     * the selected kind of input. Return only owned, bounded lyrics text or a structured error.
+     * zh_CN: 仅供宿主使用的同步读取器。流位于字节零，仅在调用期间借用，包含对应类型的输入。
+     * 只返回有字节上限的自有歌词文本或结构化错误。 */
+    using LyricsReader = std::function<domain::Result<std::string>(LyricsInputKind, audio::IByteStream&)>;
+
     virtual ~LocalMediaHost() = default;
 
     /**
@@ -298,6 +314,14 @@ public:
      */
     [[nodiscard]] domain::Result<ByteStream> open_stream(const PlaybackRef&              playbackRef,
                                                          const domain::OperationContext& context);
+
+    /** en: Trusted host only, on Plugin (never Audio). Reads lyrics using an asset reference in the same operation;
+     * requires no playback reference and does not start or change playback. Cancellation, expiry and revocation
+     * are rechecked before delivering text. Reader exceptions propagate to the trusted caller.
+     * zh_CN: 仅供可信宿主在 Plugin 域调用，不在 Audio 域执行。用同一操作的资产引用读取歌词，无需播放引用，
+     * 不起播也不改变播放。交付前复验取消、到期与撤销。读取器抛出的异常由可信调用方处理。 */
+    [[nodiscard]] domain::Result<std::string>
+    read_lyrics(const AssetRef& assetRef, const domain::OperationContext& context, const LyricsReader& reader);
 
     /**
      * @brief Revokes access and cleans up the asset.
@@ -361,6 +385,20 @@ protected:
     do_describe(domain::LocalAssetId asset, const domain::OperationContext& context)                         = 0;
     [[nodiscard]] virtual domain::Result<ByteStream> do_open_stream(domain::LocalAssetId            asset,
                                                                     const domain::OperationContext& context) = 0;
+
+    /** en: Owned input opened after checking the current grant. The default uses the authorized audio stream.
+     * zh_CN: 复验当前授权后打开的自有输入。默认使用已授权的音频流。 */
+    struct LyricsInput
+    {
+        LyricsInputKind kind_;
+        ByteStream      stream_;
+    };
+
+    /** en: Open an authorized lyrics input at zero without retaining callbacks or creating a playback grant.
+     * zh_CN: 打开位于字节零的已授权歌词输入，不持有回调，不签发播放授权。 */
+    [[nodiscard]] virtual domain::Result<LyricsInput> do_open_lyrics_input(domain::LocalAssetId            asset,
+                                                                           const domain::OperationContext& context);
+
     /**
      * @brief Persists a denial of access and schedules cleanup.
      * zh_CN: 在同一原子操作中核对已保存的归属、持久化拒绝访问并记录待清理状态，不得检查实际文件。

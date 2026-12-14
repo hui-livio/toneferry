@@ -12,6 +12,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     toneferry_enable_warnings(toneferry_arch_local_file_host)
 endif()
 
+if(TARGET toneferry_arch_local_file_host AND TARGET toneferry_platform_ffmpeg)
+    add_library(toneferry_arch_local_lyrics STATIC src/local_lyrics.cpp)
+    target_sources(toneferry_arch_local_lyrics PUBLIC FILE_SET CXX_MODULES FILES local_lyrics.cppm)
+    target_link_libraries(toneferry_arch_local_lyrics PUBLIC toneferry::core_application toneferry::core_plugin
+        PRIVATE toneferry_platform_ffmpeg)
+    toneferry_enable_warnings(toneferry_arch_local_lyrics)
+endif()
+
 if(TONEFERRY_BUILD_QT_AUDIO_OUTPUT)
     add_library(toneferry_arch_qt_audio_output STATIC src/qt_audio_output.cpp)
     target_sources(toneferry_arch_qt_audio_output PUBLIC FILE_SET CXX_MODULES FILES
