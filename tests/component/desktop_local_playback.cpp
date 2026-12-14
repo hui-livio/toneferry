@@ -928,6 +928,19 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     CHECK(progress->value() == 1100);
     window->activateWindow();
     REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    auto* openQueue{window->findChild<QPushButton*>(QStringLiteral("openPlaybackQueue"))};
+    auto* queuePanel{window->findChild<QWidget*>(QStringLiteral("fullscreenQueuePanel"))};
+    auto* queueRows{window->findChild<QListWidget*>(QStringLiteral("fullscreenQueueList"))};
+    REQUIRE((openQueue && queuePanel && queueRows));
+    openQueue->click();
+    CHECK(queuePanel->isVisible());
+    CHECK_FALSE(offsetPanel->isVisible());
+    QTest::keyClick(queueRows, Qt::Key_Escape);
+    CHECK_FALSE(queuePanel->isVisible());
+    CHECK_FALSE(offsetPanel->isVisible());
+    CHECK(window->focusWidget() == openQueue);
+    timing->click();
+    REQUIRE(offsetPanel->isVisible());
     timing->setFocus();
     QTest::keyClick(timing, Qt::Key_Escape);
     REQUIRE(wait_for([&] { return !offsetPanel->isVisible(); }));
@@ -1006,6 +1019,109 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
         return session.plugins().local_source_state() == PluginViewState::Disabled;
     }));
     CHECK(cached_files() == 0);
+    REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("fullscreen queue panel shares committed rows and separates focus from playback",
+          "[desktop-fullscreen-queue]")
+{
+    using enum arch::LocalPlaybackState;
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const auto first{profile.filePath(QStringLiteral("first.flac"))};
+    const auto second{profile.filePath(QStringLiteral("second.flac"))};
+    REQUIRE(QFile::copy(QStringLiteral(TONE_FERRY_SAMPLE), first));
+    REQUIRE(QFile::copy(QStringLiteral(TONE_FERRY_SAMPLE), second));
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    auto* expand{window->findChild<QPushButton*>(QStringLiteral("openFullscreenPlayback"))};
+    auto* openQueue{window->findChild<QPushButton*>(QStringLiteral("openPlaybackQueue"))};
+    auto* panel{window->findChild<QWidget*>(QStringLiteral("fullscreenQueuePanel"))};
+    auto* empty{window->findChild<QLabel*>(QStringLiteral("fullscreenQueueEmpty"))};
+    auto* stage{window->findChild<QWidget*>(QStringLiteral("fullscreenPlayback"))};
+    auto* list{window->findChild<QListWidget*>(QStringLiteral("fullscreenQueueList"))};
+    auto* add{window->findChild<QPushButton*>(QStringLiteral("fullscreenQueueAdd"))};
+    auto* play{window->findChild<QPushButton*>(QStringLiteral("fullscreenQueuePlay"))};
+    auto* routes{window->findChild<QTabWidget*>(QStringLiteral("localRoutes"))};
+    auto* workspaceList{window->findChild<QListWidget*>(QStringLiteral("localPlaybackQueue"))};
+    REQUIRE((expand && openQueue && panel && empty && stage && list && add && play && routes && workspaceList));
+    const auto originalRoute{routes->currentIndex()};
+    expand->setFocus();
+    QTest::keyClick(expand, Qt::Key_Space);
+    REQUIRE(stage->isVisible());
+    QTest::keyClick(openQueue, Qt::Key_L, Qt::ControlModifier);
+    REQUIRE(panel->isVisible());
+    CHECK(empty->isVisible());
+    CHECK_FALSE(list->isVisible());
+    CHECK_FALSE(play->isEnabled());
+    CHECK(window->focusWidget() == add);
+    CHECK(device.starts_ == 0);
+    REQUIRE(select_file(*add, first));
+    REQUIRE(wait_for([&] { return list->isVisible() && list->count() == 1 && add->isEnabled(); }));
+    REQUIRE(select_file(*add, second));
+    REQUIRE(wait_for([&] { return list->count() == 2 && add->isEnabled(); }));
+    CHECK(workspaceList->count() == 2);
+    CHECK(!playback.state().snapshot_.queue_.playbackItem_);
+    CHECK(device.starts_ == 0);
+    CHECK(device.writes_ == 0);
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    REQUIRE(list->currentRow() == 0);
+    REQUIRE(play->isEnabled());
+    list->setFocus();
+    REQUIRE(list->hasFocus());
+    QTest::keyClick(list, Qt::Key_Return);
+    REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == Playing && device.starts_ == 1; }));
+    const auto current{session.queue().front().id_};
+    REQUIRE(wait_for([&] { return list->item(0)->text() == QStringLiteral("Current: first.flac"); }));
+    CHECK(panel->isVisible());
+    CHECK(stage->isAncestorOf(panel));
+    CHECK(panel->geometry().right() == panel->parentWidget()->contentsRect().right());
+    CHECK(panel->width() < panel->parentWidget()->width());
+    if (const auto capture{qEnvironmentVariable("TONEFERRY_TEST_QUEUE_CAPTURE")}; !capture.isEmpty())
+        REQUIRE(window->grab().save(capture));
+
+    list->setFocus();
+    QTest::keyClick(list, Qt::Key_Down);
+    CHECK(list->currentRow() == 1);
+    CHECK(playback.state().snapshot_.queue_.playbackItem_ == current);
+    CHECK(device.starts_ == 1);
+    QTest::keyClick(list, Qt::Key_Delete);
+    REQUIRE(wait_for([&] { return list->count() == 1 && workspaceList->count() == 1; }));
+    CHECK(playback.state().snapshot_.queue_.playbackItem_ == current);
+    CHECK(device.starts_ == 1);
+
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    list->setFocus();
+    QTest::keyClick(list, Qt::Key_Escape);
+    REQUIRE_FALSE(panel->isVisible());
+    CHECK(stage->isVisible());
+    CHECK(window->focusWidget() == openQueue);
+    QTest::keyClick(openQueue, Qt::Key_Escape);
+    REQUIRE_FALSE(stage->isVisible());
+    CHECK(routes->currentIndex() == originalRoute);
+    CHECK(window->focusWidget() == expand);
+    QTest::keyClick(expand, Qt::Key_L, Qt::ControlModifier);
+    REQUIRE(routes->currentWidget()->isAncestorOf(workspaceList));
+    CHECK(window->focusWidget() == workspaceList);
+    CHECK(workspaceList->currentRow() == 0);
+    CHECK(playback.state().snapshot_.queue_.playbackItem_ == current);
+    CHECK(device.starts_ == 1);
     REQUIRE(shell.shutdown());
 }
 
