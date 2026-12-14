@@ -27,6 +27,11 @@ export default {
     return { ok: true, value: { kind: "local", playbackRef: result.value } };
   },
 
+  /** The host owns the lyrics; this only returns the current call's receipt. */
+  async getLyrics(ctx, { assetRef }) {
+    return ctx.localMedia.getLyrics(assetRef);
+  },
+
   dispose(ctx) {
     ctx.logger?.info("provider.disposed");
   },

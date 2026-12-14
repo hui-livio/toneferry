@@ -259,7 +259,7 @@ QWidget* playback_window()
     return nullptr;
 }
 
-bool select_file(QPushButton& open, const QString& path)
+bool select_file(QPushButton& open, const QString& path, const QString& lyrics = {})
 {
     open.click();
     auto* picker{open.window()->findChild<QFileDialog*>()};
@@ -279,7 +279,10 @@ bool select_file(QPushButton& open, const QString& path)
         {
             return false;
         }
-        filename->setText(path);
+        filename->setText(
+            lyrics.isEmpty()
+                ? path
+                : QStringLiteral("\"%1\" \"%2\"").arg(QFileInfo{path}.fileName(), QFileInfo{lyrics}.fileName()));
         static_cast<QDialog*>(picker)->accept();
     }
     return !picker->isVisible();
@@ -749,6 +752,98 @@ bool run(bool realDevice, bool failStop = false)
 TEST_CASE("desktop opens a selected FLAC and the bundled sample through the signed provider")
 {
     REQUIRE(run(qEnvironmentVariableIsSet("TONEFERRY_TEST_DESKTOP_DEVICE")));
+}
+
+TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting playback", "[desktop-local-lyrics]")
+{
+    using enum arch::LocalPlaybackState;
+    QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const auto music{profile.filePath(QStringLiteral("Song.flac"))};
+    const auto sidecar{profile.filePath(QStringLiteral("Song.lrc"))};
+    const auto other{profile.filePath(QStringLiteral("Other.flac"))};
+    REQUIRE(QFile::copy(QStringLiteral(TONE_FERRY_SAMPLE), music));
+    REQUIRE(QFile::copy(QStringLiteral(TONE_FERRY_SAMPLE), other));
+    {
+        std::ofstream file{sidecar.toStdString()};
+        REQUIRE(file << "[00:01]明示歌词");
+    }
+    const fixture::FixtureKey key{1};
+    std::ifstream             provider{TONE_FERRY_PROVIDER, std::ios::binary};
+    REQUIRE(provider);
+    std::string code{std::istreambuf_iterator<char>{provider}, {}};
+    auto        archive{
+        fixture::archive_bytes(fixture::sign_lyrics_files(key, {{"index.js", std::move(code)}}
+         ))
+    };
+    auto  output{std::make_unique<RecordingOutput>()};
+    auto& device{*output};
+    device.manualDrain_ = true;
+    std::optional<domain::Result<arch::LocalLyricsDocument>> old, current;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, std::move(archive), key.publicKey_, std::move(output),
+                                       directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
+    REQUIRE(open);
+    REQUIRE(select_file(*open, music, sidecar));
+    REQUIRE(wait_for([&] { return session.poll().state_ == Playing && session.saved_track().has_value(); }));
+    const auto track{session.saved_track()};
+    REQUIRE(track);
+    const auto startCount{device.starts_.load()};
+    const auto file{directory / "toneferry.db"};
+    sqlite3*   raw{};
+    REQUIRE(sqlite3_open_v2(file.c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db{raw, sqlite3_close};
+    REQUIRE(sqlite3_busy_timeout(db.get(), 3000) == SQLITE_OK);
+    const auto query{std::format("INSERT INTO lyrics_offsets VALUES ('{}',-250,0)", track->value().to_string())};
+    REQUIRE(sqlite3_exec(db.get(), query.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
+    REQUIRE(session.load_current_lyrics([&](auto&& result) noexcept { old.emplace(std::move(result)); }));
+    REQUIRE(session.load_current_lyrics([&](auto&& result) noexcept { current.emplace(std::move(result)); }));
+    REQUIRE(wait_for([&] {
+        static_cast<void>(session.poll());
+        return old.has_value() && current.has_value();
+    }));
+    REQUIRE_FALSE(*old);
+    CHECK(old->error().code_ == domain::ErrorCode::Cancelled);
+    INFO((*current ? "lyrics loaded" : current->error().messageKey_));
+    REQUIRE(*current);
+    CHECK((*current)->track_ == *track);
+    CHECK((*current)->offsetMs_ == -250);
+    REQUIRE((*current)->timeline_.lines().size() == 1);
+    CHECK((*current)->timeline_.lines().front().text_ == "明示歌词");
+    CHECK((*current)->timeline_.current_line(1250, (*current)->offsetMs_) == 0);
+    CHECK(session.poll().state_ == Playing);
+    CHECK(device.starts_ == startCount);
+
+    old.reset();
+    REQUIRE(session.load_current_lyrics([&](auto&& result) noexcept { old.emplace(std::move(result)); }));
+    REQUIRE(session.open_file(other.toStdString(), "Other"));
+    REQUIRE(wait_for([&] {
+        const auto state{session.poll().state_};
+        return old.has_value() && state == Playing && session.saved_track() != track &&
+               session.saved_track().has_value();
+    }));
+    REQUIRE_FALSE(*old);
+    CHECK(old->error().code_ == domain::ErrorCode::Cancelled);
+
+    current.reset();
+    REQUIRE(session.load_current_lyrics([&](auto&& result) noexcept { current.emplace(std::move(result)); }));
+    REQUIRE(wait_for([&] {
+        static_cast<void>(session.poll());
+        return current.has_value();
+    }));
+    REQUIRE_FALSE(*current);
+    CHECK(current->error().code_ == domain::ErrorCode::NotFound);
+    CHECK(session.poll().state_ == Playing);
+    CHECK(device.starts_ == startCount + 1);
+    REQUIRE(shell.shutdown());
 }
 
 TEST_CASE("desktop edits the ordered queue, advances at EOF and switches silently while paused",

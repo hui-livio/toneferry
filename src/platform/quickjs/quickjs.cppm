@@ -96,6 +96,17 @@ public:
     resolve_playback(core::plugin::LocalMediaHost& host, const core::plugin::AssetRef& asset,
                      const core::domain::OperationContext& operation);
 
+    /** en: In the serialized Plugin domain, dispatch signed local getLyrics. The trusted loader is called at
+     * most once with the effective operation deadline; bind it to an authorized asset before calling. The
+     * Worker only sees a per-call receipt or a structured error, never lyrics text or a path. Missing capability
+     * returns Unsupported without running the loader. Loader exceptions propagate and close the session.
+     * zh_CN: 在串行 Plugin 域分派已验签的本地 getLyrics。可信读取器最多调用一次，收到实际截止时间；调用前须绑定
+     * 已授权资产。Worker 只接收本次回执或结构化错误，不接触歌词正文或路径。未声明能力时返回 Unsupported，
+     * 不运行读取器；读取器抛出的异常向上传递并关闭会话。 */
+    [[nodiscard]] core::domain::Result<void>
+    get_lyrics(const core::domain::OperationContext&                                                   operation,
+               const std::function<core::domain::Result<void>(const core::domain::OperationContext&)>& loader);
+
     /** 到期或取消时请求终止和回收子进程。重复调用返回首次关停的结果。 */
     [[nodiscard]] core::domain::Result<void> shutdown(const core::domain::OperationContext& operation);
 

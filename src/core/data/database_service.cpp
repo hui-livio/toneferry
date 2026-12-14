@@ -2093,6 +2093,18 @@ std::optional<LocalLyricsIdentity> decode_media_identity(std::string_view json)
 }
 } /* namespace */
 
+Result<void> DatabaseService::prepare_lyrics_rollback()
+{
+    return transact(impl_->db_, TransactionMode::Write, [](sqlite3* db) -> Result<void> {
+        /* en: Restore only the format this feature writes; never change primary audio identity or authorization.
+           zh_CN: 仅还原本功能写入的格式，不改变主音频身份或授权。 */
+        return write_rows(db, "lyrics.prepareRollback", "lyrics.bindRollback",
+                          "UPDATE local_assets SET media_identity_json='{}' "
+                          "WHERE substr(media_identity_json,1,length(?1))=?1",
+                          kLyricsIdentityPrefix);
+    });
+}
+
 Result<void> DatabaseService::stage_local_asset(domain::LocalAssetId asset, const domain::ProviderId& owner,
                                                 const LocalAssetSelection& selection)
 {

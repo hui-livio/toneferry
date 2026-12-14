@@ -316,8 +316,8 @@ public:
         open_.setObjectName(QStringLiteral("openLocalFile"));
         playSample_.setObjectName(QStringLiteral("playSample"));
         picker_.setWindowModality(Qt::WindowModal);
-        picker_.setFileMode(QFileDialog::ExistingFile);
-        picker_.setNameFilter(text("FLAC audio (*.flac *.FLAC)"));
+        picker_.setFileMode(QFileDialog::ExistingFiles);
+        picker_.setNameFilter(text("FLAC with optional LRC lyrics (*.flac *.FLAC *.lrc)"));
         connect(&open_, &QPushButton::clicked, this, [this] {
             queueInsertion_.reset();
             picker_.open();
@@ -327,18 +327,49 @@ public:
             queueInsertion_.reset();
         });
         connect(&openShortcut_, &QShortcut::activated, &open_, &QPushButton::click);
-        connect(&picker_, &QFileDialog::fileSelected, this, [this](const QString& path) {
-            if (!path.isEmpty())
+        connect(&picker_, &QFileDialog::filesSelected, this, [this](const QStringList& paths) {
+            const auto favorite{std::exchange(reselectTrack_, std::nullopt)};
+            const auto insertion{std::exchange(queueInsertion_, std::nullopt)};
+            if (paths.isEmpty())
+                return;
+            QString                              audio;
+            std::optional<std::filesystem::path> lyrics;
+            for (const auto& path : paths)
             {
-                const auto file{std::filesystem::path{QFile::encodeName(path).constData()}};
-                const auto name{QFileInfo{path}.fileName()};
-                if (const auto favorite = std::exchange(reselectTrack_, std::nullopt))
-                    submit_queue(session_.reselect_favorite(*favorite, file));
-                else if (const auto insertion{std::exchange(queueInsertion_, std::nullopt)})
-                    submit_queue(session_.queue_file(file, name.toUtf8().toStdString(), *insertion));
+                const auto extension{QFileInfo{path}.suffix()};
+                if (extension.compare(QStringLiteral("flac"), Qt::CaseInsensitive) == 0 && audio.isEmpty())
+                    audio = path;
+                else if (extension == QStringLiteral("lrc") && !lyrics)
+                    lyrics.emplace(QFile::encodeName(path).constData());
                 else
-                    begin(file, name, open_);
+                {
+                    show_status(text("Select one FLAC file and, optionally, its matching .lrc file."));
+                    return;
+                }
             }
+            if (audio.isEmpty())
+            {
+                show_status(text("Select one FLAC file and, optionally, its matching .lrc file."));
+                return;
+            }
+            const auto file{std::filesystem::path{QFile::encodeName(audio).constData()}};
+            if (lyrics)
+            {
+                auto expected{file};
+                expected.replace_extension(".lrc");
+                if (*lyrics != expected)
+                {
+                    show_status(text("The .lrc file must share the FLAC file's name and folder."));
+                    return;
+                }
+            }
+            const auto name{QFileInfo{audio}.fileName()};
+            if (favorite)
+                submit_queue(session_.reselect_favorite(*favorite, file, std::move(lyrics)));
+            else if (insertion)
+                submit_queue(session_.queue_file(file, name.toUtf8().toStdString(), *insertion, std::move(lyrics)));
+            else
+                begin(file, name, open_, std::move(lyrics));
         });
         connect(&playSample_, &QPushButton::clicked, this,
                 [this] { begin(sample_, text("Bundled sample"), playSample_); });
@@ -1225,7 +1256,8 @@ private:
         show_status(text("Opening audio…"));
     }
 
-    void begin(const std::filesystem::path& path, const QString& title, QPushButton& trigger)
+    void begin(const std::filesystem::path& path, const QString& title, QPushButton& trigger,
+               std::optional<std::filesystem::path> lyrics = {})
     {
         if (closing_)
         {
@@ -1233,7 +1265,7 @@ private:
         }
         const auto lifetime{&trigger == &playSample_ ? arch::LocalFileLifetime::TemporarySample
                                                      : arch::LocalFileLifetime::UserSelection};
-        auto       accepted{playback_.open_file(path, title.toUtf8().toStdString(), lifetime)};
+        auto       accepted{playback_.open_file(path, title.toUtf8().toStdString(), lifetime, std::move(lyrics))};
         if (!accepted)
         {
             show_status(playback_error(accepted.error().code_, accepted.error().messageKey_));
@@ -1303,7 +1335,7 @@ private:
     QLabel                         time_{this};
     SeekSlider                     progress_{Qt::Horizontal, this};
     QShortcut                      openShortcut_{QKeySequence::Open, this};
-    QFileDialog                    picker_{this, text("Open local FLAC")};
+    QFileDialog                    picker_{this, text("Open local FLAC and optional lyrics")};
     QTimer                         pump_;
     bool                           previewMoved_{};
     std::optional<bool>            sourceRequest_;

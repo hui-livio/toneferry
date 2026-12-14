@@ -1088,7 +1088,11 @@ struct MediaCall
 {
     constexpr auto kFailure{"plugin.runtime_provider_call_failed"};
     const bool     importing{command == SessionCommand::ImportLocal};
-    const JsValue  method{context, JS_GetPropertyStr(context, provider, importing ? "importLocal" : "resolvePlayback")};
+    const bool     lyrics{command == SessionCommand::GetLyrics};
+    const JsValue  method{context, JS_GetPropertyStr(context, provider,
+                                                     importing ? "importLocal"
+                                                     : lyrics  ? "getLyrics"
+                                                               : "resolvePlayback")};
     if (auto status{check_step(method.get(), startup, kFailure)}; !status)
     {
         return status;
@@ -1098,12 +1102,16 @@ struct MediaCall
         return startup.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_provider_capability_missing");
     }
 
-    const CallLog log{context, startup, importing ? LogEvent::Imported : LogEvent::PlaybackResolved, event};
+    const CallLog log{context, startup,
+                      importing ? LogEvent::Imported
+                      : lyrics  ? LogEvent::None
+                                : LogEvent::PlaybackResolved,
+                      event};
     const JsValue handle{context, JS_NewStringLen(context, ticket.data(), ticket.size())};
     const JsValue request{context, JS_NewObjectProto(context, JS_NULL)};
     const JsValue argument{context, JS_NewObjectProto(context, JS_NULL)};
     const JsValue media{context, JS_NewObjectProto(context, JS_NULL)};
-    const auto    name{importing ? "describe" : "createPlaybackRef"};
+    const auto    name{importing ? "describe" : lyrics ? "getLyrics" : "createPlaybackRef"};
     auto          data{handle.get()};
     const JsValue callback{context, JS_IsException(data)
                                         ? JS_EXCEPTION
@@ -1180,7 +1188,12 @@ struct MediaCall
         {
             const JsValue ok{context, JS_GetPropertyStr(context, result.get(), "ok")};
             const JsValue value{context, JS_GetPropertyStr(context, result.get(), "value")};
-            if (JS_IsBool(ok.get()) && JS_ToBool(context, ok.get()) == 1 && JS_IsObject(value.get()))
+            if (JS_IsBool(ok.get()) && JS_ToBool(context, ok.get()) == 1 && lyrics)
+            {
+                valid =
+                    MediaCall::matches(context, value.get(), {call.reply_.value_.data(), call.reply_.value_.size()});
+            }
+            else if (JS_IsBool(ok.get()) && JS_ToBool(context, ok.get()) == 1 && JS_IsObject(value.get()))
             {
                 const JsValue id{context,
                                  JS_GetPropertyStr(context, value.get(), importing ? "stableId" : "playbackRef")};
@@ -1299,7 +1312,8 @@ struct MediaCall
             break;
         }
         const bool importing{command == SessionCommand::ImportLocal};
-        if (!importing && command != SessionCommand::ResolvePlayback)
+        const bool lyrics{command == SessionCommand::GetLyrics};
+        if (!importing && !lyrics && command != SessionCommand::ResolvePlayback)
         {
             return startup.fail(domain::ErrorCode::PluginFailure, kInterrupted);
         }
@@ -1314,6 +1328,7 @@ struct MediaCall
         startup.pollsRemaining_ = kInterruptLimit;
         startup.jobsRemaining_  = kJobLimit;
         const auto capability{importing ? plugin::ProviderCapability::ImportLocal
+                              : lyrics  ? plugin::ProviderCapability::Lyrics
                                         : plugin::ProviderCapability::Playback};
         const bool allowed{startup.plan_.host_grants().localMedia_ &&
                            std::ranges::find(manifest.capabilities_, capability) != manifest.capabilities_.end()};

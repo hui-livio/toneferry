@@ -632,7 +632,9 @@ domain::Result<void> LocalProviderSession::State::call(detail::SessionCommand co
     bool                  dispatched{};
     detail::StartupReply  reply{};
     const std::uint8_t    grant{
-        static_cast<std::uint8_t>((scope_ ? detail::kStorageRead : 0) | (writer_ ? detail::kStorageWrite : 0))};
+        command == detail::SessionCommand::GetLyrics
+            ? std::uint8_t{0}
+            : static_cast<std::uint8_t>((scope_ ? detail::kStorageRead : 0) | (writer_ ? detail::kStorageWrite : 0))};
     bool commitUnconfirmed{};
     if (send(command) && send(ticket) && send(grant))
     {
@@ -650,6 +652,10 @@ domain::Result<void> LocalProviderSession::State::call(detail::SessionCommand co
                     break;
                 continue;
             }
+            /* en: A lyrics request is read-only even when the signed provider also has storage grants.
+               zh_CN: 即使已签名音源另有存储授权，歌词请求仍是只读。 */
+            if (command == detail::SessionCommand::GetLyrics)
+                break;
             if (event == detail::ProviderEvent::StorageApply)
             {
                 auto batch{receive_storage_batch(channel, wait)};
@@ -719,8 +725,9 @@ domain::Result<void> LocalProviderSession::State::call(detail::SessionCommand co
         status = complete ? decode_reply(reply, wait)
                           : wait.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_worker_failed");
     }
-    const auto expectedLog{command == detail::SessionCommand::ImportLocal ? detail::LogEvent::Imported
-                                                                          : detail::LogEvent::PlaybackResolved};
+    const auto expectedLog{command == detail::SessionCommand::ImportLocal       ? detail::LogEvent::Imported
+                           : command == detail::SessionCommand::ResolvePlayback ? detail::LogEvent::PlaybackResolved
+                                                                                : detail::LogEvent::None};
     if (status && (reply.providerVersionSize_ != 0 || !log_matches(reply.log_, expectedLog)))
     {
         status = wait.fail(domain::ErrorCode::PluginFailure, "plugin.runtime_worker_reply_invalid");
@@ -813,6 +820,26 @@ domain::Result<plugin::PlaybackRef> LocalProviderSession::resolve_playback(plugi
         return std::unexpected(std::move(status.error()));
     }
     return std::move(*reply);
+}
+
+domain::Result<void>
+LocalProviderSession::get_lyrics(const domain::OperationContext&                                             operation,
+                                 const std::function<domain::Result<void>(const domain::OperationContext&)>& loader)
+{
+    auto context{operation};
+    context.deadline_ = std::min(context.deadline_, Clock::now() + kLifecycleLimit);
+    const WorkerWait wait{
+        .operation_ = operation, .deadline_ = context.deadline_, .deadlineKey_ = "plugin.runtime_provider_deadline"};
+    if (!loader)
+        return wait.fail(domain::ErrorCode::InvalidArgument, "lyrics.reader_missing");
+    std::optional<domain::Result<void>> reply;
+    auto                                status{state_->call(detail::SessionCommand::GetLyrics, wait, [&] {
+        reply.emplace(loader(context));
+        /* en: Treat the Worker as a dispatcher, not a holder of local lyrics. Only a fresh receipt crosses IPC.
+           zh_CN: Worker 仅负责分派，不持有本地歌词；跨进程只传新的回执。 */
+        return *reply ? detail::MediaReply{.ok_ = 1, .value_ = make_media_ticket()} : media_error(reply->error());
+    })};
+    return status ? std::move(*reply) : std::move(status);
 }
 
 LocalProviderSession::LocalProviderSession() : state_{std::make_unique<State>()}
