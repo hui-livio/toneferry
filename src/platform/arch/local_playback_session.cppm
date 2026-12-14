@@ -63,6 +63,17 @@ struct LocalQueueControls
     std::optional<core::domain::ServiceError>      error_{};
 };
 
+/** en: Identity of a saved item and its selected source, without a path or access grant.
+ * zh_CN: 已保存队列项及所选来源的标识，不含路径或访问授权。 */
+struct LocalLyricsSelection
+{
+    core::domain::QueueItemId item_;
+    core::domain::TrackId     track_;
+    core::domain::SourceId    source_;
+
+    bool operator==(const LocalLyricsSelection&) const = default;
+};
+
 /** en: Owned lyrics for a saved queue item and its committed source. Offset belongs to the saved track.
  * zh_CN: 已保存队列项及其已提交来源的自有歌词。偏移属于已保存的曲目。 */
 struct LocalLyricsDocument
@@ -86,6 +97,7 @@ struct LocalPlaybackSnapshot
     std::string                            messageKey_{};
     LocalQueueControls                     queue_{};
     core::domain::PlaybackOptions          options_{};
+    std::optional<LocalLyricsSelection>    lyricsSelection_{};
 };
 
 /** en: Owns the composition root and provider. Call all methods on the root owner thread.

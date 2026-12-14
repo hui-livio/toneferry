@@ -769,7 +769,7 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     REQUIRE(QFile::copy(QStringLiteral(TONE_FERRY_SAMPLE), other));
     {
         std::ofstream file{sidecar.toStdString()};
-        REQUIRE(file << "[00:01]明示歌词");
+        REQUIRE(file << "[00:01]明示歌词\n[00:01.200]第二行");
     }
     const fixture::FixtureKey key{1};
     std::ifstream             provider{TONE_FERRY_PROVIDER, std::ios::binary};
@@ -816,7 +816,7 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     REQUIRE(*current);
     CHECK((*current)->track_ == *track);
     CHECK((*current)->offsetMs_ == -250);
-    REQUIRE((*current)->timeline_.lines().size() == 1);
+    REQUIRE((*current)->timeline_.lines().size() == 2);
     CHECK((*current)->timeline_.lines().front().text_ == "明示歌词");
     CHECK((*current)->timeline_.current_line(1250, (*current)->offsetMs_) == 0);
     CHECK(session.poll().state_ == Playing);
@@ -843,6 +843,55 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     CHECK((*current)->offsetMs_ == 125);
     CHECK(cached_files() == 1);
 
+    auto* fullscreen{window->findChild<QWidget*>(QStringLiteral("fullscreenPlayback"))};
+    auto* expand{window->findChild<QPushButton*>(QStringLiteral("openFullscreenPlayback"))};
+    auto* back{window->findChild<QPushButton*>(QStringLiteral("closeFullscreenPlayback"))};
+    auto* lines{window->findChild<QListWidget*>(QStringLiteral("fullscreenLyrics"))};
+    auto* lyricsStatus{window->findChild<QLabel*>(QStringLiteral("fullscreenLyricsStatus"))};
+    auto* progress{window->findChild<QSlider*>(QStringLiteral("playbackProgress"))};
+    auto* pause{window->findChild<QPushButton*>(QStringLiteral("pausePlayback"))};
+    auto* routes{window->findChild<QTabWidget*>(QStringLiteral("localRoutes"))};
+    REQUIRE((fullscreen && expand && back && lines && lyricsStatus && progress && pause && routes));
+    const auto route{routes->currentIndex()};
+    const auto windowMode{window->windowState()};
+    expand->setFocus();
+    QTest::keyClick(expand, Qt::Key_Space);
+    REQUIRE(wait_for([&] { return fullscreen->isVisible() && lines->count() == 2 && progress->isEnabled(); }));
+    CHECK(window->focusWidget() == back);
+    CHECK_FALSE(routes->isVisible());
+    CHECK(progress->isVisible());
+    CHECK(window->windowState() == windowMode);
+    CHECK(device.starts_ == startCount);
+    CHECK(lyricsStatus->text() == QStringLiteral("Synced lyrics"));
+    CHECK_FALSE(lines->item(0)->font().bold());
+
+    pause->click();
+    REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == Paused && progress->isEnabled(); }));
+    progress->setSliderDown(true);
+    progress->setSliderPosition(1400);
+    CHECK_FALSE(lines->item(1)->font().bold());
+    progress->setSliderDown(false);
+    REQUIRE(wait_for([&] {
+        return playback.state().snapshot_.state_ == Paused && progress->value() == 1400 &&
+               lines->item(1)->font().bold();
+    }));
+    if (const auto capture{qEnvironmentVariable("TONEFERRY_TEST_FULLSCREEN_CAPTURE")}; !capture.isEmpty())
+        REQUIRE(window->grab().save(capture));
+    const auto startsAtExit{device.starts_.load()};
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    back->setFocus();
+    QTest::keyClick(back, Qt::Key_Escape);
+    REQUIRE(wait_for([&] { return !fullscreen->isVisible(); }));
+    CHECK(window->focusWidget() == expand);
+    CHECK(routes->currentIndex() == route);
+    CHECK(progress->value() == 1400);
+    CHECK(window->findChildren<QSlider*>(QStringLiteral("playbackProgress")).size() == 1);
+    CHECK(device.starts_ == startsAtExit);
+    pause->click();
+    REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == Playing; }));
+    const auto startsBeforeChange{device.starts_.load()};
+
     old.reset();
     REQUIRE(session.load_current_lyrics([&](auto&& result) noexcept { old.emplace(std::move(result)); }));
     REQUIRE(session.open_file(other.toStdString(), "Other"));
@@ -863,8 +912,16 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     REQUIRE_FALSE(*current);
     CHECK(current->error().code_ == domain::ErrorCode::NotFound);
     CHECK(session.poll().state_ == Playing);
-    CHECK(device.starts_ == startCount + 1);
+    CHECK(device.starts_ == startsBeforeChange + 1);
     CHECK(cached_files() == 1);
+    const auto modeBeforeShortcut{window->windowState()};
+    QTest::keyClick(pause, Qt::Key_F, Qt::ControlModifier | Qt::ShiftModifier);
+    REQUIRE(wait_for(
+        [&] { return fullscreen->isVisible() && lyricsStatus->text() == QStringLiteral("No lyrics available."); }));
+    CHECK(window->windowState() == modeBeforeShortcut);
+    CHECK(lines->count() == 0);
+    CHECK_FALSE(lines->isVisible());
+    CHECK(device.starts_ == startsBeforeChange + 1);
     using tone_ferry::core::application::PluginViewState;
     REQUIRE(session.plugins().set_local_source_enabled(false));
     REQUIRE(wait_for([&] {

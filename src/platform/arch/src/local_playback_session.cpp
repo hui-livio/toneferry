@@ -1504,6 +1504,9 @@ public:
                        .canStop_      = snapshot.currentItem_.has_value() && !stopError_ &&
                                         snapshot.state_ != app::PlaybackState::Stopped,
                        .error_        = std::exchange(queueError_, std::nullopt)};
+        if (const auto* saved{find_queue_item(snapshot.currentItem_)};
+            saved && saved->selection_ && !saved->unavailable_)
+            view.lyricsSelection_.emplace(saved->id_, saved->track_, saved->selection_->source_);
         return view;
     }
 
