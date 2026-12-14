@@ -91,7 +91,7 @@ void LocalPlaybackView::setup_stage_content(QGridLayout& body)
     body.addWidget(&stageContent_, 0, 0);
     arrange_stage();
     update_stage_title();
-    stageBody_.installEventFilter(this);
+    stageContent_.installEventFilter(this);
     stageTrackTitle_.installEventFilter(this);
 }
 
@@ -99,7 +99,7 @@ void LocalPlaybackView::arrange_stage()
 {
     constexpr int kSideBySideWidth{920};
     constexpr int kSideBySideHeight{420};
-    const auto    area{stageBody_.size()};
+    const auto    area{stageContent_.size()};
     /* en: On short windows prioritize the lyrics viewport over a tall cover. Change only the layouts,
        so the lyrics model, selection and queue overlay stay attached to the same stage.
        zh_CN: 矮窗口中优先给歌词视口留空间，不强制显示大封面。只重排布局，歌词模型、选中状态和队列浮层仍挂在原舞台。 */
@@ -198,11 +198,18 @@ void LocalPlaybackView::setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player)
     reduceStageMotion_.setToolTip(text("Keep playback controls visible while using full-screen playback"));
     header->addWidget(&reduceStageMotion_);
     stage->addLayout(header);
-    auto* timing{new QVBoxLayout{&lyricsSettingsPanel_}};
-    timing->setContentsMargins(0, 0, 0, 0);
+    /* en: Share width, not height, with the lyrics. Scroll the settings rather than compressing actions.
+       zh_CN: 设置与歌词并排分配宽度，不抢占歌词高度；空间不足时滚动设置而非压缩按钮。 */
+    lyricsSettingsPanel_.setWidgetResizable(true);
+    lyricsSettingsPanel_.setFrameShape(QFrame::NoFrame);
+    auto* settings{new QWidget{&lyricsSettingsPanel_}};
+    settings->setObjectName(QStringLiteral("lyricsSettingsContent"));
+    auto* timing{new QVBoxLayout{settings}};
+    timing->setSizeConstraint(QLayout::SetMinimumSize);
+    timing->setContentsMargins(8, 4, 8, 4);
     auto* sizeRow{new QHBoxLayout{}};
     auto* sizeLabel{
-        new QLabel{text("Lyrics &font size"), &lyricsSettingsPanel_}
+        new QLabel{text("Lyrics &font size"), settings}
     };
     sizeLabel->setBuddy(&lyricsSize_);
     sizeRow->addWidget(sizeLabel);
@@ -212,14 +219,13 @@ void LocalPlaybackView::setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player)
     auto* offsetLayout{new QVBoxLayout{&lyricsOffsetControls_}};
     offsetLayout->setContentsMargins(0, 0, 0, 0);
     offsetLayout->addWidget(&lyricsOffsetValue_);
-    auto* offsetActions{new QHBoxLayout{}};
-    offsetActions->addWidget(&lyricsLater_);
-    offsetActions->addWidget(&resetLyricsOffset_);
-    offsetActions->addWidget(&lyricsEarlier_);
-    offsetLayout->addLayout(offsetActions);
+    offsetLayout->addWidget(&lyricsLater_);
+    offsetLayout->addWidget(&resetLyricsOffset_);
+    offsetLayout->addWidget(&lyricsEarlier_);
     offsetLayout->addWidget(&lyricsOffsetStatus_);
     timing->addWidget(&lyricsOffsetControls_);
-    stage->addWidget(&lyricsSettingsPanel_);
+    timing->addStretch();
+    lyricsSettingsPanel_.setWidget(settings);
     lyricsSettingsPanel_.hide();
     auto* body{new QGridLayout{&stageBody_}};
     body->setContentsMargins(0, 0, 0, 0);
@@ -229,6 +235,8 @@ void LocalPlaybackView::setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player)
     lyrics->addWidget(&lyricsList_, 1);
     lyrics->addWidget(&retryLyrics_, 0, Qt::AlignLeft);
     setup_stage_content(*body);
+    body->setColumnStretch(0, 1);
+    body->addWidget(&lyricsSettingsPanel_, 0, 1);
     stageSource_.setObjectName(QStringLiteral("fullscreenSourcePanel"));
     stageSource_.setAccessibleName(text("Track sources"));
     stageSource_.setMinimumWidth(240);
@@ -284,7 +292,11 @@ void LocalPlaybackView::setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player)
         {
             show_stage_queue(false, false);
             show_stage_source(false, false);
+            /* en: Show first so the size hint reflects the current font, then reserve room for vertical scrolling.
+               zh_CN: 先显示以取得当前字号下的尺寸提示，再预留纵向滚动条宽度。 */
             lyricsSettingsPanel_.show();
+            lyricsSettingsPanel_.setMinimumWidth(lyricsSettingsPanel_.widget()->minimumSizeHint().width() +
+                                                 lyricsSettingsPanel_.verticalScrollBar()->sizeHint().width());
             lyricsSize_.setFocus();
         }
     });
@@ -310,7 +322,7 @@ bool LocalPlaybackView::eventFilter(QObject* target, QEvent* event)
     {
         if (target == settingsViewport_)
             arrange_theme_tiles(settingsViewport_->width());
-        else if (target == &stageBody_)
+        else if (target == &stageContent_)
             arrange_stage();
         else if (target == &stageTrackTitle_)
             update_stage_title();

@@ -169,7 +169,8 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name)
        zh_CN: 样式表用明确的调色板角色绘制原生 Qt 控件，切换主题后也保持可读。 */
     style +=
         QStringLiteral(
-            "QWidget#localPlaybackWindow, QWidget#workspaceCanvas, QWidget#homeContent, QWidget#libraryContent, "
+            "QWidget#localPlaybackWindow, QWidget#workspaceCanvas, QWidget#homeContent, QWidget#lyricsSettingsContent, "
+            "QWidget#libraryContent, "
             "QWidget#settingsContent { "
             "background:%1; }"
             "QLabel, QCheckBox, QRadioButton, QListWidget, QPushButton[toneferryRoute=\"true\"] { color:%2; }"

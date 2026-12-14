@@ -415,7 +415,7 @@ extern "C++"
         QShortcut                  queueShortcut_{QKeySequence{Qt::CTRL | Qt::Key_L}, this};
         ShellButton                lyricsSettings_{text("Lyrics settings…"), &fullscreen_};
         QCheckBox                  reduceStageMotion_{text("Reduce motion"), &fullscreen_};
-        QWidget                    lyricsSettingsPanel_{&fullscreen_};
+        QScrollArea                lyricsSettingsPanel_{&stageBody_};
         ShellComboBox              lyricsSize_{&lyricsSettingsPanel_};
         QWidget                    lyricsOffsetControls_{&lyricsSettingsPanel_};
         QLabel                     lyricsOffsetValue_{&lyricsOffsetControls_};

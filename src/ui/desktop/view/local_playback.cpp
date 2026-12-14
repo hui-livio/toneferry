@@ -689,7 +689,7 @@ extern "C++"
         disconnect(&stageQueueList_, nullptr, this, nullptr);
         artworkEntry_.removeEventFilter(this);
         titleEntry_.removeEventFilter(this);
-        stageBody_.removeEventFilter(this);
+        stageContent_.removeEventFilter(this);
         stageTrackTitle_.removeEventFilter(this);
         settingsViewport_->removeEventFilter(this);
         for (auto* button : themeChoices_->buttons())

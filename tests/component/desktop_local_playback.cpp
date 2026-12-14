@@ -16,6 +16,8 @@
 #include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSlider>
 #include <QTabWidget>
 #include <QTemporaryDir>
@@ -765,8 +767,10 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     const std::filesystem::path directory{profile.path().toStdString()};
     const auto                  lock{arch::InstanceLock::acquire(directory)};
     REQUIRE(lock);
-    const auto music{profile.filePath(QStringLiteral("Song.flac"))};
-    const auto sidecar{profile.filePath(QStringLiteral("Song.lrc"))};
+    const auto song{QStringLiteral(
+        "Moonlight Sonata - Beethoven - Piano Sonata No. 14 in C-Sharp Minor, Op. 27 No. 2 - First Movement")};
+    const auto music{profile.filePath(song + QStringLiteral(".flac"))};
+    const auto sidecar{profile.filePath(song + QStringLiteral(".lrc"))};
     const auto other{profile.filePath(QStringLiteral("Other.flac"))};
     const auto plain{profile.filePath(QStringLiteral("Plain.flac"))};
     const auto plainSidecar{profile.filePath(QStringLiteral("Plain.lrc"))};
@@ -893,7 +897,7 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     }));
     auto* timing{window->findChild<QPushButton*>(QStringLiteral("fullscreenLyricsTiming"))};
     auto* size{window->findChild<QComboBox*>(QStringLiteral("fullscreenLyricsSize"))};
-    auto* offsetPanel{window->findChild<QWidget*>(QStringLiteral("fullscreenLyricsOffsetPanel"))};
+    auto* offsetPanel{window->findChild<QScrollArea*>(QStringLiteral("fullscreenLyricsOffsetPanel"))};
     auto* offsetValue{window->findChild<QLabel*>(QStringLiteral("fullscreenLyricsOffset"))};
     auto* offsetStatus{window->findChild<QLabel*>(QStringLiteral("fullscreenLyricsOffsetStatus"))};
     auto* later{window->findChild<QPushButton*>(QStringLiteral("fullscreenLyricsLater"))};
@@ -1013,6 +1017,40 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     QTest::keyClick(scale, Qt::Key_End);
     REQUIRE(wait_for([&] { return session.font_scale() == 200 && scale->isEnabled(); }));
     CHECK(fontSize(window->font()) == 2 * initialWindowFont);
+    window->resize(960, 600);
+    REQUIRE(wait_for([&] { return pause->height() >= pause->minimumSizeHint().height(); }));
+    expand->click();
+    REQUIRE(wait_for([&] { return timing->isVisible() && lines->count() == 2; }));
+    timing->click();
+    REQUIRE(wait_for([&] { return size->hasFocus(); }));
+    auto* earlier{window->findChild<QPushButton*>(QStringLiteral("fullscreenLyricsEarlier"))};
+    auto* heading{window->findChild<QLabel*>(QStringLiteral("fullscreenTrackTitle"))};
+    REQUIRE((earlier && heading));
+    QApplication::processEvents();
+    if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_TIMING_CAPTURE")}; !path.isEmpty())
+        REQUIRE(window->grab().save(path));
+    CHECK(window->size() == QSize(960, 600));
+    CHECK_FALSE(offsetPanel->horizontalScrollBar()->isVisible());
+    CHECK(size->visibleRegion().boundingRect() == size->rect());
+    for (auto* action : {later, reset, earlier})
+    {
+        CHECK(action->height() >= action->minimumSizeHint().height());
+        CHECK(action->width() >= action->minimumSizeHint().width());
+    }
+    CHECK(pause->height() >= pause->minimumSizeHint().height());
+    CHECK(heading->height() >= heading->fontMetrics().height());
+    CHECK(lines->viewport()->height() >= lines->sizeHintForRow(0));
+    CHECK(lines->item(0)->font().bold());
+    CHECK(progress->value() == 1100);
+    CHECK(device.starts_ == startsAtExit);
+    for (int step{}; step < 4 && !earlier->hasFocus(); ++step)
+        QTest::keyClick(window->focusWidget(), Qt::Key_Tab);
+    REQUIRE(earlier->hasFocus());
+    CHECK(earlier->visibleRegion().boundingRect() == earlier->rect());
+    QTest::keyClick(earlier, Qt::Key_Escape);
+    REQUIRE(timing->hasFocus());
+    QTest::keyClick(timing, Qt::Key_Escape);
+    REQUIRE(expand->hasFocus());
     pause->click();
     REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == Playing; }));
     const auto startsBeforeChange{device.starts_.load()};
