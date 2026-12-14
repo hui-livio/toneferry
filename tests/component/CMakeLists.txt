@@ -52,6 +52,11 @@ if(TONEFERRY_BUILD_FFMPEG_ADAPTER)
     target_link_libraries(toneferry_tests PRIVATE toneferry_platform_ffmpeg)
 endif()
 
+if(TARGET toneferry_arch_local_lyrics)
+    target_sources(toneferry_tests PRIVATE local_lyrics.cpp)
+    target_link_libraries(toneferry_tests PRIVATE toneferry_arch_local_lyrics)
+endif()
+
 if(TONEFERRY_BUILD_QUICKJS_ADAPTER)
     add_executable(toneferry_quickjs_tests official_plugin_startup.cpp)
     target_link_libraries(toneferry_quickjs_tests PRIVATE

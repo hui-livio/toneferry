@@ -93,16 +93,29 @@ struct LocalQueueSnapshot
     domain::PlaybackOptions             options_{};
 };
 
+/** en: Identity of a co-selected sibling .lrc; stored only as part of its audio asset's authorization.
+ * zh_CN: 同选的相邻 .lrc 文件的身份，仅作为对应音频资产授权的一部分保存。 */
+struct LocalLyricsIdentity
+{
+    std::uint64_t device_{};
+    std::uint64_t inode_{};
+    std::uint64_t size_{};
+    std::int64_t  modifiedNs_{};
+
+    bool operator==(const LocalLyricsIdentity&) const = default;
+};
+
 /** en: Host-only selection and Linux file identity. A saved path is a hint, not proof of authorization.
  * zh_CN: 仅供宿主使用的选件和 Linux 文件身份。保存的路径只是提示，不能证明当前授权。 */
 struct LocalAssetSelection
 {
-    std::filesystem::path path_;
-    std::string           displayName_;
-    std::string           deviceId_;
-    std::string           inode_;
-    std::uint64_t         size_{};
-    std::int64_t          modifiedNs_{};
+    std::filesystem::path              path_;
+    std::string                        displayName_;
+    std::string                        deviceId_;
+    std::string                        inode_;
+    std::uint64_t                      size_{};
+    std::int64_t                       modifiedNs_{};
+    std::optional<LocalLyricsIdentity> lyrics_{};
 };
 
 /** en: Persisted, owner-scoped authorization transitions; revocation is irreversible for an asset ID.

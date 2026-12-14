@@ -4,6 +4,7 @@ extern "C"
 {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/dict.h>
 #include <libavutil/mem.h>
 }
 
@@ -168,6 +169,68 @@ void release_io(AVIOContext* context) noexcept
 int reject_external_input(AVFormatContext*, AVIOContext**, const char*, int, AVDictionary**) noexcept
 {
     return AVERROR(EACCES);
+}
+
+void release_format(AVFormatContext* format) noexcept
+{
+    avformat_close_input(&format);
+}
+
+struct OpenFlac
+{
+    /* en: The input format may still reference AVIO during close; destroy it before the IO buffer.
+       zh_CN: 关闭格式上下文期间仍可能引用 AVIO，因此先销毁格式上下文，再释放 IO 缓冲。 */
+    std::unique_ptr<AVIOContext, decltype(&release_io)>         io_;
+    std::unique_ptr<AVFormatContext, decltype(&release_format)> format_;
+};
+
+domain::Result<OpenFlac> open_local_flac(LocalInput& input, bool seekable)
+{
+    if (auto status{input.status()}; !status)
+    {
+        return std::unexpected(std::move(status.error()));
+    }
+    const auto* demuxer{av_find_input_format("flac")};
+    if (!demuxer)
+    {
+        return fail(Unsupported, "audio.flac_demuxer_unavailable");
+    }
+
+    constexpr int kBufferSize{4096};
+    auto*         buffer{static_cast<std::uint8_t*>(av_malloc(kBufferSize))};
+    if (!buffer)
+    {
+        return fail(DecodeFailed, "audio.flac_allocation_failed");
+    }
+
+    std::unique_ptr<AVIOContext, decltype(&release_io)> io{avio_alloc_context(buffer, kBufferSize, 0, &input,
+                                                                              &LocalInput::read, nullptr,
+                                                                              seekable ? &LocalInput::seek : nullptr),
+                                                           &release_io};
+    if (!io)
+    {
+        av_free(buffer);
+        return fail(DecodeFailed, "audio.flac_allocation_failed");
+    }
+    auto* rawFormat{avformat_alloc_context()};
+    if (!rawFormat)
+    {
+        return fail(DecodeFailed, "audio.flac_allocation_failed");
+    }
+    rawFormat->pb       = io.get();
+    rawFormat->flags   |= AVFMT_FLAG_CUSTOM_IO;
+    rawFormat->io_open  = &reject_external_input;
+    const auto opened{avformat_open_input(&rawFormat, nullptr, demuxer, nullptr)};
+    std::unique_ptr<AVFormatContext, decltype(&release_format)> format{rawFormat, &release_format};
+    if (auto status{input.status()}; !status)
+    {
+        return std::unexpected(std::move(status.error()));
+    }
+    if (opened < 0 || !format)
+    {
+        return fail(DecodeFailed, "audio.flac_open_failed");
+    }
+    return OpenFlac{std::move(io), std::move(format)};
 }
 
 audio::Status decode_frames(AVFormatContext& format, const AVStream& stream, LocalInput& input, const PcmSink& sink,
@@ -347,51 +410,10 @@ core::audio::Status decode_local_flac(core::audio::IByteStream&              str
         return fail(InvalidArgument, "audio.local_input_invalid");
     }
     LocalInput input{.stream_ = stream, .cancellation_ = cancellation, .deadline_ = deadline, .error_ = {}};
-    if (auto status{input.status()}; !status)
-    {
-        return status;
-    }
-    const auto* demuxer{av_find_input_format("flac")};
-    if (!demuxer)
-    {
-        return fail(Unsupported, "audio.flac_demuxer_unavailable");
-    }
-
-    constexpr int kBufferSize{4096};
-    auto*         buffer{static_cast<std::uint8_t*>(av_malloc(kBufferSize))};
-    if (!buffer)
-    {
-        return fail(DecodeFailed, "audio.flac_allocation_failed");
-    }
-
-    const std::unique_ptr<AVIOContext, decltype(&release_io)> io{
-        avio_alloc_context(buffer, kBufferSize, 0, &input, &LocalInput::read, nullptr,
-                           position.targetMs_ != 0 && capabilities.seekable_ ? &LocalInput::seek : nullptr),
-        &release_io};
-    if (!io)
-    {
-        av_free(buffer);
-        return fail(DecodeFailed, "audio.flac_allocation_failed");
-    }
-    auto* rawFormat{avformat_alloc_context()};
-    if (!rawFormat)
-    {
-        return fail(DecodeFailed, "audio.flac_allocation_failed");
-    }
-    rawFormat->pb       = io.get();
-    rawFormat->flags   |= AVFMT_FLAG_CUSTOM_IO;
-    rawFormat->io_open  = &reject_external_input;
-    const auto opened{avformat_open_input(&rawFormat, nullptr, demuxer, nullptr)};
-    const auto closeFormat{[](AVFormatContext* format) { avformat_close_input(&format); }};
-    const std::unique_ptr<AVFormatContext, decltype(closeFormat)> format{rawFormat, closeFormat};
-    if (auto status{input.status()}; !status)
-    {
-        return status;
-    }
-    if (opened < 0 || !format)
-    {
-        return fail(DecodeFailed, "audio.flac_open_failed");
-    }
+    auto       opened{open_local_flac(input, position.targetMs_ != 0 && capabilities.seekable_)};
+    if (!opened)
+        return std::unexpected(std::move(opened.error()));
+    const auto& format{opened->format_};
     /* en: Native FLAC has one audio stream. FFmpeg exposes embedded cover art as attached video streams.
      * zh_CN: 原生 FLAC 只有一条音频流；FFmpeg 将内嵌封面表示为附带图片的视频流。
      */
@@ -415,6 +437,32 @@ core::audio::Status decode_local_flac(core::audio::IByteStream&              str
         return fail(DecodeFailed, "audio.flac_open_failed");
     }
     return decode_frames(*format, *audioStream, input, sink, position);
+}
+
+domain::Result<std::string> read_local_flac_lyrics(audio::IByteStream& stream, const domain::OperationContext& context,
+                                                   std::size_t maxBytes)
+{
+    const auto capabilities{stream.capabilities()};
+    if (!capabilities.readable_ || !capabilities.finite_)
+        return fail(InvalidArgument, "audio.local_input_invalid");
+    LocalInput input{
+        .stream_ = stream, .cancellation_ = context.cancellation_, .deadline_ = context.deadline_, .error_ = {}};
+    /* en: Opening the forced FLAC demuxer reads metadata via custom AVIO only. Do not probe or decode audio.
+       zh_CN: 仅经自定义 AVIO 打开指定的 FLAC 解复用器读取元数据；不探测其他格式，不解码音频。 */
+    auto opened{open_local_flac(input, false)};
+    if (!opened)
+        return std::unexpected(std::move(opened.error()));
+    for (const auto* key : {"LYRICS", "UNSYNCEDLYRICS"})
+    {
+        if (const auto* tag{av_dict_get(opened->format_->metadata, key, nullptr, 0)}; tag && *tag->value)
+        {
+            const std::string_view text{tag->value};
+            if (text.size() > maxBytes)
+                return fail(InvalidArgument, "lyrics.limit");
+            return std::string{text};
+        }
+    }
+    return fail(NotFound, "lyrics.embedded_missing");
 }
 
 } /* namespace tone_ferry::platform::ffmpeg */

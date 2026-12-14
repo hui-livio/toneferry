@@ -128,8 +128,7 @@ struct OpenFile
     plugin::LocalFileIdentity identity_;
 };
 
-domain::Result<OpenFile> open_file(const std::filesystem::path& path, const Context& context,
-                                   const plugin::LocalFileIdentity* expected = nullptr)
+domain::Result<OpenFile> pin_file(const std::filesystem::path& path, const Context& context)
 {
     if (auto active{check_active(context)}; !active)
     {
@@ -139,23 +138,29 @@ domain::Result<OpenFile> open_file(const std::filesystem::path& path, const Cont
     {
         return fail(InvalidArgument, "local_media.absolute_path_required", context);
     }
-    const open_how       how{.flags = O_PATH | O_CLOEXEC, .mode = 0, .resolve = RESOLVE_NO_SYMLINKS};
-    const FileDescriptor pinned{static_cast<int>(::syscall(SYS_openat2, AT_FDCWD, path.c_str(), &how, sizeof(how)))};
+    const open_how how{.flags = O_PATH | O_CLOEXEC, .mode = 0, .resolve = RESOLVE_NO_SYMLINKS};
+    FileDescriptor pinned{static_cast<int>(::syscall(SYS_openat2, AT_FDCWD, path.c_str(), &how, sizeof(how)))};
     if (pinned.get() < 0)
     {
         return open_error(errno, context);
     }
-    const auto pinnedIdentity{file_identity(pinned, context)};
-    if (!pinnedIdentity)
-    {
-        return std::unexpected(std::move(pinnedIdentity.error()));
-    }
-    if (expected && !plugin::matches_local_file_identity(*expected, *pinnedIdentity))
-    {
+    auto identity{file_identity(pinned, context)};
+    if (!identity)
+        return std::unexpected(std::move(identity.error()));
+    return OpenFile{std::move(pinned), std::move(*identity)};
+}
+
+domain::Result<OpenFile> open_file(const std::filesystem::path& path, const Context& context,
+                                   const plugin::LocalFileIdentity* expected = nullptr)
+{
+    const auto pinned{pin_file(path, context)};
+    if (!pinned)
+        return std::unexpected(pinned.error());
+    if (expected && !plugin::matches_local_file_identity(*expected, pinned->identity_))
         return fail(IntegrityFailure, "local_media.file_identity_changed", context);
-    }
-    /* 从已核验的普通文件描述符打开，避免路径替换后读到其他文件或设备。 */
-    const auto     descriptorPath{"/proc/self/fd/" + std::to_string(pinned.get())};
+    /* en: Open the checked, pinned regular file, not the path that could have been replaced since validation.
+       zh_CN: 从已核验并固定的普通文件描述符打开，不重新按可能已被替换的原路径打开。 */
+    const auto     descriptorPath{"/proc/self/fd/" + std::to_string(pinned->fd_.get())};
     FileDescriptor fd{::open(descriptorPath.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY)};
     if (fd.get() < 0)
     {
@@ -166,7 +171,7 @@ domain::Result<OpenFile> open_file(const std::filesystem::path& path, const Cont
     {
         return std::unexpected(std::move(identity.error()));
     }
-    if (!plugin::matches_local_file_identity(*pinnedIdentity, *identity))
+    if (!plugin::matches_local_file_identity(pinned->identity_, *identity))
     {
         return fail(IntegrityFailure, "local_media.file_identity_changed", context);
     }
@@ -177,11 +182,40 @@ domain::Result<OpenFile> open_file(const std::filesystem::path& path, const Cont
     return OpenFile{std::move(fd), std::move(*identity)};
 }
 
+std::optional<data::LocalLyricsIdentity> selected_lyrics_identity(const plugin::LocalFileSelection& selection,
+                                                                  const Context&                    context)
+{
+    if (!selection.selectedLyrics_)
+        return std::nullopt;
+    auto sibling{selection.path_};
+    sibling.replace_extension(".lrc");
+    /* en: Derive a name only to compare it with the explicit selection. Never probe an unselected sibling.
+       zh_CN: 推导文件名只为核对明确选件，绝不探测未选中的相邻文件。 */
+    if (sibling == selection.path_ || *selection.selectedLyrics_ != sibling)
+        return std::nullopt;
+    /* en: Capture identity only. Open the bytes separately if and when a lyrics request is made.
+       zh_CN: 此处仅记录身份；真正请求歌词时才另行打开字节流。 */
+    const auto file{pin_file(*selection.selectedLyrics_, context)};
+    if (!file)
+        return std::nullopt;
+    const auto&               identity{file->identity_};
+    const auto                parse{[](std::string_view text, std::uint64_t& value) {
+        const auto* end{text.data() + text.size()};
+        const auto  result{std::from_chars(text.data(), end, value)};
+        return result.ec == std::errc{} && result.ptr == end;
+    }};
+    data::LocalLyricsIdentity lyrics{.size_ = identity.size_, .modifiedNs_ = identity.modifiedNs_};
+    if (!parse(identity.deviceId_, lyrics.device_) || !parse(identity.inode_, lyrics.inode_))
+        return std::nullopt;
+    return lyrics;
+}
+
 class FileStream final : public audio::IByteStream
 {
 public:
-    FileStream(FileDescriptor fd, off_t size, Context context)
-        : fd_{std::move(fd)}, size_{size}, context_{std::move(context)}
+    FileStream(FileDescriptor fd, off_t size, Context context,
+               std::optional<plugin::LocalFileIdentity> lyricsIdentity = {})
+        : fd_{std::move(fd)}, size_{size}, context_{std::move(context)}, lyricsIdentity_{std::move(lyricsIdentity)}
     {
         context_.cancellation_ = context_.cancellation_.child();
     }
@@ -259,25 +293,38 @@ private:
             {
                 return fail(IntegrityFailure, "local_media.file_truncated", context_);
             }
+            /* en: Lyrics may be delivered immediately after this read. Reject in-place edits during I/O;
+               playback streams retain their existing snapshot and cancellation behavior.
+               zh_CN: 歌词可能在本次读取后立即交付，因此拒绝 I/O 期间的原地修改；播放流保留原有快照及取消行为。 */
+            if (lyricsIdentity_)
+            {
+                const auto current{file_identity(fd_, context_)};
+                if (!current)
+                    return std::unexpected(current.error());
+                if (!plugin::matches_local_file_identity(*lyricsIdentity_, *current))
+                    return fail(IntegrityFailure, "lyrics.file_changed", context_);
+            }
             position_ += read;
             return audio::ReadResult{.bytes_ = static_cast<std::size_t>(read), .status_ = audio::ReadStatus::Progress};
         }
         return fail(Cancelled, "stream.cancelled", context_);
     }
 
-    FileDescriptor fd_;
-    off_t          size_;
-    Context        context_;
-    off_t          position_{};
+    FileDescriptor                           fd_;
+    off_t                                    size_;
+    Context                                  context_;
+    std::optional<plugin::LocalFileIdentity> lyricsIdentity_;
+    off_t                                    position_{};
 };
 
 class LocalFileHost final : public plugin::LocalMediaHost
 {
     struct Media
     {
-        std::filesystem::path         path_;
-        plugin::LocalFileIdentity     identity_;
-        plugin::LocalMediaDescription description_;
+        std::filesystem::path                    path_;
+        plugin::LocalFileIdentity                identity_;
+        plugin::LocalMediaDescription            description_;
+        std::optional<data::LocalLyricsIdentity> lyrics_;
     };
 
     enum class Authorization
@@ -331,7 +378,8 @@ private:
                     {.asset_       = asset,
                                           .displayName_ = std::move(stored.displayName_),
                                           .mediaType_   = {},
-                                          .sizeBytes_   = stored.size_}
+                                          .sizeBytes_   = stored.size_},
+                    std::move(stored.lyrics_)
                 };
             });
         }
@@ -363,18 +411,19 @@ private:
             .mediaType_   = {},
             .sizeBytes_   = file->identity_.size_,
         };
+        const auto lyrics{selected_lyrics_identity(selection, context)};
         if (store_.stage_)
         {
             const auto& identity{file->identity_};
             return store_
                 .stage_(asset, *context.provider_,
                         {selection.path_, selection.displayName_, identity.deviceId_, identity.inode_, identity.size_,
-                         identity.modifiedNs_},
+                         identity.modifiedNs_, lyrics},
                         context)
                 .transform([&] { return std::move(description); });
         }
         Record record{
-            *context.provider_, Media{selection.path_, std::move(file->identity_), description}
+            *context.provider_, Media{selection.path_, std::move(file->identity_), description, lyrics}
         };
         const std::scoped_lock lock{mutex_};
         if (!records_.try_emplace(asset.value().bytes(), std::move(record)).second)
@@ -457,6 +506,35 @@ private:
         return open_file(media->path_, context, &media->identity_).transform([&](OpenFile&& file) -> ByteStream {
             return std::make_unique<FileStream>(std::move(file.fd_), static_cast<off_t>(file.identity_.size_), context);
         });
+    }
+
+    [[nodiscard]] domain::Result<LyricsInput> do_open_lyrics_input(domain::LocalAssetId asset,
+                                                                   const Context&       context) override
+    {
+        const auto media{active_media(asset, context)};
+        if (!media)
+            return std::unexpected(media.error());
+        auto file{open_file(media->path_, context, &media->identity_)};
+        if (!file)
+            return std::unexpected(std::move(file.error()));
+        const auto input{[&](OpenFile&& source, LyricsInputKind kind) {
+            const auto size{static_cast<off_t>(source.identity_.size_)};
+            return LyricsInput{
+                kind, std::make_unique<FileStream>(std::move(source.fd_), size, context, std::move(source.identity_))};
+        }};
+        if (const auto& lyrics{media->lyrics_}; lyrics)
+        {
+            auto sibling{media->path_};
+            sibling.replace_extension(".lrc");
+            if (sibling == media->path_)
+                return fail(IntegrityFailure, "lyrics.invalid_association", context);
+            const plugin::LocalFileIdentity expected{std::to_string(lyrics->device_), std::to_string(lyrics->inode_),
+                                                     lyrics->size_, lyrics->modifiedNs_, std::nullopt};
+            return open_file(sibling, context, &expected).transform([&](OpenFile&& sidecar) {
+                return input(std::move(sidecar), LyricsInputKind::Sidecar);
+            });
+        }
+        return input(std::move(*file), LyricsInputKind::Embedded);
     }
 
     [[nodiscard]] Status do_persist_revocation(domain::LocalAssetId asset, const Context& context) override

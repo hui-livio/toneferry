@@ -5,6 +5,10 @@ import ToneFerry.Core.Domain;
 
 export namespace tone_ferry::core::application
 {
+/** en: Maximum UTF-8 text bytes before parsing or after repeated timestamps expand the lines.
+ * zh_CN: 解析前以及重复时间戳展开后允许的最大 UTF-8 文本字节数。 */
+inline constexpr std::size_t kMaxLyricsTextBytes{256 * 1024};
+
 /** en: Only timed lyrics participate in playback highlighting.
  * zh_CN: 只有带时间戳的歌词参与播放高亮。 */
 enum class LyricsKind : std::uint8_t
