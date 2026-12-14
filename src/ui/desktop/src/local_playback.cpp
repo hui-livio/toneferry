@@ -92,6 +92,26 @@ public:
     }
 };
 
+class StageEntryButton final : public ShellButton
+{
+public:
+    using ShellButton::ShellButton;
+
+    /** en: Size from the real presentation inside the button, including a title that wraps at large scales.
+        zh_CN: 按按钮内的实际内容定尺寸，包含大字号下可换行的曲名。 */
+    QSize sizeHint() const override
+    {
+        return layout() ? layout()->totalSizeHint().expandedTo(QSize{40, 24}) : ShellButton::sizeHint();
+    }
+
+    /** en: Preserve the contained widget's minimum and keep a usable pointer target.
+        zh_CN: 保留内容的最小尺寸，同时保持可操作的点击区域。 */
+    QSize minimumSizeHint() const override
+    {
+        return layout() ? layout()->totalMinimumSize().expandedTo(QSize{40, 24}) : ShellButton::minimumSizeHint();
+    }
+};
+
 void accent_button(ShellButton& button, bool primary = true)
 {
 #ifdef TONE_FERRY_USE_FLUENT_QT
@@ -177,6 +197,8 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name)
             "QListWidget#fullscreenLyrics::item { padding:8px 12px; }"
             "QListWidget#fullscreenLyrics:focus { border:1px solid %5; }"
             "QFrame#playbackArtwork { background:%3; border:1px solid %2; border-radius:8px; }"
+            "QFrame[toneferryStageEntry=\"true\"] { border:2px solid transparent; border-radius:8px; }"
+            "QFrame[toneferryStageEntry=\"true\"][toneferryFocused=\"true\"] { border-color:%5; }"
             "QLabel#fullscreenArtwork { background:%3; border:1px solid %2; border-radius:16px; }"
             "QFrame#fullscreenQueuePanel { background:%3; border:1px solid %6; border-radius:12px; }"
             "QPushButton[toneferryRoute=\"true\"] { text-align:left; padding:8px 12px; border-radius:8px; border:1px "
@@ -665,7 +687,36 @@ public:
         playerOptions_ = new QBoxLayout{QBoxLayout::TopToBottom, group()};
         for (auto* layout : std::array<QBoxLayout*, 3>{summary, center, playerOptions_})
             layout->setContentsMargins(0, 0, 0, 0);
-        auto* artwork{new QFrame{player}};
+        const auto entryFrame{[this, player](ShellButton& entry) {
+            auto* frame{new QFrame{player}};
+            frame->setProperty("toneferryStageEntry", true);
+            auto* layout{new QVBoxLayout{frame}};
+            layout->setContentsMargins(2, 2, 2, 2);
+            layout->addWidget(&entry);
+            entry.setAutoDefault(false);
+            entry.setFocusPolicy(Qt::StrongFocus);
+            entry.setCursor(Qt::PointingHandCursor);
+#ifdef TONE_FERRY_USE_FLUENT_QT
+            entry.setFluentStyle(ShellButton::Subtle);
+            entry.setFocusVisual(false);
+#else
+            entry.setFlat(true);
+#endif
+            entry.installEventFilter(this);
+            connect(&entry, &QPushButton::clicked, this, [this, opener = &entry] { show_fullscreen(true, opener); });
+            return frame;
+        }};
+        auto* artworkEntryFrame{entryFrame(artworkEntry_)};
+        artworkEntry_.setObjectName(QStringLiteral("openFullscreenFromArtwork"));
+        artworkEntry_.setAccessibleName(text("Open full-screen playback from artwork"));
+        artworkEntry_.setFixedSize(40, 40);
+        auto* artworkLayout{new QVBoxLayout{&artworkEntry_}};
+        artworkLayout->setContentsMargins(0, 0, 0, 0);
+        auto* artwork{new QFrame{&artworkEntry_}};
+        /* en: The cover and title remain presentation widgets; pointer events hit their real buttons.
+           zh_CN: 封面和曲名仍是显示控件，指针事件交给外层按钮。 */
+        artwork->setAttribute(Qt::WA_TransparentForMouseEvents);
+        artworkLayout->addWidget(artwork);
         artwork->setObjectName(QStringLiteral("playbackArtwork"));
         auto* artLayout{new QHBoxLayout{artwork}};
         artLayout->setContentsMargins(3, 3, 3, 3);
@@ -675,8 +726,7 @@ public:
         note->setAlignment(Qt::AlignCenter);
         note->setProperty("toneferryHeadingScale", 1.4);
         artLayout->addWidget(note);
-        artwork->setFixedSize(40, 40);
-        summary->addWidget(artwork);
+        summary->addWidget(artworkEntryFrame, 0, Qt::AlignVCenter);
         auto* trackInfo{new QVBoxLayout{}};
         trackInfo->setSpacing(2);
         summary->addLayout(trackInfo, 1);
@@ -686,12 +736,23 @@ public:
         status_.setProperty("toneferryMuted", true);
         title_.setObjectName(QStringLiteral("playbackTitle"));
         status_.setObjectName(QStringLiteral("playbackStatus"));
+        auto* titleEntryFrame{entryFrame(titleEntry_)};
+        titleEntry_.setObjectName(QStringLiteral("openFullscreenFromTitle"));
+        QSizePolicy titleEntryPolicy{QSizePolicy::Preferred, QSizePolicy::Preferred};
+        titleEntryPolicy.setHeightForWidth(true);
+        titleEntry_.setSizePolicy(titleEntryPolicy);
+        title_.setAttribute(Qt::WA_TransparentForMouseEvents);
+        auto* titleLayout{new QVBoxLayout{&titleEntry_}};
+        titleLayout->setContentsMargins(2, 0, 2, 0);
+        titleLayout->addWidget(&title_);
+        trackInfo->addWidget(titleEntryFrame);
+        trackInfo->addWidget(&status_);
+        update_title_entry_name();
         for (auto* label : {&title_, &status_})
         {
             label->setTextFormat(Qt::PlainText);
             label->setWordWrap(true);
             label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-            trackInfo->addWidget(label);
         }
         auto* seekRow{new QHBoxLayout{}};
         seekRow->addWidget(&time_);
@@ -1057,6 +1118,8 @@ public:
         disconnect(&favorites_, nullptr, this, nullptr);
         disconnect(&queueList_, nullptr, this, nullptr);
         disconnect(&stageQueueList_, nullptr, this, nullptr);
+        artworkEntry_.removeEventFilter(this);
+        titleEntry_.removeEventFilter(this);
         stageBody_.removeEventFilter(this);
         stageTrackTitle_.removeEventFilter(this);
         settingsViewport_->removeEventFilter(this);
@@ -1432,7 +1495,7 @@ private:
             themeTiles_->addWidget(tile, index / 2, index % 2);
             choice->installEventFilter(this);
             connect(choice, &QRadioButton::toggled, tile,
-                    [tile](bool checked) { set_tile_state(*tile, "toneferrySelected", checked); });
+                    [tile](bool checked) { set_frame_state(*tile, "toneferrySelected", checked); });
             if (index == theme_.currentIndex())
                 choice->setChecked(true);
         }
@@ -1521,12 +1584,12 @@ private:
         settingsViewport_->installEventFilter(this);
     }
 
-    static void set_tile_state(QWidget& tile, const char* property, bool value)
+    static void set_frame_state(QWidget& frame, const char* property, bool value)
     {
-        tile.setProperty(property, value);
-        tile.style()->unpolish(&tile);
-        tile.style()->polish(&tile);
-        tile.update();
+        frame.setProperty(property, value);
+        frame.style()->unpolish(&frame);
+        frame.style()->polish(&frame);
+        frame.update();
     }
 
     void arrange_theme_tiles(int viewportWidth)
@@ -1922,9 +1985,15 @@ private:
                                                      : QString{});
     }
 
+    void update_title_entry_name()
+    {
+        titleEntry_.setAccessibleName(text("Open full-screen playback: %1").arg(title_.text()));
+    }
+
     void set_playback_title(const QString& title = {})
     {
         title_.setText(title.isEmpty() ? text("No track playing") : title);
+        update_title_entry_name();
         update_stage_title();
         stageTrackSource_.setVisible(!title.isEmpty());
     }
@@ -2018,7 +2087,7 @@ private:
         shell.addWidget(&fullscreen_, 1);
         fullscreen_.hide();
         player.addWidget(&openFullscreen_);
-        connect(&openFullscreen_, &QPushButton::clicked, this, [this] { show_fullscreen(true); });
+        connect(&openFullscreen_, &QPushButton::clicked, this, [this] { show_fullscreen(true, &openFullscreen_); });
         connect(&closeFullscreen_, &QPushButton::clicked, this, [this] { show_fullscreen(false); });
         connect(&fullscreenShortcut_, &QShortcut::activated, this,
                 [this] { show_fullscreen(!fullscreen_.isVisible()); });
@@ -2079,8 +2148,13 @@ private:
                 update_stage_title();
         }
         if (event->type() == QEvent::FocusIn || event->type() == QEvent::FocusOut)
-            if (auto* radio{qobject_cast<QRadioButton*>(target)}; radio && radio->group() == themeChoices_)
-                set_tile_state(*radio->parentWidget(), "toneferryFocused", event->type() == QEvent::FocusIn);
+        {
+            const bool focused{event->type() == QEvent::FocusIn};
+            if (target == &artworkEntry_ || target == &titleEntry_)
+                set_frame_state(*static_cast<QWidget*>(target)->parentWidget(), "toneferryFocused", focused);
+            else if (auto* radio{qobject_cast<QRadioButton*>(target)}; radio && radio->group() == themeChoices_)
+                set_frame_state(*radio->parentWidget(), "toneferryFocused", focused);
+        }
         if (target == lyricsList_.viewport() && event->type() == QEvent::Wheel)
             followLyrics_.start();
         if (target == &lyricsList_ && event->type() == QEvent::KeyPress)
@@ -2093,7 +2167,7 @@ private:
         return QWidget::eventFilter(target, event);
     }
 
-    void show_fullscreen(bool visible)
+    void show_fullscreen(bool visible, QWidget* opener = nullptr)
     {
         if (closing_ || fullscreen_.isVisible() == visible)
             return;
@@ -2101,7 +2175,7 @@ private:
            is issued, and any slider gesture still belongs to the same widget and VM.
            zh_CN: 现有控制栏继续作为全屏控制栏显示。不提交导航或播放命令，滑块操作仍属于同一控件和 VM。 */
         if (visible)
-            workspaceFocus_ = focusWidget();
+            workspaceFocus_ = opener ? opener : focusWidget();
         workspace_.setVisible(!visible);
         shellHeader_.setVisible(!visible);
         openFullscreen_.setVisible(!visible);
@@ -2111,6 +2185,8 @@ private:
         if (visible)
         {
             closeFullscreen_.setFocus();
+            artworkEntry_.setEnabled(false);
+            titleEntry_.setEnabled(false);
             static_cast<void>(poll_snapshot());
             follow_current_lyric();
         }
@@ -2121,6 +2197,8 @@ private:
             lyricsSize_.hidePopup();
             lyricsSettingsPanel_.hide();
             offsetFocus_.clear();
+            artworkEntry_.setEnabled(true);
+            titleEntry_.setEnabled(true);
             if (workspaceFocus_ && workspaceFocus_->isVisible() && workspaceFocus_->isEnabled())
                 workspaceFocus_->setFocus();
             else
@@ -3222,6 +3300,8 @@ private:
     QBoxLayout*                    playerColumns_{};
     QBoxLayout*                    playerOptions_{};
     QHBoxLayout*                   playerActions_{};
+    StageEntryButton               artworkEntry_{this};
+    StageEntryButton               titleEntry_{this};
     QLabel                         title_{text("No track playing"), this};
     QLabel                         status_{text("Choose a file or play the bundled sample."), this};
     ShellButton                    playSample_{text("Play sample"), this};
