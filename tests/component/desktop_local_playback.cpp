@@ -2249,12 +2249,13 @@ TEST_CASE("second desktop exits before creating a database")
     CHECK_FALSE(std::filesystem::exists(profile / "toneferry.db"));
 }
 
-TEST_CASE("DB-03 DB-14 DB-15 recover the local queue across desktop processes", "[desktop-queue-restart]")
+TEST_CASE("QUEUE-01 DB-03 DB-14 DB-15 recover the local queue across desktop processes", "[desktop-queue-restart]")
 {
     const QTemporaryDir profile;
     REQUIRE(profile.isValid());
     const std::filesystem::path directory{profile.path().toStdString()};
-    REQUIRE(std::filesystem::copy_file(TONE_FERRY_SAMPLE, directory / "selected.flac"));
+    for (const auto* name : {"first.flac", "selected.flac", "next.flac"})
+        REQUIRE(std::filesystem::copy_file(TONE_FERRY_SAMPLE, directory / name));
     const auto start{[&](QProcess& process, const QString& phase) {
         auto env{QProcessEnvironment::systemEnvironment()};
         env.insert(QStringLiteral("TONEFERRY_QUEUE_PROFILE"), profile.path());
@@ -2264,7 +2265,26 @@ TEST_CASE("DB-03 DB-14 DB-15 recover the local queue across desktop processes", 
         process.start(QCoreApplication::applicationFilePath(), {QStringLiteral("local queue restart child")});
         REQUIRE(process.waitForStarted(5000));
     }};
-    QProcess   writer;
+    const auto restart{[&](const QString& phase) {
+        QProcess child;
+        start(child, phase);
+        const bool finished{child.waitForFinished(7000)};
+        INFO(phase.toStdString());
+        INFO(child.readAll().toStdString());
+        REQUIRE(finished);
+        REQUIRE(child.exitStatus() == QProcess::NormalExit);
+        REQUIRE(child.exitCode() == 0);
+    }};
+    const bool cleanExit{GENERATE(true, false)};
+    CAPTURE(cleanExit);
+    if (cleanExit)
+    {
+        restart(QStringLiteral("save"));
+        restart(QStringLiteral("navigate"));
+        return;
+    }
+
+    QProcess writer;
     start(writer, QStringLiteral("write"));
     QByteArray reported;
     REQUIRE(wait_for([&] {
@@ -2280,15 +2300,6 @@ TEST_CASE("DB-03 DB-14 DB-15 recover the local queue across desktop processes", 
     REQUIRE(writer.exitStatus() == QProcess::CrashExit);
     REQUIRE(QFileInfo{profile.filePath(QStringLiteral("toneferry.db-wal"))}.size() > 0);
 
-    const auto restart{[&](const QString& phase) {
-        QProcess child;
-        start(child, phase);
-        REQUIRE(child.waitForFinished(7000));
-        INFO(phase.toStdString());
-        INFO(child.readAll().toStdString());
-        REQUIRE(child.exitStatus() == QProcess::NormalExit);
-        REQUIRE(child.exitCode() == 0);
-    }};
     /* en: The first restart must read the crashed writer's WAL, without a prior probe checkpointing it.
      * zh_CN: 首次重启须读取崩溃写进程的 WAL，不能由探针先执行检查点。 */
     restart(QStringLiteral("resume"));
@@ -2305,8 +2316,8 @@ TEST_CASE("DB-03 DB-14 DB-15 recover the local queue across desktop processes", 
                          "current_item_id='00000000-0000-4000-8000-000000000000' WHERE queue_id='local'",
                          nullptr, nullptr, nullptr) == SQLITE_OK);
     restart(QStringLiteral("idle"));
-    CHECK(has_queue_row(probe.get(), "SELECT 1 FROM queue_state WHERE queue_id='local' AND revision=4 "
-                                     "AND current_item_id IS NULL AND (SELECT count(*) FROM queue_items)=2 "
+    CHECK(has_queue_row(probe.get(), "SELECT 1 FROM queue_state WHERE queue_id='local' AND revision=5 "
+                                     "AND current_item_id IS NULL AND (SELECT count(*) FROM queue_items)=3 "
                                      "AND NOT EXISTS(SELECT 1 FROM queue_resume_checkpoint)"));
     restart(QStringLiteral("idle"));
 }
@@ -2326,8 +2337,11 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
     const auto                 started{session.start()};
     if (!started)
         FAIL(started.error().messageKey_);
-    if (phase == "write")
+    if (phase == "write" || phase == "save")
     {
+        using enum tone_ferry::core::application::QueueInsertion;
+        REQUIRE(session.queue_file(directory / "first.flac", "First", Append));
+        REQUIRE(wait_for([&] { return !session.poll().queue_.pending_ && session.queue().size() == 1; }));
         REQUIRE(session.open_file(directory / "selected.flac", "Saved"));
         REQUIRE(wait_for(
             [&] { return session.poll().state_ == arch::LocalPlaybackState::Playing && device.frames_ >= 4800; }));
@@ -2337,11 +2351,12 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
             return session.poll().state_ == arch::LocalPlaybackState::Playing &&
                    has_queue_row(probe.get(), "SELECT 1 FROM queue_resume_checkpoint WHERE position_ms=100");
         }));
-        REQUIRE(session.queue_file(directory / "selected.flac", "Next",
-                                   tone_ferry::core::application::QueueInsertion::Next));
-        REQUIRE(wait_for([&] { return !session.poll().queue_.pending_ && session.queue().size() == 2; }));
         REQUIRE(session.update_options({.repeat_ = domain::RepeatMode::One, .shuffle_ = true, .volume_ = 0.375F}));
         REQUIRE(wait_for([&] { return session.poll().options_.shuffle_ && device.gain_ == 0.375F; }));
+        /* en: Shuffle pins Saved ahead of First; inserting Next now makes list and traversal orders distinct.
+         * zh_CN: 随机模式将 Saved 排在 First 之前；此时插入 Next 使列表与播放顺序确定不同。 */
+        REQUIRE(session.queue_file(directory / "next.flac", "Next", Next));
+        REQUIRE(wait_for([&] { return !session.poll().queue_.pending_ && session.queue().size() == 3; }));
         REQUIRE(session.update_options({.volume_ = 0.0F, .muted_ = true}));
         REQUIRE(wait_for([&] { return session.poll().options_.muted_ && device.gain_ == 0.0F; }));
         const auto savedTrack{session.saved_track()};
@@ -2351,6 +2366,11 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
             static_cast<void>(session.poll());
             return has_queue_row(probe.get(), "SELECT 1 FROM favorites");
         }));
+        if (phase == "save")
+        {
+            REQUIRE(session.shutdown());
+            return;
+        }
         /* en: Leave a newer write uncommitted in the crashed process; only its prior commit may survive.
          * zh_CN: 崩溃进程中保留一笔未提交的新写入，重启只能读到前一次提交。 */
         REQUIRE(sqlite3_exec(probe.get(),
@@ -2369,9 +2389,16 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
     CHECK(restored.options_.lastNonzeroVolume_ == 0.375F);
     CHECK(restored.options_.muted_);
     const auto persisted = open_queue_probe(directory);
-    REQUIRE(has_queue_row(persisted.get(), "SELECT 1 FROM favorites"));
-    REQUIRE(has_queue_row(persisted.get(), "SELECT 1 FROM queue_items WHERE position=0 AND shuffle_rank=0"));
-    REQUIRE(has_queue_row(persisted.get(), "SELECT 1 FROM queue_items WHERE position=1 AND shuffle_rank=1"));
+    REQUIRE(
+        has_queue_row(persisted.get(), "SELECT 1 FROM favorites JOIN queue_items USING(track_id) WHERE position=1"));
+    REQUIRE(has_queue_row(persisted.get(), "SELECT 1 FROM queue_items WHERE position=0 AND shuffle_rank=2"));
+    REQUIRE(has_queue_row(persisted.get(), "SELECT 1 FROM queue_items WHERE position=1 AND shuffle_rank=0"));
+    REQUIRE(has_queue_row(persisted.get(), "SELECT 1 FROM queue_items WHERE position=2 AND shuffle_rank=1"));
+    const auto rows{session.queue()};
+    REQUIRE(rows.size() == 3);
+    CHECK(rows[0].title_ == "First");
+    CHECK(rows[1].title_ == "Saved");
+    CHECK(rows[2].title_ == "Next");
     CHECK(device.starts_ == 0);
     CHECK(device.writes_ == 0);
     if (phase == "idle")
@@ -2384,8 +2411,9 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
     {
         REQUIRE(restored.state_ == arch::LocalPlaybackState::Paused);
         CHECK(restored.positionMs_ == 100);
+        REQUIRE(rows[1].current_);
         REQUIRE(session.resume_restored());
-        if (phase == "resume")
+        if (phase == "resume" || phase == "navigate")
         {
             REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Playing; }));
             CHECK(session.poll().positionMs_ == 100);
@@ -2394,6 +2422,16 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
             CHECK(device.startGain_ == 0.0F);
             REQUIRE(session.update_options({.muted_ = false}));
             REQUIRE(wait_for([&] { return session.poll().options_.volume_ == 0.375F && device.gain_ == 0.375F; }));
+            if (phase == "navigate")
+            {
+                for (const auto target : {rows[2].id_, rows[0].id_})
+                {
+                    REQUIRE(session.next());
+                    REQUIRE(wait_for([&] { return !session.poll().queue_.pending_; }));
+                    REQUIRE(session.poll().queue_.playbackItem_ == target);
+                    REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Playing; }));
+                }
+            }
             REQUIRE(session.update_options({.volume_ = 0.0F, .muted_ = true}));
             REQUIRE(wait_for([&] { return session.poll().options_.muted_ && device.gain_ == 0.0F; }));
         }
