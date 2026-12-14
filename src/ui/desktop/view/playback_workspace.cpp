@@ -22,6 +22,8 @@
 #include <QListWidget>
 #include <QMessageBox>
 #include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPointer>
 #include <QPropertyAnimation>
 #include <QPushButton>
@@ -125,6 +127,80 @@ void LocalPlaybackView::update_heading_fonts()
     update_stage_title();
 }
 
+void LocalPlaybackView::update_shell_icons(const QPalette& palette)
+{
+    /* en: Draw the prototype outlines with the theme's text color, independent of installed icon fonts.
+       zh_CN: 使用主题文字色绘制原型图标轮廓，不依赖系统安装的图标字体。 */
+    const auto icon{[&](auto draw) {
+        QPixmap image{48, 48};
+        image.fill(Qt::transparent);
+        image.setDevicePixelRatio(2);
+        QPainter pen{&image};
+        pen.setRenderHint(QPainter::Antialiasing);
+        pen.setPen(QPen{palette.windowText(), 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin});
+        draw(pen);
+        pen.end();
+        return image;
+    }};
+    navHome_.setIcon(icon([](QPainter& p) {
+        p.drawPolygon(QPolygon{
+            {3,  10},
+            {12, 3 },
+            {21, 10},
+            {21, 21},
+            {15, 21},
+            {15, 14},
+            {9,  14},
+            {9,  21},
+            {3,  21}
+        });
+    }));
+    navQueue_.setIcon(icon([](QPainter& p) {
+        p.drawLine(4, 6, 20, 6);
+        p.drawLine(4, 12, 20, 12);
+        p.drawLine(4, 18, 12, 18);
+        p.drawLine(18, 15, 18, 21);
+        p.drawLine(15, 18, 21, 18);
+    }));
+    navFavorites_.setIcon(icon([](QPainter& p) {
+        QPainterPath heart{
+            {12, 20}
+        };
+        heart.cubicTo(-6, 8, 7, 0, 12, 7);
+        heart.cubicTo(17, 0, 30, 8, 12, 20);
+        p.drawPath(heart);
+    }));
+    navSettings_.setIcon(icon([&](QPainter& p) {
+        p.drawLine(4, 7, 20, 7);
+        p.drawLine(4, 17, 20, 17);
+        p.setBrush(palette.button());
+        p.drawEllipse(QPoint{9, 7}, 3, 3);
+        p.drawEllipse(QPoint{15, 17}, 3, 3);
+    }));
+    navSourceSettings_.setIcon(icon([](QPainter& p) {
+        p.drawPolygon(QPolygon{
+            {3,  6 },
+            {9,  6 },
+            {12, 9 },
+            {21, 9 },
+            {21, 19},
+            {3,  19}
+        });
+    }));
+    volumeIcon_.setPixmap(icon([](QPainter& p) {
+        p.drawPolygon(QPolygon{
+            {3,  10},
+            {7,  10},
+            {12, 6 },
+            {12, 18},
+            {7,  14},
+            {3,  14}
+        });
+        p.drawArc(10, 9, 6, 6, -45 * 16, 90 * 16);
+        p.drawArc(7, 5, 14, 14, -45 * 16, 90 * 16);
+    }));
+}
+
 void LocalPlaybackView::setup_workspace(QVBoxLayout& shell)
 {
     shellHeader_.setObjectName(QStringLiteral("shellHeader"));
@@ -181,6 +257,12 @@ void LocalPlaybackView::setup_workspace(QVBoxLayout& shell)
     nav->addWidget(divider);
     navSourceSettings_.setProperty("toneferryRoute", true);
     nav->addWidget(&navSourceSettings_);
+    for (auto* button : navigation_.findChildren<QPushButton*>())
+    {
+        button->setAccessibleName(button->text());
+        button->setToolTip(button->text());
+        button->setIconSize({20, 20});
+    }
     connect(&navSourceSettings_, &QPushButton::clicked, this, [this] { open_settings(1); });
     auto* body{new QHBoxLayout{&workspace_}};
     body->setContentsMargins(0, 0, 0, 0);
@@ -203,14 +285,34 @@ void LocalPlaybackView::arrange_player_columns()
                                 playerColumns_->itemAt(1)->widget()->sizeHint().width(),
                                 std::max(actionsWidth, optionsWidth)};
     const auto           extra{innerWidth - 2 * kPlayerColumnGap - std::ranges::fold_left(widths, 0, std::plus{})};
-    const bool           stacked{extra < 0};
+    /* en: The summary ignores its preferred width. Give a long title a full row rather than clipping
+       wrapped lines in the narrow first column.
+       zh_CN: 摘要忽略首选宽度；长曲名改用整行，避免在狭窄首列裁掉换行后的文字。 */
+    const auto metrics{title_.fontMetrics()};
+    const auto fits{[&](int width) {
+        const auto bounds{metrics.boundingRect(0, 0, width, 0, Qt::TextWordWrap, trackTitle_)};
+        return bounds.width() <= width && bounds.height() <= 2 * metrics.lineSpacing();
+    }};
+    const int  columnWidth{title_.minimumWidth() + extra * weights.front() / 10};
+    const bool stacked{extra < 0 || !fits(columnWidth)};
+    const int  available{stacked ? innerWidth - widths.front() + title_.minimumWidth() : columnWidth};
+    const auto shown{stacked && !fits(available) ? metrics.elidedText(trackTitle_, Qt::ElideRight, available)
+                                                 : trackTitle_};
+    if (shown != title_.text())
+        title_.setText(shown);
+    titleEntry_.setToolTip(shown == trackTitle_ ? QString{}
+                                                : QStringLiteral("<p>%1</p>").arg(trackTitle_.toHtmlEscaped()));
+    const int titleHeight{std::max(24, title_.heightForWidth(available))};
+    if (titleEntry_.minimumHeight() != titleHeight)
+        titleEntry_.setMinimumHeight(titleHeight);
     const bool           aligned{stacked && optionsWidth > 0 &&
                                  innerWidth >= actionsWidth + optionsWidth + playerOptions_->spacing()};
-    if (const auto optionsDirection{aligned ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom};
-        playerOptions_->direction() != optionsDirection)
+    const auto           optionsDirection{aligned ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom};
+    const auto           direction{stacked ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight};
+    const bool reflow{playerOptions_->direction() != optionsDirection || playerColumns_->direction() != direction};
+    if (playerOptions_->direction() != optionsDirection)
         playerOptions_->setDirection(optionsDirection);
-    if (const auto direction{stacked ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight};
-        playerColumns_->direction() != direction)
+    if (playerColumns_->direction() != direction)
     {
         playerColumns_->setDirection(direction);
         playerColumns_->setSpacing(stacked ? kPlayerRowGap : kPlayerColumnGap);
@@ -229,11 +331,32 @@ void LocalPlaybackView::arrange_player_columns()
         if (playerColumns_->stretch(static_cast<int>(index)) != stretch)
             playerColumns_->setStretch(static_cast<int>(index), stretch);
     }
+    if (reflow)
+    {
+        /* en: Propagate the new row height before the first paint at this width.
+       zh_CN: 在新宽度首次绘制前将重排后的行高传给外层布局。 */
+        playerColumns_->activate();
+        playerLayout_->activate();
+        layout()->activate();
+    }
 }
 
 void LocalPlaybackView::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
+    /* en: Preserve the route buttons and keyboard focus when crossing the rail breakpoint.
+       zh_CN: 跨越侧栏断点时保留原路由按钮和键盘焦点。 */
+    const bool compact{width() < 1200};
+    if (compact != navHome_.text().isEmpty())
+    {
+        navigation_.setMinimumWidth(compact ? 64 : 0);
+        navigation_.setMaximumWidth(compact ? 64 : QWIDGETSIZE_MAX);
+        for (auto* button : navigation_.findChildren<QPushButton*>())
+        {
+            button->setMinimumWidth(compact ? 0 : 136);
+            button->setText(compact ? QString{} : button->accessibleName());
+        }
+    }
     arrange_player_columns();
 }
 
@@ -243,8 +366,7 @@ void LocalPlaybackView::refresh_navigation()
     /* en: The scrollable routes can shrink vertically without being held to an inactive page's minimum.
        zh_CN: 可滚动页面可以纵向缩小，不受未激活页面的最小高度约束。 */
     auto pagePolicy{pages_.sizePolicy()};
-    pagePolicy.setVerticalPolicy(active == &homePage_ || active == &settingsPage_ ? QSizePolicy::Ignored
-                                                                                  : QSizePolicy::Preferred);
+    pagePolicy.setVerticalPolicy(active == &queueSection_ ? QSizePolicy::Preferred : QSizePolicy::Ignored);
     if (pagePolicy != pages_.sizePolicy())
         pages_.setSizePolicy(pagePolicy);
     navHome_.setChecked(active == &homePage_);
@@ -320,6 +442,7 @@ void LocalPlaybackView::render_home(HomeAction mode)
 void LocalPlaybackView::show_primary()
 {
     const auto action{playback_.state().primary_};
+    const auto previous{pause_.text()};
     switch (action)
     {
     case PlaybackAction::Pause:
@@ -338,7 +461,8 @@ void LocalPlaybackView::show_primary()
         break;
     }
     pause_.setEnabled(action != PlaybackAction::None);
-    arrange_player_columns();
+    if (pause_.text() != previous)
+        arrange_player_columns();
 }
 
 void LocalPlaybackView::set_enabled(bool enabled)

@@ -154,6 +154,7 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name)
             "border-radius:12px; }"
             "QPushButton[toneferryRoute=\"true\"] { text-align:left; padding:8px 12px; border-radius:8px; border:1px "
             "solid transparent; }"
+            "QFrame#workspaceNavigation QPushButton { padding:8px 5px; }"
             "QPushButton[toneferryRoute=\"true\"]:checked { background:%3; border-left:3px solid %4; }"
             "QPushButton[toneferryRoute=\"true\"]:hover { background:%3; }"
             "QPushButton[toneferryRoute=\"true\"]:focus { border:2px solid %5; }")
@@ -168,7 +169,8 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name)
        zh_CN: 样式表用明确的调色板角色绘制原生 Qt 控件，切换主题后也保持可读。 */
     style +=
         QStringLiteral(
-            "QWidget#localPlaybackWindow, QWidget#workspaceCanvas, QWidget#homeContent, QWidget#settingsContent { "
+            "QWidget#localPlaybackWindow, QWidget#workspaceCanvas, QWidget#homeContent, QWidget#libraryContent, "
+            "QWidget#settingsContent { "
             "background:%1; }"
             "QLabel, QCheckBox, QRadioButton, QListWidget, QPushButton[toneferryRoute=\"true\"] { color:%2; }"
             "QLabel[toneferryMuted=\"true\"] { color:%3; }"

@@ -74,10 +74,11 @@ extern "C++"
     {
         setObjectName(QStringLiteral("localPlaybackWindow"));
         setWindowTitle(QCoreApplication::applicationName());
+        setMinimumSize(960, 600);
+        QSize initial{1280, 800};
         if (const auto* screen{QApplication::primaryScreen()})
-            resize(QSize{1120, 760}.boundedTo(screen->availableGeometry().size() - QSize{24, 48}));
-        else
-            resize(960, 680);
+            initial = initial.boundedTo(screen->availableGeometry().size() - QSize{24, 48});
+        resize(initial);
         auto* shell{new QVBoxLayout{this}};
         shell->setContentsMargins(0, 0, 0, 0);
         shell->setSpacing(0);
@@ -229,10 +230,10 @@ extern "C++"
         setup_queue();
         home->addStretch();
         auto* playerSlot{new QWidget{this}};
-        auto* playerLayout{new QVBoxLayout{playerSlot}};
-        playerLayout->setContentsMargins(0, 0, 0, 0);
+        playerLayout_ = new QVBoxLayout{playerSlot};
+        playerLayout_->setContentsMargins(0, 0, 0, 0);
         auto* player{new QFrame{playerSlot}};
-        playerLayout->addWidget(player);
+        playerLayout_->addWidget(player);
         player->setFrameShape(QFrame::StyledPanel);
         playerColumns_ = new QBoxLayout{QBoxLayout::LeftToRight, player};
         playerColumns_->setContentsMargins(16, 10, 16, 10);
@@ -272,7 +273,8 @@ extern "C++"
         auto* artworkEntryFrame{entryFrame(artworkEntry_)};
         artworkEntry_.setObjectName(QStringLiteral("openFullscreenFromArtwork"));
         artworkEntry_.setAccessibleName(text("Open full-screen playback from artwork"));
-        artworkEntry_.setFixedSize(40, 40);
+        artworkEntry_.setMinimumSize(40, 40);
+        artworkEntry_.setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         auto* artworkLayout{new QVBoxLayout{&artworkEntry_}};
         artworkLayout->setContentsMargins(0, 0, 0, 0);
         auto* artwork{new QFrame{&artworkEntry_}};
@@ -304,6 +306,7 @@ extern "C++"
         QSizePolicy titleEntryPolicy{QSizePolicy::Preferred, QSizePolicy::Preferred};
         titleEntryPolicy.setHeightForWidth(true);
         titleEntry_.setSizePolicy(titleEntryPolicy);
+        titleEntry_.setMinimumHeight(24);
         title_.setAttribute(Qt::WA_TransparentForMouseEvents);
         auto* titleLayout{new QVBoxLayout{&titleEntry_}};
         titleLayout->setContentsMargins(2, 0, 2, 0);
@@ -370,6 +373,7 @@ extern "C++"
         repeat_.setAccessibleName(text("Repeat mode"));
         repeat_.setObjectName(QStringLiteral("playbackRepeat"));
         shuffle_.setObjectName(QStringLiteral("playbackShuffle"));
+        volumeIcon_.setObjectName(QStringLiteral("playbackVolumeIcon"));
         volume_.setAccessibleName(text("Volume percent"));
         volume_.setObjectName(QStringLiteral("playbackVolume"));
         volume_.setRange(0, 100);
@@ -377,6 +381,7 @@ extern "C++"
         muted_.setObjectName(QStringLiteral("playbackMuted"));
         optionsRow->addWidget(&shuffle_);
         optionsRow->addWidget(&repeat_);
+        optionsRow->addWidget(&volumeIcon_);
         optionsRow->addWidget(&volume_, 1);
         optionsRow->addWidget(&muted_);
         playerOptions_->addWidget(&optionsBar_);

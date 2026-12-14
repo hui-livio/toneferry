@@ -1096,6 +1096,159 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     REQUIRE(shell.shutdown());
 }
 
+TEST_CASE("UI-14 keeps navigation and inline volume usable across desktop breakpoints", "[desktop-fullscreen-controls]")
+{
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const auto directory{std::filesystem::path{profile.path().toStdString()}};
+    const auto lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey  key{1};
+    auto                       output{std::make_unique<RecordingOutput>()};
+    auto&                      device{*output};
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    auto* frame{window->findChild<QFrame*>(QStringLiteral("playbackControls"))};
+    auto* nav{window->findChild<QFrame*>(QStringLiteral("workspaceNavigation"))};
+    auto* volume{window->findChild<QSlider*>(QStringLiteral("playbackVolume"))};
+    auto* scale{window->findChild<QComboBox*>(QStringLiteral("fontScale"))};
+    auto* expand{window->findChild<QPushButton*>(QStringLiteral("openFullscreenPlayback"))};
+    auto* back{window->findChild<QPushButton*>(QStringLiteral("closeFullscreenPlayback"))};
+    auto* volumeIcon{frame ? frame->findChild<QLabel*>(QStringLiteral("playbackVolumeIcon")) : nullptr};
+    REQUIRE((frame && nav && volume && volumeIcon && scale && expand && back));
+    CHECK_FALSE(volumeIcon->pixmap().isNull());
+    const auto links{nav->findChildren<QPushButton*>()};
+    REQUIRE(links.size() == 5);
+    CHECK(window->minimumSize() == QSize(960, 600));
+    window->resize(800, 480);
+    REQUIRE(window->size() == QSize(960, 600));
+    for (const int percent : {100, 200})
+    {
+        if (percent == 200)
+        {
+            scale->setFocus();
+            QTest::keyClick(scale, Qt::Key_End);
+            REQUIRE(wait_for([&] { return session.font_scale() == 200 && scale->isEnabled(); }));
+            auto* stop{frame->findChild<QPushButton*>(QStringLiteral("stopPlayback"))};
+            REQUIRE(stop);
+            REQUIRE(wait_for([&] {
+                return expand->height() >= expand->minimumSizeHint().height() &&
+                       stop->width() >= stop->minimumSizeHint().width();
+            }));
+        }
+        volume->setFocus();
+        for (const int width : {1280, 1200, 1199, 1099, 1023, 960, 1280})
+        {
+            CAPTURE(percent, width);
+            window->resize(width, 600);
+            QApplication::processEvents();
+            if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_BREAKPOINT_CAPTURE")}; !path.isEmpty())
+                REQUIRE(window->grab().save(QStringLiteral("%1-%2-%3.png").arg(path).arg(percent).arg(width)));
+            REQUIRE(window->size() == QSize(width, 600));
+            CHECK((nav->width() == 64) == (width < 1200));
+            for (auto* link : links)
+            {
+                CHECK(link->isVisible());
+                CHECK_FALSE(link->accessibleName().isEmpty());
+                CHECK_FALSE(link->icon().isNull());
+                CHECK(link->toolTip() == link->accessibleName());
+                CHECK(link->text() == (width < 1200 ? QString{} : link->accessibleName()));
+                CHECK(nav->rect().contains(link->geometry()));
+            }
+            CHECK(volume->hasFocus());
+            CHECK(frame->isAncestorOf(volume));
+            CHECK(volumeIcon->isVisible());
+            CHECK(volume->visibleRegion().boundingRect() == volume->rect());
+            CHECK(volume->width() >= volume->minimumSizeHint().width());
+            for (auto* control : frame->findChildren<QWidget*>())
+            {
+                if (!control->isVisible() ||
+                    (!qobject_cast<QAbstractButton*>(control) && !qobject_cast<QComboBox*>(control)))
+                    continue;
+                CAPTURE(control->objectName().toStdString());
+                CHECK(control->visibleRegion().boundingRect() == control->rect());
+                CHECK(control->width() >= control->minimumSizeHint().width());
+                CHECK(control->height() >= control->minimumSizeHint().height());
+            }
+            if (width == 960)
+            {
+                expand->click();
+                QApplication::processEvents();
+                CHECK_FALSE(nav->isVisible());
+                CHECK(volume->visibleRegion().boundingRect() == volume->rect());
+                back->click();
+                volume->setFocus();
+            }
+        }
+    }
+    CHECK(device.starts_ == 0);
+    device.manualDrain_ = true;
+    auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
+    auto* pause{frame->findChild<QPushButton*>(QStringLiteral("pausePlayback"))};
+    auto* title{frame->findChild<QLabel*>(QStringLiteral("playbackTitle"))};
+    auto* library{window->findChild<QPushButton*>(QStringLiteral("openLocalLibrary"))};
+    auto* recent{window->findChild<QListWidget*>(QStringLiteral("localRecentPlays"))};
+    auto* add{window->findChild<QPushButton*>(QStringLiteral("addLocalFavorite"))};
+    auto* clear{window->findChild<QPushButton*>(QStringLiteral("clearPlayHistory"))};
+    REQUIRE((open && pause && title && library && recent && add && clear));
+    const bool unbroken{GENERATE(false, true)};
+    const auto name{unbroken ? QString(180, QChar{'W'}) + QStringLiteral(".flac")
+                             : QStringLiteral("Moonlight Sonata - Beethoven - Piano Sonata No. 14 in C-Sharp Minor, "
+                                              "Op. 27 No. 2 - First Movement.flac")};
+    const auto file{profile.filePath(name)};
+    REQUIRE(QFile::copy(QStringLiteral(TONE_FERRY_SAMPLE), file));
+    REQUIRE(select_file(*open, file));
+    REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == arch::LocalPlaybackState::Playing; }));
+    if (unbroken)
+    {
+        auto* entry{frame->findChild<QPushButton*>(QStringLiteral("openFullscreenFromTitle"))};
+        REQUIRE(entry);
+        CHECK(entry->accessibleName().contains(name));
+        CHECK(entry->toolTip().contains(name));
+        CHECK(title->text().endsWith(QChar{0x2026}));
+        CHECK(title->fontMetrics().horizontalAdvance(title->text()) <= title->width());
+    }
+    else
+    {
+        pause->click();
+        REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == arch::LocalPlaybackState::Paused; }));
+        for (const int width : {960, 1280, 960})
+        {
+            CAPTURE(width);
+            window->resize(width, 600);
+            QApplication::processEvents();
+            if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_BREAKPOINT_CAPTURE")}; !path.isEmpty())
+                REQUIRE(window->grab().save(QStringLiteral("%1-title-%2.png").arg(path).arg(width)));
+            CHECK(title->text() == name);
+            CHECK(title->height() >= title->heightForWidth(title->width()));
+        }
+        library->click();
+        REQUIRE(wait_for([&] { return recent->count() == 1 && add->isEnabled() && clear->isEnabled(); }));
+        QApplication::processEvents();
+        CHECK(recent->viewport()->height() >= recent->sizeHintForRow(0));
+        for (auto* action : {add, clear})
+            CHECK(action->height() >= action->minimumSizeHint().height());
+        window->activateWindow();
+        add->setFocus();
+        REQUIRE(wait_for([&] { return add->hasFocus(); }));
+        for (int step{}; step < 5 && !clear->hasFocus(); ++step)
+            QTest::keyClick(window->focusWidget(), Qt::Key_Tab);
+        REQUIRE(clear->hasFocus());
+        CHECK(clear->visibleRegion().boundingRect() == clear->rect());
+        if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_BREAKPOINT_CAPTURE")}; !path.isEmpty())
+            REQUIRE(window->grab().save(path + QStringLiteral("-favorites.png")));
+        CHECK(device.starts_ == 1);
+    }
+    REQUIRE(shell.shutdown());
+}
+
 TEST_CASE("fullscreen controls fade only when idle and unpinned", "[desktop-fullscreen-controls]")
 {
     const QTemporaryDir profile;

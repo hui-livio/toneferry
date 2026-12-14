@@ -124,7 +124,7 @@ void LocalPlaybackView::arrange_stage()
 
 void LocalPlaybackView::update_stage_title()
 {
-    const auto title{title_.text()};
+    const auto& title{trackTitle_};
     const auto visible{QFontMetrics{stageTrackTitle_.font()}.elidedText(title, Qt::ElideRight,
                                                                         stageTrackTitle_.contentsRect().width())};
     stageTrackTitle_.setText(visible);
@@ -134,15 +134,16 @@ void LocalPlaybackView::update_stage_title()
 
 void LocalPlaybackView::update_title_entry_name()
 {
-    titleEntry_.setAccessibleName(text("Open full-screen playback: %1").arg(title_.text()));
+    titleEntry_.setAccessibleName(text("Open full-screen playback: %1").arg(trackTitle_));
 }
 
 void LocalPlaybackView::set_playback_title(const QString& title)
 {
-    title_.setText(title.isEmpty() ? text("No track playing") : title);
+    trackTitle_ = title.isEmpty() ? text("No track playing") : title;
     update_title_entry_name();
     update_stage_title();
     stageTrackSource_.setVisible(!title.isEmpty());
+    arrange_player_columns();
 }
 
 void LocalPlaybackView::setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player)

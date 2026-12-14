@@ -128,6 +128,8 @@ extern "C++"
 
         void update_heading_fonts();
 
+        void update_shell_icons(const QPalette& palette);
+
         void setup_workspace(QVBoxLayout& shell);
 
         static constexpr int kPlayerColumnGap{16};
@@ -339,12 +341,14 @@ extern "C++"
         LocalLibraryService                        libraryService_{session_};
         LibraryRequests                            libraryRequests_;
         std::optional<domain::TrackId>             reselectTrack_;
+        QVBoxLayout*                               playerLayout_{};
         QBoxLayout*                                playerColumns_{};
         QBoxLayout*                                playerOptions_{};
         QHBoxLayout*                               playerActions_{};
         StageEntryButton                           artworkEntry_{this};
         StageEntryButton                           titleEntry_{this};
-        QLabel                                     title_{text("No track playing"), this};
+        QString                                    trackTitle_{text("No track playing")};
+        QLabel                                     title_{trackTitle_, this};
         QLabel                                     status_{text("Choose a file or play the bundled sample."), this};
         ShellButton                                playSample_{text("Play sample"), this};
         ShellButton                                open_{text("Open file…"), this};
@@ -437,6 +441,7 @@ extern "C++"
         QWidget   optionsBar_{this};
         QComboBox repeat_{&optionsBar_};
         QCheckBox shuffle_{text("Shuffle"), &optionsBar_};
+        QLabel    volumeIcon_{&optionsBar_};
         QSlider   volume_{Qt::Horizontal, &optionsBar_};
         QCheckBox muted_{text("Mute"), &optionsBar_};
 
