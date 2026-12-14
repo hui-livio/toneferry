@@ -7,8 +7,8 @@
   },
   "configurePresets": [
     {
-      "name": "debug",
-      "displayName": "Debug (Clang)",
+      "name": "debug-base",
+      "hidden": true,
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/debug",
       "cacheVariables": {
@@ -19,6 +19,17 @@
       }
     },
     {
+      "name": "debug",
+      "displayName": "Debug (Clang)",
+      "inherits": "debug-base",
+      "cacheVariables": {
+        "TONEFERRY_BUILD_DESKTOP": "ON",
+        "TONEFERRY_BUILD_FFMPEG_ADAPTER": "ON",
+        "TONEFERRY_BUILD_QT_AUDIO_OUTPUT": "ON",
+        "TONEFERRY_BUILD_QUICKJS_ADAPTER": "ON"
+      }
+    },
+    {
       "name": "clangd",
       "displayName": "Debug (Clang, clangd alias)",
       "inherits": "debug"
@@ -26,7 +37,7 @@
     {
       "name": "gcc-debug",
       "displayName": "Debug (GCC compatibility)",
-      "inherits": "debug",
+      "inherits": "debug-base",
       "binaryDir": "${sourceDir}/build/gcc-debug",
       "cacheVariables": {
         "CMAKE_CXX_COMPILER": "g++"
@@ -53,7 +64,7 @@
     {
       "name": "asan",
       "displayName": "AddressSanitizer + UBSan",
-      "inherits": "debug",
+      "inherits": "debug-base",
       "binaryDir": "${sourceDir}/build/asan",
       "cacheVariables": {
         "TONEFERRY_ENABLE_SANITIZERS": "ON"
@@ -62,7 +73,7 @@
     {
       "name": "quickjs",
       "displayName": "QuickJS-NG official plugin startup",
-      "inherits": "debug",
+      "inherits": "debug-base",
       "binaryDir": "${sourceDir}/build/quickjs",
       "cacheVariables": {
         "TONEFERRY_BUILD_QUICKJS_ADAPTER": "ON"
@@ -71,7 +82,7 @@
     {
       "name": "desktop",
       "displayName": "Qt Widgets desktop shell",
-      "inherits": "debug",
+      "inherits": "debug-base",
       "binaryDir": "${sourceDir}/build/desktop",
       "cacheVariables": {
         "TONEFERRY_BUILD_DESKTOP": "ON"
@@ -80,7 +91,7 @@
     {
       "name": "sample-preview",
       "displayName": "Offline sample preview",
-      "inherits": "debug",
+      "inherits": "debug-base",
       "binaryDir": "${sourceDir}/build/sample-preview",
       "cacheVariables": {
         "TONEFERRY_BUILD_SAMPLE_PREVIEW": "ON"
@@ -89,7 +100,7 @@
     {
       "name": "offline-acceptance",
       "displayName": "Strict offline acceptance",
-      "inherits": "debug",
+      "inherits": "debug-base",
       "binaryDir": "${sourceDir}/build/offline-acceptance",
       "cacheVariables": {
         "TONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE": "ON"
