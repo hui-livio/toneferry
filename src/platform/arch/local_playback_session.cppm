@@ -126,6 +126,12 @@ public:
      * 或归零，不打开媒体或启动输出。没有当前项则保持 Idle。
      */
     [[nodiscard]] core::application::Status start();
+    /** en: Borrow the startup output details on the owner thread; null if the session or output is closed.
+     * A playback error can mean the last bound device has been lost. No I/O is performed here.
+     * zh_CN: 在拥有者线程借用启动时的输出详情；会话或输出已关闭则为空。播放错误可能表示已失去原设备。
+     * 此调用不执行 I/O。 */
+    [[nodiscard]] const core::application::OpenAudioOutput* opened_audio_output() const noexcept;
+
     /** en: On the owner thread, reads the last committed scale even if startup failed after loading it.
      * Absent until loaded or after shutdown. A readable scale does not imply edits are accepted.
      * zh_CN: 在拥有者线程读取最近提交的字体比例，即使加载后的启动步骤失败也可读取。

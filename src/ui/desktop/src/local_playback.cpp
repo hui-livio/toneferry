@@ -48,6 +48,7 @@ module;
 
 module ToneFerry.UI.Desktop.LocalPlayback;
 
+import ToneFerry.Core.Audio;
 import ToneFerry.Core.Domain;
 import ToneFerry.UI.Desktop.PlaybackViewModel;
 import ToneFerry.UI.Desktop.LocalRoutes;
@@ -726,6 +727,7 @@ public:
         pause_.setEnabled(false);
         auto* playerActions{new QHBoxLayout{}};
         playerActions->addStretch(1);
+        playerActions->addWidget(&openDevices_);
         playerActions->addWidget(&openQueue_);
         right->addLayout(playerActions);
         setup_fullscreen(*shell, *playerActions);
@@ -1027,6 +1029,8 @@ public:
             started = std::unexpected(domain::ServiceError{
                 .code_ = domain::ErrorCode::Internal, .messageKey_ = "desktop.start_failed", .safeDetails_ = {}});
         }
+        deviceStartupFailed_ = !started && (started.error().code_ == domain::ErrorCode::AudioDeviceUnavailable ||
+                                            started.error().messageKey_.starts_with("audio."));
         set_enabled(started.has_value());
         toggle_.setEnabled(started.has_value());
         toggle_.setVisible(started.has_value());
@@ -1081,6 +1085,7 @@ public:
             !started.error().messageKey_.starts_with("settings."))
             render_home(HomeAction::RepairSource);
         refresh_settings_source();
+        refresh_device_settings();
         show();
         return started;
     }
@@ -1236,7 +1241,7 @@ private:
         auto* categoryList{new QVBoxLayout{categories}};
         categoryList->setContentsMargins(8, 8, 8, 8);
         categoryList->setSpacing(4);
-        const std::array buttons{&appearanceCategory_, &sourcesCategory_};
+        const std::array buttons{&appearanceCategory_, &sourcesCategory_, &devicesCategory_};
         for (std::size_t index{}; index < buttons.size(); ++index)
         {
             auto* button{buttons[index]};
@@ -1339,17 +1344,12 @@ private:
         sourcesLayout->addWidget(localSource);
         sourcesLayout->addStretch(1);
         settingsCategories_.addWidget(sources);
+        setup_device_settings();
         /* en: Both surfaces use the original Provider command and its completion; never start a second transition.
            zh_CN: 两处使用原有音源命令和回执，不另起一条状态切换路径。 */
         connect(&settingsSourceAction_, &QPushButton::clicked, &toggle_, &QPushButton::click);
-        connect(&settingsShortcut_, &QShortcut::activated, this, [this] {
-            if (closing_)
-                return;
-            if (fullscreen_.isVisible())
-                show_fullscreen(false);
-            pages_.setCurrentWidget(&settingsPage_);
-            (settingsCategories_.currentIndex() == 0 ? appearanceCategory_ : sourcesCategory_).setFocus();
-        });
+        connect(&settingsShortcut_, &QShortcut::activated, this,
+                [this] { open_settings(settingsCategories_.currentIndex()); });
         show_settings_category(0);
     }
 
@@ -1358,6 +1358,87 @@ private:
         settingsCategories_.setCurrentIndex(index);
         appearanceCategory_.setChecked(index == 0);
         sourcesCategory_.setChecked(index == 1);
+        devicesCategory_.setChecked(index == 2);
+    }
+
+    void open_settings(int category)
+    {
+        if (closing_)
+            return;
+        if (fullscreen_.isVisible())
+            show_fullscreen(false);
+        pages_.setCurrentWidget(&settingsPage_);
+        show_settings_category(category);
+        const std::array entries{&appearanceCategory_, &sourcesCategory_, &devicesCategory_};
+        entries[static_cast<std::size_t>(category)]->setFocus();
+    }
+
+    void setup_device_settings()
+    {
+        auto* devices{new QWidget{&settingsCategories_}};
+        auto* layout{new QVBoxLayout{devices}};
+        layout->setContentsMargins(0, 0, 0, 0);
+        auto* output{card(devices)};
+        auto* details{new QVBoxLayout{output}};
+        details->setContentsMargins(16, 14, 16, 14);
+        details->addWidget(section_title(text("Audio output"), output));
+        auto* route{
+            new QLabel{text("Output policy: Follow system default"), output}
+        };
+        route->setWordWrap(true);
+        details->addWidget(route);
+        for (auto* label : {&deviceName_, &deviceDetails_})
+        {
+            label->setTextFormat(Qt::PlainText);
+            label->setWordWrap(true);
+            details->addWidget(label);
+        }
+        deviceName_.setObjectName(QStringLiteral("settingsOpenedOutput"));
+        deviceDetails_.setObjectName(QStringLiteral("settingsOutputDetails"));
+        deviceDetails_.setProperty("toneferryMuted", true);
+        auto* guidance{
+            new QLabel{text("To use another device, change the default in your system sound settings, "
+                            "then restart ToneFerry."),
+                       output}
+        };
+        guidance->setWordWrap(true);
+        details->addWidget(guidance);
+        layout->addWidget(output);
+        layout->addStretch(1);
+        settingsCategories_.addWidget(devices);
+        openDevices_.setObjectName(QStringLiteral("openOutputSettings"));
+        openDevices_.setAccessibleName(text("Open audio device settings"));
+        connect(&openDevices_, &QPushButton::clicked, this, [this] { open_settings(2); });
+        refresh_device_settings();
+    }
+
+    void refresh_device_settings()
+    {
+        const auto& snapshot{playback_.state().snapshot_};
+        const auto* output{session_.opened_audio_output()};
+        using enum domain::ErrorCode;
+        const bool error{deviceStartupFailed_ || snapshot.state_ == arch::LocalPlaybackState::OutputClosed ||
+                         snapshot.error_ == AudioDeviceUnavailable ||
+                         snapshot.messageKey_.starts_with("audio.output_")};
+        /* en: The bound output is the route opened by Audio, never a fresh system-default lookup from UI.
+           zh_CN: 使用 Audio 已打开的路由，而不是由 UI 重新查询系统默认设备。 */
+        const auto name{output && !output->deviceName_.empty() ? QString::fromUtf8(output->deviceName_) : QString{}};
+        const auto title{error ? (name.isEmpty() ? text("Audio output unavailable") : text("Unavailable: %1").arg(name))
+                         : !output        ? text("No output has been opened")
+                         : name.isEmpty() ? text("System default device (name not reported)")
+                                          : name};
+        const auto details{
+            error ? text("Check the default output and restart ToneFerry.")
+            : output
+                ? text("Negotiated format: %1 Hz · %2")
+                      .arg(output->format_.sampleRate_)
+                      .arg(output->format_.layout_ == core::audio::ChannelLayout::Mono ? text("Mono") : text("Stereo"))
+                : text("The device is selected when the audio session starts.")};
+        if (deviceName_.text() != title)
+            deviceName_.setText(title);
+        if (deviceDetails_.text() != details)
+            deviceDetails_.setText(details);
+        openDevices_.setText(error ? text("Output unavailable") : text("Output"));
     }
 
     void refresh_settings_source()
@@ -1778,6 +1859,7 @@ private:
                                         snapshot.state_ == Seeking || snapshot.state_ == Pausing ||
                                         snapshot.state_ == Resuming || snapshot.state_ == Stopping);
         refresh_queue(snapshot.queue_, previousItem != snapshot.queue_.playbackItem_);
+        refresh_device_settings();
         if (fullscreen_.isVisible())
             refresh_fullscreen();
         render_home(
@@ -2616,6 +2698,11 @@ private:
     QStackedWidget                 settingsCategories_{&settingsPage_};
     QPushButton                    appearanceCategory_{text("Appearance"), &settingsPage_};
     QPushButton                    sourcesCategory_{text("Sources"), &settingsPage_};
+    QPushButton                    devicesCategory_{text("Devices"), &settingsPage_};
+    QLabel                         deviceName_{&settingsPage_};
+    QLabel                         deviceDetails_{&settingsPage_};
+    ShellButton                    openDevices_{text("Output"), this};
+    bool                           deviceStartupFailed_{};
     QComboBox                      settingsFontScale_{&settingsPage_};
     QLabel                         settingsFontStatus_{&settingsPage_};
     QComboBox                      settingsMotion_{&settingsPage_};

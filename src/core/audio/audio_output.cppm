@@ -237,6 +237,16 @@ public:
      * zh_CN: 查询当前默认设备；没有默认设备时返回空值。
      */
     [[nodiscard]] virtual OptionalDevice default_device() const = 0;
+
+    /** en: On the Audio domain, return the owned display name of the successfully opened device, not the
+     * current system default. Empty means unavailable or not reported by the backend. No device is opened.
+     * zh_CN: 在 Audio 域返回已成功打开设备的自有显示名称，而非系统当前默认设备。空串表示不可用或后端未报告。
+     * 此调用不开设备。 */
+    [[nodiscard]] virtual std::string opened_device_name() const
+    {
+        return {};
+    }
+
     /**
      * @brief Opens the requested route and returns the actual PCM format; never falls back from Fixed.
      * zh_CN: 打开指定路由并返回实际协商的 PCM 格式；固定设备不可用时不回退。

@@ -85,7 +85,10 @@ Status CompositionRoot::start(audio::PcmFormat format)
                                                    {
                                                        return std::unexpected(std::move(negotiated.error()));
                                                    }
-                                                   outputFormat_ = *negotiated;
+                                                   /* en: Capture the negotiated route on Audio before admission; the
+                                                      owner never queries hardware to present these details.
+                                                      zh_CN: 在准入前由 Audio 捕获协商后的路由；拥有者呈现时不查询硬件。 */
+                                                   openedAudio_ = {output_->opened_device_name(), *negotiated};
                                                    return {};
                                                })};
             !opened)
@@ -107,6 +110,11 @@ Status CompositionRoot::start(audio::PcmFormat format)
 bool CompositionRoot::accepts_commands() const noexcept
 {
     return state_ == State::Running;
+}
+
+const OpenAudioOutput* CompositionRoot::opened_audio_output() const noexcept
+{
+    return accepts_commands() ? &openedAudio_ : nullptr;
 }
 
 Status CompositionRoot::dispatch(const std::function<Status()>& command)
@@ -142,7 +150,7 @@ Status CompositionRoot::post_audio(domain::OperationContext context, AudioWork w
     return post(
         WorkerDomain::Audio, std::move(context),
         [this, work = std::move(work)](const domain::OperationContext& operation, std::stop_token stop) mutable {
-            return work(*output_, outputFormat_, operation, stop);
+            return work(*output_, openedAudio_.format_, operation, stop);
         },
         std::move(completion));
 }
