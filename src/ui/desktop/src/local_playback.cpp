@@ -1,6 +1,7 @@
 module;
 
 #include <QAccessible>
+#include <QApplication>
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -8,6 +9,7 @@ module;
 #include <QFileInfo>
 #include <QFont>
 #include <QFrame>
+#include <QGraphicsOpacityEffect>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QKeyEvent>
@@ -17,11 +19,13 @@ module;
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPointer>
+#include <QPropertyAnimation>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QStyle>
 #include <QStyleOptionSlider>
 #include <QTabWidget>
 #include <QTimer>
@@ -43,6 +47,187 @@ namespace app         = core::application;
 namespace domain      = core::domain;
 namespace arch        = platform::arch;
 using LocalPlaybackVM = PlaybackViewModel<arch::LocalPlaybackSession>;
+
+class StageControls final : public QObject, private QAccessible::ActivationObserver
+{
+public:
+    StageControls(QWidget& owner, QWidget& slot, QWidget& frame, QWidget& stage, QWidget& queue, QWidget& timing,
+                  QCheckBox& reduceMotion)
+        : QObject{&owner}, owner_{owner}, slot_{slot}, frame_{frame}, stage_{stage}, panels_{&queue, &timing},
+          reduceMotion_{reduceMotion}
+    {
+        frame_.setObjectName(QStringLiteral("playbackControls"));
+        frame_.setGraphicsEffect(effect_);
+        effect_->setOpacity(1.0);
+        effect_->setEnabled(false);
+        idle_.setObjectName(QStringLiteral("fullscreenControlsIdle"));
+        idle_.setInterval(3000);
+        idle_.setSingleShot(true);
+        idle_.setTimerType(Qt::PreciseTimer);
+        /* en: Mouse tracking on the stage and shared controls delivers hover motion even without a button pressed.
+           zh_CN: 让舞台和共享控制栏接收无按键的鼠标移动。 */
+        for (auto* root : {&stage_, &frame_})
+        {
+            root->setMouseTracking(true);
+            for (auto* child : root->findChildren<QWidget*>())
+                child->setMouseTracking(true);
+        }
+        owner_.setMouseTracking(true);
+        slot_.setMouseTracking(true);
+        connect(&idle_, &QTimer::timeout, this, [this] { begin_fade(); });
+        connect(&fade_, &QPropertyAnimation::finished, this, [this] {
+            if (active_ && !pinned())
+            {
+                /* en: Keep the exact laid-out height while hidden, not just the frame's unconstrained size hint.
+                   zh_CN: 隐藏后保持实际布局高度，而不是只保留控制栏未约束的建议尺寸。 */
+                slot_.setFixedHeight(slot_.height());
+                frame_.hide();
+                effect_->setEnabled(false);
+            }
+            else
+                reveal();
+        });
+        connect(&reduceMotion_, &QCheckBox::toggled, this, [this] { activity(); });
+        connect(qApp, &QApplication::focusChanged, this, [this](QWidget* from, QWidget* to) {
+            if (belongs(from) || belongs(to))
+                activity();
+        });
+        QAccessible::installActivationObserver(this);
+        qApp->installEventFilter(this);
+    }
+
+    ~StageControls() override
+    {
+        qApp->removeEventFilter(this);
+        QAccessible::removeActivationObserver(this);
+    }
+
+    void set_active(bool active)
+    {
+        active_ = active;
+        activity();
+    }
+
+    void keep_for_status(bool keep)
+    {
+        if (std::exchange(statusPinned_, keep) != keep)
+            activity();
+    }
+
+private:
+    void accessibilityActiveChanged(bool active) override
+    {
+        QMetaObject::invokeMethod(this, [this, active] {
+            accessibilityActive_ = active;
+            activity();
+        });
+    }
+
+    bool belongs(const QWidget* child) const
+    {
+        for (auto* widget = child; widget; widget = widget->parentWidget())
+            if (widget == &owner_)
+                return true;
+        return false;
+    }
+
+    bool pinned() const
+    {
+        const auto* focus{QApplication::focusWidget()};
+        return statusPinned_ || reduceMotion_.isChecked() || accessibilityActive_ || QAccessible::isActive() ||
+               frame_.style()->styleHint(QStyle::SH_Widget_Animation_Duration, nullptr, &frame_) == 0 ||
+               focus == &frame_ || (focus && frame_.isAncestorOf(focus)) ||
+               std::ranges::any_of(panels_, [](const QWidget* panel) { return panel->isVisible(); }) ||
+               belongs(QApplication::activePopupWidget()) || belongs(QApplication::activeModalWidget());
+    }
+
+    bool eventFilter(QObject* target, QEvent* event) override
+    {
+        if (!active_)
+            return false;
+        auto* widget{qobject_cast<QWidget*>(target)};
+        if (belongs(widget))
+        {
+            switch (event->type())
+            {
+            case QEvent::MouseMove:
+            case QEvent::MouseButtonPress:
+            case QEvent::Wheel:
+            case QEvent::ShortcutOverride:
+            case QEvent::KeyPress:
+                activity();
+                break;
+            case QEvent::Show:
+            case QEvent::Hide:
+            case QEvent::StyleChange:
+                if (widget == &frame_ && event->type() != QEvent::StyleChange)
+                    break;
+                if (widget == &owner_ || widget == &frame_ || std::ranges::contains(panels_, widget) ||
+                    widget->isWindow())
+                {
+                    /* en: Popup state and effective visibility can settle after the event filter runs.
+                       zh_CN: 弹窗状态或实际可见性可能在事件过滤器返回后才更新。 */
+                    QMetaObject::invokeMethod(
+                        this,
+                        [this] {
+                            if (active_)
+                                activity();
+                        },
+                        Qt::QueuedConnection);
+                }
+                break;
+            default:
+                break;
+            }
+        }
+        return false;
+    }
+
+    void reveal()
+    {
+        fade_.stop();
+        effect_->setOpacity(1.0);
+        effect_->setEnabled(false);
+        if (frame_.isHidden())
+        {
+            slot_.setMinimumHeight(0);
+            slot_.setMaximumHeight(QWIDGETSIZE_MAX);
+            frame_.show();
+        }
+    }
+
+    void activity()
+    {
+        idle_.stop();
+        reveal();
+        if (active_ && !pinned())
+            idle_.start();
+    }
+
+    void begin_fade()
+    {
+        if (!active_ || pinned())
+            return;
+        effect_->setEnabled(true);
+        fade_.setDuration(150);
+        fade_.setStartValue(1.0);
+        fade_.setEndValue(0.0);
+        fade_.start();
+    }
+
+    QWidget&                owner_;
+    QWidget&                slot_;
+    QWidget&                frame_;
+    QWidget&                stage_;
+    std::array<QWidget*, 2> panels_;
+    const QCheckBox&        reduceMotion_;
+    QGraphicsOpacityEffect* effect_{new QGraphicsOpacityEffect{&frame_}};
+    QPropertyAnimation      fade_{effect_, "opacity"};
+    QTimer                  idle_{this};
+    bool                    active_{};
+    bool                    statusPinned_{};
+    bool                    accessibilityActive_{};
+};
 
 class SeekSlider final : public QSlider
 {
@@ -228,7 +413,11 @@ public:
         homeRecent_.hide();
         setup_queue();
         home->addStretch();
-        auto* player{new QFrame{this}};
+        auto* playerSlot{new QWidget{this}};
+        auto* playerLayout{new QVBoxLayout{playerSlot}};
+        playerLayout->setContentsMargins(0, 0, 0, 0);
+        auto* player{new QFrame{playerSlot}};
+        playerLayout->addWidget(player);
         player->setFrameShape(QFrame::StyledPanel);
         auto* bottom{new QVBoxLayout{player}};
         title_.setObjectName(QStringLiteral("playbackTitle"));
@@ -314,7 +503,7 @@ public:
         pause_.setEnabled(false);
         bottom->addWidget(&stop_);
         setup_fullscreen(*shell, *bottom);
-        shell->addWidget(player);
+        shell->addWidget(playerSlot);
         shell->addWidget(&queueStatus_);
         stop_.setObjectName(QStringLiteral("stopPlayback"));
         stop_.setEnabled(false);
@@ -575,6 +764,8 @@ public:
             }
         });
         connect(&pages_, &QTabWidget::currentChanged, this, [this] { load_page(); });
+        stageControls_ = std::make_unique<StageControls>(*this, *playerSlot, *player, fullscreen_, stageQueue_,
+                                                         lyricsOffsetPanel_, reduceStageMotion_);
     }
 
     ~Impl() override
@@ -661,6 +852,7 @@ public:
         fontPump_.stop();
         libraryPump_.stop();
         followLyrics_.stop();
+        stageControls_->set_active(false);
         ++pageRequest_;
         fontScale_.setEnabled(false);
         toggle_.setEnabled(false);
@@ -714,6 +906,9 @@ private:
         header->addStretch();
         header->addWidget(new QLabel{text("Now playing"), &fullscreen_});
         header->addWidget(&lyricsTiming_);
+        reduceStageMotion_.setObjectName(QStringLiteral("fullscreenReduceMotion"));
+        reduceStageMotion_.setToolTip(text("Keep playback controls visible while using full-screen playback"));
+        header->addWidget(&reduceStageMotion_);
         stage->addLayout(header);
         auto* timing{new QVBoxLayout{&lyricsOffsetPanel_}};
         timing->setContentsMargins(0, 0, 0, 0);
@@ -806,6 +1001,7 @@ private:
         openFullscreen_.setVisible(!visible);
         fullscreen_.setVisible(visible);
         leaveFullscreenShortcut_.setEnabled(visible);
+        stageControls_->set_active(visible);
         if (visible)
         {
             closeFullscreen_.setFocus();
@@ -998,6 +1194,10 @@ private:
         auto       polled{session_.poll()};
         playback_.apply(std::move(polled), session_.plugins().local_source_state(), startup);
         const auto& snapshot{playback_.state().snapshot_};
+        using enum arch::LocalPlaybackState;
+        stageControls_->keep_for_status(snapshot.error_.has_value() || snapshot.state_ == Opening ||
+                                        snapshot.state_ == Seeking || snapshot.state_ == Pausing ||
+                                        snapshot.state_ == Resuming || snapshot.state_ == Stopping);
         refresh_queue(snapshot.queue_, previousItem != snapshot.queue_.playbackItem_);
         if (fullscreen_.isVisible())
             refresh_fullscreen();
@@ -1850,6 +2050,7 @@ private:
     QPushButton                    openQueue_{text("Queue"), this};
     QShortcut                      queueShortcut_{QKeySequence{Qt::CTRL | Qt::Key_L}, this};
     QPushButton                    lyricsTiming_{text("Lyrics timing…"), &fullscreen_};
+    QCheckBox                      reduceStageMotion_{text("Reduce motion"), &fullscreen_};
     QWidget                        lyricsOffsetPanel_{&fullscreen_};
     QLabel                         lyricsOffsetValue_{&lyricsOffsetPanel_};
     QLabel                         lyricsOffsetStatus_{&lyricsOffsetPanel_};
@@ -1886,6 +2087,7 @@ private:
     QPushButton                        next_{text("Next"), this};
     std::optional<domain::QueueItemId> dragItem_;
     std::optional<app::QueueInsertion> queueInsertion_;
+    std::unique_ptr<StageControls>     stageControls_;
 };
 
 LocalPlayback::LocalPlayback(arch::LocalPlaybackSession& session, LocalPlaybackVM& playback,
