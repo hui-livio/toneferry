@@ -223,6 +223,11 @@ public:
         return mock_.default_device();
     }
 
+    [[nodiscard]] std::string opened_device_name() const override
+    {
+        return mock_.active_device_id().empty() ? std::string{} : "Opened test output";
+    }
+
     [[nodiscard]] domain::Result<audio::PcmFormat> open(audio::DeviceSelection selection,
                                                         audio::PcmFormat       requested) override
     {
@@ -304,6 +309,19 @@ constexpr std::array kNormalOrder{
     Step::Quiesce,     Step::StopPlugin,  Step::Save,         Step::StopAudio,
     Step::CloseAudio,  Step::Checkpoint,  Step::CloseStorage, Step::ReleasePlatform,
 };
+
+TEST_CASE("composition_root publishes the opened output without querying the current default", "[core][lifecycle]")
+{
+    Fixture fixture;
+    CHECK(fixture.root_.opened_audio_output() == nullptr);
+    REQUIRE(fixture.root_.start(kFormat));
+    const auto* output{fixture.root_.opened_audio_output()};
+    REQUIRE(output);
+    CHECK(output->deviceName_ == "Opened test output");
+    CHECK(output->format_ == kFormat);
+    REQUIRE(fixture.root_.shutdown());
+    CHECK(fixture.root_.opened_audio_output() == nullptr);
+}
 
 TEST_CASE("composition_root.admission_and_shutdown_order", "[core][lifecycle]")
 {

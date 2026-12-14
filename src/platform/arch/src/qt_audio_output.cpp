@@ -214,6 +214,11 @@ public:
         });
     }
 
+    [[nodiscard]] std::string opened_device_name() const override
+    {
+        return format_ && !lost_.load() ? openedDeviceName_ : std::string{};
+    }
+
     [[nodiscard]] domain::Result<audio::PcmFormat> open(audio::DeviceSelection selection,
                                                         audio::PcmFormat       requested) override
     {
@@ -284,6 +289,7 @@ public:
                              });
             QObject::connect(sink.get(), &QAudioSink::stateChanged, sink.get(),
                              [this](QtAudio::State state) { state_.store(state); });
+            openedDeviceName_ = device.description().toUtf8().toStdString();
             sink->setVolume(gain_);
             sink_ = std::move(sink);
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
@@ -416,6 +422,7 @@ public:
             });
             buffer_.reset();
             format_.reset();
+            openedDeviceName_.clear();
             lost_.store(false);
         }
     }
@@ -459,6 +466,7 @@ private:
 #endif
     std::shared_ptr<detail::QtOutputBuffer> buffer_;
     std::optional<audio::PcmFormat>         format_;
+    std::string                             openedDeviceName_;
     float                                   gain_{1.0F};
 };
 

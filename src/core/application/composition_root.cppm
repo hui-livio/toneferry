@@ -67,6 +67,14 @@ public:
 
 class PlaybackCommands;
 
+/** en: Output details captured after opening audio. Contains no persistent route identifier.
+ * zh_CN: 音频输出打开后捕获的详情，不包含持久化路由标识。 */
+struct OpenAudioOutput
+{
+    std::string      deviceName_;
+    audio::PcmFormat format_;
+};
+
 /**
  * @brief Owns the one-shot lifecycle of a headless composition root.
  * zh_CN: 无 UI 的一次性生命周期组合根，拥有注入的后端；不会自动播放。
@@ -86,6 +94,12 @@ public:
 
     [[nodiscard]] Status start(audio::PcmFormat format);
     [[nodiscard]] bool accepts_commands() const noexcept;
+
+    /** en: On the owner thread, borrow the device and format captured at successful startup. Null unless
+     * running. Does not poll hardware or promise that the device remains connected.
+     * zh_CN: 在拥有者线程借用启动成功时捕获的设备及格式。未运行时为空，不查询硬件，也不保证设备仍然连接。 */
+    [[nodiscard]] const OpenAudioOutput* opened_audio_output() const noexcept;
+
     /**
      * @brief Executes an admitted command synchronously.
      * zh_CN: 同步执行命令；关闭请求应安排在该命令返回后执行。
@@ -144,7 +158,7 @@ private:
     std::unique_ptr<ICompositionServices> services_;
     std::unique_ptr<audio::IAudioOutput>  output_;
     ExecutionWorkers                      workers_;
-    audio::PcmFormat                      outputFormat_{};
+    OpenAudioOutput                       openedAudio_{};
     std::optional<PendingSelection>       pendingSelection_{};
     domain::CancellationToken             cancellation_;
     Status                                shutdownResult_{};

@@ -731,6 +731,11 @@ public:
         return {};
     }
 
+    const app::OpenAudioOutput* opened_audio_output() const noexcept
+    {
+        return closing_ || stopError_ ? nullptr : root_.opened_audio_output();
+    }
+
     std::optional<int> font_scale() const
     {
         if (closing_)
@@ -2497,6 +2502,11 @@ LocalPlaybackSession::~LocalPlaybackSession()
 app::Status LocalPlaybackSession::start()
 {
     return impl_->start();
+}
+
+const app::OpenAudioOutput* LocalPlaybackSession::opened_audio_output() const noexcept
+{
+    return impl_->opened_audio_output();
 }
 
 std::optional<int> LocalPlaybackSession::font_scale() const
