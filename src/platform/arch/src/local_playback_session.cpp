@@ -223,11 +223,6 @@ public:
         return database_->load_font_scale();
     }
 
-    auto save_scale(int percent, std::int64_t revision)
-    {
-        return database_->set_font_scale(percent, revision);
-    }
-
     data::DatabaseService& database()
     {
         return *database_;
@@ -748,12 +743,38 @@ public:
         return snapshot ? std::optional{snapshot->percent_} : std::nullopt;
     }
 
+    std::optional<domain::AppearancePreferences> appearance() const
+    {
+        if (closing_)
+            return std::nullopt;
+        const auto snapshot{scale_ ? scale_ : services_.startup_scale()};
+        return snapshot ? std::optional{snapshot->appearance_} : std::nullopt;
+    }
+
     app::Status set_font_scale(int percent, std::function<void(app::Status)> completion)
+    {
+        if (percent < 100 || percent > 200 || percent % 25 != 0)
+            return failure(domain::ErrorCode::InvalidArgument, "settings.invalidScale");
+        return post_appearance(
+            [this, percent](std::int64_t revision) { return services_.database().set_font_scale(percent, revision); },
+            std::move(completion));
+    }
+
+    app::Status set_appearance(domain::AppearancePreferences preferences, std::function<void(app::Status)> completion)
+    {
+        return post_appearance(
+            [this, preferences](std::int64_t revision) {
+                return services_.database().set_appearance(preferences, revision);
+            },
+            std::move(completion));
+    }
+
+    app::Status post_appearance(auto save, std::function<void(app::Status)> completion)
     {
         if (closing_ || !scale_ || !root_.accepts_commands())
             return failure(domain::ErrorCode::InvalidState, "settings.unavailable");
-        if (!completion || percent < 100 || percent > 200 || percent % 25 != 0)
-            return failure(domain::ErrorCode::InvalidArgument, "settings.invalidScale");
+        if (!completion)
+            return failure(domain::ErrorCode::InvalidArgument, "settings.emptyCompletion");
         if (savingScale_)
             return failure(domain::ErrorCode::Busy, "settings.saving");
         /* en: Hand the committed snapshot back through the completion queue; the UI never reads the connection.
@@ -762,9 +783,9 @@ public:
         auto saved{std::make_shared<std::optional<core::data::FontScaleSnapshot>>()};
         auto posted{root_.post(
             app::WorkerDomain::Database, operation(domain::SteadyTimePoint::clock::now() + 5s),
-            [this, saved, percent, revision = scale_->revision_](const domain::OperationContext&,
-                                                                 std::stop_token) -> app::Status {
-                auto result{services_.save_scale(percent, revision)};
+            [this, saved, save, revision = scale_->revision_](const domain::OperationContext&,
+                                                              std::stop_token) -> app::Status {
+                auto result{save(revision)};
                 if (!result)
                 {
                     if (result.error().code_ == domain::ErrorCode::Conflict)
@@ -2486,6 +2507,17 @@ std::optional<int> LocalPlaybackSession::font_scale() const
 app::Status LocalPlaybackSession::set_font_scale(int percent, std::function<void(app::Status)> completion)
 {
     return impl_->set_font_scale(percent, std::move(completion));
+}
+
+std::optional<domain::AppearancePreferences> LocalPlaybackSession::appearance() const
+{
+    return impl_->appearance();
+}
+
+app::Status LocalPlaybackSession::set_appearance(domain::AppearancePreferences    preferences,
+                                                 std::function<void(app::Status)> completion)
+{
+    return impl_->set_appearance(preferences, std::move(completion));
 }
 
 std::optional<domain::TrackId> LocalPlaybackSession::saved_track() const

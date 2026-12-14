@@ -1036,6 +1036,8 @@ public:
         fontScale_.setVisible(canEditScale);
         fontScale_.setEnabled(canEditScale);
         settingsFontScale_.setEnabled(canEditScale);
+        if (const auto appearance{session_.appearance()})
+            apply_appearance(*appearance);
         libraryButton_.setVisible(canEditScale);
         pages_.setTabVisible(pages_.indexOf(&libraryPage_), canEditScale);
         refresh_navigation();
@@ -1165,7 +1167,7 @@ private:
         header->addWidget(&theme_);
         setWindowIcon(QIcon{mark});
         shell.addWidget(&shellHeader_);
-        connect(&theme_, &QComboBox::currentIndexChanged, this, [this] { update_theme(); });
+        connect(&theme_, &QComboBox::activated, this, [this](int index) { choose_theme(index); });
         connect(QApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, [this] {
             if (theme_.currentIndex() == 0)
                 update_theme();
@@ -1256,22 +1258,18 @@ private:
         themeCardLayout->setContentsMargins(16, 14, 16, 14);
         themeCardLayout->addWidget(section_title(text("Theme"), themeCard));
         auto* choices{new QGridLayout{}};
-        auto* group{new QButtonGroup{themeCard}};
+        themeChoices_ = new QButtonGroup{themeCard};
         for (int index{}; index < theme_.count(); ++index)
         {
             auto* choice{
                 new QRadioButton{theme_.itemText(index), themeCard}
             };
-            group->addButton(choice, index);
+            themeChoices_->addButton(choice, index);
             choices->addWidget(choice, index / 2, index % 2);
             if (index == theme_.currentIndex())
                 choice->setChecked(true);
         }
-        connect(group, &QButtonGroup::idClicked, &theme_, &QComboBox::setCurrentIndex);
-        connect(&theme_, &QComboBox::currentIndexChanged, group, [group](int index) {
-            if (auto* choice{group->button(index)})
-                choice->setChecked(true);
-        });
+        connect(themeChoices_, &QButtonGroup::idClicked, this, [this](int index) { choose_theme(index); });
         themeCardLayout->addLayout(choices);
         appearanceLayout->addWidget(themeCard);
 
@@ -1298,16 +1296,30 @@ private:
         textLayout->addWidget(&settingsFontStatus_);
         connect(&settingsFontScale_, &QComboBox::activated, this,
                 [this](int index) { save_font_scale(settingsFontScale_.itemData(index).toInt()); });
-        settingsMotion_.setChecked(reduceStageMotion_.isChecked());
-        connect(&settingsMotion_, &QCheckBox::toggled, &reduceStageMotion_, &QCheckBox::setChecked);
-        connect(&reduceStageMotion_, &QCheckBox::toggled, &settingsMotion_, &QCheckBox::setChecked);
-        textLayout->addWidget(&settingsMotion_);
-        auto* scope{
-            new QLabel{text("Theme and motion apply to this window. Font size is saved locally."), textCard}
+        auto* motionRow{new QHBoxLayout{}};
+        auto* motionLabel{
+            new QLabel{text("&Reduced motion"), textCard}
         };
-        scope->setWordWrap(true);
-        scope->setProperty("toneferryMuted", true);
-        textLayout->addWidget(scope);
+        motionLabel->setBuddy(&settingsMotion_);
+        motionRow->addWidget(motionLabel, 1);
+        settingsMotion_.setObjectName(QStringLiteral("settingsReducedMotion"));
+        settingsMotion_.setAccessibleName(text("Reduced motion"));
+        settingsMotion_.addItems({text("Follow system"), text("On"), text("Off")});
+        motionRow->addWidget(&settingsMotion_);
+        textLayout->addLayout(motionRow);
+        connect(&settingsMotion_, &QComboBox::activated, this, [this](int index) {
+            auto requested{appearance_};
+            requested.motion_ = static_cast<domain::ReducedMotion>(index);
+            save_appearance(requested);
+        });
+        connect(&reduceStageMotion_, &QCheckBox::clicked, this, [this](bool checked) {
+            auto requested{appearance_};
+            requested.motion_ = checked ? domain::ReducedMotion::On : domain::ReducedMotion::Off;
+            save_appearance(requested);
+        });
+        appearanceStatus_.setWordWrap(true);
+        appearanceStatus_.hide();
+        textLayout->addWidget(&appearanceStatus_);
         appearanceLayout->addWidget(textCard);
         appearanceLayout->addStretch(1);
         settingsCategories_.addWidget(appearance);
@@ -1365,6 +1377,61 @@ private:
         settingsSourceAction_.setEnabled(enabled);
         if (enabled && settingsSourceState_.hasFocus() && state != app::PluginViewState::Unavailable)
             settingsSourceAction_.setFocus();
+    }
+
+    void apply_appearance(domain::AppearancePreferences committed)
+    {
+        const bool themeChanged{committed.theme_ != appearance_.theme_};
+        appearance_ = committed;
+        const auto index{static_cast<int>(committed.theme_)};
+        theme_.setCurrentIndex(index);
+        if (auto* choice{themeChoices_->button(index)})
+            choice->setChecked(true);
+        settingsMotion_.setCurrentIndex(static_cast<int>(committed.motion_));
+        reduceStageMotion_.setChecked(committed.motion_ == domain::ReducedMotion::On);
+        if (themeChanged)
+            update_theme();
+    }
+
+    void choose_theme(int index)
+    {
+        auto requested{appearance_};
+        requested.theme_ = static_cast<domain::AppearanceTheme>(index);
+        save_appearance(requested);
+    }
+
+    void save_appearance(domain::AppearancePreferences requested)
+    {
+        apply_appearance(appearance_);
+        if (closing_ || !session_.appearance())
+        {
+            /* en: Startup diagnostics can still preview a theme without an available settings store.
+               zh_CN: 设置存储不可用时，启动诊断界面仍可临时预览主题。 */
+            if (!closing_)
+                apply_appearance(requested);
+            return;
+        }
+        if (requested == appearance_ || fontPump_.isActive())
+            return;
+        appearanceStatus_.setText(text("Saving appearance…"));
+        appearanceStatus_.show();
+        fontPump_.start(10);
+        const auto complete{[window = QPointer<Impl>{this}](app::Status result) {
+            if (!window || window->closing_)
+                return;
+            window->fontPump_.stop();
+            if (const auto committed{window->session_.appearance()})
+                window->apply_appearance(*committed);
+            if (const auto scale{window->session_.font_scale()};
+                scale && !result && result.error().code_ == domain::ErrorCode::Conflict)
+                window->apply_font_scale(*scale);
+            const auto message{result ? text("Appearance saved.") : text("Appearance could not be saved. Try again.")};
+            window->appearanceStatus_.setText(message);
+            if (!result && !window->appearanceStatus_.isVisible())
+                window->show_status(message);
+        }};
+        if (auto submitted{session_.set_appearance(requested, complete)}; !submitted)
+            complete(std::move(submitted));
     }
 
     void update_theme()
@@ -2372,6 +2439,12 @@ private:
     void save_font_scale(int percent)
     {
         const auto saved{session_.font_scale()};
+        if (fontPump_.isActive() && saved)
+        {
+            fontScale_.setCurrentIndex(fontScale_.findData(*saved));
+            settingsFontScale_.setCurrentIndex(settingsFontScale_.findData(*saved));
+            return;
+        }
         if (closing_ || !saved || *saved == percent)
         {
             return;
@@ -2416,6 +2489,8 @@ private:
             if (result || conflict)
             {
                 window->apply_font_scale(*current);
+                if (const auto appearance{window->session_.appearance()})
+                    window->apply_appearance(*appearance);
             }
             const auto message{result     ? text("Font size saved.")
                                : conflict ? text("Font size changed elsewhere. Choose a size again to change it.")
@@ -2543,7 +2618,10 @@ private:
     QPushButton                    sourcesCategory_{text("Sources"), &settingsPage_};
     QComboBox                      settingsFontScale_{&settingsPage_};
     QLabel                         settingsFontStatus_{&settingsPage_};
-    QCheckBox                      settingsMotion_{text("Reduce motion in full-screen playback"), &settingsPage_};
+    QComboBox                      settingsMotion_{&settingsPage_};
+    QLabel                         appearanceStatus_{&settingsPage_};
+    QButtonGroup*                  themeChoices_{};
+    domain::AppearancePreferences  appearance_{};
     QLabel                         settingsSourceState_{&settingsPage_};
     ShellButton                    settingsSourceAction_{text("Local source unavailable"), &settingsPage_};
     QShortcut                      settingsShortcut_{QKeySequence{Qt::CTRL | Qt::Key_Comma}, this};

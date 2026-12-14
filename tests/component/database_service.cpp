@@ -1766,3 +1766,46 @@ TEST_CASE("lyrics rollback command backs up and preserves the legacy audio grant
     REQUIRE((*service)->prepare_lyrics_rollback());
     CHECK((*service)->load_active_local_asset(asset, owner));
 }
+
+TEST_CASE("Appearance settings share the font revision and survive reopening", "[database][settings]")
+{
+    DatabaseDirectory                   files;
+    const domain::AppearancePreferences chosen{domain::AppearanceTheme::Dark, domain::ReducedMotion::On};
+    {
+        const auto db{data::DatabaseService::open(files.data_directory())};
+        REQUIRE(db);
+        const auto initial{(*db)->load_font_scale()};
+        REQUIRE(initial);
+        CHECK(initial->appearance_ == domain::AppearancePreferences{});
+        const auto stored{(*db)->set_appearance(chosen, initial->revision_)};
+        REQUIRE(stored);
+        CHECK(stored->appearance_ == chosen);
+        CHECK(stored->revision_ == 1);
+        const auto stale{(*db)->set_font_scale(125, initial->revision_)};
+        REQUIRE_FALSE(stale);
+        CHECK(stale.error().code_ == domain::ErrorCode::Conflict);
+        const auto scaled{(*db)->set_font_scale(150, stored->revision_)};
+        REQUIRE(scaled);
+        CHECK(scaled->appearance_ == chosen);
+        Probe sql{files.database_path()};
+        sql.execute("CREATE TRIGGER fail_motion BEFORE UPDATE ON settings WHEN NEW.key='appearance.reduceMotion' "
+                    "BEGIN SELECT RAISE(ABORT,'test'); END");
+        const auto failed{
+            (*db)->set_appearance({domain::AppearanceTheme::Light, domain::ReducedMotion::Off}, scaled->revision_)};
+        REQUIRE_FALSE(failed);
+        CHECK(failed.error().code_ == domain::ErrorCode::StorageFailure);
+        sql.execute("DROP TRIGGER fail_motion");
+    }
+    const auto reopened{data::DatabaseService::open(files.data_directory())};
+    REQUIRE(reopened);
+    const auto saved{(*reopened)->load_font_scale()};
+    REQUIRE(saved);
+    CHECK(saved->appearance_ == chosen);
+    CHECK(saved->percent_ == 150);
+    CHECK(saved->revision_ == 2);
+    Probe sql{files.database_path()};
+    sql.execute("UPDATE settings SET value_json='true' WHERE key='appearance.reduceMotion'");
+    const auto invalid{(*reopened)->load_font_scale()};
+    REQUIRE_FALSE(invalid);
+    CHECK(invalid.error().messageKey_ == "settings.reduceMotion");
+}

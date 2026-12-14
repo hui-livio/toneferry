@@ -550,7 +550,29 @@ Result<void> initialize(Database& connection)
     return execute(db, "COMMIT", "database.commitMigration");
 }
 
-constexpr char kFontScaleKey[]{"appearance.fontScale"};
+constexpr char                            kFontScaleKey[]{"appearance.fontScale"};
+constexpr char                            kThemeKey[]{"appearance.theme"};
+constexpr char                            kMotionKey[]{"appearance.reduceMotion"};
+constexpr std::array<std::string_view, 4> kThemes{R"("system")", R"("light")", R"("dark")", R"("highContrast")"};
+constexpr std::array<std::string_view, 3> kMotion{R"("system")", R"("on")", R"("off")"};
+
+std::string_view trim_json(std::string_view json)
+{
+    constexpr std::string_view kWhitespace{" \t\r\n"};
+    const auto                 first{json.find_first_not_of(kWhitespace)};
+    return first == json.npos ? std::string_view{} : json.substr(first, json.find_last_not_of(kWhitespace) - first + 1);
+}
+
+template <typename Choice, std::size_t N>
+bool decode_setting(std::string_view token, const std::array<std::string_view, N>& choices, Choice& value)
+{
+    const auto found{std::ranges::find(choices, token)};
+    if (found == choices.end())
+        return false;
+    value = static_cast<Choice>(found - choices.begin());
+    return true;
+}
+
 constexpr char kRecordPlayHistoryKey[]{"privacy.recordPlayHistory"};
 
 bool valid_font_scale(int percent)
@@ -573,21 +595,17 @@ Result<FontScaleSnapshot> read_font_scale(sqlite3* db)
             return failure(ErrorCode::StorageFailure, "settings.revision");
         }
         snapshot.revision_ = std::max(snapshot.revision_, row.revision);
+        const auto token{trim_json(row.value_json)};
+        if (row.key == kThemeKey && !decode_setting(token, kThemes, snapshot.appearance_.theme_))
+            return failure(ErrorCode::StorageFailure, "settings.theme");
+        if (row.key == kMotionKey && !decode_setting(token, kMotion, snapshot.appearance_.motion_))
+            return failure(ErrorCode::StorageFailure, "settings.reduceMotion");
         if (row.key != kFontScaleKey)
-        {
             continue;
-        }
-        /* en: Only the five integer tokens are valid, optionally surrounded by JSON whitespace. Do not coerce
-           strings, decimals, embedded NULs or noncanonical leading zeros to a supported percentage.
-           zh_CN: 仅接受五个整数字面量，前后可有 JSON 空白。禁止将字符串、小数、内嵌 NUL 或前导零转为有效百分比。 */
-        const std::string_view     json{row.value_json};
-        constexpr std::string_view kWhitespace{" \t\r\n"};
-        const auto                 first{json.find_first_not_of(kWhitespace)};
-        if (first == json.npos || json.find_last_not_of(kWhitespace) - first != 2)
-        {
+        /* en: Only the supported integer JSON tokens are valid; never coerce strings or fractional values.
+           zh_CN: 只接受受支持的 JSON 整数字面量，不转换字符串或小数。 */
+        if (token.size() != 3)
             return failure(ErrorCode::StorageFailure, "settings.fontScale");
-        }
-        const auto token{json.substr(first, 3)};
         const auto end{token.data() + token.size()};
         const auto parsed{std::from_chars(token.data(), end, snapshot.percent_)};
         if (parsed.ec != std::errc{} || parsed.ptr != end || !valid_font_scale(snapshot.percent_))
@@ -644,7 +662,7 @@ Result<FontScaleSnapshot> write_font_scale(sqlite3* db, int percent, std::int64_
     {
         return failure(ErrorCode::StorageFailure, "settings.write");
     }
-    return FontScaleSnapshot{percent, next};
+    return FontScaleSnapshot{percent, next, previous->appearance_};
 }
 
 std::unexpected<domain::ServiceError> storage_quota_exceeded()
@@ -1353,6 +1371,46 @@ Result<FontScaleSnapshot> DatabaseService::set_font_scale(int percent, std::int6
     }
     return transact(impl_->db_, TransactionMode::Write,
                     [=](sqlite3* db) { return write_font_scale(db, percent, expectedRevision); });
+}
+
+Result<FontScaleSnapshot> DatabaseService::set_appearance(domain::AppearancePreferences preferences,
+                                                          std::int64_t                  expectedRevision)
+{
+    const auto theme{static_cast<std::size_t>(preferences.theme_)};
+    const auto motion{static_cast<std::size_t>(preferences.motion_)};
+    if (expectedRevision < 0 || theme >= kThemes.size() || motion >= kMotion.size())
+        return failure(ErrorCode::InvalidArgument, "settings.argument");
+    return transact(impl_->db_, TransactionMode::Write, [&](sqlite3* db) -> Result<FontScaleSnapshot> {
+        auto previous{read_font_scale(db)};
+        if (!previous)
+            return previous;
+        if (previous->revision_ != expectedRevision)
+            return failure(ErrorCode::Conflict, "settings.conflict");
+        if (previous->appearance_ == preferences)
+            return previous;
+        if (expectedRevision == std::numeric_limits<std::int64_t>::max())
+            return failure(ErrorCode::StorageFailure, "settings.revisionOverflow");
+        const auto revision{expectedRevision + 1};
+        const auto now{wall_time_ms()};
+        /* en: Check the shared revision under the write lock; both keys commit or roll back together.
+           zh_CN: 在写锁内核对共享修订号；两个键一起提交或回滚。 */
+        for (const auto [key, json] : {
+                 std::pair{kThemeKey,  kThemes[theme] },
+                 std::pair{kMotionKey, kMotion[motion]}
+        })
+        {
+            auto saved{write_rows(db, "settings.write", "settings.bind",
+                                  "INSERT INTO settings(key,value_json,revision,updated_at) VALUES (?1,?2,?3,?4) "
+                                  "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,"
+                                  "revision=excluded.revision,updated_at=excluded.updated_at",
+                                  key, json, revision, now)};
+            if (!saved)
+                return std::unexpected(std::move(saved.error()));
+            if (sqlite3_changes(db) != 1)
+                return failure(ErrorCode::StorageFailure, "settings.write");
+        }
+        return FontScaleSnapshot{previous->percent_, revision, preferences};
+    });
 }
 
 Result<std::int32_t> DatabaseService::load_lyrics_offset(domain::TrackId track) const

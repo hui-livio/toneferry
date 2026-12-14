@@ -14,6 +14,35 @@ export namespace tone_ferry::core::domain
  * zh_CN: 持久化用户歌词偏移的绝对值上限（含端点），单位为毫秒。 */
 inline constexpr std::int32_t kMaxLyricsOffsetMs{10'000};
 
+/** en: Explicit desktop appearance selections; System follows the platform's default.
+ * zh_CN: 桌面外观选项；System 跟随平台默认。 */
+enum class AppearanceTheme : std::uint8_t
+{
+    System,
+    Light,
+    Dark,
+    HighContrast
+};
+
+/** en: Stored motion preference. On reduces motion, Off allows it, System follows the platform.
+ * zh_CN: 保存的动效偏好。On 减少动效，Off 允许动效，System 跟随平台。 */
+enum class ReducedMotion : std::uint8_t
+{
+    System,
+    On,
+    Off
+};
+
+/** en: Committed appearance values; absent database keys use these defaults.
+ * zh_CN: 已提交的外观值；数据库缺键时使用这些默认值。 */
+struct AppearancePreferences
+{
+    AppearanceTheme theme_{AppearanceTheme::System};
+    ReducedMotion   motion_{ReducedMotion::System};
+
+    bool operator==(const AppearancePreferences&) const = default;
+};
+
 /** en: Repeat One affects natural completion only; explicit navigation still follows queue order.
  * zh_CN: 单曲循环仅影响自然结束，显式导航仍按队列顺序。 */
 enum class RepeatMode : std::uint8_t

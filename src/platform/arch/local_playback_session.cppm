@@ -140,6 +140,16 @@ public:
     [[nodiscard]] core::application::Status set_font_scale(int                                            percent,
                                                            std::function<void(core::application::Status)> completion);
 
+    /** en: On the owner thread, return committed theme and motion once storage has loaded. No I/O occurs here.
+     * zh_CN: 在拥有者线程读取存储加载后的已提交主题与动效，不执行 I/O。 */
+    [[nodiscard]] std::optional<core::domain::AppearancePreferences> appearance() const;
+
+    /** en: On the owner thread, submit one revision-checked appearance change. Same rejection and completion
+     * rules as set_font_scale; both operations share the same write admission slot.
+     * zh_CN: 在拥有者线程提交一次带版本检查的外观变更；准入与回调规则同 set_font_scale，两个操作共用一个写入槽。 */
+    [[nodiscard]] core::application::Status set_appearance(core::domain::AppearancePreferences            preferences,
+                                                           std::function<void(core::application::Status)> completion);
+
     /** en: Owner-thread callback receiving a committed view or an error. Must not throw.
      * zh_CN: 在拥有者线程接收已提交视图或错误的回调，不得抛异常。 */
     using LibraryCompletion =
