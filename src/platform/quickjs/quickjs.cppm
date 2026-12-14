@@ -107,6 +107,11 @@ public:
     get_lyrics(const core::domain::OperationContext&                                                   operation,
                const std::function<core::domain::Result<void>(const core::domain::OperationContext&)>& loader);
 
+    /** en: On Plugin, report whether the local channel is still open after a call. This does not probe the
+     * Worker or promise that another call will succeed.
+     * zh_CN: 在 Plugin 域查询调用结束后本地通道是否仍打开。不探测 Worker，也不保证下次调用成功。 */
+    [[nodiscard]] bool channel_open() const noexcept;
+
     /** 到期或取消时请求终止和回收子进程。重复调用返回首次关停的结果。 */
     [[nodiscard]] core::domain::Result<void> shutdown(const core::domain::OperationContext& operation);
 

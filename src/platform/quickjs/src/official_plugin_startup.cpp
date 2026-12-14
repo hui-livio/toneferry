@@ -842,6 +842,11 @@ LocalProviderSession::get_lyrics(const domain::OperationContext&                
     return status ? std::move(*reply) : std::move(status);
 }
 
+bool LocalProviderSession::channel_open() const noexcept
+{
+    return state_->channel_ && state_->channel_->get() >= 0;
+}
+
 LocalProviderSession::LocalProviderSession() : state_{std::make_unique<State>()}
 {
 }

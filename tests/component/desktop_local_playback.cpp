@@ -821,6 +821,27 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     CHECK((*current)->timeline_.current_line(1250, (*current)->offsetMs_) == 0);
     CHECK(session.poll().state_ == Playing);
     CHECK(device.starts_ == startCount);
+    const auto cached_files{[] {
+        std::size_t count{};
+        for (const auto& fd : std::filesystem::directory_iterator{"/proc/self/fd"})
+        {
+            std::error_code ignored;
+            if (std::filesystem::read_symlink(fd.path(), ignored).native() == "/memfd:toneferry-lyrics (deleted)")
+                ++count;
+        }
+        return count;
+    }};
+    REQUIRE(cached_files() == 1);
+    REQUIRE(sqlite3_exec(db.get(), "UPDATE lyrics_offsets SET offset_ms=125", nullptr, nullptr, nullptr) == SQLITE_OK);
+    current.reset();
+    REQUIRE(session.load_current_lyrics([&](auto&& result) noexcept { current.emplace(std::move(result)); }));
+    REQUIRE(wait_for([&] {
+        static_cast<void>(session.poll());
+        return current.has_value();
+    }));
+    REQUIRE(*current);
+    CHECK((*current)->offsetMs_ == 125);
+    CHECK(cached_files() == 1);
 
     old.reset();
     REQUIRE(session.load_current_lyrics([&](auto&& result) noexcept { old.emplace(std::move(result)); }));
@@ -843,6 +864,14 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     CHECK(current->error().code_ == domain::ErrorCode::NotFound);
     CHECK(session.poll().state_ == Playing);
     CHECK(device.starts_ == startCount + 1);
+    CHECK(cached_files() == 1);
+    using tone_ferry::core::application::PluginViewState;
+    REQUIRE(session.plugins().set_local_source_enabled(false));
+    REQUIRE(wait_for([&] {
+        static_cast<void>(session.poll());
+        return session.plugins().local_source_state() == PluginViewState::Disabled;
+    }));
+    CHECK(cached_files() == 0);
     REQUIRE(shell.shutdown());
 }
 

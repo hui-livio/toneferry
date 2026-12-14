@@ -13,8 +13,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 if(TARGET toneferry_arch_local_file_host AND TARGET toneferry_platform_ffmpeg)
-    add_library(toneferry_arch_local_lyrics STATIC src/local_lyrics.cpp)
-    target_sources(toneferry_arch_local_lyrics PUBLIC FILE_SET CXX_MODULES FILES local_lyrics.cppm)
+    add_library(toneferry_arch_local_lyrics STATIC src/local_lyrics.cpp src/local_lyrics_cache.cpp)
+    target_sources(toneferry_arch_local_lyrics PUBLIC FILE_SET CXX_MODULES FILES local_lyrics.cppm local_lyrics_cache.cppm)
     target_link_libraries(toneferry_arch_local_lyrics PUBLIC toneferry::core_application toneferry::core_plugin
         PRIVATE toneferry_platform_ffmpeg)
     toneferry_enable_warnings(toneferry_arch_local_lyrics)

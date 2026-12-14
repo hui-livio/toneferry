@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include <stdlib.h>
+#include <sys/resource.h>
 
 import std;
 import ToneFerry.Core.Application;
@@ -10,6 +11,7 @@ import ToneFerry.Core.Plugin;
 import ToneFerry.Platform.Arch.InstanceLock;
 import ToneFerry.Platform.Arch.LocalFileHost;
 import ToneFerry.Platform.Arch.LocalLyrics;
+import ToneFerry.Platform.Arch.LocalLyricsCache;
 import ToneFerry.Platform.FFmpeg.LocalFlacDecoder;
 
 namespace
@@ -243,50 +245,55 @@ TEST_CASE("local lyrics refuses stale operations and receipts revoked while read
     const auto grant{host->authorize({music, "Song", sidecar}, context)};
     REQUIRE(grant);
     bool invoked{};
-    auto result{host->read_lyrics(grant->assetRef_, operation(), [&](auto, auto&) -> domain::Result<std::string> {
-        invoked = true;
-        return "must not read";
-    })};
+    auto result{
+        host->read_lyrics(grant->assetRef_, operation(), [&](auto, auto&, const auto&) -> domain::Result<std::string> {
+            invoked = true;
+            return "must not read";
+        })};
     REQUIRE_FALSE(result);
     CHECK(result.error().code_ == domain::ErrorCode::Forbidden);
     CHECK_FALSE(invoked);
 
     SECTION("cancellation before delivery")
     {
-        result = host->read_lyrics(grant->assetRef_, context, [&](auto, auto&) -> domain::Result<std::string> {
-            context.cancellation_.cancel();
-            return "late lyrics";
-        });
+        result =
+            host->read_lyrics(grant->assetRef_, context, [&](auto, auto&, const auto&) -> domain::Result<std::string> {
+                context.cancellation_.cancel();
+                return "late lyrics";
+            });
         REQUIRE_FALSE(result);
         CHECK(result.error().code_ == domain::ErrorCode::Cancelled);
     }
     SECTION("deadline before delivery")
     {
-        result = host->read_lyrics(grant->assetRef_, context, [&](auto, auto&) -> domain::Result<std::string> {
-            context.deadline_ = domain::SteadyTimePoint::clock::now();
-            return "late lyrics";
-        });
+        result =
+            host->read_lyrics(grant->assetRef_, context, [&](auto, auto&, const auto&) -> domain::Result<std::string> {
+                context.deadline_ = domain::SteadyTimePoint::clock::now();
+                return "late lyrics";
+            });
         REQUIRE_FALSE(result);
         CHECK(result.error().code_ == domain::ErrorCode::DeadlineExceeded);
     }
     SECTION("in-place sidecar edit after opening the input")
     {
-        result = host->read_lyrics(
-            grant->assetRef_, context, [&](auto, audio::IByteStream& input) -> domain::Result<std::string> {
-                files.make_text("Song.lrc", "a different size and text");
-                std::array<std::byte, 32> buffer{};
-                return input.read(buffer).transform([](const auto&) { return std::string{"must not be delivered"}; });
-            });
+        result = host->read_lyrics(grant->assetRef_, context,
+                                   [&](auto, audio::IByteStream& input, const auto&) -> domain::Result<std::string> {
+                                       files.make_text("Song.lrc", "a different size and text");
+                                       std::array<std::byte, 32> buffer{};
+                                       return input.read(buffer).transform(
+                                           [](const auto&) { return std::string{"must not be delivered"}; });
+                                   });
         REQUIRE_FALSE(result);
         CHECK(result.error().code_ == domain::ErrorCode::IntegrityFailure);
     }
     SECTION("revocation through a different host")
     {
         auto revoker{durable_host(**db)};
-        result = host->read_lyrics(grant->assetRef_, context, [&](auto, auto&) -> domain::Result<std::string> {
-            REQUIRE(revoker->revoke_asset(grant->asset_, operation()));
-            return "late lyrics";
-        });
+        result =
+            host->read_lyrics(grant->assetRef_, context, [&](auto, auto&, const auto&) -> domain::Result<std::string> {
+                REQUIRE(revoker->revoke_asset(grant->asset_, operation()));
+                return "late lyrics";
+            });
         REQUIRE_FALSE(result);
         CHECK(result.error().code_ == domain::ErrorCode::Forbidden);
         const auto reissued{host->reissue_asset_ref(grant->asset_, operation())};
@@ -319,5 +326,149 @@ TEST_CASE("local lyrics bounds embedded values and supports plain tags", "[lyric
         CHECK(failed.error().code_ == domain::ErrorCode::InvalidArgument);
         CHECK(failed.error().messageKey_ == "lyrics.limit");
     }
+}
+
+using LyricsKey  = plugin::LocalMediaHost::LyricsCacheKey;
+using LyricsKind = plugin::LocalMediaHost::LyricsInputKind;
+
+LyricsKey cache_key(plugin::LocalMediaHost& host, const plugin::AssetRef& ref, const domain::OperationContext& context)
+{
+    std::optional<LyricsKey> found;
+    REQUIRE(host.read_lyrics(ref, context, [&](auto, auto&, const auto& key) -> domain::Result<std::string> {
+        found = key;
+        return "key probe";
+    }));
+    REQUIRE(found);
+    return std::move(*found);
+}
+
+TEST_CASE("local lyrics cache reuses only the matching authorized file revision",
+          "[lyrics][local-lyrics][lyrics-cache]")
+{
+    LyricsFiles files;
+    auto        host{arch::make_local_file_host()};
+    const auto  context{operation()};
+    const auto  music{files.make_audio("LYRICS=[00:01]embedded")};
+    const auto  sidecar{files.make_text("Song.lrc", "[00:01]original")};
+    const auto  grant{host->authorize({music, "Song", sidecar}, context)};
+    REQUIRE(grant);
+    arch::LocalLyricsCache cache;
+    const auto             key{cache_key(*host, grant->assetRef_, context)};
+    CHECK(key.asset_ == grant->asset_);
+    CHECK(key.provider_ == *context.provider_);
+    CHECK(key.kind_ == LyricsKind::Sidecar);
+    CHECK_FALSE(cache.find(key));
+
+    const auto first{arch::load_local_lyrics(*host, grant->assetRef_, context, &cache)};
+    REQUIRE(first);
+    CHECK(cache.find(key) == "[00:01]original");
+    /* en: Seed distinguishable valid text under the verified key to prove the read is served by the cache.
+       zh_CN: 在已验权键下放入可区分的合法文本，证明读取确实命中缓存。 */
+    cache.remember(key, "[00:02]cached value");
+    const auto cached{arch::load_local_lyrics(*host, grant->assetRef_, context, &cache)};
+    REQUIRE(cached);
+    CHECK(cached->lines().front().text_ == "cached value");
+
+    SECTION("same-sized edit with restored modification time does not hit")
+    {
+        const auto time{fs::last_write_time(sidecar)};
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+        files.make_text("Song.lrc", "[00:01]modified");
+        fs::last_write_time(sidecar, time);
+        CHECK(cache_key(*host, grant->assetRef_, context) != key);
+        const auto refreshed{arch::load_local_lyrics(*host, grant->assetRef_, context, &cache)};
+        REQUIRE(refreshed);
+        CHECK(refreshed->lines().front().text_ == "modified");
+    }
+    SECTION("revocation denies old cached text")
+    {
+        REQUIRE(host->revoke(grant->assetRef_, context));
+        const auto revoked{arch::load_local_lyrics(*host, grant->assetRef_, context, &cache)};
+        REQUIRE_FALSE(revoked);
+        CHECK(revoked.error().code_ == domain::ErrorCode::NotFound);
+        const auto reissued{host->reissue_asset_ref(grant->asset_, operation())};
+        REQUIRE_FALSE(reissued);
+        CHECK(reissued.error().code_ == domain::ErrorCode::Forbidden);
+    }
+    SECTION("sidecar replacement during cache lookup suppresses a successful result")
+    {
+        const auto replaced{host->read_lyrics(grant->assetRef_, context,
+                                              [&](auto, auto&, const auto& activeKey) -> domain::Result<std::string> {
+                                                  REQUIRE(activeKey == key);
+                                                  auto hit{cache.find(*activeKey)};
+                                                  REQUIRE(hit);
+                                                  fs::rename(sidecar, files.root() / "Previous.lrc");
+                                                  files.make_text("Song.lrc", "[00:01]new file");
+                                                  return std::move(*hit);
+                                              })};
+        REQUIRE_FALSE(replaced);
+        CHECK(replaced.error().code_ == domain::ErrorCode::IntegrityFailure);
+        const auto denied{arch::load_local_lyrics(*host, grant->assetRef_, context, &cache)};
+        REQUIRE_FALSE(denied);
+        CHECK(denied.error().code_ == domain::ErrorCode::IntegrityFailure);
+    }
+    SECTION("malformed cached text is refreshed from the authorized source")
+    {
+        cache.remember(key, "[00:90]malformed");
+        const auto refreshed{arch::load_local_lyrics(*host, grant->assetRef_, context, &cache)};
+        REQUIRE(refreshed);
+        CHECK(refreshed->lines().front().text_ == "original");
+        CHECK(cache.find(key) == "[00:01]original");
+    }
+}
+
+TEST_CASE("local lyrics cache bounds anonymous files by bytes and recency", "[lyrics][lyrics-cache]")
+{
+    const auto owner{domain::ProviderId{"toneferry.local-file"}};
+    const auto asset{domain::LocalAssetId{domain::Uuid::random_v4()}};
+    const auto key{
+        [&](unsigned number) { return LyricsKey{owner, asset, LyricsKind::Embedded, std::to_string(number)}; }};
+    arch::LocalLyricsCache cache;
+    for (unsigned index{}; index < 32; ++index)
+        cache.remember(key(index), "small");
+    REQUIRE(cache.find(key(0)) == "small");
+    cache.remember(key(32), "new");
+    CHECK_FALSE(cache.find(key(1)));
+    CHECK(cache.find(key(0)) == "small");
+
+    cache.clear();
+    CHECK_FALSE(cache.find(key(0)));
+    const std::string large(app::kMaxLyricsTextBytes, 'L');
+    for (unsigned index{}; index < 9; ++index)
+        cache.remember(key(index), large);
+    CHECK_FALSE(cache.find(key(0)));
+    REQUIRE(cache.find(key(1)) == large);
+    REQUIRE(cache.find(key(8)) == large);
+    cache.remember(key(20), large + 'x');
+    CHECK_FALSE(cache.find(key(20)));
+    auto other{key(8)};
+    other.provider_ = domain::ProviderId{"different"};
+    CHECK_FALSE(cache.find(other));
+    other       = key(8);
+    other.kind_ = LyricsKind::Sidecar;
+    CHECK_FALSE(cache.find(other));
+}
+
+TEST_CASE("local lyrics cache treats anonymous file creation failure as a miss", "[lyrics][lyrics-cache]")
+{
+    arch::LocalLyricsCache cache;
+    const LyricsKey key{domain::ProviderId{"toneferry.local-file"}, domain::LocalAssetId{domain::Uuid::random_v4()},
+                        LyricsKind::Sidecar, "original"};
+    auto            missing{key};
+    missing.revision_ = "different";
+    cache.remember(key, "plain text");
+    REQUIRE(cache.find(key) == "plain text");
+    struct rlimit previous{};
+    REQUIRE(::getrlimit(RLIMIT_NOFILE, &previous) == 0);
+    auto lowered{previous};
+    lowered.rlim_cur = 0;
+    const auto loweredStatus{::setrlimit(RLIMIT_NOFILE, &lowered)};
+    if (loweredStatus == 0)
+        cache.remember(missing, "new");
+    const auto restoredStatus{::setrlimit(RLIMIT_NOFILE, &previous)};
+    REQUIRE(loweredStatus == 0);
+    REQUIRE(restoredStatus == 0);
+    CHECK_FALSE(cache.find(missing));
+    CHECK(cache.find(key) == "plain text");
 }
 } /* namespace */
