@@ -746,7 +746,9 @@ public:
            zh_CN: 在连接所属的执行域检查，避免与同一连接上的设置事务并发。 */
         return root_.post(
             app::WorkerDomain::Database, operation(domain::SteadyTimePoint::clock::now() + 5s),
-            [this](const domain::OperationContext&, std::stop_token) { return services_.database().health(); },
+            [this](const domain::OperationContext& context, std::stop_token stop) {
+                return services_.database().health(context, stop);
+            },
             [completion = std::move(completion)](domain::OperationId, app::Status result) mutable noexcept {
                 completion(std::move(result));
             });

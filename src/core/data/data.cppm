@@ -167,6 +167,12 @@ public:
      */
     [[nodiscard]] domain::Result<void> health() const;
 
+    /** en: Runs a read-only check on the owning Database lane. Observes request expiry and cancellation and the
+     * worker stop token during SQLite scans and lock waits. Returns Cancelled or DeadlineExceeded on interruption.
+     * zh_CN: 在拥有连接的 Database 域执行只读检查；SQLite 扫描和锁等待期间观察请求到期、取消及工作线程的停止令牌。
+     * 中断时返回 Cancelled 或 DeadlineExceeded。 */
+    [[nodiscard]] domain::Result<void> health(const domain::OperationContext& context, std::stop_token stop) const;
+
     /**
      * en: Creates an independent, integrity-checked SQLite Online Backup in the private backups directory.
      * The caller holds the application instance lock and runs this on the Database domain. Existing backups

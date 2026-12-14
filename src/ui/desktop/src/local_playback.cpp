@@ -27,6 +27,7 @@ module;
 #include <QPropertyAnimation>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QResizeEvent>
 #include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -643,10 +644,22 @@ public:
         auto* player{new QFrame{playerSlot}};
         playerLayout->addWidget(player);
         player->setFrameShape(QFrame::StyledPanel);
-        auto* bottom{new QHBoxLayout{player}};
-        bottom->setContentsMargins(16, 10, 16, 10);
-        bottom->setSpacing(16);
-        auto* summary{new QHBoxLayout{}};
+        playerColumns_ = new QBoxLayout{QBoxLayout::LeftToRight, player};
+        playerColumns_->setContentsMargins(16, 10, 16, 10);
+        playerColumns_->setSpacing(kPlayerColumnGap);
+        const auto group{[this, player] {
+            auto* widget{new QWidget{player}};
+            /* en: The outer window may shrink before the groups reflow; don't publish a three-column minimum.
+               zh_CN: 分组重排前允许外层窗口缩窄，不把三列宽度作为窗口最小宽度。 */
+            widget->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+            playerColumns_->addWidget(widget);
+            return widget;
+        }};
+        auto*      summary{new QHBoxLayout{group()}};
+        auto*      center{new QVBoxLayout{group()}};
+        playerOptions_ = new QBoxLayout{QBoxLayout::TopToBottom, group()};
+        for (auto* layout : std::array<QBoxLayout*, 3>{summary, center, playerOptions_})
+            layout->setContentsMargins(0, 0, 0, 0);
         auto* artwork{new QFrame{player}};
         artwork->setObjectName(QStringLiteral("playbackArtwork"));
         auto* artLayout{new QHBoxLayout{artwork}};
@@ -662,11 +675,6 @@ public:
         auto* trackInfo{new QVBoxLayout{}};
         trackInfo->setSpacing(2);
         summary->addLayout(trackInfo, 1);
-        auto* center{new QVBoxLayout{}};
-        auto* right{new QVBoxLayout{}};
-        bottom->addLayout(summary, 2);
-        bottom->addLayout(center, 5);
-        bottom->addLayout(right, 3);
         title_.setProperty("toneferryHeadingScale", 1.08);
         title_.setMinimumWidth(130);
         status_.setMinimumWidth(130);
@@ -742,7 +750,7 @@ public:
         optionsRow->addWidget(&repeat_);
         optionsRow->addWidget(&volume_, 1);
         optionsRow->addWidget(&muted_);
-        right->addWidget(&optionsBar_);
+        playerOptions_->addWidget(&optionsBar_);
         optionsBar_.hide();
         connect(&repeat_, &QComboBox::activated, this,
                 [this](int index) { change_options({.repeat_ = static_cast<domain::RepeatMode>(index)}); });
@@ -756,12 +764,12 @@ public:
         connect(&next_, &QPushButton::clicked, this, [this] { submit_queue(playback_.next()); });
         pause_.setObjectName(QStringLiteral("pausePlayback"));
         pause_.setEnabled(false);
-        auto* playerActions{new QHBoxLayout{}};
-        playerActions->addStretch(1);
-        playerActions->addWidget(&openDevices_);
-        playerActions->addWidget(&openQueue_);
-        right->addLayout(playerActions);
-        setup_fullscreen(*shell, *playerActions);
+        playerActions_ = new QHBoxLayout{};
+        playerActions_->addStretch(1);
+        playerActions_->addWidget(&openDevices_);
+        playerActions_->addWidget(&openQueue_);
+        playerOptions_->addLayout(playerActions_);
+        setup_fullscreen(*shell, *playerActions_);
         shell->addWidget(playerSlot);
         shell->addWidget(&queueStatus_);
         stop_.setObjectName(QStringLiteral("stopPlayback"));
@@ -1031,6 +1039,7 @@ public:
         refresh_navigation();
         update_theme();
         update_heading_fonts();
+        arrange_player_columns();
         stageControls_ = std::make_unique<StageControls>(*this, *playerSlot, *player, fullscreen_, stageQueue_,
                                                          lyricsSettingsPanel_, reduceStageMotion_);
     }
@@ -1175,6 +1184,14 @@ private:
            zh_CN: 对由当前样式自行解析字体的控件显式应用用户字号。 */
         for (auto* button : findChildren<ShellButton*>())
             button->setFont(font());
+        for (auto* root : {static_cast<QWidget*>(&navigation_), &settingsPage_})
+            for (auto* button : root->findChildren<QPushButton*>())
+                if (button->property("toneferryRoute").toBool())
+                    button->setFont(font());
+        for (auto* root : {&settingsPage_, &fullscreen_})
+            for (auto* label : root->findChildren<QLabel*>())
+                if (!label->property("toneferryHeadingScale").isValid())
+                    label->setFont(font());
         for (auto* combo : {&theme_, &settingsFontScale_, &settingsMotion_, &lyricsSize_})
         {
 #ifdef TONE_FERRY_USE_FLUENT_QT
@@ -1272,9 +1289,66 @@ private:
         shell.addWidget(&workspace_, 1);
     }
 
+    static constexpr int kPlayerColumnGap{16};
+    static constexpr int kPlayerRowGap{6};
+
+    void arrange_player_columns()
+    {
+        if (!playerActions_)
+            return;
+        constexpr std::array weights{2, 5, 3};
+        const auto           margins{playerColumns_->contentsMargins()};
+        const int            innerWidth{width() - margins.left() - margins.right() - 2};
+        const int            actionsWidth{playerActions_->sizeHint().width()};
+        const int            optionsWidth{optionsBar_.isHidden() ? 0 : optionsBar_.sizeHint().width()};
+        const std::array     widths{playerColumns_->itemAt(0)->widget()->sizeHint().width(),
+                                    playerColumns_->itemAt(1)->widget()->sizeHint().width(),
+                                    std::max(actionsWidth, optionsWidth)};
+        const auto           extra{innerWidth - 2 * kPlayerColumnGap - std::ranges::fold_left(widths, 0, std::plus{})};
+        const bool           stacked{extra < 0};
+        const bool           aligned{stacked && optionsWidth > 0 &&
+                                     innerWidth >= actionsWidth + optionsWidth + playerOptions_->spacing()};
+        if (const auto optionsDirection{aligned ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom};
+            playerOptions_->direction() != optionsDirection)
+            playerOptions_->setDirection(optionsDirection);
+        if (const auto direction{stacked ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight};
+            playerColumns_->direction() != direction)
+        {
+            playerColumns_->setDirection(direction);
+            playerColumns_->setSpacing(stacked ? kPlayerRowGap : kPlayerColumnGap);
+            /* en: Give the taller player room by tightening only the navigation's gaps, not its hit targets.
+               zh_CN: 播放栏变高时只收紧导航间距，不缩小可点击区域。 */
+            navigation_.layout()->setContentsMargins(12, stacked ? 10 : 18, 12, stacked ? 8 : 16);
+            navigation_.layout()->setSpacing(stacked ? 4 : 6);
+        }
+        /* en: Give every column its full text width before sharing unused space. Reflow the existing widgets
+           instead of rebuilding them so focus, the seek gesture and the volume slider all survive a resize.
+           zh_CN: 先为各列保留完整文字宽度，再分配剩余空间。只重排原控件而不重建，缩放时保留焦点、
+           定位手势和内嵌音量滑块。 */
+        for (std::size_t index{}; index < widths.size(); ++index)
+        {
+            const auto stretch{stacked ? 0 : widths[index] + extra * weights[index] / 10};
+            if (playerColumns_->stretch(static_cast<int>(index)) != stretch)
+                playerColumns_->setStretch(static_cast<int>(index), stretch);
+        }
+    }
+
+    void resizeEvent(QResizeEvent* event) override
+    {
+        QWidget::resizeEvent(event);
+        arrange_player_columns();
+    }
+
     void refresh_navigation()
     {
         const auto* active{pages_.currentWidget()};
+        /* en: The scrollable routes can shrink vertically without being held to an inactive page's minimum.
+           zh_CN: 可滚动页面可以纵向缩小，不受未激活页面的最小高度约束。 */
+        auto pagePolicy{pages_.sizePolicy()};
+        pagePolicy.setVerticalPolicy(active == &homePage_ || active == &settingsPage_ ? QSizePolicy::Ignored
+                                                                                      : QSizePolicy::Preferred);
+        if (pagePolicy != pages_.sizePolicy())
+            pages_.setSizePolicy(pagePolicy);
         navHome_.setChecked(active == &homePage_);
         navQueue_.setChecked(active == &queueSection_);
         navFavorites_.setChecked(active == &libraryPage_);
@@ -1607,17 +1681,20 @@ private:
                 return;
             window->diagnosticsPump_.stop();
             using enum domain::ErrorCode;
-            window->diagnosticStorage_.setText(result ? text("Local storage: Checks passed")
-                                               : result.error().code_ == IntegrityFailure
-                                                   ? text("Local storage: Integrity check failed")
-                                                   : text("Local storage: Check unavailable or failed"));
+            window->diagnosticStorage_.setText(
+                result                                     ? text("Local storage: Checks passed")
+                : result.error().code_ == IntegrityFailure ? text("Local storage: Integrity check failed")
+                : result.error().code_ == DeadlineExceeded ? text("Local storage: Check timed out")
+                : result.error().code_ == Cancelled        ? text("Local storage: Check cancelled")
+                                                           : text("Local storage: Check unavailable or failed"));
             window->refresh_diagnostics();
             if (window->diagnosticStorage_.hasFocus() && window->checkStorage_.isEnabled())
                 window->checkStorage_.setFocus();
             window->show_diagnostic_feedback(
-                result
-                    ? text("Read-only checks completed.")
-                    : text("No repairs were attempted. Keep your data and review the database recovery instructions."));
+                result ? text("Read-only checks completed.")
+                : result.error().code_ == IntegrityFailure
+                    ? text("No repairs were attempted. Keep your data and review the database recovery instructions.")
+                    : text("No repairs were attempted. You can retry the check."));
         }};
         if (auto posted{session_.check_local_storage(complete)}; !posted)
             complete(std::move(posted));
@@ -1670,7 +1747,12 @@ private:
             deviceName_.setText(title);
         if (deviceDetails_.text() != details)
             deviceDetails_.setText(details);
-        openDevices_.setText(error ? text("Output unavailable") : text("Output"));
+        const auto outputAction{error ? text("Output unavailable") : text("Output")};
+        if (openDevices_.text() != outputAction)
+        {
+            openDevices_.setText(outputAction);
+            arrange_player_columns();
+        }
     }
 
     void refresh_settings_source()
@@ -2494,6 +2576,7 @@ private:
     void refresh_queue(const arch::LocalQueueControls& controls, bool itemChanged)
     {
         const bool visible{controls.revision_.has_value()};
+        const bool playerVisibilityChanged{optionsBar_.isHidden() == visible};
         optionsBar_.setVisible(visible);
         optionsBar_.setEnabled(controls.editable_ && !closing_);
         show_options();
@@ -2504,6 +2587,8 @@ private:
         queueSection_.setEnabled(visible && !closing_);
         openQueue_.setVisible(visible);
         openQueue_.setEnabled(visible && !closing_);
+        if (playerVisibilityChanged)
+            arrange_player_columns();
         queueShortcut_.setEnabled(visible && !closing_);
         if (!visible)
             show_stage_queue(false, false);
@@ -2572,6 +2657,7 @@ private:
             break;
         }
         pause_.setEnabled(action != PlaybackAction::None);
+        arrange_player_columns();
     }
 
     void setup_library()
@@ -2814,6 +2900,7 @@ private:
         fontScale_.setCurrentIndex(fontScale_.findData(percent));
         settingsFontScale_.setCurrentIndex(settingsFontScale_.findData(percent));
         arrange_theme_tiles(settingsViewport_->width());
+        arrange_player_columns();
         update_lyrics_font();
     }
 
@@ -3039,6 +3126,9 @@ private:
     std::uint64_t                  pageRequest_{};
     std::size_t                    pendingReads_{};
     std::optional<domain::TrackId> reselectTrack_;
+    QBoxLayout*                    playerColumns_{};
+    QBoxLayout*                    playerOptions_{};
+    QHBoxLayout*                   playerActions_{};
     QLabel                         title_{text("No track playing"), this};
     QLabel                         status_{text("Choose a file or play the bundled sample."), this};
     ShellButton                    playSample_{text("Play sample"), this};
