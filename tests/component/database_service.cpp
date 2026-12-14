@@ -1825,3 +1825,118 @@ TEST_CASE("Local storage health check reports invalid references without repairi
     CHECK(result.error().safeDetails_.empty());
     CHECK(sqlite.scalar("SELECT count(*) FROM lyrics_offsets WHERE track_id='missing-track'") == "1");
 }
+
+TEST_CASE("Local storage health check interrupts a running scan without affecting the next operation",
+          "[database][diagnostics]")
+{
+    using namespace std::chrono_literals;
+    DatabaseDirectory files;
+    const auto        service{[&] {
+        const SqliteAutoExtension capture{capture_file_connection};
+        return data::DatabaseService::open(files.data_directory());
+    }()};
+    auto*             connection{std::exchange(openedFileConnection, nullptr)};
+    REQUIRE(service);
+    REQUIRE(connection);
+    Probe sqlite{files.database_path()};
+    sqlite.execute("CREATE TABLE health_probe(value INTEGER NOT NULL CHECK (value > 0));"
+                   "WITH RECURSIVE rows(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM rows WHERE x < 8192)"
+                   " INSERT INTO health_probe SELECT x FROM rows;");
+
+    enum class Interrupt
+    {
+        None,
+        Request,
+        Worker,
+        Deadline
+    };
+    const auto run_scan{[&](Interrupt interrupt) {
+        std::stop_source               worker;
+        const domain::OperationContext context{.operationId_ = domain::OperationId{domain::Uuid::random_v4()},
+                                               .deadline_    = domain::SteadyTimePoint::clock::now() +
+                                                               (interrupt == Interrupt::Deadline ? 1s : 5s),
+                                               .cancellation_{},
+                                               .retryBudget_{}};
+        struct Scan
+        {
+            const domain::OperationContext& context_;
+            std::stop_source&               worker_;
+            Interrupt                       interrupt_;
+            int                             steps_{};
+        } scan{context, worker, interrupt};
+        /* en: Interrupt after the SQLite statement starts, then compare its VM steps to the complete scan.
+           zh_CN: 在 SQLite 语句开始执行后中断，并将已执行的虚拟机步数与完整扫描对比。 */
+        REQUIRE(sqlite3_trace_v2(
+                    connection, SQLITE_TRACE_STMT | SQLITE_TRACE_PROFILE,
+                    [](unsigned event, void* userdata, void* statement, void*) noexcept {
+                        auto&       scan{*static_cast<Scan*>(userdata)};
+                        auto*       stmt{static_cast<sqlite3_stmt*>(statement)};
+                        const auto* sql{sqlite3_sql(stmt)};
+                        if (!sql || std::string_view{sql} != "PRAGMA main.quick_check")
+                            return 0;
+                        if (event == SQLITE_TRACE_PROFILE)
+                            scan.steps_ = sqlite3_stmt_status(stmt, SQLITE_STMTSTATUS_VM_STEP, 0);
+                        else if (scan.interrupt_ == Interrupt::Request)
+                            scan.context_.cancellation_.cancel();
+                        else if (scan.interrupt_ == Interrupt::Worker)
+                            scan.worker_.request_stop();
+                        else if (scan.interrupt_ == Interrupt::Deadline)
+                            std::this_thread::sleep_until(scan.context_.deadline_);
+                        return 0;
+                    },
+                    &scan) == SQLITE_OK);
+        auto result{(*service)->health(context, worker.get_token())};
+        REQUIRE(sqlite3_trace_v2(connection, 0, nullptr, nullptr) == SQLITE_OK);
+        return std::tuple{std::move(result), scan.steps_, context.operationId_};
+    }};
+    const auto [baseline, fullSteps, baselineId]{run_scan(Interrupt::None)};
+    REQUIRE(baseline);
+    REQUIRE(fullSteps > 4000);
+    const auto interrupt{GENERATE(Interrupt::Request, Interrupt::Worker, Interrupt::Deadline)};
+    const auto [result, steps, operation]{run_scan(interrupt)};
+    REQUIRE_FALSE(result);
+    CHECK(result.error().code_ ==
+          (interrupt == Interrupt::Deadline ? domain::ErrorCode::DeadlineExceeded : domain::ErrorCode::Cancelled));
+    CHECK(result.error().operation_ == operation);
+    CHECK(steps > 0);
+    CHECK(steps < fullSteps);
+    CHECK((*service)->health());
+    CHECK(sqlite.scalar("SELECT count(*) FROM health_probe") == "8192");
+}
+
+TEST_CASE("Local storage health check observes the deadline while SQLite waits for a lock", "[database][diagnostics]")
+{
+    using namespace std::chrono_literals;
+    DatabaseDirectory files;
+    const auto        service{[&] {
+        const SqliteAutoExtension capture{capture_file_connection};
+        return data::DatabaseService::open(files.data_directory());
+    }()};
+    auto*             connection{std::exchange(openedFileConnection, nullptr)};
+    REQUIRE(service);
+    REQUIRE(connection);
+    REQUIRE(sqlite3_exec(connection, "PRAGMA journal_mode=DELETE", nullptr, nullptr, nullptr) == SQLITE_OK);
+    Probe writer{files.database_path()};
+    writer.execute("BEGIN EXCLUSIVE");
+    const auto                     started{domain::SteadyTimePoint::clock::now()};
+    const domain::OperationContext context{.operationId_ = domain::OperationId{domain::Uuid::random_v4()},
+                                           .deadline_    = started + 100ms,
+                                           .cancellation_{},
+                                           .retryBudget_{}};
+    const auto                     result{(*service)->health(context, {})};
+    const auto                     elapsed{domain::SteadyTimePoint::clock::now() - started};
+    writer.execute("ROLLBACK");
+    REQUIRE_FALSE(result);
+    CHECK(result.error().code_ == domain::ErrorCode::DeadlineExceeded);
+    CHECK(elapsed < 2s);
+    int defaultTimeout{};
+    REQUIRE(sqlite3_exec(
+                connection, "PRAGMA busy_timeout",
+                [](void* output, int, char** values, char**) noexcept -> int {
+                    *static_cast<int*>(output) = std::atoi(values[0]);
+                    return 0;
+                },
+                &defaultTimeout, nullptr) == SQLITE_OK);
+    CHECK(defaultTimeout == 3000);
+    CHECK((*service)->health());
+}

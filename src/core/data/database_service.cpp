@@ -30,6 +30,7 @@ using Database  = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
 using Statement = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
 using Backup    = std::unique_ptr<sqlite3_backup, decltype(&sqlite3_backup_finish)>;
 
+constexpr int  kBusyTimeoutMs{3000};
 constexpr auto kDataDirectoryMode{S_IRWXU};
 constexpr auto kDataFileMode{S_IRUSR | S_IWUSR};
 constexpr auto kPermissionBits{S_ISUID | S_ISGID | S_ISVTX | S_IRWXU | S_IRWXG | S_IRWXO};
@@ -260,7 +261,9 @@ Result<void> require_match(sqlite3* db, const char* sql, std::string_view expect
 
 Result<void> configure_connection(sqlite3* db)
 {
-    constexpr auto kPragmas{"PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; "
+    if (const auto code{sqlite3_busy_timeout(db, kBusyTimeoutMs)}; code != SQLITE_OK)
+        return sqlite_failure(code, "database.configureConnection");
+    constexpr auto kPragmas{"PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; "
                             "PRAGMA temp_store=MEMORY; PRAGMA trusted_schema=OFF;"};
     if (auto configured{execute(db, kPragmas, "database.configureConnection")}; !configured)
     {
@@ -299,6 +302,64 @@ Result<void> check_health(sqlite3* db)
     }
     return check_foreign_keys(db);
 }
+
+class ScopedHealthCallbacks
+{
+public:
+    ScopedHealthCallbacks(sqlite3& db, const domain::OperationContext& context, std::stop_token stop) noexcept
+        : db_{db}, context_{context}, stop_{std::move(stop)}
+    {
+        /* en: Keep the callbacks scoped to the read-only check so later writes keep their original SQLite policy.
+           zh_CN: 回调只在只读检查期间生效，后续写入继续采用原有 SQLite 策略。 */
+        sqlite3_progress_handler(
+            &db_, 1024,
+            [](void* self) noexcept -> int {
+                return static_cast<ScopedHealthCallbacks*>(self)->interrupted(domain::SteadyTimePoint::clock::now());
+            },
+            this);
+        sqlite3_busy_handler(
+            &db_,
+            [](void* self, int retries) noexcept -> int {
+                return static_cast<ScopedHealthCallbacks*>(self)->wait_for_lock(retries);
+            },
+            this);
+    }
+
+    ~ScopedHealthCallbacks()
+    {
+        sqlite3_progress_handler(&db_, 0, nullptr, nullptr);
+        sqlite3_busy_timeout(&db_, kBusyTimeoutMs);
+    }
+
+    ScopedHealthCallbacks(const ScopedHealthCallbacks&)            = delete;
+    ScopedHealthCallbacks& operator=(const ScopedHealthCallbacks&) = delete;
+
+private:
+    bool interrupted(domain::SteadyTimePoint now) const noexcept
+    {
+        return stop_.stop_requested() || context_.cancellation_.is_cancelled() || now >= context_.deadline_;
+    }
+
+    bool wait_for_lock(int retries) noexcept
+    {
+        using namespace std::chrono;
+        const auto now{domain::SteadyTimePoint::clock::now()};
+        if (retries == 0)
+            busyUntil_ = std::min(context_.deadline_, now + milliseconds{kBusyTimeoutMs});
+        if (interrupted(now) || now >= busyUntil_)
+            return false;
+        /* en: Check stop between short waits rather than sleeping through the connection's normal busy timeout.
+           zh_CN: 在短间隔等待之间检查停止请求，避免一次等待耗尽连接默认的锁等待时限。 */
+        const auto delay{std::min(milliseconds{10}, ceil<milliseconds>(busyUntil_ - now))};
+        sqlite3_sleep(static_cast<int>(delay.count()));
+        return !interrupted(domain::SteadyTimePoint::clock::now());
+    }
+
+    sqlite3&                        db_;
+    const domain::OperationContext& context_;
+    std::stop_token                 stop_;
+    domain::SteadyTimePoint         busyUntil_{};
+};
 
 Result<void> verify_existing(sqlite3* db);
 Result<FontScaleSnapshot> read_font_scale(sqlite3* db);
@@ -1173,6 +1234,36 @@ Result<void> DatabaseService::health() const
         return failure(ErrorCode::StorageFailure, "database.unusable");
     }
     return check_health(impl_->db_.get());
+}
+
+Result<void> DatabaseService::health(const domain::OperationContext& context, std::stop_token stop) const
+{
+    if (!impl_->db_)
+        return failure(ErrorCode::StorageFailure, "database.unusable");
+    const auto active{[&]() -> Result<void> {
+        if (stop.stop_requested())
+            return std::unexpected(domain::ServiceError{.code_        = ErrorCode::Cancelled,
+                                                        .messageKey_  = "operation.cancelled",
+                                                        .provider_    = context.provider_,
+                                                        .operation_   = context.operationId_,
+                                                        .safeDetails_ = {}});
+        return context.check_active(domain::SteadyTimePoint::clock::now());
+    }};
+    if (auto ready{active()}; !ready)
+        return ready;
+
+    const ScopedHealthCallbacks callbacks{*impl_->db_, context, stop};
+    for (auto check : {check_quick, check_foreign_keys})
+    {
+        auto result{check(impl_->db_.get())};
+        /* en: This read-only operation has no committed effect to reconcile after interruption.
+           zh_CN: 此只读操作没有已提交的副作用，中断后无需对账。 */
+        if (auto ready{active()}; !ready)
+            return ready;
+        if (!result)
+            return result;
+    }
+    return {};
 }
 
 Result<std::filesystem::path> DatabaseService::create_backup()
