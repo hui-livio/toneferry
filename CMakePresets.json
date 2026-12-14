@@ -80,6 +80,15 @@
       }
     },
     {
+      "name": "fluent-desktop",
+      "displayName": "Desktop player (Fluent-Qt, Clang Debug)",
+      "inherits": "debug",
+      "binaryDir": "${sourceDir}/build/fluent-desktop",
+      "cacheVariables": {
+        "TONEFERRY_ENABLE_FLUENT_QT": "ON"
+      }
+    },
+    {
       "name": "desktop",
       "displayName": "Qt Widgets desktop shell",
       "inherits": "debug-base",
@@ -137,6 +146,10 @@
       "configurePreset": "quickjs"
     },
     {
+      "name": "fluent-desktop",
+      "configurePreset": "fluent-desktop"
+    },
+    {
       "name": "desktop",
       "configurePreset": "desktop"
     },
@@ -150,6 +163,11 @@
     }
   ],
   "testPresets": [
+    {
+      "name": "fluent-desktop",
+      "configurePreset": "fluent-desktop",
+      "output": {"outputOnFailure": true}
+    },
     {
       "name": "clangd",
       "configurePreset": "clangd",

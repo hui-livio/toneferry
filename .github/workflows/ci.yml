@@ -29,7 +29,7 @@ jobs:
           # The image strips pacman's local signing key; keyring upgrades need one.
           pacman-key --init
           pacman -Syu --needed --noconfirm git ninja clang llvm compiler-rt python sqlite \
-            pkgconf util-linux-libs catch2 libsodium libzip
+            pkgconf util-linux-libs catch2 libsodium libzip libarchive
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           python3 -m venv "$RUNNER_TEMP/cmake-tools"
           "$RUNNER_TEMP/cmake-tools/bin/pip" install --only-binary=:all: cmake==4.5.1 clang-format==23.1.5
@@ -56,12 +56,27 @@ jobs:
           cmake --build "$RUNNER_TEMP/quickjs-ng-build" --parallel
           cmake --install "$RUNNER_TEMP/quickjs-ng-build"
 
+      - name: Prepare pinned Fluent-Qt SDK for the desktop UI check
+        if: matrix.preset == 'debug'
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/fluent-qt-1.13.1-2-x86_64.pkg.tar.zst"
+          curl --retry 3 -fsSL "https://github.com/calvinhxx/Fluent-Qt/releases/download/v1.13.1/fluent-qt-1.13.1-2-x86_64.pkg.tar.zst" -o "$archive"
+          echo "4559fd23b53a9853e8f3aab0f5c98a44119e6f08881a43a72a84bb98beb76de1  $archive" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/fluent-qt"
+          bsdtar -xf "$archive" -C "$RUNNER_TEMP/fluent-qt"
+
       - name: Configure
         run: |
           mkdir -p "build/${{ matrix.preset }}"
           args=()
           if [[ "${{ matrix.preset }}" == debug || "${{ matrix.preset }}" == release ]]; then
-            args+=(-DCMAKE_PREFIX_PATH="$RUNNER_TEMP/quickjs-ng" -DCMAKE_INSTALL_RPATH="$RUNNER_TEMP/quickjs-ng/lib")
+            prefix="$RUNNER_TEMP/quickjs-ng"
+            if [[ "${{ matrix.preset }}" == debug ]]; then
+              prefix+=";$RUNNER_TEMP/fluent-qt/usr"
+              args+=(-DTONEFERRY_ENABLE_FLUENT_QT=ON)
+            fi
+            args+=(-DCMAKE_PREFIX_PATH="$prefix" -DCMAKE_INSTALL_RPATH="$RUNNER_TEMP/quickjs-ng/lib")
           fi
           cmake --preset "${{ matrix.preset }}" "${args[@]}" -DTONEFERRY_EXPORT_DEPENDENCY_AUDIT=ON \
             --trace-expand --trace-format=json-v1 --trace-redirect="build/${{ matrix.preset }}/core-audit-trace.jsonl"

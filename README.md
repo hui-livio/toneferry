@@ -28,6 +28,20 @@ ctest --preset debug --output-on-failure
 
 [CI](.github/workflows/ci.yml) 使用 GitHub 托管的 Ubuntu runner 启动 `archlinux:base-devel` Docker 容器，编译和测试均在容器内执行，不需要自托管 runner。构建矩阵包括 Clang 的 `debug`、`release`、`asan` 和 GCC 的 `gcc-debug`、`gcc-rel`。每个配置独立构建并运行 CTest。需要在本地复现 GCC 检查时，可将上面三个命令中的预设改为 `gcc-debug` 或 `gcc-rel`。
 
+## 运行 Fluent-Qt 主窗口
+
+安装 Fluent-Qt SDK（验证版本 1.13.1，离线准备见 [U0 依赖记录](notes/spikes/desktop-shell.md#离线准备d-035)），再运行：
+
+```sh
+cmake --preset fluent-desktop
+cmake --build --preset fluent-desktop --target toneferry_desktop
+./build/fluent-desktop/toneferry_desktop
+```
+
+若依赖解包到独立前缀，配置时传 `-DCMAKE_PREFIX_PATH='/path/to/quickjs-ng;/path/to/fluent-qt/usr'`，按需保留上文的 `CMAKE_INSTALL_RPATH`。也可在原有 Debug／Release 目录配置 `-DTONEFERRY_ENABLE_FLUENT_QT=ON`，继续运行同名可执行文件。两种构建复用同一主窗口与播放会话；不开启 Fluent-Qt 时用 Qt 原生按钮。未配置签名包时，可查看界面和切换主题，但不能播放；离屏测试使用测试签名，不能用于发布。
+
+GitHub CI 的 Debug 配置用经摘要校验的 SDK 复用原有回归；普通本地 CMake 不下载依赖。分发使用静态 Fluent-Qt 的构建时须随包提供 SDK 的许可、第三方声明及对应许可文件。
+
 ## 单独运行 Qt 演示壳
 
 此预设仅用于演示内存曲目的 Qt 壳，不编译完整播放器。安装 Qt 6.8 或以上的 Widgets 开发包，然后运行：
