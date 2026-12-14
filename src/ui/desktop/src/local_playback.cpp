@@ -11,6 +11,7 @@ module;
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFont>
+#include <QFontMetrics>
 #include <QFrame>
 #include <QGraphicsOpacityEffect>
 #include <QGridLayout>
@@ -176,6 +177,8 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name)
             "QListWidget#fullscreenLyrics::item { padding:8px 12px; }"
             "QListWidget#fullscreenLyrics:focus { border:1px solid %5; }"
             "QFrame#playbackArtwork { background:%3; border:1px solid %2; border-radius:8px; }"
+            "QLabel#fullscreenArtwork { background:%3; border:1px solid %2; border-radius:16px; }"
+            "QFrame#fullscreenQueuePanel { background:%3; border:1px solid %6; border-radius:12px; }"
             "QPushButton[toneferryRoute=\"true\"] { text-align:left; padding:8px 12px; border-radius:8px; border:1px "
             "solid transparent; }"
             "QPushButton[toneferryRoute=\"true\"]:checked { background:%3; border-left:3px solid %4; }"
@@ -201,6 +204,8 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name)
             "QComboBox QAbstractItemView { color:%2; background:%5; selection-background-color:%4; selection-color:%7; "
             "}"
             "QComboBox:focus { border:1px solid %8; }"
+            "QListWidget#fullscreenQueueList::item:selected { background:%4; color:%7; }"
+            "QListWidget#fullscreenQueueList:focus { border-color:%8; }"
             "QComboBox:disabled, QCheckBox:disabled { color:%3; }")
             .arg(background.name(), foreground.name(), secondary.name(), accent.name(), surface.name(), border.name(),
                  onAccent.name(), focus.name());
@@ -891,7 +896,7 @@ public:
                 if (!snapshot.queue_.pending_ && playback_.state().lyrics_.phase_ != LyricsPhase::Loading &&
                     !playback_.lyrics_offset_pending())
                     pump_.stop();
-                title_.setText(text("No track playing"));
+                set_playback_title();
                 progress_.setValue(0);
                 time_.clear();
                 toggle_.setText(retryDisable_       ? text("Retry disable")
@@ -1052,6 +1057,8 @@ public:
         disconnect(&favorites_, nullptr, this, nullptr);
         disconnect(&queueList_, nullptr, this, nullptr);
         disconnect(&stageQueueList_, nullptr, this, nullptr);
+        stageBody_.removeEventFilter(this);
+        stageTrackTitle_.removeEventFilter(this);
         settingsViewport_->removeEventFilter(this);
         for (auto* button : themeChoices_->buttons())
             button->removeEventFilter(this);
@@ -1222,6 +1229,7 @@ private:
                 heading.setPointSizeF(font().pointSizeF() * scale);
             label->setFont(heading);
         }
+        update_stage_title();
     }
 
     void setup_workspace(QVBoxLayout& shell)
@@ -1844,6 +1852,83 @@ private:
         mark_lyric(shownLine_, true);
     }
 
+    void setup_stage_content(QGridLayout& body)
+    {
+        stageArtwork_.setObjectName(QStringLiteral("fullscreenArtwork"));
+        stageArtwork_.setAlignment(Qt::AlignCenter);
+        stageTrackTitle_.setObjectName(QStringLiteral("fullscreenTrackTitle"));
+        stageTrackTitle_.setProperty("toneferryHeadingScale", 1.85);
+        stageTrackTitle_.setTextFormat(Qt::PlainText);
+        stageTrackTitle_.setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        stageTrackSource_.setObjectName(QStringLiteral("fullscreenTrackSource"));
+        stageTrackSource_.setProperty("toneferryMuted", true);
+        stageTrackSource_.hide();
+        auto* details{new QVBoxLayout{&stageTrackDetails_}};
+        details->setContentsMargins(0, 0, 0, 0);
+        details->setSpacing(4);
+        details->addWidget(&stageTrackTitle_);
+        details->addWidget(&stageTrackSource_);
+        stageTrackLayout_ = new QBoxLayout{QBoxLayout::LeftToRight, &stageTrack_};
+        stageTrackLayout_->setContentsMargins(0, 0, 0, 0);
+        stageTrackLayout_->addWidget(&stageArtwork_, 0, Qt::AlignVCenter);
+        stageTrackLayout_->addWidget(&stageTrackDetails_, 1);
+
+        stageContentLayout_ = new QBoxLayout{QBoxLayout::TopToBottom, &stageContent_};
+        stageContentLayout_->setContentsMargins(0, 0, 0, 0);
+        stageContentLayout_->addWidget(&stageTrack_);
+        stageContentLayout_->addWidget(&stageLyrics_, 1);
+        body.addWidget(&stageContent_, 0, 0);
+        arrange_stage();
+        update_stage_title();
+        stageBody_.installEventFilter(this);
+        stageTrackTitle_.installEventFilter(this);
+    }
+
+    void arrange_stage()
+    {
+        constexpr int kSideBySideWidth{920};
+        constexpr int kSideBySideHeight{420};
+        const auto    area{stageBody_.size()};
+        /* en: On short windows prioritize the lyrics viewport over a tall cover. Change only the layouts,
+           so the lyrics model, selection and queue overlay stay attached to the same stage.
+           zh_CN: 矮窗口中优先给歌词视口留空间，不强制显示大封面。只重排布局，歌词模型、选中状态和队列浮层仍挂在原舞台。 */
+        const bool wide{area.width() >= kSideBySideWidth && area.height() >= kSideBySideHeight};
+        const int  side{wide ? std::min(area.width() / 4, area.height() / 2) : 64};
+        const int  inset{wide ? area.width() / 16 : 0};
+        stageContentLayout_->setDirection(wide ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+        stageContentLayout_->setContentsMargins(inset, wide ? 20 : 0, inset, 0);
+        stageContentLayout_->setSpacing(wide ? 48 : 12);
+        stageContentLayout_->setAlignment(&stageTrack_, wide ? Qt::AlignVCenter : Qt::Alignment{});
+        stageTrackLayout_->setDirection(wide ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+        stageTrackLayout_->setSpacing(wide ? 16 : 12);
+        stageTrack_.setMaximumWidth(wide ? side : QWIDGETSIZE_MAX);
+        if (stageArtwork_.width() != side || stageArtwork_.height() != side)
+        {
+            stageArtwork_.setFixedSize(side, side);
+            static const QPixmap cover{QStringLiteral(":/toneferry/assets/branding/toneferry-icon-preview.png")};
+            stageArtwork_.setPixmap(
+                cover.scaled(side * 2 / 3, side * 2 / 3, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        }
+    }
+
+    void update_stage_title()
+    {
+        const auto title{title_.text()};
+        const auto visible{QFontMetrics{stageTrackTitle_.font()}.elidedText(title, Qt::ElideRight,
+                                                                            stageTrackTitle_.contentsRect().width())};
+        stageTrackTitle_.setText(visible);
+        stageTrackTitle_.setAccessibleName(title);
+        stageTrackTitle_.setToolTip(visible != title ? QStringLiteral("<p>%1</p>").arg(title.toHtmlEscaped())
+                                                     : QString{});
+    }
+
+    void set_playback_title(const QString& title = {})
+    {
+        title_.setText(title.isEmpty() ? text("No track playing") : title);
+        update_stage_title();
+        stageTrackSource_.setVisible(!title.isEmpty());
+    }
+
     void setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player)
     {
         fullscreen_.setObjectName(QStringLiteral("fullscreenPlayback"));
@@ -1885,6 +1970,8 @@ private:
         connect(lyricsList_.verticalScrollBar(), &QScrollBar::sliderPressed, this, [this] { followLyrics_.start(); });
         connect(lyricsList_.verticalScrollBar(), &QScrollBar::actionTriggered, this, [this] { followLyrics_.start(); });
         auto* stage{new QVBoxLayout{&fullscreen_}};
+        stage->setContentsMargins(24, 10, 24, 12);
+        stage->setSpacing(12);
         auto* header{new QHBoxLayout{}};
         header->addWidget(&closeFullscreen_);
         header->addStretch();
@@ -1924,7 +2011,7 @@ private:
         lyrics->addWidget(&lyricsStatus_);
         lyrics->addWidget(&lyricsList_, 1);
         lyrics->addWidget(&retryLyrics_, 0, Qt::AlignLeft);
-        body->addWidget(&stageLyrics_, 0, 0);
+        setup_stage_content(*body);
         body->addWidget(&stageQueue_, 0, 0, Qt::AlignRight);
         setup_stage_queue();
         stage->addWidget(&stageBody_, 1);
@@ -1982,8 +2069,15 @@ private:
 
     bool eventFilter(QObject* target, QEvent* event) override
     {
-        if (target == settingsViewport_ && event->type() == QEvent::Resize)
-            arrange_theme_tiles(settingsViewport_->width());
+        if (event->type() == QEvent::Resize)
+        {
+            if (target == settingsViewport_)
+                arrange_theme_tiles(settingsViewport_->width());
+            else if (target == &stageBody_)
+                arrange_stage();
+            else if (target == &stageTrackTitle_)
+                update_stage_title();
+        }
         if (event->type() == QEvent::FocusIn || event->type() == QEvent::FocusOut)
             if (auto* radio{qobject_cast<QRadioButton*>(target)}; radio && radio->group() == themeChoices_)
                 set_tile_state(*radio->parentWidget(), "toneferryFocused", event->type() == QEvent::FocusIn);
@@ -2313,7 +2407,6 @@ private:
         stageQueue_.setObjectName(QStringLiteral("fullscreenQueuePanel"));
         stageQueue_.setAccessibleName(text("Playback queue panel"));
         stageQueue_.setFrameShape(QFrame::StyledPanel);
-        stageQueue_.setAutoFillBackground(true);
         stageQueue_.setMinimumWidth(240);
         closeStageQueue_.setObjectName(QStringLiteral("closeFullscreenQueue"));
         stageQueueList_.setObjectName(QStringLiteral("fullscreenQueueList"));
@@ -2621,13 +2714,13 @@ private:
             const auto item{std::ranges::find(queueVM_.rows_, controls.playbackItem_, &arch::LocalQueueRowView::id_)};
             if (item != queueVM_.rows_.end())
             {
-                title_.setText(QString::fromUtf8(item->title_));
+                set_playback_title(QString::fromUtf8(item->title_));
                 resumeSaved_.hide();
                 time_.clear();
             }
             else if (!controls.playbackItem_)
             {
-                title_.setText(text("No track playing"));
+                set_playback_title();
                 time_.clear();
                 show_status(text("No queue item selected."));
             }
@@ -3009,7 +3102,7 @@ private:
     {
         const auto id{playback_.state().snapshot_.queue_.playbackItem_};
         const auto row{std::ranges::find(queueVM_.rows_, id, &arch::LocalQueueRowView::id_)};
-        title_.setText(row == queueVM_.rows_.end() ? text("Saved queue item") : QString::fromUtf8(row->title_));
+        set_playback_title(row == queueVM_.rows_.end() ? text("Saved queue item") : QString::fromUtf8(row->title_));
         time_.setText(positionMs ? playback_time(positionMs) : QString{});
         show_primary();
         resumeSaved_.setVisible(positionMs != 0);
@@ -3059,7 +3152,7 @@ private:
             time_.clear();
         }
         progress_.setEnabled(false);
-        title_.setText(title);
+        set_playback_title(title);
         returnFocus_ = &trigger;
         stop_.setEnabled(true);
         stop_.setFocus();
@@ -3167,7 +3260,15 @@ private:
     ShellButton                    openFullscreen_{text("Full-screen playback"), this};
     ShellButton                    closeFullscreen_{text("Back to workspace"), &fullscreen_};
     QWidget                        stageBody_{&fullscreen_};
-    QWidget                        stageLyrics_{&stageBody_};
+    QWidget                        stageContent_{&stageBody_};
+    QWidget                        stageTrack_{&stageContent_};
+    QLabel                         stageArtwork_{&stageTrack_};
+    QWidget                        stageTrackDetails_{&stageTrack_};
+    QLabel                         stageTrackTitle_{&stageTrackDetails_};
+    QLabel                         stageTrackSource_{text("Local source"), &stageTrackDetails_};
+    QBoxLayout*                    stageTrackLayout_{};
+    QBoxLayout*                    stageContentLayout_{};
+    QWidget                        stageLyrics_{&stageContent_};
     QLabel                         lyricsStatus_{&stageLyrics_};
     QListWidget                    lyricsList_{&stageLyrics_};
     ShellButton                    retryLyrics_{text("Retry lyrics"), &stageLyrics_};
