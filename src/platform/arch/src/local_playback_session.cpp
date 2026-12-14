@@ -736,6 +736,22 @@ public:
         return closing_ || stopError_ ? nullptr : root_.opened_audio_output();
     }
 
+    app::Status check_local_storage(std::move_only_function<void(app::Status) noexcept> completion)
+    {
+        if (!completion)
+            return failure(domain::ErrorCode::InvalidArgument, "diagnostics.emptyCompletion");
+        if (closing_ || !root_.accepts_commands() || !services_.persists_selection(LocalFileLifetime::UserSelection))
+            return failure(domain::ErrorCode::InvalidState, "diagnostics.storageUnavailable");
+        /* en: Reuse the connection-owning lane so the check cannot race a settings transaction on that connection.
+           zh_CN: 在连接所属的执行域检查，避免与同一连接上的设置事务并发。 */
+        return root_.post(
+            app::WorkerDomain::Database, operation(domain::SteadyTimePoint::clock::now() + 5s),
+            [this](const domain::OperationContext&, std::stop_token) { return services_.database().health(); },
+            [completion = std::move(completion)](domain::OperationId, app::Status result) mutable noexcept {
+                completion(std::move(result));
+            });
+    }
+
     std::optional<int> font_scale() const
     {
         if (closing_)
@@ -2507,6 +2523,11 @@ app::Status LocalPlaybackSession::start()
 const app::OpenAudioOutput* LocalPlaybackSession::opened_audio_output() const noexcept
 {
     return impl_->opened_audio_output();
+}
+
+app::Status LocalPlaybackSession::check_local_storage(std::move_only_function<void(app::Status) noexcept> completion)
+{
+    return impl_->check_local_storage(std::move(completion));
 }
 
 std::optional<int> LocalPlaybackSession::font_scale() const

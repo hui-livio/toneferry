@@ -132,6 +132,13 @@ public:
      * 此调用不执行 I/O。 */
     [[nodiscard]] const core::application::OpenAudioOutput* opened_audio_output() const noexcept;
 
+    /** en: Submit read-only SQLite health checks on Database. The owner must poll for one non-throwing
+     * completion after admission; an unavailable session rejects synchronously. This never repairs or writes the database.
+     * zh_CN: 在 Database 域投递只读 SQLite 健康检查。准入后由拥有者轮询交付一次不可抛异常的回调；
+     * 会话不可用时同步拒绝，不修复或写入数据库。 */
+    [[nodiscard]] core::application::Status
+    check_local_storage(std::move_only_function<void(core::application::Status) noexcept> completion);
+
     /** en: On the owner thread, reads the last committed scale even if startup failed after loading it.
      * Absent until loaded or after shutdown. A readable scale does not imply edits are accepted.
      * zh_CN: 在拥有者线程读取最近提交的字体比例，即使加载后的启动步骤失败也可读取。
