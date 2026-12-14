@@ -1809,3 +1809,19 @@ TEST_CASE("Appearance settings share the font revision and survive reopening", "
     REQUIRE_FALSE(invalid);
     CHECK(invalid.error().messageKey_ == "settings.reduceMotion");
 }
+
+TEST_CASE("Local storage health check reports invalid references without repairing them", "[database][diagnostics]")
+{
+    DatabaseDirectory files;
+    auto              service{data::DatabaseService::open(files.data_directory())};
+    REQUIRE(service);
+    REQUIRE((*service)->health());
+    Probe sqlite{files.database_path()};
+    sqlite.execute("PRAGMA foreign_keys=OFF; INSERT INTO lyrics_offsets VALUES ('missing-track', 500, 0)");
+    const auto result{(*service)->health()};
+    REQUIRE_FALSE(result);
+    CHECK(result.error().code_ == domain::ErrorCode::IntegrityFailure);
+    CHECK(result.error().messageKey_ == "database.foreignKeyCheck");
+    CHECK(result.error().safeDetails_.empty());
+    CHECK(sqlite.scalar("SELECT count(*) FROM lyrics_offsets WHERE track_id='missing-track'") == "1");
+}

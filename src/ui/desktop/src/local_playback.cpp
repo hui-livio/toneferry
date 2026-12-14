@@ -4,6 +4,7 @@ module;
 #include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QFile>
@@ -43,6 +44,8 @@ module;
 
 #ifdef TONE_FERRY_USE_FLUENT_QT
 #include <FluentQt/components/basicinput/Button.h>
+#include <FluentQt/components/basicinput/ComboBox.h>
+#include <FluentQt/components/basicinput/RadioButton.h>
 #include <FluentQt/components/foundation/ThemeRegistry.h>
 #endif
 
@@ -65,10 +68,27 @@ namespace arch        = platform::arch;
 using LocalPlaybackVM = PlaybackViewModel<arch::LocalPlaybackSession>;
 
 #ifdef TONE_FERRY_USE_FLUENT_QT
-using ShellButton = fluent::basicinput::Button;
+using ShellButton      = fluent::basicinput::Button;
+using ShellComboBox    = fluent::basicinput::ComboBox;
+using ShellRadioButton = fluent::basicinput::RadioButton;
 #else
-using ShellButton = QPushButton;
+using ShellButton      = QPushButton;
+using ShellComboBox    = QComboBox;
+using ShellRadioButton = QRadioButton;
 #endif
+
+class ThemeChoice final : public ShellRadioButton
+{
+public:
+    using ShellRadioButton::ShellRadioButton;
+
+    /** en: Treat the full tile as a hit target without changing the radio's accessibility role.
+        zh_CN: 让整张选项卡可点击，同时保留单选按钮的无障碍角色。 */
+    bool hitButton(const QPoint& position) const override
+    {
+        return rect().contains(position);
+    }
+};
 
 void accent_button(ShellButton& button, bool primary = true)
 {
@@ -86,12 +106,12 @@ QJsonObject desktop_themes()
     return QJsonDocument::fromJson(tokens.readAll()).object().value(QStringLiteral("themes")).toObject();
 }
 
-void apply_desktop_theme(QWidget& window, const QString& name)
+QPalette apply_desktop_theme(QWidget& window, const QString& name)
 {
     static const auto themes{desktop_themes()};
     const auto        theme{themes.value(name).toObject()};
     if (theme.isEmpty())
-        return;
+        return window.palette();
     const auto color{[&](const char* role) { return QColor{theme.value(QLatin1StringView{role}).toString()}; }};
     auto       palette{QApplication::palette()};
     const auto surface{color("surface")};
@@ -145,13 +165,22 @@ void apply_desktop_theme(QWidget& window, const QString& name)
             "QTabWidget#localRoutes::pane { border:0; }"
             "QListWidget { background:%1; border:1px solid %2; border-radius:8px; }"
             "QListWidget::item { padding:5px 8px; }"
+            "QLabel[toneferryHeroArtwork=\"true\"] { background:%3; border-radius:16px; }"
+            "QFrame#settingsDivider { background:%2; }"
+            "QFrame[toneferryThemeTile=\"true\"] { background:%3; border:2px solid %6; border-radius:10px; }"
+            "QFrame[toneferryThemeTile=\"true\"]:hover { background:%1; }"
+            "QFrame[toneferryThemeTile=\"true\"][toneferrySelected=\"true\"] { border-color:%4; }"
+            "QFrame[toneferryThemeTile=\"true\"][toneferryFocused=\"true\"] { border-color:%5; }"
+            "QListWidget#fullscreenLyrics { border:0; background:transparent; }"
+            "QListWidget#fullscreenLyrics::item { padding:8px 12px; }"
+            "QListWidget#fullscreenLyrics:focus { border:1px solid %5; }"
             "QFrame#playbackArtwork { background:%3; border:1px solid %2; border-radius:8px; }"
             "QPushButton[toneferryRoute=\"true\"] { text-align:left; padding:8px 12px; border-radius:8px; border:1px "
             "solid transparent; }"
             "QPushButton[toneferryRoute=\"true\"]:checked { background:%3; border-left:3px solid %4; }"
             "QPushButton[toneferryRoute=\"true\"]:hover { background:%3; }"
             "QPushButton[toneferryRoute=\"true\"]:focus { border:2px solid %5; }")
-            .arg(surface.name(), border.name(), elevated.name(), accent.name(), focus.name())};
+            .arg(surface.name(), border.name(), elevated.name(), accent.name(), focus.name(), secondary.name())};
 #ifndef TONE_FERRY_USE_FLUENT_QT
     style += QStringLiteral("QPushButton[toneferryAccent=\"true\"]:enabled { background:%1; color:%2; border:1px solid "
                             "%1; border-radius:8px; padding:7px 14px; }"
@@ -175,6 +204,7 @@ void apply_desktop_theme(QWidget& window, const QString& name)
             .arg(background.name(), foreground.name(), secondary.name(), accent.name(), surface.name(), border.name(),
                  onAccent.name(), focus.name());
     window.setStyleSheet(style);
+    return palette;
 }
 
 class StageControls final : public QObject, private QAccessible::ActivationObserver
@@ -489,7 +519,7 @@ public:
         intro->setSpacing(10);
         heroRow->addLayout(intro, 1);
         heroKicker_.setProperty("toneferryMuted", true);
-        heroTitle_.setProperty("toneferryHeadingScale", 1.85);
+        heroTitle_.setProperty("toneferryHeadingScale", 2.15);
         heroTitle_.setWordWrap(true);
         heroDetail_.setWordWrap(true);
         heroDetail_.setProperty("toneferryMuted", true);
@@ -510,7 +540,8 @@ public:
         heroArtwork->setPixmap(QPixmap{QStringLiteral(":/toneferry/assets/branding/toneferry-icon-preview.png")}.scaled(
             96, 96, Qt::KeepAspectRatio, Qt::SmoothTransformation));
         heroArtwork->setAlignment(Qt::AlignCenter);
-        heroArtwork->setMinimumWidth(112);
+        heroArtwork->setProperty("toneferryHeroArtwork", true);
+        heroArtwork->setFixedSize(144, 144);
         heroRow->addWidget(heroArtwork);
         home->addWidget(hero);
         homeAction_.setObjectName(QStringLiteral("homePrimaryAction"));
@@ -1001,7 +1032,7 @@ public:
         update_theme();
         update_heading_fonts();
         stageControls_ = std::make_unique<StageControls>(*this, *playerSlot, *player, fullscreen_, stageQueue_,
-                                                         lyricsOffsetPanel_, reduceStageMotion_);
+                                                         lyricsSettingsPanel_, reduceStageMotion_);
     }
 
     ~Impl() override
@@ -1012,6 +1043,9 @@ public:
         disconnect(&favorites_, nullptr, this, nullptr);
         disconnect(&queueList_, nullptr, this, nullptr);
         disconnect(&stageQueueList_, nullptr, this, nullptr);
+        settingsViewport_->removeEventFilter(this);
+        for (auto* button : themeChoices_->buttons())
+            button->removeEventFilter(this);
         lyricsList_.removeEventFilter(this);
         lyricsList_.viewport()->removeEventFilter(this);
         disconnect(lyricsList_.verticalScrollBar(), nullptr, this, nullptr);
@@ -1031,6 +1065,7 @@ public:
         }
         deviceStartupFailed_ = !started && (started.error().code_ == domain::ErrorCode::AudioDeviceUnavailable ||
                                             started.error().messageKey_.starts_with("audio."));
+        startupSucceeded_    = started.has_value();
         set_enabled(started.has_value());
         toggle_.setEnabled(started.has_value());
         toggle_.setVisible(started.has_value());
@@ -1086,6 +1121,9 @@ public:
             render_home(HomeAction::RepairSource);
         refresh_settings_source();
         refresh_device_settings();
+        if (!startupSucceeded_)
+            diagnosticStorage_.setText(text("Local storage: Check unavailable in this session"));
+        refresh_diagnostics();
         show();
         return started;
     }
@@ -1095,6 +1133,9 @@ public:
         closing_ = true;
         fontPump_.stop();
         libraryPump_.stop();
+        diagnosticsPump_.stop();
+        checkStorage_.setEnabled(false);
+        copyDiagnostics_.setEnabled(false);
         followLyrics_.stop();
         stageControls_->set_active(false);
         ++pageRequest_;
@@ -1134,6 +1175,23 @@ private:
            zh_CN: 对由当前样式自行解析字体的控件显式应用用户字号。 */
         for (auto* button : findChildren<ShellButton*>())
             button->setFont(font());
+        for (auto* combo : {&theme_, &settingsFontScale_, &settingsMotion_, &lyricsSize_})
+        {
+#ifdef TONE_FERRY_USE_FLUENT_QT
+            /* en: Use a standard glyph when the installed platform fonts lack the Fluent icon font.
+               zh_CN: 已安装的平台字体缺少 Fluent 图标字体时，使用通用箭头字形。 */
+            combo->setChevronGlyph(QStringLiteral("▾"));
+#endif
+            combo->setFont(font());
+        }
+        for (auto* button : themeChoices_->buttons())
+        {
+#ifdef TONE_FERRY_USE_FLUENT_QT
+            static_cast<ThemeChoice*>(button)->setTextFont(font());
+#else
+            button->setFont(font());
+#endif
+        }
         for (auto* label : findChildren<QLabel*>())
         {
             const auto scale{label->property("toneferryHeadingScale").toDouble()};
@@ -1199,6 +1257,13 @@ private:
             connect(button, &QPushButton::clicked, this, [this, page] { pages_.setCurrentWidget(page); });
         }
         nav->addStretch(1);
+        auto* divider{new QFrame{&navigation_}};
+        divider->setObjectName(QStringLiteral("settingsDivider"));
+        divider->setFixedHeight(1);
+        nav->addWidget(divider);
+        navSourceSettings_.setProperty("toneferryRoute", true);
+        nav->addWidget(&navSourceSettings_);
+        connect(&navSourceSettings_, &QPushButton::clicked, this, [this] { open_settings(1); });
         auto* body{new QHBoxLayout{&workspace_}};
         body->setContentsMargins(0, 0, 0, 0);
         body->setSpacing(0);
@@ -1230,6 +1295,7 @@ private:
         auto* content{new QWidget{scroll}};
         content->setObjectName(QStringLiteral("settingsContent"));
         scroll->setWidget(content);
+        settingsViewport_ = scroll->viewport();
         auto* layout{new QVBoxLayout{content}};
         layout->setContentsMargins(28, 22, 28, 22);
         layout->setSpacing(16);
@@ -1241,7 +1307,7 @@ private:
         auto* categoryList{new QVBoxLayout{categories}};
         categoryList->setContentsMargins(8, 8, 8, 8);
         categoryList->setSpacing(4);
-        const std::array buttons{&appearanceCategory_, &sourcesCategory_, &devicesCategory_};
+        const std::array buttons{&appearanceCategory_, &sourcesCategory_, &devicesCategory_, &diagnosticsCategory_};
         for (std::size_t index{}; index < buttons.size(); ++index)
         {
             auto* button{buttons[index]};
@@ -1258,24 +1324,38 @@ private:
         auto* appearance{new QWidget{&settingsCategories_}};
         auto* appearanceLayout{new QVBoxLayout{appearance}};
         appearanceLayout->setContentsMargins(0, 0, 0, 0);
+        appearanceLayout->setSpacing(14);
         auto* themeCard{card(appearance)};
         auto* themeCardLayout{new QVBoxLayout{themeCard}};
         themeCardLayout->setContentsMargins(16, 14, 16, 14);
         themeCardLayout->addWidget(section_title(text("Theme"), themeCard));
-        auto* choices{new QGridLayout{}};
+        themeTiles_ = new QGridLayout{};
+        themeTiles_->setSpacing(8);
         themeChoices_ = new QButtonGroup{themeCard};
         for (int index{}; index < theme_.count(); ++index)
         {
+            auto* tile{new QFrame{themeCard}};
+            tile->setProperty("toneferryThemeTile", true);
+            auto* tileLayout{new QHBoxLayout{tile}};
+            tileLayout->setContentsMargins(2, 2, 2, 2);
             auto* choice{
-                new QRadioButton{theme_.itemText(index), themeCard}
+                new ThemeChoice{theme_.itemText(index), tile}
             };
+            choice->setMinimumHeight(48);
+#ifndef TONE_FERRY_USE_FLUENT_QT
+            choice->setStyleSheet(QStringLiteral("QRadioButton { padding: 0 10px; spacing: 8px; }"));
+#endif
+            tileLayout->addWidget(choice);
             themeChoices_->addButton(choice, index);
-            choices->addWidget(choice, index / 2, index % 2);
+            themeTiles_->addWidget(tile, index / 2, index % 2);
+            choice->installEventFilter(this);
+            connect(choice, &QRadioButton::toggled, tile,
+                    [tile](bool checked) { set_tile_state(*tile, "toneferrySelected", checked); });
             if (index == theme_.currentIndex())
                 choice->setChecked(true);
         }
         connect(themeChoices_, &QButtonGroup::idClicked, this, [this](int index) { choose_theme(index); });
-        themeCardLayout->addLayout(choices);
+        themeCardLayout->addLayout(themeTiles_);
         appearanceLayout->addWidget(themeCard);
 
         auto* textCard{card(appearance)};
@@ -1295,6 +1375,10 @@ private:
         settingsFontScale_.setEnabled(false);
         scaleRow->addWidget(&settingsFontScale_);
         textLayout->addLayout(scaleRow);
+        auto* divider{new QFrame{textCard}};
+        divider->setObjectName(QStringLiteral("settingsDivider"));
+        divider->setFixedHeight(1);
+        textLayout->addWidget(divider);
         settingsFontStatus_.setWordWrap(true);
         settingsFontStatus_.setFocusPolicy(Qt::ClickFocus);
         settingsFontStatus_.hide();
@@ -1345,12 +1429,41 @@ private:
         sourcesLayout->addStretch(1);
         settingsCategories_.addWidget(sources);
         setup_device_settings();
+        setup_diagnostics();
         /* en: Both surfaces use the original Provider command and its completion; never start a second transition.
            zh_CN: 两处使用原有音源命令和回执，不另起一条状态切换路径。 */
         connect(&settingsSourceAction_, &QPushButton::clicked, &toggle_, &QPushButton::click);
         connect(&settingsShortcut_, &QShortcut::activated, this,
                 [this] { open_settings(settingsCategories_.currentIndex()); });
         show_settings_category(0);
+        settingsViewport_->installEventFilter(this);
+    }
+
+    static void set_tile_state(QWidget& tile, const char* property, bool value)
+    {
+        tile.setProperty(property, value);
+        tile.style()->unpolish(&tile);
+        tile.style()->polish(&tile);
+        tile.update();
+    }
+
+    void arrange_theme_tiles(int viewportWidth)
+    {
+        /* en: The scroll viewport can shrink even when the four-column card still has a wider size hint.
+           zh_CN: 即使四列卡片的建议宽度较大，滚动视口也可以缩窄。 */
+        int tileWidth{};
+        for (auto* choice : themeChoices_->buttons())
+            tileWidth = std::max(tileWidth, choice->parentWidget()->minimumSizeHint().width());
+        const int columns{viewportWidth >= std::max(840, 300 + 4 * tileWidth) ? 4 : 2};
+        if (columns == themeTileColumns_)
+            return;
+        themeTileColumns_ = columns;
+        for (int index{}; index < theme_.count(); ++index)
+        {
+            auto* tile{themeChoices_->button(index)->parentWidget()};
+            themeTiles_->removeWidget(tile);
+            themeTiles_->addWidget(tile, index / columns, index % columns);
+        }
     }
 
     void show_settings_category(int index)
@@ -1359,6 +1472,9 @@ private:
         appearanceCategory_.setChecked(index == 0);
         sourcesCategory_.setChecked(index == 1);
         devicesCategory_.setChecked(index == 2);
+        diagnosticsCategory_.setChecked(index == 3);
+        if (index == 3)
+            refresh_diagnostics();
     }
 
     void open_settings(int category)
@@ -1369,7 +1485,7 @@ private:
             show_fullscreen(false);
         pages_.setCurrentWidget(&settingsPage_);
         show_settings_category(category);
-        const std::array entries{&appearanceCategory_, &sourcesCategory_, &devicesCategory_};
+        const std::array entries{&appearanceCategory_, &sourcesCategory_, &devicesCategory_, &diagnosticsCategory_};
         entries[static_cast<std::size_t>(category)]->setFocus();
     }
 
@@ -1412,14 +1528,130 @@ private:
         refresh_device_settings();
     }
 
-    void refresh_device_settings()
+    void setup_diagnostics()
+    {
+        auto* page{new QWidget{&settingsCategories_}};
+        auto* layout{new QVBoxLayout{page}};
+        layout->setContentsMargins(0, 0, 0, 0);
+        auto* summary{card(page)};
+        auto* content{new QVBoxLayout{summary}};
+        content->setContentsMargins(16, 14, 16, 14);
+        content->addWidget(section_title(text("Local status"), summary));
+        for (auto* label : {&diagnosticVersion_, &diagnosticSource_, &diagnosticOutput_, &diagnosticStorage_})
+        {
+            label->setTextFormat(Qt::PlainText);
+            label->setWordWrap(true);
+            content->addWidget(label);
+        }
+        diagnosticVersion_.setText(text("ToneFerry %1").arg(QString::fromUtf8(domain::project_version())));
+        diagnosticStorage_.setObjectName(QStringLiteral("diagnosticsStorageStatus"));
+        diagnosticStorage_.setFocusPolicy(Qt::ClickFocus);
+        checkStorage_.setObjectName(QStringLiteral("diagnosticsCheckStorage"));
+        copyDiagnostics_.setObjectName(QStringLiteral("diagnosticsCopy"));
+        auto* actions{new QHBoxLayout{}};
+        actions->addWidget(&checkStorage_);
+        actions->addWidget(&copyDiagnostics_);
+        actions->addStretch(1);
+        content->addLayout(actions);
+        auto* note{
+            new QLabel{text("The summary excludes file paths, track titles, device names and raw logs."), summary}
+        };
+        note->setWordWrap(true);
+        note->setProperty("toneferryMuted", true);
+        content->addWidget(note);
+        diagnosticFeedback_.setWordWrap(true);
+        diagnosticFeedback_.hide();
+        content->addWidget(&diagnosticFeedback_);
+        layout->addWidget(summary);
+        layout->addStretch(1);
+        settingsCategories_.addWidget(page);
+        connect(&checkStorage_, &QPushButton::clicked, this, [this] { check_storage(); });
+        connect(&copyDiagnostics_, &QPushButton::clicked, this, [this] {
+            /* en: Only the four bounded presentation fields are copied. Never include errors or backend strings.
+               zh_CN: 仅复制四个有界的呈现字段，不包含错误对象或后端字符串。 */
+            QApplication::clipboard()->setText(QStringList{diagnosticVersion_.text(), diagnosticSource_.text(),
+                                                           diagnosticOutput_.text(), diagnosticStorage_.text()}
+                                                   .join(QLatin1Char{'\n'}));
+            show_diagnostic_feedback(text("Summary copied."));
+        });
+        connect(&diagnosticsPump_, &QTimer::timeout, this, [this] {
+            if (!pump_.isActive() && !fontPump_.isActive() && !libraryPump_.isActive())
+                static_cast<void>(poll_snapshot());
+        });
+        refresh_diagnostics();
+    }
+
+    void show_diagnostic_feedback(const QString& message)
+    {
+        diagnosticFeedback_.setText(message);
+        diagnosticFeedback_.show();
+        if (diagnosticFeedback_.isVisible())
+        {
+            QAccessibleAnnouncementEvent announcement{&diagnosticFeedback_, message};
+            QAccessible::updateAccessibility(&announcement);
+        }
+    }
+
+    void check_storage()
+    {
+        if (closing_ || diagnosticsPump_.isActive())
+            return;
+        diagnosticStorage_.setText(text("Local storage: Checking…"));
+        diagnosticFeedback_.hide();
+        if (checkStorage_.hasFocus())
+            diagnosticStorage_.setFocus();
+        checkStorage_.setEnabled(false);
+        diagnosticsPump_.start(10);
+        auto complete{[window = QPointer<Impl>{this}](app::Status result) noexcept {
+            if (!window || window->closing_)
+                return;
+            window->diagnosticsPump_.stop();
+            using enum domain::ErrorCode;
+            window->diagnosticStorage_.setText(result ? text("Local storage: Checks passed")
+                                               : result.error().code_ == IntegrityFailure
+                                                   ? text("Local storage: Integrity check failed")
+                                                   : text("Local storage: Check unavailable or failed"));
+            window->refresh_diagnostics();
+            if (window->diagnosticStorage_.hasFocus() && window->checkStorage_.isEnabled())
+                window->checkStorage_.setFocus();
+            window->show_diagnostic_feedback(
+                result
+                    ? text("Read-only checks completed.")
+                    : text("No repairs were attempted. Keep your data and review the database recovery instructions."));
+        }};
+        if (auto posted{session_.check_local_storage(complete)}; !posted)
+            complete(std::move(posted));
+    }
+
+    bool output_unavailable() const
     {
         const auto& snapshot{playback_.state().snapshot_};
+        return deviceStartupFailed_ || snapshot.state_ == arch::LocalPlaybackState::OutputClosed ||
+               snapshot.error_ == domain::ErrorCode::AudioDeviceUnavailable ||
+               snapshot.messageKey_.starts_with("audio.output_");
+    }
+
+    void refresh_diagnostics()
+    {
+        using enum app::PluginViewState;
+        const auto source{session_.plugins().local_source_state()};
+        diagnosticSource_.setText(source == Enabled                           ? text("Local source: Available")
+                                  : source == Disabled                        ? text("Local source: Disabled")
+                                  : source == Enabling || source == Disabling ? text("Local source: Changing state")
+                                                                              : text("Local source: Unavailable"));
+        diagnosticOutput_.setText(output_unavailable()             ? text("Audio output: Unavailable")
+                                  : session_.opened_audio_output() ? text("Audio output: Opened")
+                                                                   : text("Audio output: Not opened"));
+        const bool canCheck{startupSucceeded_ && session_.appearance() && !closing_};
+        checkStorage_.setEnabled(canCheck && !diagnosticsPump_.isActive());
+        if (diagnosticStorage_.text().isEmpty())
+            diagnosticStorage_.setText(text("Local storage: Not checked"));
+    }
+
+    void refresh_device_settings()
+    {
         const auto* output{session_.opened_audio_output()};
-        using enum domain::ErrorCode;
-        const bool error{deviceStartupFailed_ || snapshot.state_ == arch::LocalPlaybackState::OutputClosed ||
-                         snapshot.error_ == AudioDeviceUnavailable ||
-                         snapshot.messageKey_.starts_with("audio.output_")};
+        const bool  error{output_unavailable()};
         /* en: The bound output is the route opened by Audio, never a fresh system-default lookup from UI.
            zh_CN: 使用 Audio 已打开的路由，而不是由 UI 重新查询系统默认设备。 */
         const auto name{output && !output->deviceName_.empty() ? QString::fromUtf8(output->deviceName_) : QString{}};
@@ -1520,9 +1752,14 @@ private:
         const auto index{theme_.currentIndex()};
         const bool dark{index == 2 ||
                         (index == 0 && QApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark)};
-        apply_desktop_theme(*this, index == 3 ? QStringLiteral("highContrast")
-                                   : dark     ? QStringLiteral("dark")
-                                              : QStringLiteral("light"));
+        const auto palette{apply_desktop_theme(*this, index == 3 ? QStringLiteral("highContrast")
+                                                      : dark     ? QStringLiteral("dark")
+                                                                 : QStringLiteral("light"))};
+        /* en: Item brushes use the semantic colors directly; the native view palette can resolve to system blue.
+           zh_CN: 列表项画刷直接取语义色，原生视图的调色板可能解析成系统蓝色。 */
+        lyricHighlightText_    = palette.highlight();
+        lyricHighlightSurface_ = palette.alternateBase();
+        mark_lyric(shownLine_, true);
     }
 
     void setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player)
@@ -1533,8 +1770,14 @@ private:
         lyricsStatus_.setObjectName(QStringLiteral("fullscreenLyricsStatus"));
         lyricsList_.setObjectName(QStringLiteral("fullscreenLyrics"));
         retryLyrics_.setObjectName(QStringLiteral("retryFullscreenLyrics"));
-        lyricsTiming_.setObjectName(QStringLiteral("fullscreenLyricsTiming"));
-        lyricsOffsetPanel_.setObjectName(QStringLiteral("fullscreenLyricsOffsetPanel"));
+        lyricsSettings_.setObjectName(QStringLiteral("fullscreenLyricsTiming"));
+        lyricsSize_.setObjectName(QStringLiteral("fullscreenLyricsSize"));
+        lyricsSize_.setAccessibleName(text("Lyrics font size"));
+        lyricsSize_.addItem(text("Small"), 1.30);
+        lyricsSize_.addItem(text("Medium"), 1.65);
+        lyricsSize_.addItem(text("Large"), 2.00);
+        lyricsSize_.setCurrentIndex(1);
+        lyricsSettingsPanel_.setObjectName(QStringLiteral("fullscreenLyricsOffsetPanel"));
         lyricsOffsetValue_.setObjectName(QStringLiteral("fullscreenLyricsOffset"));
         lyricsOffsetStatus_.setObjectName(QStringLiteral("fullscreenLyricsOffsetStatus"));
         lyricsEarlier_.setObjectName(QStringLiteral("fullscreenLyricsEarlier"));
@@ -1564,22 +1807,34 @@ private:
         header->addWidget(&closeFullscreen_);
         header->addStretch();
         header->addWidget(new QLabel{text("Now playing"), &fullscreen_});
-        header->addWidget(&lyricsTiming_);
+        header->addWidget(&lyricsSettings_);
         reduceStageMotion_.setObjectName(QStringLiteral("fullscreenReduceMotion"));
         reduceStageMotion_.setToolTip(text("Keep playback controls visible while using full-screen playback"));
         header->addWidget(&reduceStageMotion_);
         stage->addLayout(header);
-        auto* timing{new QVBoxLayout{&lyricsOffsetPanel_}};
+        auto* timing{new QVBoxLayout{&lyricsSettingsPanel_}};
         timing->setContentsMargins(0, 0, 0, 0);
-        timing->addWidget(&lyricsOffsetValue_);
+        auto* sizeRow{new QHBoxLayout{}};
+        auto* sizeLabel{
+            new QLabel{text("Lyrics &font size"), &lyricsSettingsPanel_}
+        };
+        sizeLabel->setBuddy(&lyricsSize_);
+        sizeRow->addWidget(sizeLabel);
+        sizeRow->addWidget(&lyricsSize_);
+        sizeRow->addStretch(1);
+        timing->addLayout(sizeRow);
+        auto* offsetLayout{new QVBoxLayout{&lyricsOffsetControls_}};
+        offsetLayout->setContentsMargins(0, 0, 0, 0);
+        offsetLayout->addWidget(&lyricsOffsetValue_);
         auto* offsetActions{new QHBoxLayout{}};
         offsetActions->addWidget(&lyricsLater_);
         offsetActions->addWidget(&resetLyricsOffset_);
         offsetActions->addWidget(&lyricsEarlier_);
-        timing->addLayout(offsetActions);
-        timing->addWidget(&lyricsOffsetStatus_);
-        stage->addWidget(&lyricsOffsetPanel_);
-        lyricsOffsetPanel_.hide();
+        offsetLayout->addLayout(offsetActions);
+        offsetLayout->addWidget(&lyricsOffsetStatus_);
+        timing->addWidget(&lyricsOffsetControls_);
+        stage->addWidget(&lyricsSettingsPanel_);
+        lyricsSettingsPanel_.hide();
         auto* body{new QGridLayout{&stageBody_}};
         body->setContentsMargins(0, 0, 0, 0);
         auto* lyrics{new QVBoxLayout{&stageLyrics_}};
@@ -1601,24 +1856,34 @@ private:
         connect(&leaveFullscreenShortcut_, &QShortcut::activated, this, [this] {
             if (stageQueue_.isVisible())
                 show_stage_queue(false);
-            else if (lyricsOffsetPanel_.isVisible())
-                close_lyrics_timing();
+            else if (lyricsSettingsPanel_.isVisible())
+            {
+                /* en: The Fluent flyout is nonmodal. Let the first Escape dismiss only the expanded choice.
+                   zh_CN: Fluent 下拉层是非模态的。第一次按 Esc 只关闭已展开的选项。 */
+                const auto* choice{QAccessible::queryAccessibleInterface(&lyricsSize_)};
+                if (choice && choice->state().expanded)
+                {
+                    lyricsSize_.hidePopup();
+                    lyricsSize_.setFocus(Qt::PopupFocusReason);
+                }
+                else
+                    close_lyrics_settings();
+            }
             else
                 show_fullscreen(false);
         });
-        connect(&lyricsTiming_, &QPushButton::clicked, this, [this] {
-            if (lyricsOffsetPanel_.isVisible())
-                close_lyrics_timing();
+        connect(&lyricsSettings_, &QPushButton::clicked, this, [this] {
+            if (lyricsSettingsPanel_.isVisible())
+                close_lyrics_settings();
             else
             {
                 show_stage_queue(false, false);
-                lyricsOffsetPanel_.show();
-                if (lyricsEarlier_.isEnabled())
-                    lyricsEarlier_.setFocus();
-                else if (lyricsLater_.isEnabled())
-                    lyricsLater_.setFocus();
+                lyricsSettingsPanel_.show();
+                lyricsSize_.setFocus();
             }
         });
+        connect(&lyricsSize_, &QComboBox::currentIndexChanged, this, [this] { update_lyrics_font(); });
+        update_lyrics_font();
         connect(&lyricsEarlier_, &QPushButton::clicked, this, [this] { adjust_lyrics_offset(100); });
         connect(&lyricsLater_, &QPushButton::clicked, this, [this] { adjust_lyrics_offset(-100); });
         connect(&resetLyricsOffset_, &QPushButton::clicked, this, [this] { adjust_lyrics_offset(std::nullopt); });
@@ -1635,6 +1900,11 @@ private:
 
     bool eventFilter(QObject* target, QEvent* event) override
     {
+        if (target == settingsViewport_ && event->type() == QEvent::Resize)
+            arrange_theme_tiles(settingsViewport_->width());
+        if (event->type() == QEvent::FocusIn || event->type() == QEvent::FocusOut)
+            if (auto* radio{qobject_cast<QRadioButton*>(target)}; radio && radio->group() == themeChoices_)
+                set_tile_state(*radio->parentWidget(), "toneferryFocused", event->type() == QEvent::FocusIn);
         if (target == lyricsList_.viewport() && event->type() == QEvent::Wheel)
             followLyrics_.start();
         if (target == &lyricsList_ && event->type() == QEvent::KeyPress)
@@ -1672,7 +1942,8 @@ private:
         {
             followLyrics_.stop();
             show_stage_queue(false, false);
-            lyricsOffsetPanel_.hide();
+            lyricsSize_.hidePopup();
+            lyricsSettingsPanel_.hide();
             offsetFocus_.clear();
             if (workspaceFocus_ && workspaceFocus_->isVisible() && workspaceFocus_->isEnabled())
                 workspaceFocus_->setFocus();
@@ -1697,11 +1968,12 @@ private:
             pump_.start(10);
     }
 
-    void close_lyrics_timing()
+    void close_lyrics_settings()
     {
+        lyricsSize_.hidePopup();
         offsetFocus_.clear();
-        lyricsOffsetPanel_.hide();
-        lyricsTiming_.setFocus();
+        lyricsSettingsPanel_.hide();
+        lyricsSettings_.setFocus();
     }
 
     void adjust_lyrics_offset(std::optional<std::int32_t> step)
@@ -1723,21 +1995,25 @@ private:
             complete(std::move(accepted));
         else if (!pump_.isActive())
             pump_.start(10);
-        refresh_lyrics_timing();
+        refresh_lyrics_settings();
     }
 
-    void refresh_lyrics_timing()
+    void refresh_lyrics_settings()
     {
         const auto& lyrics{playback_.state().lyrics_};
-        const bool  synced{lyrics.document_ && lyrics.document_->timeline_.kind() == app::LyricsKind::Synced};
-        if (!synced || lyrics.revision_ != shownLyricsRevision_)
+        const bool  ready{lyrics.phase_ == LyricsPhase::Ready};
+        const bool  synced{ready && lyrics.document_->timeline_.kind() == app::LyricsKind::Synced};
+        if (!ready || lyrics.revision_ != shownLyricsRevision_)
         {
-            if (lyricsTiming_.hasFocus() || lyricsOffsetPanel_.isAncestorOf(focusWidget()))
+            if (lyricsSettingsPanel_.isVisible())
+                lyricsSize_.hidePopup();
+            if (lyricsSettings_.hasFocus() || lyricsSettingsPanel_.isAncestorOf(focusWidget()))
                 closeFullscreen_.setFocus();
-            lyricsOffsetPanel_.hide();
+            lyricsSettingsPanel_.hide();
             offsetFocus_.clear();
         }
-        lyricsTiming_.setVisible(synced);
+        lyricsSettings_.setVisible(ready);
+        lyricsOffsetControls_.setVisible(synced);
         if (!synced)
             return;
         const auto offset{lyrics.document_->offsetMs_};
@@ -1746,10 +2022,10 @@ private:
                 .arg(offset > 0 ? QStringLiteral("+") + QString::number(offset) : QString::number(offset))};
         if (lyricsOffsetValue_.text() != value)
             lyricsOffsetValue_.setText(value);
-        if (lyrics.offsetSaving_ && lyricsOffsetPanel_.isAncestorOf(focusWidget()))
+        if (lyrics.offsetSaving_ && lyricsOffsetControls_.isAncestorOf(focusWidget()))
         {
             offsetFocus_ = focusWidget();
-            lyricsTiming_.setFocus();
+            lyricsSettings_.setFocus();
         }
         const auto saving{playback_.lyrics_offset_pending()};
         lyricsEarlier_.setEnabled(!saving && offset < domain::kMaxLyricsOffsetMs);
@@ -1757,7 +2033,7 @@ private:
         resetLyricsOffset_.setEnabled(!saving && offset != 0);
         if (!saving && offsetFocus_)
         {
-            if (lyricsTiming_.hasFocus() && offsetFocus_->isVisible() && offsetFocus_->isEnabled())
+            if (lyricsSettings_.hasFocus() && offsetFocus_->isVisible() && offsetFocus_->isEnabled())
                 offsetFocus_->setFocus();
             offsetFocus_.clear();
         }
@@ -1803,7 +2079,7 @@ private:
         if (lyricsStatus_.text() != message)
             lyricsStatus_.setText(message);
         retryLyrics_.setVisible(lyrics.phase_ == LyricsPhase::Failed);
-        refresh_lyrics_timing();
+        refresh_lyrics_settings();
         if (shownLyricsRevision_ != lyrics.revision_ || (ready && lyricsList_.count() == 0))
         {
             lyricsList_.clear();
@@ -1824,6 +2100,25 @@ private:
         }
     }
 
+    void update_lyrics_font()
+    {
+        /* en: Retain the reader's top line during manual scrolling or when the text has no timed highlight.
+           zh_CN: 手动滚动期间或歌词没有时间高亮时，保留当前视口顶部的行。 */
+        const auto anchor{lyricsList_.indexAt(QPoint{0, 0})};
+        auto       scaled{font()};
+        const auto factor{lyricsSize_.currentData().toDouble()};
+        if (scaled.pixelSize() > 0)
+            scaled.setPixelSize(qRound(scaled.pixelSize() * factor));
+        else if (scaled.pointSizeF() > 0)
+            scaled.setPointSizeF(scaled.pointSizeF() * factor);
+        lyricsList_.setFont(scaled);
+        mark_lyric(shownLine_, true);
+        if (shownLine_ && !followLyrics_.isActive())
+            follow_current_lyric();
+        else if (anchor.isValid())
+            lyricsList_.scrollTo(anchor, QAbstractItemView::PositionAtTop);
+    }
+
     void mark_lyric(std::optional<std::size_t> line, bool current)
     {
         if (!line)
@@ -1831,10 +2126,10 @@ private:
         if (auto* item{lyricsList_.item(static_cast<int>(*line))})
         {
             auto font{lyricsList_.font()};
-            font.setBold(current);
-            item->setFont(font);
-            item->setBackground(current ? lyricsList_.palette().highlight() : QBrush{});
-            item->setForeground(current ? lyricsList_.palette().highlightedText() : QBrush{});
+            font.setBold(true);
+            item->setData(Qt::FontRole, current ? QVariant{font} : QVariant{});
+            item->setBackground(current ? lyricHighlightSurface_ : QBrush{});
+            item->setForeground(current ? lyricHighlightText_ : QBrush{});
         }
     }
 
@@ -1860,6 +2155,8 @@ private:
                                         snapshot.state_ == Resuming || snapshot.state_ == Stopping);
         refresh_queue(snapshot.queue_, previousItem != snapshot.queue_.playbackItem_);
         refresh_device_settings();
+        if (pages_.currentWidget() == &settingsPage_ && settingsCategories_.currentIndex() == 3)
+            refresh_diagnostics();
         if (fullscreen_.isVisible())
             refresh_fullscreen();
         render_home(
@@ -2034,8 +2331,8 @@ private:
             return;
         /* en: Only one auxiliary panel is open. Showing the drawer changes focus, never the queue or playback.
            zh_CN: 同时只打开一个辅助面板；显示队列浮层只改焦点，不改队列或播放。 */
-        if (visible && lyricsOffsetPanel_.isVisible())
-            close_lyrics_timing();
+        if (visible && lyricsSettingsPanel_.isVisible())
+            close_lyrics_settings();
         stageQueue_.setVisible(visible);
         stageLyrics_.setEnabled(!visible);
         if (visible)
@@ -2516,6 +2813,8 @@ private:
         update_heading_fonts();
         fontScale_.setCurrentIndex(fontScale_.findData(percent));
         settingsFontScale_.setCurrentIndex(settingsFontScale_.findData(percent));
+        arrange_theme_tiles(settingsViewport_->width());
+        update_lyrics_font();
     }
 
     void save_font_scale(int percent)
@@ -2691,7 +2990,8 @@ private:
     QPushButton                    navQueue_{text("Queue"), &navigation_};
     QPushButton                    navFavorites_{text("Favorites"), &navigation_};
     QPushButton                    navSettings_{text("Settings"), &navigation_};
-    QComboBox                      theme_{&shellHeader_};
+    QPushButton                    navSourceSettings_{text("Manage sources"), &navigation_};
+    ShellComboBox                  theme_{&shellHeader_};
     QTabWidget                     pages_{&workspace_};
     QWidget                        homePage_{this};
     QWidget                        settingsPage_{&pages_};
@@ -2703,11 +3003,24 @@ private:
     QLabel                         deviceDetails_{&settingsPage_};
     ShellButton                    openDevices_{text("Output"), this};
     bool                           deviceStartupFailed_{};
-    QComboBox                      settingsFontScale_{&settingsPage_};
+    bool                           startupSucceeded_{};
+    QPushButton                    diagnosticsCategory_{text("Diagnostics"), &settingsPage_};
+    QLabel                         diagnosticVersion_{&settingsPage_};
+    QLabel                         diagnosticSource_{&settingsPage_};
+    QLabel                         diagnosticOutput_{&settingsPage_};
+    QLabel                         diagnosticStorage_{&settingsPage_};
+    QLabel                         diagnosticFeedback_{&settingsPage_};
+    ShellButton                    checkStorage_{text("Check local storage"), &settingsPage_};
+    ShellButton                    copyDiagnostics_{text("Copy summary"), &settingsPage_};
+    QTimer                         diagnosticsPump_;
+    ShellComboBox                  settingsFontScale_{&settingsPage_};
     QLabel                         settingsFontStatus_{&settingsPage_};
-    QComboBox                      settingsMotion_{&settingsPage_};
+    ShellComboBox                  settingsMotion_{&settingsPage_};
     QLabel                         appearanceStatus_{&settingsPage_};
     QButtonGroup*                  themeChoices_{};
+    QWidget*                       settingsViewport_{};
+    QGridLayout*                   themeTiles_{};
+    int                            themeTileColumns_{2};
     domain::AppearancePreferences  appearance_{};
     QLabel                         settingsSourceState_{&settingsPage_};
     ShellButton                    settingsSourceAction_{text("Local source unavailable"), &settingsPage_};
@@ -2779,20 +3092,24 @@ private:
     ShellButton                    stageQueueRemove_{text("Remove selected"), &stageQueue_};
     ShellButton                    openQueue_{text("Queue"), this};
     QShortcut                      queueShortcut_{QKeySequence{Qt::CTRL | Qt::Key_L}, this};
-    ShellButton                    lyricsTiming_{text("Lyrics timing…"), &fullscreen_};
+    ShellButton                    lyricsSettings_{text("Lyrics settings…"), &fullscreen_};
     QCheckBox                      reduceStageMotion_{text("Reduce motion"), &fullscreen_};
-    QWidget                        lyricsOffsetPanel_{&fullscreen_};
-    QLabel                         lyricsOffsetValue_{&lyricsOffsetPanel_};
-    QLabel                         lyricsOffsetStatus_{&lyricsOffsetPanel_};
-    ShellButton                    lyricsEarlier_{text("Earlier +100 ms"), &lyricsOffsetPanel_};
-    ShellButton                    lyricsLater_{text("Later −100 ms"), &lyricsOffsetPanel_};
-    ShellButton                    resetLyricsOffset_{text("Reset"), &lyricsOffsetPanel_};
+    QWidget                        lyricsSettingsPanel_{&fullscreen_};
+    ShellComboBox                  lyricsSize_{&lyricsSettingsPanel_};
+    QWidget                        lyricsOffsetControls_{&lyricsSettingsPanel_};
+    QLabel                         lyricsOffsetValue_{&lyricsOffsetControls_};
+    QLabel                         lyricsOffsetStatus_{&lyricsOffsetControls_};
+    ShellButton                    lyricsEarlier_{text("Earlier +100 ms"), &lyricsOffsetControls_};
+    ShellButton                    lyricsLater_{text("Later −100 ms"), &lyricsOffsetControls_};
+    ShellButton                    resetLyricsOffset_{text("Reset"), &lyricsOffsetControls_};
     QShortcut                      fullscreenShortcut_{QKeySequence{Qt::CTRL | Qt::SHIFT | Qt::Key_F}, this};
     QShortcut                      leaveFullscreenShortcut_{QKeySequence{Qt::Key_Escape}, this};
     QShortcut                      windowFullscreenShortcut_{QKeySequence{Qt::Key_F11}, this};
     QPointer<QWidget>              workspaceFocus_;
     QPointer<QWidget>              offsetFocus_;
     QTimer                         followLyrics_;
+    QBrush                         lyricHighlightText_;
+    QBrush                         lyricHighlightSurface_;
     std::uint64_t                  shownLyricsRevision_{};
     std::optional<std::size_t>     shownLine_;
     bool                           previewMoved_{};
