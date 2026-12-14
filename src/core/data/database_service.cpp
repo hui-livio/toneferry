@@ -30,9 +30,10 @@ using Database  = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
 using Statement = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
 using Backup    = std::unique_ptr<sqlite3_backup, decltype(&sqlite3_backup_finish)>;
 
-constexpr auto kDataDirectoryMode{S_IRWXU};
-constexpr auto kDataFileMode{S_IRUSR | S_IWUSR};
-constexpr auto kPermissionBits{S_ISUID | S_ISGID | S_ISVTX | S_IRWXU | S_IRWXG | S_IRWXO};
+constexpr std::int32_t kMaxLyricsOffsetMs{10'000};
+constexpr auto         kDataDirectoryMode{S_IRWXU};
+constexpr auto         kDataFileMode{S_IRUSR | S_IWUSR};
+constexpr auto         kPermissionBits{S_ISUID | S_ISGID | S_ISVTX | S_IRWXU | S_IRWXG | S_IRWXO};
 
 std::unexpected<domain::ServiceError> failure(ErrorCode code, const char* message)
 {
@@ -1353,6 +1354,40 @@ Result<FontScaleSnapshot> DatabaseService::set_font_scale(int percent, std::int6
     }
     return transact(impl_->db_, TransactionMode::Write,
                     [=](sqlite3* db) { return write_font_scale(db, percent, expectedRevision); });
+}
+
+Result<std::int32_t> DatabaseService::load_lyrics_offset(domain::TrackId track) const
+{
+    auto rows{read_lyrics_offset_rows(impl_->db_.get(), track.value().to_string())};
+    if (!rows)
+        return sqlite_failure(rows.error(), "lyrics.readOffset");
+    if (rows->empty())
+        return failure(ErrorCode::NotFound, "lyrics.trackMissing");
+    const auto value{std::get<0>(rows->front())};
+    if (rows->size() != 1 || value < -kMaxLyricsOffsetMs || value > kMaxLyricsOffsetMs)
+        return failure(ErrorCode::StorageFailure, "lyrics.invalidStoredOffset");
+    return static_cast<std::int32_t>(value);
+}
+
+Result<void> DatabaseService::set_lyrics_offset(domain::TrackId track, std::int32_t offsetMs)
+{
+    if (offsetMs < -kMaxLyricsOffsetMs || offsetMs > kMaxLyricsOffsetMs)
+        return failure(ErrorCode::InvalidArgument, "lyrics.offsetRange");
+    return transact(impl_->db_, TransactionMode::Write, [&](sqlite3* db) -> Result<void> {
+        /* en: The SELECT distinguishes an unknown track from a write failure inside the same transaction.
+           zh_CN: 在同一事务内用 SELECT 区分未知曲目和写入失败。 */
+        if (auto saved{write_rows(db, "lyrics.writeOffset", "lyrics.bindOffset",
+                                  "INSERT INTO lyrics_offsets(track_id,offset_ms,updated_at) "
+                                  "SELECT track_id,?2,?3 FROM tracks WHERE track_id=?1 "
+                                  "ON CONFLICT(track_id) DO UPDATE SET offset_ms=excluded.offset_ms,"
+                                  "updated_at=excluded.updated_at",
+                                  track.value().to_string(), offsetMs, wall_time_ms())};
+            !saved)
+            return saved;
+        if (sqlite3_changes(db) != 1)
+            return failure(ErrorCode::NotFound, "lyrics.trackMissing");
+        return {};
+    });
 }
 
 Result<domain::LocalLibrarySnapshot> DatabaseService::load_local_library() const
