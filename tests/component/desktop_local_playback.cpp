@@ -1,3 +1,4 @@
+#include <QAccessible>
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
@@ -7,6 +8,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFrame>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -18,6 +20,7 @@
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 #include <QtMultimedia/private/qplatformmediaintegration_p.h>
 #include <catch2/catch_session.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -1019,6 +1022,108 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
         return session.plugins().local_source_state() == PluginViewState::Disabled;
     }));
     CHECK(cached_files() == 0);
+    REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("fullscreen controls fade only when idle and unpinned", "[desktop-fullscreen-controls]")
+{
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const auto directory{std::filesystem::path{profile.path().toStdString()}};
+    const auto lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey  key{1};
+    auto                       output{std::make_unique<RecordingOutput>()};
+    auto&                      device{*output};
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    auto* frame{window->findChild<QFrame*>(QStringLiteral("playbackControls"))};
+    auto* idle{window->findChild<QTimer*>(QStringLiteral("fullscreenControlsIdle"))};
+    auto* stage{window->findChild<QWidget*>(QStringLiteral("fullscreenPlayback"))};
+    auto* expand{window->findChild<QPushButton*>(QStringLiteral("openFullscreenPlayback"))};
+    auto* back{window->findChild<QPushButton*>(QStringLiteral("closeFullscreenPlayback"))};
+    auto* queue{window->findChild<QPushButton*>(QStringLiteral("openPlaybackQueue"))};
+    auto* closeQueue{window->findChild<QPushButton*>(QStringLiteral("closeFullscreenQueue"))};
+    auto* reduceMotion{window->findChild<QCheckBox*>(QStringLiteral("fullscreenReduceMotion"))};
+    REQUIRE((frame && idle && stage && expand && back && queue && closeQueue && reduceMotion));
+    CHECK_FALSE(idle->isActive());
+    expand->setFocus();
+    QTest::keyClick(expand, Qt::Key_Space);
+    REQUIRE(stage->isVisible());
+    REQUIRE(idle->isActive());
+    CHECK(idle->interval() == 3000);
+    QApplication::processEvents();
+    const auto    size{stage->size()};
+    QElapsedTimer sinceEntry;
+    sinceEntry.start();
+    REQUIRE(wait_for([&] { return frame->isHidden(); }));
+    CHECK(sinceEntry.elapsed() >= 2900);
+    UNSCOPED_INFO("stage size " << size.width() << "x" << size.height() << " -> " << stage->width() << "x"
+                                << stage->height());
+    CHECK(stage->size() == size);
+    CHECK(back->hasFocus());
+    QTest::mouseMove(back, {2, 2});
+    REQUIRE(wait_for([&] { return frame->isVisible(); }));
+    CHECK(idle->isActive());
+
+    queue->setFocus();
+    REQUIRE(queue->hasFocus());
+    CHECK_FALSE(idle->isActive());
+    REQUIRE(QMetaObject::invokeMethod(idle, "timeout"));
+    CHECK(frame->isVisible());
+    QTest::keyClick(queue, Qt::Key_Space);
+    REQUIRE(closeQueue->isVisible());
+    CHECK_FALSE(idle->isActive());
+    REQUIRE(QMetaObject::invokeMethod(idle, "timeout"));
+    CHECK(frame->isVisible());
+    QTest::keyClick(closeQueue, Qt::Key_Escape);
+    REQUIRE_FALSE(closeQueue->isVisible());
+    CHECK(queue->hasFocus());
+    CHECK_FALSE(idle->isActive());
+
+    reduceMotion->setFocus();
+    reduceMotion->setChecked(true);
+    CHECK_FALSE(idle->isActive());
+    REQUIRE(QMetaObject::invokeMethod(idle, "timeout"));
+    CHECK(frame->isVisible());
+    reduceMotion->setChecked(false);
+    REQUIRE(idle->isActive());
+
+    struct RestoreAccessibility
+    {
+        bool previous_{QAccessible::isActive()};
+
+        ~RestoreAccessibility()
+        {
+            QAccessible::setActive(previous_);
+        }
+    } restoreAccessibility;
+
+    QAccessible::setActive(true);
+    REQUIRE(wait_for([&] { return !idle->isActive(); }));
+    REQUIRE(QMetaObject::invokeMethod(idle, "timeout"));
+    CHECK(frame->isVisible());
+    QAccessible::setActive(false);
+    REQUIRE(wait_for([&] { return idle->isActive(); }));
+    REQUIRE(wait_for([&] { return frame->isHidden(); }));
+    QTest::keyClick(reduceMotion, Qt::Key_A);
+    REQUIRE(frame->isVisible());
+    REQUIRE(stage->isVisible());
+    QTest::keyClick(reduceMotion, Qt::Key_Escape);
+    REQUIRE_FALSE(stage->isVisible());
+    CHECK(frame->isVisible());
+    CHECK_FALSE(idle->isActive());
+    CHECK(window->focusWidget() == expand);
+    CHECK(playback.state().snapshot_.state_ == arch::LocalPlaybackState::Idle);
+    CHECK(device.starts_ == 0);
+    CHECK(device.writes_ == 0);
     REQUIRE(shell.shutdown());
 }
 
