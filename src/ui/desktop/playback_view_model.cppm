@@ -29,6 +29,15 @@ enum class LyricsPhase
     Failed
 };
 
+/** en: An absolute offset edit, captured for the current document and identified across asynchronous delivery.
+ * zh_CN: 针对当前文档捕获的绝对偏移编辑，通过标识关联异步回执。 */
+struct LyricsOffsetEdit
+{
+    platform::arch::LocalLyricsSelection selection_;
+    std::int32_t                         offsetMs_;
+    std::uint64_t                        token_;
+};
+
 /** en: One owner-thread projection; only committed playback positions can change the highlighted line.
  * zh_CN: 拥有者线程上的单份投影；只有已提交的播放位置可以改变高亮行。 */
 struct LyricsViewState
@@ -37,6 +46,8 @@ struct LyricsViewState
     std::optional<platform::arch::LocalLyricsDocument> document_{};
     std::optional<std::size_t>                         currentLine_{};
     std::uint64_t                                      revision_{};
+    bool                                               offsetSaving_{};
+    bool                                               offsetFailed_{};
 };
 
 /** en: Owner-thread projection shared by desktop views. Position and queue identity come only from the delivered snapshot.
@@ -143,7 +154,7 @@ public:
      * zh_CN: 为当前已保存来源开始读取，由视图投递并在完成时带回此标识。 */
     [[nodiscard]] std::optional<std::uint64_t> begin_lyrics()
     {
-        if (!state_.snapshot_.lyricsSelection_ || state_.lyrics_.phase_ == LyricsPhase::Loading)
+        if (!state_.snapshot_.lyricsSelection_ || state_.lyrics_.phase_ == LyricsPhase::Loading || pendingOffset_)
             return std::nullopt;
         reset_lyrics();
         state_.lyrics_.phase_ = LyricsPhase::Loading;
@@ -175,6 +186,47 @@ public:
         lyrics.document_.emplace(std::move(*result));
         lyrics.phase_ = LyricsPhase::Ready;
         update_lyrics_line();
+    }
+
+    /** en: Reserve one edit of the current synchronized document. This does not alter the committed offset.
+     * zh_CN: 为当前同步歌词文档预留一次编辑，不改变已提交的偏移。 */
+    [[nodiscard]] std::optional<LyricsOffsetEdit> begin_lyrics_offset(std::int32_t offsetMs)
+    {
+        auto& lyrics{state_.lyrics_};
+        using core::domain::kMaxLyricsOffsetMs;
+        if (pendingOffset_ || !state_.snapshot_.lyricsSelection_ || !lyrics.document_ ||
+            lyrics.document_->timeline_.kind() != core::application::LyricsKind::Synced ||
+            offsetMs == lyrics.document_->offsetMs_ || offsetMs < -kMaxLyricsOffsetMs || offsetMs > kMaxLyricsOffsetMs)
+            return std::nullopt;
+        lyrics.offsetSaving_ = true;
+        lyrics.offsetFailed_ = false;
+        return pendingOffset_.emplace(*state_.snapshot_.lyricsSelection_, offsetMs, ++offsetToken_);
+    }
+
+    /** en: Publish a successful commit only to the matching document. Failures leave the highlight unchanged.
+     * zh_CN: 仅向匹配的文档发布成功提交；失败时保持原高亮。 */
+    void complete_lyrics_offset(std::uint64_t token, const Status& status)
+    {
+        if (!pendingOffset_ || pendingOffset_->token_ != token)
+            return;
+        const auto edit{*std::exchange(pendingOffset_, std::nullopt)};
+        auto&      lyrics{state_.lyrics_};
+        if (!lyrics.offsetSaving_ || !lyrics.document_ || state_.snapshot_.lyricsSelection_ != edit.selection_)
+            return;
+        lyrics.offsetSaving_ = false;
+        lyrics.offsetFailed_ = !status;
+        if (status)
+        {
+            lyrics.document_->offsetMs_ = edit.offsetMs_;
+            update_lyrics_line();
+        }
+    }
+
+    /** en: Report outstanding offset work even after its document is replaced, so the owner still polls the receipt.
+     * zh_CN: 即使文档已更换仍报告在途偏移写入，使拥有者继续轮询回执。 */
+    [[nodiscard]] bool lyrics_offset_pending() const noexcept
+    {
+        return pendingOffset_.has_value();
     }
 
     /** en: Submit the displayed action once; rejection leaves the projection intact. Await snapshots for actual playback.
@@ -306,8 +358,10 @@ private:
         return result;
     }
 
-    Transport&        transport_;
-    PlaybackViewState state_{};
-    Saved             saved_{Saved::None};
+    Transport&                      transport_;
+    PlaybackViewState               state_{};
+    Saved                           saved_{Saved::None};
+    std::optional<LyricsOffsetEdit> pendingOffset_;
+    std::uint64_t                   offsetToken_{};
 };
 } /* namespace tone_ferry::ui::desktop */

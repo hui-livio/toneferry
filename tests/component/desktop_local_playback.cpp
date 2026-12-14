@@ -783,6 +783,7 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     auto& device{*output};
     device.manualDrain_ = true;
     std::optional<domain::Result<arch::LocalLyricsDocument>> old, current;
+    std::optional<tone_ferry::core::application::Status>     lateSave;
     arch::LocalPlaybackSession session{TONE_FERRY_WORKER, std::move(archive), key.publicKey_, std::move(output),
                                        directory};
     desktop::PlaybackViewModel playback{session};
@@ -875,6 +876,63 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
         return playback.state().snapshot_.state_ == Paused && progress->value() == 1400 &&
                lines->item(1)->font().bold();
     }));
+    progress->setValue(1100);
+    REQUIRE(wait_for([&] {
+        return playback.state().snapshot_.state_ == Paused && playback.state().snapshot_.positionMs_ == 1100 &&
+               progress->value() == 1100 && lines->item(1)->font().bold();
+    }));
+    auto* timing{window->findChild<QPushButton*>(QStringLiteral("fullscreenLyricsTiming"))};
+    auto* offsetPanel{window->findChild<QWidget*>(QStringLiteral("fullscreenLyricsOffsetPanel"))};
+    auto* offsetValue{window->findChild<QLabel*>(QStringLiteral("fullscreenLyricsOffset"))};
+    auto* offsetStatus{window->findChild<QLabel*>(QStringLiteral("fullscreenLyricsOffsetStatus"))};
+    auto* later{window->findChild<QPushButton*>(QStringLiteral("fullscreenLyricsLater"))};
+    auto* reset{window->findChild<QPushButton*>(QStringLiteral("fullscreenLyricsOffsetReset"))};
+    REQUIRE((timing && offsetPanel && offsetValue && offsetStatus && later && reset));
+    REQUIRE(timing->isVisible());
+    timing->click();
+    REQUIRE(offsetPanel->isVisible());
+    CHECK(offsetValue->text() == QStringLiteral("Lyrics offset: +125 ms"));
+    const auto editStarts{device.starts_.load()};
+    REQUIRE(sqlite3_exec(db.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK);
+    later->click();
+    CHECK(offsetValue->text() == QStringLiteral("Lyrics offset: +125 ms"));
+    CHECK_FALSE(later->isEnabled());
+    CHECK(offsetStatus->text() == QStringLiteral("Saving lyrics timing…"));
+    CHECK(lines->item(1)->font().bold());
+    REQUIRE(sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr) == SQLITE_OK);
+    REQUIRE(wait_for([&] { return offsetValue->text() == QStringLiteral("Lyrics offset: +25 ms"); }));
+    CHECK(lines->item(0)->font().bold());
+    CHECK_FALSE(lines->item(1)->font().bold());
+    REQUIRE(sqlite3_exec(db.get(),
+                         "CREATE TRIGGER reject_offset BEFORE UPDATE ON lyrics_offsets "
+                         "BEGIN SELECT RAISE(ABORT,'test'); END",
+                         nullptr, nullptr, nullptr) == SQLITE_OK);
+    later->click();
+    REQUIRE(wait_for(
+        [&] { return offsetStatus->text() == QStringLiteral("Lyrics timing could not be saved. Try again."); }));
+    CHECK(offsetValue->text() == QStringLiteral("Lyrics offset: +25 ms"));
+    CHECK(lines->item(0)->font().bold());
+    REQUIRE(sqlite3_exec(db.get(), "DROP TRIGGER reject_offset", nullptr, nullptr, nullptr) == SQLITE_OK);
+    reset->click();
+    REQUIRE(wait_for([&] { return offsetValue->text() == QStringLiteral("Lyrics offset: 0 ms"); }));
+    CHECK_FALSE(reset->isEnabled());
+    current.reset();
+    REQUIRE(session.load_current_lyrics([&](auto&& result) noexcept { current.emplace(std::move(result)); }));
+    REQUIRE(wait_for([&] {
+        static_cast<void>(session.poll());
+        return current.has_value();
+    }));
+    REQUIRE(*current);
+    CHECK((*current)->offsetMs_ == 0);
+    CHECK(device.starts_ == editStarts);
+    CHECK(progress->value() == 1100);
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    timing->setFocus();
+    QTest::keyClick(timing, Qt::Key_Escape);
+    REQUIRE(wait_for([&] { return !offsetPanel->isVisible(); }));
+    CHECK(fullscreen->isVisible());
+    CHECK(window->focusWidget() == timing);
     if (const auto capture{qEnvironmentVariable("TONEFERRY_TEST_FULLSCREEN_CAPTURE")}; !capture.isEmpty())
         REQUIRE(window->grab().save(capture));
     const auto startsAtExit{device.starts_.load()};
@@ -885,23 +943,41 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     REQUIRE(wait_for([&] { return !fullscreen->isVisible(); }));
     CHECK(window->focusWidget() == expand);
     CHECK(routes->currentIndex() == route);
-    CHECK(progress->value() == 1400);
+    CHECK(progress->value() == 1100);
     CHECK(window->findChildren<QSlider*>(QStringLiteral("playbackProgress")).size() == 1);
     CHECK(device.starts_ == startsAtExit);
     pause->click();
     REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == Playing; }));
     const auto startsBeforeChange{device.starts_.load()};
+    const auto previousSelection{playback.state().snapshot_.lyricsSelection_};
+    REQUIRE(previousSelection);
+    const auto offsetReceipt{[&](auto result) noexcept { lateSave.emplace(std::move(result)); }};
+    REQUIRE(session.set_current_lyrics_offset(*previousSelection, -100, offsetReceipt));
 
     old.reset();
     REQUIRE(session.load_current_lyrics([&](auto&& result) noexcept { old.emplace(std::move(result)); }));
     REQUIRE(session.open_file(other.toStdString(), "Other"));
     REQUIRE(wait_for([&] {
         const auto state{session.poll().state_};
-        return old.has_value() && state == Playing && session.saved_track() != track &&
+        return old.has_value() && lateSave.has_value() && state == Playing && session.saved_track() != track &&
                session.saved_track().has_value();
     }));
     REQUIRE_FALSE(*old);
     CHECK(old->error().code_ == domain::ErrorCode::Cancelled);
+    REQUIRE(*lateSave);
+    lateSave.reset();
+    const auto staleOffset{session.set_current_lyrics_offset(*previousSelection, 99, offsetReceipt)};
+    REQUIRE_FALSE(staleOffset);
+    CHECK(staleOffset.error().code_ == domain::ErrorCode::Conflict);
+    CHECK_FALSE(lateSave);
+    const auto offsetQuery{
+        std::format("SELECT offset_ms FROM lyrics_offsets WHERE track_id='{}'", track->value().to_string())};
+    sqlite3_stmt* stmt{};
+    REQUIRE(sqlite3_prepare_v2(db.get(), offsetQuery.c_str(), -1, &stmt, nullptr) == SQLITE_OK);
+    const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> offsetRow{stmt, sqlite3_finalize};
+    REQUIRE(sqlite3_step(offsetRow.get()) == SQLITE_ROW);
+    CHECK(sqlite3_column_int(offsetRow.get(), 0) == -100);
+    REQUIRE(sqlite3_step(offsetRow.get()) == SQLITE_DONE);
 
     current.reset();
     REQUIRE(session.load_current_lyrics([&](auto&& result) noexcept { current.emplace(std::move(result)); }));
@@ -921,6 +997,7 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     CHECK(window->windowState() == modeBeforeShortcut);
     CHECK(lines->count() == 0);
     CHECK_FALSE(lines->isVisible());
+    CHECK_FALSE(timing->isVisible());
     CHECK(device.starts_ == startsBeforeChange + 1);
     using tone_ferry::core::application::PluginViewState;
     REQUIRE(session.plugins().set_local_source_enabled(false));
