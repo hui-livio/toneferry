@@ -1332,6 +1332,95 @@ TEST_CASE("UI-14 keeps navigation and inline volume usable across desktop breakp
     REQUIRE(shell.shutdown());
 }
 
+TEST_CASE("UI-18 preserves inline volume and mute across fullscreen transitions", "[desktop-fullscreen-controls]")
+{
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const auto directory{std::filesystem::path{profile.path().toStdString()}};
+    const auto lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
+    auto* frame{window->findChild<QFrame*>(QStringLiteral("playbackControls"))};
+    auto* volume{window->findChild<QSlider*>(QStringLiteral("playbackVolume"))};
+    auto* mute{window->findChild<QCheckBox*>(QStringLiteral("playbackMuted"))};
+    auto* expand{window->findChild<QPushButton*>(QStringLiteral("openFullscreenPlayback"))};
+    auto* back{window->findChild<QPushButton*>(QStringLiteral("closeFullscreenPlayback"))};
+    REQUIRE((open && frame && volume && mute && expand && back));
+    window->resize(960, 600);
+    REQUIRE(select_file(*open, QStringLiteral(TONE_FERRY_SEEK_FIXTURES "/keyboard_seek.flac")));
+    const auto& state{playback.state().snapshot_};
+    REQUIRE(wait_for([&] { return state.state_ == arch::LocalPlaybackState::Playing && volume->isEnabled(); }));
+    const auto item{state.queue_.playbackItem_};
+    REQUIRE(item);
+    REQUIRE(volume->value() == 100);
+    REQUIRE(wait_for([&] { return device.frames_ >= 9600; }));
+    const auto drag{[&](int from, int to) {
+        REQUIRE(frame->isAncestorOf(volume));
+        REQUIRE(volume->visibleRegion().boundingRect() == volume->rect());
+        REQUIRE(mute->visibleRegion().boundingRect() == mute->rect());
+        const auto committed{state.options_.volume_};
+        const auto y{volume->height() / 2};
+        QTest::mousePress(volume, Qt::LeftButton, Qt::NoModifier, {from, y});
+        REQUIRE(volume->isSliderDown());
+        QTest::mouseMove(volume, {to, y});
+        const int preview{volume->sliderPosition()};
+        REQUIRE(preview != volume->value());
+        /* en: Deliver a real snapshot mid-drag. It must neither overwrite the preview nor commit it.
+           zh_CN: 拖动期间交付一次真实快照，不能覆盖预览或提前提交音量。 */
+        const auto position{state.positionMs_};
+        device.consume_ = 4800;
+        REQUIRE(wait_for([&] { return state.positionMs_ > position; }));
+        CHECK(volume->sliderPosition() == preview);
+        CHECK(state.options_.volume_ == committed);
+        CHECK(device.gain_ == committed);
+        CHECK_FALSE(state.queue_.pending_);
+        QTest::mouseRelease(volume, Qt::LeftButton, Qt::NoModifier, {to, y});
+        const auto expected{static_cast<float>(preview) / 100.0F};
+        REQUIRE(wait_for([&] {
+            return volume->isEnabled() && volume->value() == preview && state.options_.volume_ == expected &&
+                   device.gain_ == expected;
+        }));
+        CHECK_FALSE(mute->isChecked());
+        CHECK_FALSE(state.options_.muted_);
+    }};
+    drag(volume->width() - 3, 0);
+    REQUIRE(volume->value() == 0);
+    expand->click();
+    REQUIRE(wait_for([&] { return back->isVisible() && volume->isVisible(); }));
+    drag(2, volume->width() / 2);
+    const auto level{volume->value()};
+    REQUIRE(level > 0);
+    REQUIRE(level < 100);
+    mute->click();
+    REQUIRE(
+        wait_for([&] { return mute->isEnabled() && mute->isChecked() && state.options_.muted_ && device.gain_ == 0; }));
+    CHECK(state.options_.volume_ == static_cast<float>(level) / 100.0F);
+    back->click();
+    REQUIRE(expand->isVisible());
+    CHECK(volume->value() == level);
+    CHECK(mute->isChecked());
+    mute->click();
+    REQUIRE(wait_for([&] { return !state.options_.muted_ && device.gain_ == static_cast<float>(level) / 100.0F; }));
+    CHECK(volume->value() == level);
+    CHECK(state.queue_.playbackItem_ == item);
+    CHECK(state.state_ == arch::LocalPlaybackState::Playing);
+    CHECK(device.starts_ == 1);
+    REQUIRE(shell.shutdown());
+}
+
 TEST_CASE("UI-12 routes fullscreen seek keys only to the stage and progress slider", "[desktop-fullscreen-controls]")
 {
     const QTemporaryDir profile;
