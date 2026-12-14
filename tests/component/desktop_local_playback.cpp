@@ -768,8 +768,15 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     const auto music{profile.filePath(QStringLiteral("Song.flac"))};
     const auto sidecar{profile.filePath(QStringLiteral("Song.lrc"))};
     const auto other{profile.filePath(QStringLiteral("Other.flac"))};
+    const auto plain{profile.filePath(QStringLiteral("Plain.flac"))};
+    const auto plainSidecar{profile.filePath(QStringLiteral("Plain.lrc"))};
     REQUIRE(QFile::copy(QStringLiteral(TONE_FERRY_SAMPLE), music));
     REQUIRE(QFile::copy(QStringLiteral(TONE_FERRY_SAMPLE), other));
+    REQUIRE(QFile::copy(QStringLiteral(TONE_FERRY_SAMPLE), plain));
+    {
+        std::ofstream file{plainSidecar.toStdString()};
+        REQUIRE(file << "纯文本第一行\n纯文本第二行");
+    }
     {
         std::ofstream file{sidecar.toStdString()};
         REQUIRE(file << "[00:01]明示歌词\n[00:01.200]第二行");
@@ -885,17 +892,46 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
                progress->value() == 1100 && lines->item(1)->font().bold();
     }));
     auto* timing{window->findChild<QPushButton*>(QStringLiteral("fullscreenLyricsTiming"))};
+    auto* size{window->findChild<QComboBox*>(QStringLiteral("fullscreenLyricsSize"))};
     auto* offsetPanel{window->findChild<QWidget*>(QStringLiteral("fullscreenLyricsOffsetPanel"))};
     auto* offsetValue{window->findChild<QLabel*>(QStringLiteral("fullscreenLyricsOffset"))};
     auto* offsetStatus{window->findChild<QLabel*>(QStringLiteral("fullscreenLyricsOffsetStatus"))};
     auto* later{window->findChild<QPushButton*>(QStringLiteral("fullscreenLyricsLater"))};
     auto* reset{window->findChild<QPushButton*>(QStringLiteral("fullscreenLyricsOffsetReset"))};
-    REQUIRE((timing && offsetPanel && offsetValue && offsetStatus && later && reset));
+    REQUIRE((timing && size && offsetPanel && offsetValue && offsetStatus && later && reset));
     REQUIRE(timing->isVisible());
-    timing->click();
+    window->activateWindow();
+    timing->setFocus();
+    REQUIRE(wait_for([&] { return timing->hasFocus(); }));
+    QTest::keyClick(timing, Qt::Key_Space);
     REQUIRE(offsetPanel->isVisible());
-    CHECK(offsetValue->text() == QStringLiteral("Lyrics offset: +125 ms"));
+    REQUIRE(size->hasFocus());
+    CHECK_FALSE(size->accessibleName().isEmpty());
+    REQUIRE(size->count() == 3);
+    REQUIRE(size->currentIndex() == 1);
+    const auto fontSize{[](const QFont& font) {
+        return font.pixelSize() > 0 ? static_cast<double>(font.pixelSize()) : font.pointSizeF();
+    }};
+    const auto medium{fontSize(lines->font())};
     const auto editStarts{device.starts_.load()};
+    const auto lyricsRevision{playback.state().lyrics_.revision_};
+    QTest::keyClick(size, Qt::Key_Up);
+    REQUIRE(size->currentIndex() == 0);
+    CHECK(fontSize(lines->font()) < medium);
+    QTest::keyClick(size, Qt::Key_Down);
+    CHECK(size->currentIndex() == 1);
+    CHECK(fontSize(lines->font()) == medium);
+    QTest::keyClick(size, Qt::Key_Down);
+    REQUIRE(size->currentIndex() == 2);
+    const auto large{fontSize(lines->font())};
+    CHECK(large > medium);
+    CHECK(fontSize(lines->item(1)->font()) == large);
+    CHECK(lines->item(1)->font().bold());
+    CHECK(playback.state().lyrics_.revision_ == lyricsRevision);
+    CHECK(playback.state().snapshot_.state_ == Paused);
+    CHECK(progress->value() == 1100);
+    CHECK(device.starts_ == editStarts);
+    CHECK(offsetValue->text() == QStringLiteral("Lyrics offset: +125 ms"));
     REQUIRE(sqlite3_exec(db.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK);
     later->click();
     CHECK(offsetValue->text() == QStringLiteral("Lyrics offset: +125 ms"));
@@ -962,6 +998,13 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     CHECK(progress->value() == 1100);
     CHECK(window->findChildren<QSlider*>(QStringLiteral("playbackProgress")).size() == 1);
     CHECK(device.starts_ == startsAtExit);
+    auto* scale{window->findChild<QComboBox*>(QStringLiteral("fontScale"))};
+    REQUIRE((scale && scale->isEnabled()));
+    const auto initialWindowFont{fontSize(window->font())};
+    scale->setFocus();
+    QTest::keyClick(scale, Qt::Key_End);
+    REQUIRE(wait_for([&] { return session.font_scale() == 200 && scale->isEnabled(); }));
+    CHECK(fontSize(window->font()) == 2 * initialWindowFont);
     pause->click();
     REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == Playing; }));
     const auto startsBeforeChange{device.starts_.load()};
@@ -1015,6 +1058,20 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     CHECK_FALSE(lines->isVisible());
     CHECK_FALSE(timing->isVisible());
     CHECK(device.starts_ == startsBeforeChange + 1);
+    REQUIRE(session.open_file(plain.toStdString(), "Plain", arch::LocalFileLifetime::UserSelection,
+                              std::filesystem::path{plainSidecar.toStdString()}));
+    REQUIRE(wait_for([&] { return session.poll().state_ == Playing && device.starts_ == startsBeforeChange + 2; }));
+    REQUIRE(wait_for([&] { return lines->isVisible() && lyricsStatus->text() == QStringLiteral("Unsynced lyrics"); }));
+    REQUIRE(lines->count() == 2);
+    CHECK(lines->item(0)->text() == QStringLiteral("纯文本第一行"));
+    CHECK_FALSE(lines->item(0)->font().bold());
+    timing->click();
+    REQUIRE(size->isVisible());
+    CHECK(size->currentIndex() == 2);
+    CHECK(fontSize(lines->font()) == 2 * large);
+    CHECK_FALSE(offsetValue->isVisible());
+    CHECK_FALSE(later->isVisible());
+    CHECK(device.starts_ == startsBeforeChange + 2);
     using tone_ferry::core::application::PluginViewState;
     REQUIRE(session.plugins().set_local_source_enabled(false));
     REQUIRE(wait_for([&] {
@@ -2721,7 +2778,7 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
     REQUIRE(shell.shutdown());
 }
 
-TEST_CASE("desktop font size survives a process restart")
+TEST_CASE("desktop global font size survives restart but lyrics size resets")
 {
     const QTemporaryDir directory;
     REQUIRE(directory.isValid());
@@ -2809,6 +2866,9 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
             }
         };
         check_size(restart ? 200 : 100);
+        auto* lyricsSize{window->findChild<QComboBox*>(QStringLiteral("fullscreenLyricsSize"))};
+        REQUIRE(lyricsSize);
+        CHECK(lyricsSize->currentText() == QStringLiteral("Medium"));
         if (!restart)
         {
             auto* toggle{window->findChild<QPushButton*>(QStringLiteral("toggleLocalProvider"))};
@@ -2828,6 +2888,8 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
                 check_size(percent);
                 REQUIRE(combo->hasFocus());
             }
+            lyricsSize->setCurrentIndex(2);
+            REQUIRE(lyricsSize->currentText() == QStringLiteral("Large"));
         }
         else
         {
