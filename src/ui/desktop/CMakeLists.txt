@@ -15,11 +15,24 @@ if(TONEFERRY_BUILD_DESKTOP)
     set_target_properties(toneferry_desktop_shell PROPERTIES CXX_SCAN_FOR_MODULES ON AUTOMOC OFF AUTOUIC OFF)
 endif()
 
+if(TONEFERRY_ENABLE_FLUENT_QT AND NOT TARGET toneferry_arch_local_playback_session)
+    message(FATAL_ERROR "TONEFERRY_ENABLE_FLUENT_QT requires the complete desktop player (use the fluent-desktop preset).")
+endif()
+
 if(TARGET toneferry_arch_local_playback_session)
     add_library(toneferry_desktop_local_playback STATIC src/local_playback.cpp)
     target_sources(toneferry_desktop_local_playback PUBLIC FILE_SET CXX_MODULES FILES local_playback.cppm playback_view_model.cppm local_routes.cppm)
     target_link_libraries(toneferry_desktop_local_playback PUBLIC toneferry_arch_local_playback_session
         PRIVATE Qt6::Widgets)
+    if(TONEFERRY_ENABLE_FLUENT_QT)
+        find_package(FluentQt 1.13.1 CONFIG REQUIRED GLOBAL)
+        target_link_libraries(toneferry_desktop_local_playback PRIVATE FluentQt::FluentQt)
+        target_compile_definitions(toneferry_desktop_local_playback PRIVATE TONE_FERRY_USE_FLUENT_QT)
+    endif()
+    qt_add_resources(toneferry_desktop_local_playback toneferry_desktop_design
+        PREFIX "/toneferry" BASE "${PROJECT_SOURCE_DIR}"
+        FILES "${PROJECT_SOURCE_DIR}/design/tokens/toneferry-tokens.json"
+              "${PROJECT_SOURCE_DIR}/assets/branding/toneferry-icon-preview.png")
     toneferry_enable_warnings(toneferry_desktop_local_playback)
     set_target_properties(toneferry_desktop_local_playback PROPERTIES AUTOMOC OFF AUTOUIC OFF)
 endif()

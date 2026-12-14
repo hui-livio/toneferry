@@ -4,6 +4,7 @@ option(TONEFERRY_BUILD_FFMPEG_ADAPTER "Build the opt-in FFmpeg local stream deco
 option(TONEFERRY_BUILD_QT_AUDIO_OUTPUT "Build the opt-in Qt Multimedia device output" OFF)
 option(TONEFERRY_BUILD_SAMPLE_PREVIEW "Build the opt-in Qt/FFmpeg bundled sample preview" OFF)
 option(TONEFERRY_BUILD_DESKTOP "Build the opt-in Qt Widgets desktop shell" OFF)
+option(TONEFERRY_ENABLE_FLUENT_QT "Use Fluent-Qt controls in the complete desktop player" OFF)
 option(TONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE "Fail if FIRST-01 or LOCAL-01 is not wired" OFF)
 option(TONEFERRY_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(TONEFERRY_ENABLE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)

@@ -5,6 +5,7 @@ module;
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFont>
@@ -12,6 +13,8 @@ module;
 #include <QGraphicsOpacityEffect>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QLabel>
@@ -21,15 +24,24 @@ module;
 #include <QPointer>
 #include <QPropertyAnimation>
 #include <QPushButton>
+#include <QScreen>
+#include <QScrollArea>
 #include <QScrollBar>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QStyle>
+#include <QStyleHints>
 #include <QStyleOptionSlider>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+
+#ifdef TONE_FERRY_USE_FLUENT_QT
+#include <FluentQt/components/basicinput/Button.h>
+#include <FluentQt/components/foundation/ThemeRegistry.h>
+#endif
 
 module ToneFerry.UI.Desktop.LocalPlayback;
 
@@ -47,6 +59,118 @@ namespace app         = core::application;
 namespace domain      = core::domain;
 namespace arch        = platform::arch;
 using LocalPlaybackVM = PlaybackViewModel<arch::LocalPlaybackSession>;
+
+#ifdef TONE_FERRY_USE_FLUENT_QT
+using ShellButton = fluent::basicinput::Button;
+#else
+using ShellButton = QPushButton;
+#endif
+
+void accent_button(ShellButton& button, bool primary = true)
+{
+#ifdef TONE_FERRY_USE_FLUENT_QT
+    button.setFluentStyle(primary ? ShellButton::Accent : ShellButton::Standard);
+#endif
+    button.setProperty("toneferryAccent", primary);
+}
+
+QJsonObject desktop_themes()
+{
+    QFile tokens{QStringLiteral(":/toneferry/design/tokens/toneferry-tokens.json")};
+    if (!tokens.open(QIODevice::ReadOnly))
+        return {};
+    return QJsonDocument::fromJson(tokens.readAll()).object().value(QStringLiteral("themes")).toObject();
+}
+
+void apply_desktop_theme(QWidget& window, const QString& name)
+{
+    static const auto themes{desktop_themes()};
+    const auto        theme{themes.value(name).toObject()};
+    if (theme.isEmpty())
+        return;
+    const auto color{[&](const char* role) { return QColor{theme.value(QLatin1StringView{role}).toString()}; }};
+    auto       palette{QApplication::palette()};
+    const auto surface{color("surface")};
+    const auto background{color("background")};
+    const auto elevated{color("elevatedSurface")};
+    const auto border{color("border")};
+    const auto foreground{color("textPrimary")};
+    const auto secondary{color("textSecondary")};
+    const auto focus{color("focusRing")};
+    const auto accent{color("accentText")};
+    const auto onAccent{color("onAccent")};
+    palette.setColor(QPalette::Window, background);
+    palette.setColor(QPalette::Base, surface);
+    palette.setColor(QPalette::AlternateBase, elevated);
+    palette.setColor(QPalette::Button, surface);
+    palette.setColor(QPalette::WindowText, foreground);
+    palette.setColor(QPalette::Text, foreground);
+    palette.setColor(QPalette::ButtonText, foreground);
+    palette.setColor(QPalette::Highlight, accent);
+    palette.setColor(QPalette::HighlightedText, onAccent);
+    palette.setColor(QPalette::Link, accent);
+    palette.setColor(QPalette::Disabled, QPalette::Text, secondary);
+    palette.setColor(QPalette::Disabled, QPalette::WindowText, secondary);
+    palette.setColor(QPalette::Disabled, QPalette::ButtonText, secondary);
+    window.setPalette(palette);
+#ifdef TONE_FERRY_USE_FLUENT_QT
+    const auto mode{name == QStringLiteral("highContrast") ? fluent::FluentElement::HighContrast
+                    : name == QStringLiteral("dark")       ? fluent::FluentElement::Dark
+                                                           : fluent::FluentElement::Light};
+    auto&      registry{fluent::ThemeRegistry::instance()};
+    auto       colors{registry.colors(mode)};
+    colors.bgCanvas = background;
+    colors.bgLayer = colors.bgSolid = surface;
+    colors.controlDefault           = surface;
+    colors.controlSecondary = colors.controlTertiary = elevated;
+    colors.strokeDefault = colors.strokeCard = colors.strokeDivider = border;
+    colors.strokeFocusOuter                                         = focus;
+    colors.textPrimary                                              = foreground;
+    colors.textSecondary                                            = secondary;
+    colors.textAccentPrimary = colors.accentDefault = colors.accentSecondary = colors.accentTertiary = accent;
+    colors.textOnAccent                                                                              = onAccent;
+    colors.subtleSecondary                                                                           = elevated;
+    registry.setColors(mode, colors);
+    fluent::FluentElement::setTheme(mode);
+#endif
+    auto style{
+        QStringLiteral(
+            "QFrame#shellHeader, QFrame#workspaceNavigation, QFrame#playbackControls { background:%1; border:1px solid "
+            "%2; }"
+            "QFrame[toneferryCard=\"true\"] { background:%1; border:1px solid %2; border-radius:16px; }"
+            "QTabWidget#localRoutes::pane { border:0; }"
+            "QListWidget { background:%1; border:1px solid %2; border-radius:8px; }"
+            "QListWidget::item { padding:5px 8px; }"
+            "QFrame#playbackArtwork { background:%3; border:1px solid %2; border-radius:8px; }"
+            "QPushButton[toneferryRoute=\"true\"] { text-align:left; padding:8px 12px; border-radius:8px; border:1px "
+            "solid transparent; }"
+            "QPushButton[toneferryRoute=\"true\"]:checked { background:%3; border-left:3px solid %4; }"
+            "QPushButton[toneferryRoute=\"true\"]:hover { background:%3; }"
+            "QPushButton[toneferryRoute=\"true\"]:focus { border:2px solid %5; }")
+            .arg(surface.name(), border.name(), elevated.name(), accent.name(), focus.name())};
+#ifndef TONE_FERRY_USE_FLUENT_QT
+    style += QStringLiteral("QPushButton[toneferryAccent=\"true\"]:enabled { background:%1; color:%2; border:1px solid "
+                            "%1; border-radius:8px; padding:7px 14px; }"
+                            "QPushButton[toneferryAccent=\"true\"]:focus { border:2px solid %3; }")
+                 .arg(accent.name(), onAccent.name(), focus.name());
+#endif
+    /* en: Style sheets paint native Qt controls with their own palette roles, including after a theme switch.
+       zh_CN: 样式表用明确的调色板角色绘制原生 Qt 控件，切换主题后也保持可读。 */
+    style +=
+        QStringLiteral(
+            "QWidget#localPlaybackWindow, QWidget#workspaceCanvas, QWidget#homeContent { background:%1; }"
+            "QLabel, QCheckBox, QListWidget, QPushButton[toneferryRoute=\"true\"] { color:%2; }"
+            "QLabel[toneferryMuted=\"true\"] { color:%3; }"
+            "QPushButton[toneferryRoute=\"true\"]:checked { color:%4; }"
+            "QComboBox { color:%2; background:%5; border:1px solid %6; border-radius:6px; padding:4px 22px 4px 8px; }"
+            "QComboBox QAbstractItemView { color:%2; background:%5; selection-background-color:%4; selection-color:%7; "
+            "}"
+            "QComboBox:focus { border:1px solid %8; }"
+            "QComboBox:disabled, QCheckBox:disabled { color:%3; }")
+            .arg(background.name(), foreground.name(), secondary.name(), accent.name(), surface.name(), border.name(),
+                 onAccent.name(), focus.name());
+    window.setStyleSheet(style);
+}
 
 class StageControls final : public QObject, private QAccessible::ActivationObserver
 {
@@ -324,19 +448,67 @@ public:
     {
         setObjectName(QStringLiteral("localPlaybackWindow"));
         setWindowTitle(QCoreApplication::applicationName());
-        resize(480, 230);
+        if (const auto* screen{QApplication::primaryScreen()})
+            resize(QSize{1120, 760}.boundedTo(screen->availableGeometry().size() - QSize{24, 48}));
+        else
+            resize(960, 680);
         auto* shell{new QVBoxLayout{this}};
+        shell->setContentsMargins(0, 0, 0, 0);
+        shell->setSpacing(0);
         pages_.setObjectName(QStringLiteral("localRoutes"));
-        shell->addWidget(&pages_);
         pages_.addTab(&homePage_, text("Home"));
         pages_.addTab(&queueSection_, text("Queue"));
         pages_.addTab(&libraryPage_, text("Favorites"));
         pages_.setTabVisible(pages_.indexOf(&queueSection_), false);
         pages_.setTabVisible(pages_.indexOf(&libraryPage_), false);
-        auto* home{new QVBoxLayout{&homePage_}};
+        pages_.tabBar()->hide();
+        setup_workspace(*shell);
+        auto* pageLayout{new QVBoxLayout{&homePage_}};
+        pageLayout->setContentsMargins(0, 0, 0, 0);
+        auto* scroll{new QScrollArea{&homePage_}};
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidgetResizable(true);
+        auto* homeContent{new QWidget{scroll}};
+        homeContent->setObjectName(QStringLiteral("homeContent"));
+        scroll->setWidget(homeContent);
+        pageLayout->addWidget(scroll);
+        auto* home{new QVBoxLayout{homeContent}};
+        home->setContentsMargins(28, 22, 28, 22);
+        home->setSpacing(16);
+        home->addWidget(section_title(text("Home"), homeContent, 1.85));
+        auto* hero{card(homeContent)};
+        auto* heroRow{new QHBoxLayout{hero}};
+        heroRow->setContentsMargins(24, 22, 24, 22);
+        auto* intro{new QVBoxLayout{}};
+        intro->setSpacing(10);
+        heroRow->addLayout(intro, 1);
+        heroKicker_.setProperty("toneferryMuted", true);
+        heroTitle_.setProperty("toneferryHeadingScale", 1.85);
+        heroTitle_.setWordWrap(true);
+        heroDetail_.setWordWrap(true);
+        heroDetail_.setProperty("toneferryMuted", true);
+        for (auto* label : {&heroKicker_, &heroTitle_, &heroDetail_})
+        {
+            label->setTextFormat(Qt::PlainText);
+            intro->addWidget(label);
+        }
+        auto* heroActions{new QHBoxLayout{}};
+        heroActions->addWidget(&homeAction_);
+        heroActions->addWidget(&playSample_);
+        heroActions->addWidget(&open_);
+        heroActions->addStretch(1);
+        intro->addLayout(heroActions);
+        accent_button(homeAction_);
+        accent_button(playSample_);
+        auto* heroArtwork{new QLabel{hero}};
+        heroArtwork->setPixmap(QPixmap{QStringLiteral(":/toneferry/assets/branding/toneferry-icon-preview.png")}.scaled(
+            96, 96, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        heroArtwork->setAlignment(Qt::AlignCenter);
+        heroArtwork->setMinimumWidth(112);
+        heroRow->addWidget(heroArtwork);
+        home->addWidget(hero);
         homeAction_.setObjectName(QStringLiteral("homePrimaryAction"));
         homeAction_.hide();
-        home->addWidget(&homeAction_);
         connect(&homeAction_, &QPushButton::clicked, this, [this] {
             if (homeMode_ == HomeAction::ContinueSaved)
             {
@@ -352,10 +524,26 @@ public:
             else
                 toggle_.click();
         });
-        home->addWidget(new QLabel{text("Local playback"), this});
-        home->addWidget(&playSample_);
-        home->addWidget(&open_);
-        home->addWidget(&toggle_);
+        homeRecentLabel_.setProperty("toneferryHeadingScale", 1.3);
+        homeRecent_.setObjectName(QStringLiteral("homeRecentPlays"));
+        homeRecent_.setAccessibleName(text("Recent plays"));
+        homeRecent_.setMaximumHeight(160);
+        home->addWidget(&homeRecentLabel_);
+        home->addWidget(&homeRecent_);
+        homeRecentLabel_.hide();
+        homeRecent_.hide();
+        home->addWidget(section_title(text("Sources"), homeContent));
+        auto* sourceCard{card(homeContent)};
+        auto* sourceRow{new QHBoxLayout{sourceCard}};
+        sourceRow->setContentsMargins(16, 12, 16, 12);
+        auto* sourceCopy{new QVBoxLayout{}};
+        sourceCopy->addWidget(section_title(text("Local files"), sourceCard, 1.05));
+        sourceState_.setProperty("toneferryMuted", true);
+        sourceState_.setWordWrap(true);
+        sourceCopy->addWidget(&sourceState_);
+        sourceRow->addLayout(sourceCopy, 1);
+        sourceRow->addWidget(&toggle_);
+        home->addWidget(sourceCard);
         toggle_.setObjectName(QStringLiteral("toggleLocalProvider"));
         toggle_.setEnabled(false);
         connect(&toggle_, &QPushButton::clicked, this, [this] {
@@ -385,8 +573,12 @@ public:
         {
             fontScale_.addItem(text("%1%").arg(percent), percent);
         }
-        home->addWidget(&fontScaleLabel_);
-        home->addWidget(&fontScale_);
+        auto* appearance{new QHBoxLayout{}};
+        appearance->addWidget(&fontScaleLabel_);
+        appearance->addWidget(&fontScale_);
+        appearance->addStretch(1);
+        appearance->addWidget(&libraryButton_);
+        home->addLayout(appearance);
         home->addWidget(&fontScaleStatus_);
         fontScaleStatus_.setObjectName(QStringLiteral("fontScaleStatus"));
         fontScaleStatus_.setWordWrap(true);
@@ -403,14 +595,7 @@ public:
                 static_cast<void>(poll_snapshot());
             }
         });
-        home->addWidget(&libraryButton_);
         setup_library();
-        homeRecent_.setObjectName(QStringLiteral("homeRecentPlays"));
-        homeRecent_.setAccessibleName(text("Recent plays"));
-        home->addWidget(&homeRecentLabel_);
-        home->addWidget(&homeRecent_);
-        homeRecentLabel_.hide();
-        homeRecent_.hide();
         setup_queue();
         home->addStretch();
         auto* playerSlot{new QWidget{this}};
@@ -419,17 +604,46 @@ public:
         auto* player{new QFrame{playerSlot}};
         playerLayout->addWidget(player);
         player->setFrameShape(QFrame::StyledPanel);
-        auto* bottom{new QVBoxLayout{player}};
+        auto* bottom{new QHBoxLayout{player}};
+        bottom->setContentsMargins(16, 10, 16, 10);
+        bottom->setSpacing(16);
+        auto* summary{new QHBoxLayout{}};
+        auto* artwork{new QFrame{player}};
+        artwork->setObjectName(QStringLiteral("playbackArtwork"));
+        auto* artLayout{new QHBoxLayout{artwork}};
+        artLayout->setContentsMargins(3, 3, 3, 3);
+        auto* note{
+            new QLabel{text("♪"), artwork}
+        };
+        note->setAlignment(Qt::AlignCenter);
+        note->setProperty("toneferryHeadingScale", 1.4);
+        artLayout->addWidget(note);
+        artwork->setFixedSize(40, 40);
+        summary->addWidget(artwork);
+        auto* trackInfo{new QVBoxLayout{}};
+        trackInfo->setSpacing(2);
+        summary->addLayout(trackInfo, 1);
+        auto* center{new QVBoxLayout{}};
+        auto* right{new QVBoxLayout{}};
+        bottom->addLayout(summary, 2);
+        bottom->addLayout(center, 5);
+        bottom->addLayout(right, 3);
+        title_.setProperty("toneferryHeadingScale", 1.08);
+        title_.setMinimumWidth(130);
+        status_.setMinimumWidth(130);
+        status_.setProperty("toneferryMuted", true);
         title_.setObjectName(QStringLiteral("playbackTitle"));
         status_.setObjectName(QStringLiteral("playbackStatus"));
         for (auto* label : {&title_, &status_})
         {
             label->setTextFormat(Qt::PlainText);
             label->setWordWrap(true);
-            bottom->addWidget(label);
+            label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+            trackInfo->addWidget(label);
         }
-        bottom->addWidget(&time_);
-        bottom->addWidget(&progress_);
+        auto* seekRow{new QHBoxLayout{}};
+        seekRow->addWidget(&time_);
+        seekRow->addWidget(&progress_, 1);
         connect(&progress_, &QSlider::sliderMoved, this, [this](int value) {
             previewMoved_ = true;
             show_time(value);
@@ -463,15 +677,17 @@ public:
                 seek(value, playback_.state().snapshot_.queue_.playbackItem_);
             }
         });
-        bottom->addWidget(&resumeSaved_);
+        trackInfo->addWidget(&resumeSaved_);
         resumeSaved_.setObjectName(QStringLiteral("resumeSavedPlayback"));
         resumeSaved_.hide();
         auto* transport{new QHBoxLayout{}};
         transport->addWidget(&previous_);
         transport->addWidget(&pause_);
         transport->addWidget(&next_);
-        transport->addWidget(&openQueue_);
-        bottom->addLayout(transport);
+        transport->addWidget(&stop_);
+        center->addLayout(transport);
+        center->addLayout(seekRow);
+        accent_button(pause_);
         auto* optionsRow{new QHBoxLayout{&optionsBar_}};
         optionsRow->setContentsMargins(0, 0, 0, 0);
         repeat_.addItems({text("Repeat off"), text("Repeat all"), text("Repeat one")});
@@ -487,7 +703,7 @@ public:
         optionsRow->addWidget(&repeat_);
         optionsRow->addWidget(&volume_, 1);
         optionsRow->addWidget(&muted_);
-        bottom->addWidget(&optionsBar_);
+        right->addWidget(&optionsBar_);
         optionsBar_.hide();
         connect(&repeat_, &QComboBox::activated, this,
                 [this](int index) { change_options({.repeat_ = static_cast<domain::RepeatMode>(index)}); });
@@ -501,8 +717,11 @@ public:
         connect(&next_, &QPushButton::clicked, this, [this] { submit_queue(playback_.next()); });
         pause_.setObjectName(QStringLiteral("pausePlayback"));
         pause_.setEnabled(false);
-        bottom->addWidget(&stop_);
-        setup_fullscreen(*shell, *bottom);
+        auto* playerActions{new QHBoxLayout{}};
+        playerActions->addStretch(1);
+        playerActions->addWidget(&openQueue_);
+        right->addLayout(playerActions);
+        setup_fullscreen(*shell, *playerActions);
         shell->addWidget(playerSlot);
         shell->addWidget(&queueStatus_);
         stop_.setObjectName(QStringLiteral("stopPlayback"));
@@ -763,7 +982,13 @@ public:
                                                                                    : text("Playback finished."));
             }
         });
-        connect(&pages_, &QTabWidget::currentChanged, this, [this] { load_page(); });
+        connect(&pages_, &QTabWidget::currentChanged, this, [this] {
+            refresh_navigation();
+            load_page();
+        });
+        refresh_navigation();
+        update_theme();
+        update_heading_fonts();
         stageControls_ = std::make_unique<StageControls>(*this, *playerSlot, *player, fullscreen_, stageQueue_,
                                                          lyricsOffsetPanel_, reduceStageMotion_);
     }
@@ -803,6 +1028,7 @@ public:
         fontScale_.setEnabled(canEditScale);
         libraryButton_.setVisible(canEditScale);
         pages_.setTabVisible(pages_.indexOf(&libraryPage_), canEditScale);
+        refresh_navigation();
         if (percent)
         {
             apply_font_scale(*percent);
@@ -866,7 +1092,121 @@ public:
     }
 
 private:
-    void setup_fullscreen(QVBoxLayout& shell, QVBoxLayout& player)
+    static QFrame* card(QWidget* parent)
+    {
+        auto* frame{new QFrame{parent}};
+        frame->setProperty("toneferryCard", true);
+        return frame;
+    }
+
+    static QLabel* section_title(const QString& title, QWidget* parent, double scale = 1.3)
+    {
+        auto* label{
+            new QLabel{title, parent}
+        };
+        label->setProperty("toneferryHeadingScale", scale);
+        return label;
+    }
+
+    void update_heading_fonts()
+    {
+        /* en: Apply the user's scale explicitly to controls that resolve their own fonts from the active style.
+           zh_CN: 对由当前样式自行解析字体的控件显式应用用户字号。 */
+        for (auto* button : findChildren<ShellButton*>())
+            button->setFont(font());
+        for (auto* label : findChildren<QLabel*>())
+        {
+            const auto scale{label->property("toneferryHeadingScale").toDouble()};
+            if (scale <= 0)
+                continue;
+            auto heading{font()};
+            heading.setBold(true);
+            if (font().pixelSize() > 0)
+                heading.setPixelSize(qRound(font().pixelSize() * scale));
+            else if (font().pointSizeF() > 0)
+                heading.setPointSizeF(font().pointSizeF() * scale);
+            label->setFont(heading);
+        }
+    }
+
+    void setup_workspace(QVBoxLayout& shell)
+    {
+        shellHeader_.setObjectName(QStringLiteral("shellHeader"));
+        auto* header{new QHBoxLayout{&shellHeader_}};
+        header->setContentsMargins(20, 10, 20, 10);
+        const QPixmap mark{QStringLiteral(":/toneferry/assets/branding/toneferry-icon-preview.png")};
+        auto*         logo{new QLabel{&shellHeader_}};
+        logo->setPixmap(mark.scaled(28, 28, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        header->addWidget(logo);
+        header->addWidget(section_title(QStringLiteral("ToneFerry"), &shellHeader_, 1.22));
+        header->addStretch(1);
+        auto* context{
+            new QLabel{text("Local music"), &shellHeader_}
+        };
+        context->setProperty("toneferryMuted", true);
+        header->addWidget(context);
+        header->addStretch(1);
+        theme_.setObjectName(QStringLiteral("desktopTheme"));
+        theme_.setAccessibleName(text("Appearance theme"));
+        theme_.addItems({text("System theme"), text("Light"), text("Dark"), text("High contrast")});
+        header->addWidget(&theme_);
+        setWindowIcon(QIcon{mark});
+        shell.addWidget(&shellHeader_);
+        connect(&theme_, &QComboBox::currentIndexChanged, this, [this] { update_theme(); });
+        connect(QApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, [this] {
+            if (theme_.currentIndex() == 0)
+                update_theme();
+        });
+
+        workspace_.setObjectName(QStringLiteral("workspaceCanvas"));
+        navigation_.setObjectName(QStringLiteral("workspaceNavigation"));
+        auto* nav{new QVBoxLayout{&navigation_}};
+        nav->setContentsMargins(12, 18, 12, 16);
+        nav->setSpacing(6);
+        const std::array links{
+            std::pair{&navHome_,      &homePage_    },
+            std::pair{&navQueue_,     &queueSection_},
+            std::pair{&navFavorites_, &libraryPage_ }
+        };
+        for (const auto& [button, page] : links)
+        {
+            button->setProperty("toneferryRoute", true);
+            button->setCheckable(true);
+            button->setAutoExclusive(true);
+            button->setMinimumWidth(136);
+            nav->addWidget(button);
+            connect(button, &QPushButton::clicked, this, [this, page] { pages_.setCurrentWidget(page); });
+        }
+        nav->addStretch(1);
+        auto* body{new QHBoxLayout{&workspace_}};
+        body->setContentsMargins(0, 0, 0, 0);
+        body->setSpacing(0);
+        body->addWidget(&navigation_);
+        body->addWidget(&pages_, 1);
+        shell.addWidget(&workspace_, 1);
+    }
+
+    void refresh_navigation()
+    {
+        const auto* active{pages_.currentWidget()};
+        navHome_.setChecked(active == &homePage_);
+        navQueue_.setChecked(active == &queueSection_);
+        navFavorites_.setChecked(active == &libraryPage_);
+        navQueue_.setVisible(pages_.isTabVisible(pages_.indexOf(&queueSection_)));
+        navFavorites_.setVisible(pages_.isTabVisible(pages_.indexOf(&libraryPage_)));
+    }
+
+    void update_theme()
+    {
+        const auto index{theme_.currentIndex()};
+        const bool dark{index == 2 ||
+                        (index == 0 && QApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark)};
+        apply_desktop_theme(*this, index == 3 ? QStringLiteral("highContrast")
+                                   : dark     ? QStringLiteral("dark")
+                                              : QStringLiteral("light"));
+    }
+
+    void setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player)
     {
         fullscreen_.setObjectName(QStringLiteral("fullscreenPlayback"));
         openFullscreen_.setObjectName(QStringLiteral("openFullscreenPlayback"));
@@ -997,7 +1337,8 @@ private:
            zh_CN: 现有控制栏继续作为全屏控制栏显示。不提交导航或播放命令，滑块操作仍属于同一控件和 VM。 */
         if (visible)
             workspaceFocus_ = focusWidget();
-        pages_.setVisible(!visible);
+        workspace_.setVisible(!visible);
+        shellHeader_.setVisible(!visible);
         openFullscreen_.setVisible(!visible);
         fullscreen_.setVisible(visible);
         leaveFullscreenShortcut_.setEnabled(visible);
@@ -1214,6 +1555,24 @@ private:
     void render_home(HomeAction mode)
     {
         homeMode_ = mode;
+        const auto id{playback_.state().snapshot_.queue_.playbackItem_};
+        const auto item{std::ranges::find(queueVM_.rows_, id, &arch::LocalQueueRowView::id_)};
+        const auto source{session_.plugins().local_source_state()};
+        heroKicker_.setText(item == queueVM_.rows_.end() ? text("YOUR LOCAL MUSIC") : text("CURRENT QUEUE"));
+        heroTitle_.setText(item == queueVM_.rows_.end() ? text("Listen on your terms")
+                                                        : QString::fromUtf8(item->title_));
+        heroDetail_.setText(mode == HomeAction::ContinueSaved  ? text("Your last track is ready to resume.")
+                            : mode == HomeAction::OpenQueue    ? text("Your local queue is ready.")
+                            : mode == HomeAction::RepairSource ? text("Check the signed local source to start playing.")
+                            : mode == HomeAction::EnableSource
+                                ? text("Enable the local source to play files you choose.")
+                                : text("Open a FLAC file or try the bundled sample. No internet required."));
+        using enum app::PluginViewState;
+        sourceState_.setText(source == Enabled    ? text("Available · Offline playback")
+                             : source == Disabled ? text("Disabled")
+                             : source == Enabling || source == Disabling
+                                 ? text("Changing source state…")
+                                 : text("Unavailable · Signed package required"));
         homeAction_.setEnabled(mode == HomeAction::RepairSource || !sourceRequest_);
         homeAction_.setVisible(mode != HomeAction::OpenFile);
         switch (mode)
@@ -1527,6 +1886,7 @@ private:
         optionsBar_.setEnabled(controls.editable_ && !closing_);
         show_options();
         pages_.setTabVisible(pages_.indexOf(&queueSection_), visible);
+        refresh_navigation();
         previous_.setVisible(visible);
         next_.setVisible(visible);
         queueSection_.setEnabled(visible && !closing_);
@@ -1837,6 +2197,8 @@ private:
             scaled.setPointSizeF(originalFont_.pointSizeF() * percent / 100.0);
         }
         setFont(scaled);
+        status_.setFont(scaled);
+        update_heading_fonts();
         fontScale_.setCurrentIndex(fontScale_.findData(percent));
     }
 
@@ -1984,13 +2346,24 @@ private:
     arch::LocalPlaybackSession&    session_;
     LocalPlaybackVM&               playback_;
     const std::filesystem::path    sample_;
-    QTabWidget                     pages_{this};
+    QFrame                         shellHeader_{this};
+    QWidget                        workspace_{this};
+    QFrame                         navigation_{&workspace_};
+    QPushButton                    navHome_{text("Home"), &navigation_};
+    QPushButton                    navQueue_{text("Queue"), &navigation_};
+    QPushButton                    navFavorites_{text("Favorites"), &navigation_};
+    QComboBox                      theme_{&shellHeader_};
+    QTabWidget                     pages_{&workspace_};
     QWidget                        homePage_{this};
     HomeViewModel                  homeVM_;
     QueueViewModel                 queueVM_;
     FavoritesViewModel             favoritesVM_;
     HomeAction                     homeMode_{HomeAction::OpenFile};
-    QPushButton                    homeAction_{this};
+    ShellButton                    homeAction_{this};
+    QLabel                         heroKicker_{this};
+    QLabel                         heroTitle_{this};
+    QLabel                         heroDetail_{this};
+    QLabel                         sourceState_{this};
     QLabel                         homeRecentLabel_{text("Recent plays"), this};
     QListWidget                    homeRecent_{this};
     std::uint64_t                  pageRequest_{};
@@ -1998,32 +2371,32 @@ private:
     std::optional<domain::TrackId> reselectTrack_;
     QLabel                         title_{text("No track playing"), this};
     QLabel                         status_{text("Choose a file or play the bundled sample."), this};
-    QPushButton                    playSample_{text("Play sample"), this};
-    QPushButton                    open_{text("Open file…"), this};
-    QPushButton                    toggle_{text("Disable local source"), this};
+    ShellButton                    playSample_{text("Play sample"), this};
+    ShellButton                    open_{text("Open file…"), this};
+    ShellButton                    toggle_{text("Disable local source"), this};
     const QFont                    originalFont_{font()};
     QLabel                         fontScaleLabel_{text("&Font size"), this};
     QComboBox                      fontScale_{this};
     QLabel                         fontScaleStatus_{this};
     QTimer                         fontPump_;
-    QPushButton                    libraryButton_{text("Favorites and recent plays…"), this};
+    ShellButton                    libraryButton_{text("Favorites and recent plays…"), this};
     QWidget                        libraryPage_{this};
     QWidget                        libraryControls_{&libraryPage_};
     QListWidget                    favorites_{&libraryControls_};
     QListWidget                    recentPlays_{&libraryControls_};
     QLabel                         recentLabel_{text("&Recent plays"), &libraryControls_};
-    QPushButton                    addFavorite_{text("Add current track to favorites"), &libraryControls_};
-    QPushButton                    removeFavorite_{text("Remove selected favorite"), &libraryControls_};
+    ShellButton                    addFavorite_{text("Add current track to favorites"), &libraryControls_};
+    ShellButton                    removeFavorite_{text("Remove selected favorite"), &libraryControls_};
     QCheckBox                      recordHistory_{text("Record playback history"), &libraryControls_};
-    QPushButton                    clearHistory_{text("Clear playback history…"), &libraryControls_};
-    QPushButton                    playFavorite_{text("Play selected favorite"), &libraryControls_};
-    QPushButton                    enqueueFavorite_{text("Add favorite to queue"), &libraryControls_};
-    QPushButton                    reselectFavorite_{text("Choose replacement file…"), &libraryControls_};
+    ShellButton                    clearHistory_{text("Clear playback history…"), &libraryControls_};
+    ShellButton                    playFavorite_{text("Play selected favorite"), &libraryControls_};
+    ShellButton                    enqueueFavorite_{text("Add favorite to queue"), &libraryControls_};
+    ShellButton                    reselectFavorite_{text("Choose replacement file…"), &libraryControls_};
     QLabel                         libraryStatus_{&libraryPage_};
     QTimer                         libraryPump_;
-    QPushButton                    resumeSaved_{text("Resume saved playback"), this};
-    QPushButton                    pause_{text("Pause"), this};
-    QPushButton                    stop_{text("Stop playback"), this};
+    ShellButton                    resumeSaved_{text("Resume saved playback"), this};
+    ShellButton                    pause_{text("Pause"), this};
+    ShellButton                    stop_{text("Stop playback"), this};
     QPushButton*                   returnFocus_{};
     QLabel                         time_{this};
     SeekSlider                     progress_{Qt::Horizontal, this};
@@ -2031,32 +2404,32 @@ private:
     QFileDialog                    picker_{this, text("Open local FLAC and optional lyrics")};
     QTimer                         pump_;
     QWidget                        fullscreen_{this};
-    QPushButton                    openFullscreen_{text("Full-screen playback"), this};
-    QPushButton                    closeFullscreen_{text("Back to workspace"), &fullscreen_};
+    ShellButton                    openFullscreen_{text("Full-screen playback"), this};
+    ShellButton                    closeFullscreen_{text("Back to workspace"), &fullscreen_};
     QWidget                        stageBody_{&fullscreen_};
     QWidget                        stageLyrics_{&stageBody_};
     QLabel                         lyricsStatus_{&stageLyrics_};
     QListWidget                    lyricsList_{&stageLyrics_};
-    QPushButton                    retryLyrics_{text("Retry lyrics"), &stageLyrics_};
+    ShellButton                    retryLyrics_{text("Retry lyrics"), &stageLyrics_};
     QFrame                         stageQueue_{&stageBody_};
     QLabel                         stageQueueCount_{text("Queue (0)"), &stageQueue_};
     QLabel                         stageQueueEmpty_{text("Queue is empty."), &stageQueue_};
-    QPushButton                    closeStageQueue_{text("Close queue"), &stageQueue_};
+    ShellButton                    closeStageQueue_{text("Close queue"), &stageQueue_};
     QListWidget                    stageQueueList_{&stageQueue_};
-    QPushButton                    stageQueueAdd_{text("Add to queue…"), &stageQueue_};
-    QPushButton                    stageQueueNext_{text("Play next…"), &stageQueue_};
-    QPushButton                    stageQueuePlay_{text("Play selected"), &stageQueue_};
-    QPushButton                    stageQueueRemove_{text("Remove selected"), &stageQueue_};
-    QPushButton                    openQueue_{text("Queue"), this};
+    ShellButton                    stageQueueAdd_{text("Add to queue…"), &stageQueue_};
+    ShellButton                    stageQueueNext_{text("Play next…"), &stageQueue_};
+    ShellButton                    stageQueuePlay_{text("Play selected"), &stageQueue_};
+    ShellButton                    stageQueueRemove_{text("Remove selected"), &stageQueue_};
+    ShellButton                    openQueue_{text("Queue"), this};
     QShortcut                      queueShortcut_{QKeySequence{Qt::CTRL | Qt::Key_L}, this};
-    QPushButton                    lyricsTiming_{text("Lyrics timing…"), &fullscreen_};
+    ShellButton                    lyricsTiming_{text("Lyrics timing…"), &fullscreen_};
     QCheckBox                      reduceStageMotion_{text("Reduce motion"), &fullscreen_};
     QWidget                        lyricsOffsetPanel_{&fullscreen_};
     QLabel                         lyricsOffsetValue_{&lyricsOffsetPanel_};
     QLabel                         lyricsOffsetStatus_{&lyricsOffsetPanel_};
-    QPushButton                    lyricsEarlier_{text("Earlier +100 ms"), &lyricsOffsetPanel_};
-    QPushButton                    lyricsLater_{text("Later −100 ms"), &lyricsOffsetPanel_};
-    QPushButton                    resetLyricsOffset_{text("Reset"), &lyricsOffsetPanel_};
+    ShellButton                    lyricsEarlier_{text("Earlier +100 ms"), &lyricsOffsetPanel_};
+    ShellButton                    lyricsLater_{text("Later −100 ms"), &lyricsOffsetPanel_};
+    ShellButton                    resetLyricsOffset_{text("Reset"), &lyricsOffsetPanel_};
     QShortcut                      fullscreenShortcut_{QKeySequence{Qt::CTRL | Qt::SHIFT | Qt::Key_F}, this};
     QShortcut                      leaveFullscreenShortcut_{QKeySequence{Qt::Key_Escape}, this};
     QShortcut                      windowFullscreenShortcut_{QKeySequence{Qt::Key_F11}, this};
@@ -2078,13 +2451,13 @@ private:
 
     QWidget                            queueSection_{this};
     QListWidget                        queueList_{&queueSection_};
-    QPushButton                        addToQueue_{text("Add to queue…"), &queueSection_};
-    QPushButton                        playNext_{text("Play next…"), &queueSection_};
-    QPushButton                        playQueued_{text("Play selected"), &queueSection_};
-    QPushButton                        removeQueued_{text("Remove selected"), &queueSection_};
+    ShellButton                        addToQueue_{text("Add to queue…"), &queueSection_};
+    ShellButton                        playNext_{text("Play next…"), &queueSection_};
+    ShellButton                        playQueued_{text("Play selected"), &queueSection_};
+    ShellButton                        removeQueued_{text("Remove selected"), &queueSection_};
     QLabel                             queueStatus_{this};
-    QPushButton                        previous_{text("Previous"), this};
-    QPushButton                        next_{text("Next"), this};
+    ShellButton                        previous_{text("Previous"), this};
+    ShellButton                        next_{text("Next"), this};
     std::optional<domain::QueueItemId> dragItem_;
     std::optional<app::QueueInsertion> queueInsertion_;
     std::unique_ptr<StageControls>     stageControls_;
