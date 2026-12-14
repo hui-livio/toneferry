@@ -1473,6 +1473,51 @@ TEST_CASE("local playback inserts only a verified selection and preserves the qu
         REQUIRE(off);
         CHECK(std::ranges::none_of(off->items_, [](const auto& row) { return row.shuffleRank_.has_value(); }));
     }
+    SECTION("favorite reselect preserves queue bindings and rejects stale source insertion")
+    {
+        REQUIRE(db.set_local_favorite(last.track_, true));
+        const auto before{db.local_favorite_source(last.track_, owner)};
+        REQUIRE(before);
+        const auto                     replacement{makeAsset()};
+        const domain::OperationContext request{.operationId_  = domain::OperationId{domain::Uuid::random_v4()},
+                                               .deadline_     = deadline,
+                                               .cancellation_ = {},
+                                               .retryBudget_  = {},
+                                               .provider_     = owner};
+        const auto                     stale = db.reselect_local_favorite(last.track_, replacement, owner, 6, request);
+        REQUIRE_FALSE(stale);
+        CHECK(stale.error().code_ == domain::ErrorCode::Conflict);
+        const auto unchanged{db.local_favorite_source(last.track_, owner)};
+        REQUIRE(unchanged);
+        CHECK(*unchanged == *before);
+        auto cancelled{request};
+        cancelled.cancellation_ = request.cancellation_.child();
+        cancelled.cancellation_.cancel();
+        const auto rejected{db.reselect_local_favorite(last.track_, replacement, owner, 7, cancelled)};
+        REQUIRE_FALSE(rejected);
+        CHECK(rejected.error().code_ == domain::ErrorCode::Cancelled);
+        const auto reselected = db.reselect_local_favorite(last.track_, replacement, owner, 7, request);
+        REQUIRE(reselected);
+        CHECK(reselected->revision_ == 7);
+        CHECK(reselected->items_ == availability->items_);
+        CHECK(reselected->items_[2].selection_ == *before);
+        const auto fresh{db.local_favorite_source(last.track_, owner)};
+        REQUIRE(fresh);
+        CHECK(fresh->source_ == domain::SourceId{replacement.value()});
+        const data::LocalQueueItem entry{domain::QueueItemId{domain::Uuid::random_v4()}, last.track_};
+        const auto                 previousAsset{domain::Uuid::parse(before->stableId_)};
+        REQUIRE(previousAsset);
+        const auto obsolete =
+            db.insert_local_playback(entry, domain::LocalAssetId{*previousAsset}, before->source_, owner, 7, deadline,
+                                     {}, data::LocalQueueInsertMode::AppendFavorite);
+        REQUIRE_FALSE(obsolete);
+        CHECK(obsolete.error().code_ == domain::ErrorCode::Conflict);
+        const auto queued = db.insert_local_playback(entry, replacement, fresh->source_, owner, 7, deadline, {},
+                                                     data::LocalQueueInsertMode::AppendFavorite);
+        REQUIRE(queued);
+        CHECK(queued->items_.back().selection_ == *fresh);
+        CHECK(queued->current_ == last.id_);
+    }
     SECTION("storage rejection and invalid gain preserve the committed options")
     {
         sql.execute("CREATE TRIGGER no_rank BEFORE UPDATE OF shuffle_rank ON queue_items BEGIN SELECT "

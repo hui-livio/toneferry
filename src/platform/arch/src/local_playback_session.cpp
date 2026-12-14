@@ -60,6 +60,11 @@ public:
         readQueue_ = [this, post](const domain::OperationContext& context) {
             return detail::on_database(post, context, [this] { return database_->load_local_queue(); });
         };
+        readFavorite_ = [this, post](domain::TrackId track, const domain::ProviderId& owner,
+                                     const domain::OperationContext& request) {
+            return detail::on_database(post, request,
+                                       [this, track, owner] { return database_->local_favorite_source(track, owner); });
+        };
         assetStore_ = LocalAssetStore{
             .stage_ =
                 [this, post](domain::LocalAssetId asset, const domain::ProviderId& owner,
@@ -194,6 +199,12 @@ public:
     auto read_queue(const domain::OperationContext& context) const
     {
         return readQueue_(context);
+    }
+
+    auto favorite_source(domain::TrackId track, const domain::ProviderId& owner,
+                         const domain::OperationContext& request) const
+    {
+        return readFavorite_(track, owner, request);
     }
 
     auto load_scale() const
@@ -340,6 +351,9 @@ private:
         return {scope.plugin_, scope.version_, scope.quotaBytes_, scope.maxKeys_};
     }
 
+    std::function<domain::Result<data::LocalQueueSelection>(domain::TrackId, const domain::ProviderId&,
+                                                            const domain::OperationContext&)>
+                                                                                                   readFavorite_;
     std::function<domain::Result<core::data::LocalQueueSnapshot>(const domain::OperationContext&)> readQueue_;
     LocalAssetStore                                                                                assetStore_;
     quickjs::StorageWriter                                                                         storageWriter_;
@@ -1070,6 +1084,126 @@ public:
         });
     }
 
+    app::Status favorite_command(domain::TrackId track, bool play, std::optional<std::filesystem::path> replacement)
+    {
+        if (auto ready = queue_ready(); !ready)
+            return ready;
+        auto context      = operation(domain::SteadyTimePoint::clock::now() + 5s);
+        context.provider_ = domain::ProviderId{std::string{plugin::kOfficialLocalPluginId}};
+
+        struct Prepared
+        {
+            std::optional<domain::LocalAssetId> asset_;
+            std::optional<domain::SourceId>     source_;
+        };
+
+        auto       prepared   = std::make_shared<Prepared>();
+        const auto expected   = queue_->revision_;
+        const auto generation = player_.snapshot().generation_;
+        const auto epoch      = sourceEpoch_;
+        const bool reselect   = replacement.has_value();
+        auto       posted     = root_.post(
+            app::WorkerDomain::Plugin, context,
+            [this, prepared, track, replacement = std::move(replacement)](const domain::OperationContext& request,
+                                                                          std::stop_token stop) -> app::Status {
+                const std::stop_callback cancel{stop, [&request] { request.cancellation_.cancel(); }};
+                if (auto ready = services_.ensure_provider(request); !ready)
+                    return ready;
+                auto host  = services_.make_track_host(LocalFileLifetime::UserSelection);
+                auto grant = [&]() -> domain::Result<plugin::AssetRef> {
+                    if (replacement)
+                    {
+                        auto authorized = host->authorize(
+                            plugin::LocalFileSelection{*replacement, replacement->filename().string()}, request);
+                        if (!authorized)
+                            return std::unexpected{authorized.error()};
+                        prepared->asset_  = authorized->asset_;
+                        prepared->source_ = domain::SourceId{authorized->asset_.value()};
+                        return std::move(authorized->assetRef_);
+                    }
+                    auto selected = services_.favorite_source(track, *request.provider_, request);
+                    if (!selected)
+                        return std::unexpected{selected.error()};
+                    const auto asset = domain::Uuid::parse(selected->stableId_);
+                    if (!asset || asset->to_string() != selected->stableId_)
+                        return std::unexpected{
+                            failure(domain::ErrorCode::NotFound, "library.favoriteSourceMissing").error()};
+                    prepared->asset_  = domain::LocalAssetId{*asset};
+                    prepared->source_ = selected->source_;
+                    return host->reissue_asset_ref(*prepared->asset_, request);
+                }();
+                if (!grant)
+                    return std::unexpected{grant.error()};
+                auto imported = services_.provider().import_local(*host, *grant, request);
+                if (!imported)
+                {
+                    services_.discard_failed_provider(imported.error().code_);
+                    return std::unexpected{std::move(imported.error())};
+                }
+                return {};
+            },
+            [this, prepared, track, play, reselect, expected, generation, epoch](domain::OperationId,
+                                                                                 app::Status result) noexcept {
+                queueEditPending_ = false;
+                if (!result)
+                {
+                    queueError_ = std::move(result.error());
+                    if (!reselect && (queueError_->messageKey_ == "local_media.file_missing" ||
+                                      queueError_->messageKey_ == "local_media.file_identity_changed" ||
+                                      queueError_->messageKey_ == "local_media.asset_not_active" ||
+                                      queueError_->messageKey_ == "local_media.asset_not_found"))
+                        queueError_->messageKey_ = "library.favoriteSourceMissing";
+                    return;
+                }
+                if (closing_ || epoch != sourceEpoch_)
+                    return;
+                try
+                {
+                    const auto item    = data::LocalQueueItem{domain::QueueItemId{domain::Uuid::random_v4()}, track};
+                    auto       request = operation(domain::SteadyTimePoint::clock::now() + 5s);
+                    request.provider_  = domain::ProviderId{std::string{plugin::kOfficialLocalPluginId}};
+                    auto inserted      = write_queue(
+                        request,
+                        [this, prepared, item, reselect, play, expected](const domain::OperationContext& current) {
+                            if (reselect)
+                                return services_.database().reselect_local_favorite(
+                                    item.track_, *prepared->asset_, *current.provider_, expected, current);
+                            return services_.database().insert_local_playback(
+                                item, *prepared->asset_, *prepared->source_, *current.provider_, expected,
+                                current.deadline_, current.cancellation_.observe(),
+                                play ? data::LocalQueueInsertMode::PlayFavorite
+                                     : data::LocalQueueInsertMode::AppendFavorite);
+                        },
+                        [this, item, play, reselect, generation, epoch](const data::LocalQueueSnapshot& committed) {
+                            if (!play || reselect || closing_)
+                                return;
+                            const auto now     = player_.snapshot();
+                            const bool stopped = now.state_ == app::PlaybackState::Stopped && now.userInitiated_ &&
+                                                 now.generation_ != generation;
+                            const bool allow   = epoch == sourceEpoch_ &&
+                                                 local_source_state() == app::PluginViewState::Enabled && !stopError_ &&
+                                                 !stopped;
+                            const auto row{std::ranges::find(committed.items_, item.id_, &data::LocalQueueItem::id_)};
+                            if (row == committed.items_.end())
+                                return;
+                            auto loaded{player_.handle(app::LoadCommand{playback_item(*row), allow})};
+                            if (!loaded)
+                                queueError_ = loaded.error().error_;
+                            else
+                                handoff_queued(&*row);
+                        });
+                    if (!inserted)
+                        queueError_ = std::move(inserted.error());
+                }
+                catch (...)
+                {
+                    queueError_ = failure(domain::ErrorCode::Internal, "library.favoriteCommand").error();
+                }
+            });
+        queueEditPending_ = posted.has_value();
+        return posted;
+    }
+
     app::Status update_options(domain::PlaybackOptionsPatch patch)
     {
         if (auto ready = queue_ready(); !ready)
@@ -1529,7 +1663,7 @@ private:
         return {};
     }
 
-    void handoff_queued()
+    void handoff_queued(const data::LocalQueueItem* committedItem = nullptr)
     {
         releasedTrack_.reset();
         pendingSeek_.reset();
@@ -1542,7 +1676,7 @@ private:
          * zh_CN: 迟到的数据库回执可以选中条目，但不能重新开启已停用的音源或已故障的输出。 */
         if (local_source_state() != app::PluginViewState::Enabled || stopError_)
             static_cast<void>(player_.handle(app::StopCommand{}));
-        else if (const auto* item{find_queue_item(snapshot.currentItem_)})
+        else if (const auto* item{committedItem ? committedItem : find_queue_item(snapshot.currentItem_)})
             pendingQueued_ = *item;
     }
 
@@ -2285,6 +2419,16 @@ app::Status LocalPlaybackSession::play_queued(domain::QueueItemId item)
 app::Status LocalPlaybackSession::remove_queued(domain::QueueItemId item)
 {
     return impl_->remove_queued(item);
+}
+
+app::Status LocalPlaybackSession::use_favorite(domain::TrackId track, bool play)
+{
+    return impl_->favorite_command(track, play, std::nullopt);
+}
+
+app::Status LocalPlaybackSession::reselect_favorite(domain::TrackId track, std::filesystem::path path)
+{
+    return impl_->favorite_command(track, false, std::move(path));
 }
 
 app::Status LocalPlaybackSession::update_options(domain::PlaybackOptionsPatch patch)

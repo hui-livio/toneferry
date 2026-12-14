@@ -4,7 +4,6 @@ module;
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
-#include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFont>
@@ -21,6 +20,7 @@ module;
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QStyleOptionSlider>
+#include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -28,6 +28,7 @@ module ToneFerry.UI.Desktop.LocalPlayback;
 
 import ToneFerry.Core.Domain;
 import ToneFerry.UI.Desktop.PlaybackViewModel;
+import ToneFerry.UI.Desktop.LocalRoutes;
 import ToneFerry.Platform.Arch.LocalPlaybackSession;
 
 namespace tone_ferry::ui::desktop
@@ -136,7 +137,33 @@ public:
         setObjectName(QStringLiteral("localPlaybackWindow"));
         setWindowTitle(QCoreApplication::applicationName());
         resize(480, 230);
-        auto* home{new QVBoxLayout{this}};
+        auto* shell{new QVBoxLayout{this}};
+        pages_.setObjectName(QStringLiteral("localRoutes"));
+        shell->addWidget(&pages_);
+        pages_.addTab(&homePage_, text("Home"));
+        pages_.addTab(&queueSection_, text("Queue"));
+        pages_.addTab(&libraryPage_, text("Favorites"));
+        pages_.setTabVisible(pages_.indexOf(&queueSection_), false);
+        pages_.setTabVisible(pages_.indexOf(&libraryPage_), false);
+        auto* home{new QVBoxLayout{&homePage_}};
+        homeAction_.setObjectName(QStringLiteral("homePrimaryAction"));
+        homeAction_.hide();
+        home->addWidget(&homeAction_);
+        connect(&homeAction_, &QPushButton::clicked, this, [this] {
+            if (homeMode_ == HomeAction::ContinueSaved)
+            {
+                if (playback_.state().snapshot_.positionMs_)
+                    begin_restored(true);
+                else
+                    begin_restored(false);
+            }
+            else if (homeMode_ == HomeAction::OpenQueue)
+                pages_.setCurrentWidget(&queueSection_);
+            else if (homeMode_ == HomeAction::RepairSource && !toggle_.isEnabled())
+                show_status(text("Repair the installed signed local provider package and restart ToneFerry."));
+            else
+                toggle_.click();
+        });
         home->addWidget(new QLabel{text("Local playback"), this});
         home->addWidget(&playSample_);
         home->addWidget(&open_);
@@ -190,7 +217,12 @@ public:
         });
         home->addWidget(&libraryButton_);
         setup_library();
-        home->addWidget(&queueSection_);
+        homeRecent_.setObjectName(QStringLiteral("homeRecentPlays"));
+        homeRecent_.setAccessibleName(text("Recent plays"));
+        home->addWidget(&homeRecentLabel_);
+        home->addWidget(&homeRecent_);
+        homeRecentLabel_.hide();
+        homeRecent_.hide();
         setup_queue();
         home->addStretch();
         auto* player{new QFrame{this}};
@@ -277,7 +309,8 @@ public:
         pause_.setObjectName(QStringLiteral("pausePlayback"));
         pause_.setEnabled(false);
         bottom->addWidget(&stop_);
-        home->addWidget(player);
+        shell->addWidget(player);
+        shell->addWidget(&queueStatus_);
         stop_.setObjectName(QStringLiteral("stopPlayback"));
         stop_.setEnabled(false);
         open_.setObjectName(QStringLiteral("openLocalFile"));
@@ -289,13 +322,19 @@ public:
             queueInsertion_.reset();
             picker_.open();
         });
+        connect(&picker_, &QFileDialog::rejected, this, [this] {
+            reselectTrack_.reset();
+            queueInsertion_.reset();
+        });
         connect(&openShortcut_, &QShortcut::activated, &open_, &QPushButton::click);
         connect(&picker_, &QFileDialog::fileSelected, this, [this](const QString& path) {
             if (!path.isEmpty())
             {
                 const auto file{std::filesystem::path{QFile::encodeName(path).constData()}};
                 const auto name{QFileInfo{path}.fileName()};
-                if (const auto insertion{std::exchange(queueInsertion_, std::nullopt)})
+                if (const auto favorite = std::exchange(reselectTrack_, std::nullopt))
+                    submit_queue(session_.reselect_favorite(*favorite, file));
+                else if (const auto insertion{std::exchange(queueInsertion_, std::nullopt)})
                     submit_queue(session_.queue_file(file, name.toUtf8().toStdString(), *insertion));
                 else
                     begin(file, name, open_);
@@ -496,6 +535,15 @@ public:
                                                                                    : text("Playback finished."));
             }
         });
+        connect(&pages_, &QTabWidget::currentChanged, this, [this] { load_page(); });
+    }
+
+    ~Impl() override
+    {
+        /* en: Removing member pages emits currentChanged before QObject disconnects the window receiver.
+         * zh_CN: 成员页面销毁时会发出 currentChanged，此时 QObject 尚未断开窗口接收者。 */
+        disconnect(&pages_, nullptr, this, nullptr);
+        disconnect(&favorites_, nullptr, this, nullptr);
     }
 
     app::Status start()
@@ -519,6 +567,7 @@ public:
         fontScale_.setVisible(canEditScale);
         fontScale_.setEnabled(canEditScale);
         libraryButton_.setVisible(canEditScale);
+        pages_.setTabVisible(pages_.indexOf(&libraryPage_), canEditScale);
         if (percent)
         {
             apply_font_scale(*percent);
@@ -551,6 +600,13 @@ public:
                     status_.setText(text("The bundled sample is unavailable. You can still open a FLAC file."));
             }
         }
+        if (started && canEditScale)
+            load_page();
+        if (!started && started.error().code_ != domain::ErrorCode::AudioDeviceUnavailable &&
+            !started.error().messageKey_.starts_with("audio.") &&
+            !started.error().messageKey_.starts_with("database.") &&
+            !started.error().messageKey_.starts_with("settings."))
+            render_home(HomeAction::RepairSource);
         show();
         return started;
     }
@@ -560,7 +616,7 @@ public:
         closing_ = true;
         fontPump_.stop();
         libraryPump_.stop();
-        libraryDialog_.reject();
+        ++pageRequest_;
         fontScale_.setEnabled(false);
         toggle_.setEnabled(false);
         progress_.setEnabled(false);
@@ -577,12 +633,60 @@ private:
     {
         /* en: Only the window owner drains session completions; every consumer reads the same VM projection.
          * zh_CN: 仅窗口拥有者消费会话回执，所有使用者读取同一 VM 投影。 */
+        const auto previousPhase = playback_.state().snapshot_.state_;
         const auto previousItem{playback_.state().snapshot_.queue_.playbackItem_};
         auto       polled{session_.poll()};
         playback_.apply(std::move(polled), session_.plugins().local_source_state(), startup);
         const auto& snapshot{playback_.state().snapshot_};
         refresh_queue(snapshot.queue_, previousItem != snapshot.queue_.playbackItem_);
+        render_home(
+            homeVM_.action(session_.plugins().local_source_state(), playback_.state(), !queueVM_.rows_.empty()));
+        if (!startup && pages_.currentWidget() == &homePage_ && snapshot.queue_.revision_ &&
+            previousPhase != snapshot.state_ &&
+            (snapshot.state_ == arch::LocalPlaybackState::Playing ||
+             snapshot.state_ == arch::LocalPlaybackState::Finished))
+            request_library([this](auto complete) { return session_.load_local_library(std::move(complete)); });
         return snapshot;
+    }
+
+    void render_home(HomeAction mode)
+    {
+        homeMode_ = mode;
+        homeAction_.setEnabled(mode == HomeAction::RepairSource || !sourceRequest_);
+        homeAction_.setVisible(mode != HomeAction::OpenFile);
+        switch (mode)
+        {
+        case HomeAction::ContinueSaved:
+            homeAction_.setText(text("Continue last playback"));
+            break;
+        case HomeAction::OpenQueue:
+            homeAction_.setText(text("Open queue"));
+            break;
+        case HomeAction::EnableSource:
+            homeAction_.setText(text("Enable local source"));
+            break;
+        case HomeAction::RepairSource:
+            homeAction_.setText(text("Repair local source"));
+            break;
+        case HomeAction::OpenFile:
+            break;
+        }
+    }
+
+    void load_page()
+    {
+        if (closing_)
+            return;
+        ++pageRequest_;
+        homeVM_.recent_.clear();
+        homeRecent_.clear();
+        homeRecentLabel_.hide();
+        homeRecent_.hide();
+        favoritesVM_.snapshot_.reset();
+        update_library();
+        if (!playback_.state().snapshot_.queue_.revision_ || pages_.currentWidget() == &queueSection_)
+            return;
+        request_library([this](auto complete) { return session_.load_local_library(std::move(complete)); });
     }
 
     void setup_queue()
@@ -608,7 +712,6 @@ private:
         queueStatus_.setObjectName(QStringLiteral("queueStatus"));
         queueStatus_.setTextFormat(Qt::PlainText);
         queueStatus_.setWordWrap(true);
-        layout->addWidget(&queueStatus_);
         connect(&addToQueue_, &QPushButton::clicked, this, [this] {
             queueInsertion_ = app::QueueInsertion::Append;
             picker_.open();
@@ -618,18 +721,18 @@ private:
             picker_.open();
         });
         connect(&queueList_, &QListWidget::currentRowChanged, this, [this](int row) {
-            playQueued_.setEnabled(queueEditable_ && row >= 0);
-            removeQueued_.setEnabled(queueEditable_ && row >= 0);
+            playQueued_.setEnabled(queueVM_.editable_ && row >= 0);
+            removeQueued_.setEnabled(queueVM_.editable_ && row >= 0);
         });
         connect(&playQueued_, &QPushButton::clicked, this, [this] {
-            if (const auto row{queueList_.currentRow()}; row >= 0)
-                submit_queue(session_.play_queued(queueRows_[static_cast<std::size_t>(row)].id_));
+            if (const auto row = queueVM_.selected(queueList_.currentRow()))
+                submit_queue(session_.play_queued(*row));
         });
         connect(&removeQueued_, &QPushButton::clicked, this, [this] {
-            if (const auto row{queueList_.currentRow()}; row >= 0)
-                submit_queue(session_.remove_queued(queueRows_[static_cast<std::size_t>(row)].id_));
+            if (const auto row = queueVM_.selected(queueList_.currentRow()))
+                submit_queue(session_.remove_queued(*row));
         });
-        queueSection_.hide();
+
         previous_.hide();
         next_.hide();
     }
@@ -647,7 +750,9 @@ private:
 
     void show_queue_error(const domain::ServiceError& error)
     {
-        const auto message{error.messageKey_ == "queue.optionsNotSaved"
+        const auto message{error.messageKey_ == "library.favoriteSourceMissing"
+                               ? text("The favorite’s local file is unavailable. Choose a replacement file.")
+                           : error.messageKey_ == "queue.optionsNotSaved"
                                ? text("Playback settings could not be saved. Your previous settings are still in use.")
                            : error.messageKey_ == "queue.conflictRefreshed"
                                ? text("The queue changed. Review the new order and try again.")
@@ -690,26 +795,25 @@ private:
         optionsBar_.setVisible(visible);
         optionsBar_.setEnabled(controls.editable_ && !closing_);
         show_options();
-        queueSection_.setVisible(visible);
+        pages_.setTabVisible(pages_.indexOf(&queueSection_), visible);
         previous_.setVisible(visible);
         next_.setVisible(visible);
         queueSection_.setEnabled(visible && !closing_);
-        queueEditable_ = controls.editable_;
-        addToQueue_.setEnabled(queueEditable_);
-        playNext_.setEnabled(queueEditable_);
+        queueVM_.editable_ = controls.editable_;
+        update_favorite_actions();
+        addToQueue_.setEnabled(queueVM_.editable_);
+        playNext_.setEnabled(queueVM_.editable_);
         previous_.setEnabled(controls.canPrevious_);
         next_.setEnabled(controls.canNext_);
-        if (controls.revision_ != queueRevision_)
+        if (controls.revision_ != queueVM_.revision_)
         {
-            const auto           oldRow{queueList_.currentRow()};
-            const auto           selected{oldRow >= 0 ? std::optional{queueRows_[static_cast<std::size_t>(oldRow)].id_}
-                                                      : std::nullopt};
+            const auto           selected{queueVM_.selected(queueList_.currentRow())};
             const QSignalBlocker blocker{queueList_};
-            queueRows_ = session_.queue();
+            queueVM_.rows_ = session_.queue();
             queueList_.clear();
             int currentRow{-1};
             int selectedRow{-1};
-            for (const auto& row : queueRows_)
+            for (const auto& row : queueVM_.rows_)
             {
                 auto label{QString::fromUtf8(row.title_)};
                 if (row.current_)
@@ -727,14 +831,14 @@ private:
                                      : currentRow >= 0    ? currentRow
                                      : queueList_.count() ? 0
                                                           : -1);
-            queueRevision_ = controls.revision_;
+            queueVM_.revision_ = controls.revision_;
         }
-        playQueued_.setEnabled(queueEditable_ && queueList_.currentRow() >= 0);
-        removeQueued_.setEnabled(queueEditable_ && queueList_.currentRow() >= 0);
+        playQueued_.setEnabled(queueVM_.editable_ && queueList_.currentRow() >= 0);
+        removeQueued_.setEnabled(queueVM_.editable_ && queueList_.currentRow() >= 0);
         if (itemChanged)
         {
-            const auto item{std::ranges::find(queueRows_, controls.playbackItem_, &arch::LocalQueueRowView::id_)};
-            if (item != queueRows_.end())
+            const auto item{std::ranges::find(queueVM_.rows_, controls.playbackItem_, &arch::LocalQueueRowView::id_)};
+            if (item != queueVM_.rows_.end())
             {
                 title_.setText(QString::fromUtf8(item->title_));
                 resumeSaved_.hide();
@@ -778,10 +882,8 @@ private:
     {
         libraryButton_.setObjectName(QStringLiteral("openLocalLibrary"));
         libraryButton_.hide();
-        libraryDialog_.setObjectName(QStringLiteral("localLibraryDialog"));
-        libraryDialog_.setWindowTitle(text("Favorites and recent plays"));
-        libraryDialog_.resize(460, 450);
-        auto* layout{new QVBoxLayout{&libraryDialog_}};
+        libraryPage_.setObjectName(QStringLiteral("localFavoritesPage"));
+        auto* layout{new QVBoxLayout{&libraryPage_}};
         auto* controls{new QVBoxLayout{&libraryControls_}};
         auto* favoritesLabel{
             new QLabel{text("&Favorites"), &libraryControls_}
@@ -808,48 +910,51 @@ private:
         libraryStatus_.setWordWrap(true);
         libraryStatus_.setFocusPolicy(Qt::ClickFocus);
         layout->addWidget(&libraryStatus_);
-        auto* close{
-            new QDialogButtonBox{QDialogButtonBox::Close, &libraryDialog_}
-        };
-        layout->addWidget(close);
-        connect(close, &QDialogButtonBox::rejected, &libraryDialog_, &QDialog::reject);
-        for (auto* action : {&addFavorite_, &removeFavorite_, &clearHistory_})
-            action->setAutoDefault(false);
-
+        for (auto* action : {&playFavorite_, &enqueueFavorite_, &reselectFavorite_})
+            controls->addWidget(action);
+        playFavorite_.setObjectName(QStringLiteral("playLocalFavorite"));
+        enqueueFavorite_.setObjectName(QStringLiteral("enqueueLocalFavorite"));
+        reselectFavorite_.setObjectName(QStringLiteral("reselectLocalFavorite"));
+        connect(&playFavorite_, &QPushButton::clicked, this, [this] { use_favorite(true); });
+        connect(&enqueueFavorite_, &QPushButton::clicked, this, [this] { use_favorite(false); });
+        connect(&favorites_, &QListWidget::itemActivated, this, [this] { use_favorite(true); });
+        connect(&reselectFavorite_, &QPushButton::clicked, this, [this] {
+            if (auto track = favoritesVM_.selected(favorites_.currentRow()))
+            {
+                reselectTrack_ = track;
+                queueInsertion_.reset();
+                picker_.open();
+            }
+        });
         connect(&libraryPump_, &QTimer::timeout, this, [this] {
             if (!pump_.isActive())
                 static_cast<void>(poll_snapshot());
         });
-        connect(&libraryButton_, &QPushButton::clicked, this, [this] {
-            if (!libraryPump_.isActive())
-                library_.reset();
-            libraryDialog_.open();
-            request_library([this](auto complete) { return session_.load_local_library(std::move(complete)); });
-        });
-        connect(&favorites_, &QListWidget::currentRowChanged, &removeFavorite_,
-                [button = &removeFavorite_](int row) { button->setEnabled(row >= 0); });
+        connect(&libraryButton_, &QPushButton::clicked, this, [this] { pages_.setCurrentWidget(&libraryPage_); });
+        connect(&favorites_, &QListWidget::currentRowChanged, this, [this] { update_favorite_actions(); });
         connect(&addFavorite_, &QPushButton::clicked, this, [this] {
             if (const auto track{session_.saved_track()})
                 change_favorite(*track, true);
         });
         connect(&removeFavorite_, &QPushButton::clicked, this, [this] {
-            if (library_ && favorites_.currentRow() >= 0)
-                change_favorite(library_->favorites_[static_cast<std::size_t>(favorites_.currentRow())].track_, false);
+            if (const auto track{favoritesVM_.selected(favorites_.currentRow())})
+                change_favorite(*track, false);
         });
         connect(&recordHistory_, &QCheckBox::toggled, this, [this](bool enabled) {
-            if (!library_)
+            if (!favoritesVM_.snapshot_)
                 return;
             const QSignalBlocker blocker{&recordHistory_};
-            recordHistory_.setChecked(library_->recordPlayHistory_);
+            recordHistory_.setChecked(favoritesVM_.snapshot_->recordPlayHistory_);
             request_library([this, enabled](auto complete) {
-                return session_.set_play_history_enabled(enabled, library_->settingsRevision_, std::move(complete));
+                return session_.set_play_history_enabled(enabled, favoritesVM_.snapshot_->settingsRevision_,
+                                                         std::move(complete));
             });
         });
         connect(&clearHistory_, &QPushButton::clicked, this, [this] {
             auto* confirm{
                 new QMessageBox{QMessageBox::Question, text("Clear playback history"),
                                 text("Delete all playback history?"), QMessageBox::Yes | QMessageBox::No,
-                                &libraryDialog_}
+                                &libraryPage_}
             };
             confirm->setAttribute(Qt::WA_DeleteOnClose);
             confirm->setDefaultButton(QMessageBox::No);
@@ -865,23 +970,39 @@ private:
     {
         favorites_.clear();
         recentPlays_.clear();
-        libraryControls_.setEnabled(library_.has_value());
-        if (!library_)
+        libraryControls_.setEnabled(favoritesVM_.snapshot_.has_value());
+        if (!favoritesVM_.snapshot_)
             return;
-        for (const auto& entry : library_->favorites_)
+        for (const auto& entry : favoritesVM_.snapshot_->favorites_)
             favorites_.addItem(QString::fromStdString(entry.title_));
-        for (const auto& entry : library_->recentPlays_)
+        for (const auto& entry : favoritesVM_.snapshot_->recentPlays_)
             recentPlays_.addItem(QString::fromStdString(entry.title_));
         const QSignalBlocker blocker{&recordHistory_};
-        recordHistory_.setChecked(library_->recordPlayHistory_);
-        recentLabel_.setVisible(library_->recordPlayHistory_);
-        recentPlays_.setVisible(library_->recordPlayHistory_);
-        clearHistory_.setEnabled(!library_->recentPlays_.empty());
-        removeFavorite_.setEnabled(favorites_.currentRow() >= 0);
+        recordHistory_.setChecked(favoritesVM_.snapshot_->recordPlayHistory_);
+        const bool showRecent{favoritesVM_.snapshot_->recordPlayHistory_ &&
+                              !favoritesVM_.snapshot_->recentPlays_.empty()};
+        recentLabel_.setVisible(showRecent);
+        recentPlays_.setVisible(showRecent);
+        clearHistory_.setEnabled(!favoritesVM_.snapshot_->recentPlays_.empty());
+        update_favorite_actions();
         const auto track{session_.saved_track()};
-        addFavorite_.setEnabled(track &&
-                                std::ranges::find(library_->favorites_, *track, &domain::LocalLibraryTrack::track_) ==
-                                    library_->favorites_.end());
+        addFavorite_.setEnabled(track && std::ranges::find(favoritesVM_.snapshot_->favorites_, *track,
+                                                           &domain::LocalLibraryTrack::track_) ==
+                                             favoritesVM_.snapshot_->favorites_.end());
+    }
+
+    void use_favorite(bool play)
+    {
+        if (auto track = favoritesVM_.selected(favorites_.currentRow()))
+            submit_queue(session_.use_favorite(*track, play));
+    }
+
+    void update_favorite_actions()
+    {
+        const bool selected = favoritesVM_.selected(favorites_.currentRow()).has_value();
+        removeFavorite_.setEnabled(selected);
+        for (auto* action : {&playFavorite_, &enqueueFavorite_, &reselectFavorite_})
+            action->setEnabled(selected && queueVM_.editable_);
     }
 
     void change_favorite(domain::TrackId track, bool favorite)
@@ -893,21 +1014,41 @@ private:
 
     void request_library(auto submit)
     {
-        if (closing_ || libraryPump_.isActive())
+        if (closing_)
             return;
-        const QPointer<QWidget> focus{libraryDialog_.focusWidget()};
+        const auto token = ++pageRequest_;
+        ++pendingReads_;
+        const QPointer<QWidget> focus{pages_.currentWidget() == &libraryPage_ ? libraryPage_.focusWidget() : nullptr};
         if (focus && libraryControls_.isAncestorOf(focus))
             libraryStatus_.setFocus();
         libraryControls_.setEnabled(false);
         libraryStatus_.setText(text("Reading local library…"));
         libraryPump_.start(10);
-        const auto complete{[window = QPointer<Impl>{this},
+        const auto complete{[window = QPointer<Impl>{this}, token,
                              focus](domain::Result<domain::LocalLibrarySnapshot>&& result) noexcept {
             if (!window || window->closing_)
                 return;
-            window->libraryPump_.stop();
+            if (--window->pendingReads_ == 0)
+                window->libraryPump_.stop();
+            /* en: Old page receipts may settle writes but cannot update the new page, focus or playback.
+             * zh_CN: 旧页面的回执可结清写入，但不能更新新页面、焦点或播放。 */
+            if (token != window->pageRequest_)
+                return;
+            if (window->pages_.currentWidget() == &window->homePage_)
+            {
+                if (result)
+                {
+                    window->homeVM_.apply(std::move(*result));
+                    window->homeRecent_.clear();
+                    for (const auto& row : window->homeVM_.recent_)
+                        window->homeRecent_.addItem(QString::fromStdString(row.title_));
+                    window->homeRecentLabel_.setVisible(!window->homeVM_.recent_.empty());
+                    window->homeRecent_.setVisible(!window->homeVM_.recent_.empty());
+                }
+                return;
+            }
             if (result)
-                window->library_ = std::move(*result);
+                window->favoritesVM_.snapshot_ = std::move(*result);
             window->update_library();
             window->libraryStatus_.clear();
             if (!result)
@@ -919,7 +1060,7 @@ private:
                 QAccessibleAnnouncementEvent announcement{&window->libraryStatus_, message};
                 QAccessible::updateAccessibility(&announcement);
             }
-            if (window->libraryStatus_.hasFocus() && window->library_)
+            if (window->libraryStatus_.hasFocus() && window->favoritesVM_.snapshot_)
             {
                 auto* next{focus && focus->isEnabled() && focus->isVisible() ? focus.data() : &window->recordHistory_};
                 next->setFocus();
@@ -1056,7 +1197,9 @@ private:
 
     void show_restored(std::uint32_t positionMs)
     {
-        title_.setText(text("Saved queue item"));
+        const auto id{playback_.state().snapshot_.queue_.playbackItem_};
+        const auto row{std::ranges::find(queueVM_.rows_, id, &arch::LocalQueueRowView::id_)};
+        title_.setText(row == queueVM_.rows_.end() ? text("Saved queue item") : QString::fromUtf8(row->title_));
         time_.setText(positionMs ? playback_time(positionMs) : QString{});
         show_primary();
         resumeSaved_.setVisible(positionMs != 0);
@@ -1113,44 +1256,59 @@ private:
         show_status(text("Opening audio…"));
     }
 
-    arch::LocalPlaybackSession& session_;
-    LocalPlaybackVM&            playback_;
-    const std::filesystem::path sample_;
-    QLabel                      title_{text("No track playing"), this};
-    QLabel                      status_{text("Choose a file or play the bundled sample."), this};
-    QPushButton                 playSample_{text("Play sample"), this};
-    QPushButton                 open_{text("Open file…"), this};
-    QPushButton                 toggle_{text("Disable local source"), this};
-    const QFont                 originalFont_{font()};
-    QLabel                      fontScaleLabel_{text("&Font size"), this};
-    QComboBox                   fontScale_{this};
-    QLabel                      fontScaleStatus_{this};
-    QTimer                      fontPump_;
-    QPushButton                 libraryButton_{text("Favorites and recent plays…"), this};
-    QDialog                     libraryDialog_{this};
-    QWidget                     libraryControls_{&libraryDialog_};
-    QListWidget                 favorites_{&libraryControls_};
-    QListWidget                 recentPlays_{&libraryControls_};
-    QLabel                      recentLabel_{text("&Recent plays"), &libraryControls_};
-    QPushButton                 addFavorite_{text("Add current track to favorites"), &libraryControls_};
-    QPushButton                 removeFavorite_{text("Remove selected favorite"), &libraryControls_};
-    QCheckBox                   recordHistory_{text("Record playback history"), &libraryControls_};
-    QPushButton                 clearHistory_{text("Clear playback history…"), &libraryControls_};
-    QLabel                      libraryStatus_{&libraryDialog_};
-    QTimer                      libraryPump_;
-    QPushButton                 resumeSaved_{text("Resume saved playback"), this};
-    QPushButton                 pause_{text("Pause"), this};
-    QPushButton                 stop_{text("Stop playback"), this};
-    QPushButton*                returnFocus_{};
-    QLabel                      time_{this};
-    SeekSlider                  progress_{Qt::Horizontal, this};
-    QShortcut                   openShortcut_{QKeySequence::Open, this};
-    QFileDialog                 picker_{this, text("Open local FLAC")};
-    QTimer                      pump_;
-    bool                        previewMoved_{};
-    std::optional<bool>         sourceRequest_;
-    bool                        retryDisable_{};
-    bool                        closing_{};
+    arch::LocalPlaybackSession&    session_;
+    LocalPlaybackVM&               playback_;
+    const std::filesystem::path    sample_;
+    QTabWidget                     pages_{this};
+    QWidget                        homePage_{this};
+    HomeViewModel                  homeVM_;
+    QueueViewModel                 queueVM_;
+    FavoritesViewModel             favoritesVM_;
+    HomeAction                     homeMode_{HomeAction::OpenFile};
+    QPushButton                    homeAction_{this};
+    QLabel                         homeRecentLabel_{text("Recent plays"), this};
+    QListWidget                    homeRecent_{this};
+    std::uint64_t                  pageRequest_{};
+    std::size_t                    pendingReads_{};
+    std::optional<domain::TrackId> reselectTrack_;
+    QLabel                         title_{text("No track playing"), this};
+    QLabel                         status_{text("Choose a file or play the bundled sample."), this};
+    QPushButton                    playSample_{text("Play sample"), this};
+    QPushButton                    open_{text("Open file…"), this};
+    QPushButton                    toggle_{text("Disable local source"), this};
+    const QFont                    originalFont_{font()};
+    QLabel                         fontScaleLabel_{text("&Font size"), this};
+    QComboBox                      fontScale_{this};
+    QLabel                         fontScaleStatus_{this};
+    QTimer                         fontPump_;
+    QPushButton                    libraryButton_{text("Favorites and recent plays…"), this};
+    QWidget                        libraryPage_{this};
+    QWidget                        libraryControls_{&libraryPage_};
+    QListWidget                    favorites_{&libraryControls_};
+    QListWidget                    recentPlays_{&libraryControls_};
+    QLabel                         recentLabel_{text("&Recent plays"), &libraryControls_};
+    QPushButton                    addFavorite_{text("Add current track to favorites"), &libraryControls_};
+    QPushButton                    removeFavorite_{text("Remove selected favorite"), &libraryControls_};
+    QCheckBox                      recordHistory_{text("Record playback history"), &libraryControls_};
+    QPushButton                    clearHistory_{text("Clear playback history…"), &libraryControls_};
+    QPushButton                    playFavorite_{text("Play selected favorite"), &libraryControls_};
+    QPushButton                    enqueueFavorite_{text("Add favorite to queue"), &libraryControls_};
+    QPushButton                    reselectFavorite_{text("Choose replacement file…"), &libraryControls_};
+    QLabel                         libraryStatus_{&libraryPage_};
+    QTimer                         libraryPump_;
+    QPushButton                    resumeSaved_{text("Resume saved playback"), this};
+    QPushButton                    pause_{text("Pause"), this};
+    QPushButton                    stop_{text("Stop playback"), this};
+    QPushButton*                   returnFocus_{};
+    QLabel                         time_{this};
+    SeekSlider                     progress_{Qt::Horizontal, this};
+    QShortcut                      openShortcut_{QKeySequence::Open, this};
+    QFileDialog                    picker_{this, text("Open local FLAC")};
+    QTimer                         pump_;
+    bool                           previewMoved_{};
+    std::optional<bool>            sourceRequest_;
+    bool                           retryDisable_{};
+    bool                           closing_{};
 
     QWidget   optionsBar_{this};
     QComboBox repeat_{&optionsBar_};
@@ -1158,21 +1316,17 @@ private:
     QSlider   volume_{Qt::Horizontal, &optionsBar_};
     QCheckBox muted_{text("Mute"), &optionsBar_};
 
-    std::optional<domain::LocalLibrarySnapshot> library_;
-    QWidget                                     queueSection_{this};
-    QListWidget                                 queueList_{&queueSection_};
-    QPushButton                                 addToQueue_{text("Add to queue…"), &queueSection_};
-    QPushButton                                 playNext_{text("Play next…"), &queueSection_};
-    QPushButton                                 playQueued_{text("Play selected"), &queueSection_};
-    QPushButton                                 removeQueued_{text("Remove selected"), &queueSection_};
-    QLabel                                      queueStatus_{&queueSection_};
-    QPushButton                                 previous_{text("Previous"), this};
-    QPushButton                                 next_{text("Next"), this};
-    std::vector<arch::LocalQueueRowView>        queueRows_;
-    std::optional<domain::AggregateRevision>    queueRevision_;
-    std::optional<domain::QueueItemId>          dragItem_;
-    std::optional<app::QueueInsertion>          queueInsertion_;
-    bool                                        queueEditable_{};
+    QWidget                            queueSection_{this};
+    QListWidget                        queueList_{&queueSection_};
+    QPushButton                        addToQueue_{text("Add to queue…"), &queueSection_};
+    QPushButton                        playNext_{text("Play next…"), &queueSection_};
+    QPushButton                        playQueued_{text("Play selected"), &queueSection_};
+    QPushButton                        removeQueued_{text("Remove selected"), &queueSection_};
+    QLabel                             queueStatus_{this};
+    QPushButton                        previous_{text("Previous"), this};
+    QPushButton                        next_{text("Next"), this};
+    std::optional<domain::QueueItemId> dragItem_;
+    std::optional<app::QueueInsertion> queueInsertion_;
 };
 
 LocalPlayback::LocalPlayback(arch::LocalPlaybackSession& session, LocalPlaybackVM& playback,

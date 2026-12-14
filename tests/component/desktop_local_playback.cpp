@@ -15,6 +15,7 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QSlider>
+#include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QtMultimedia/private/qplatformmediaintegration_p.h>
@@ -1405,6 +1406,10 @@ TEST_CASE("desktop explicitly starts a saved local item only after revalidation"
     REQUIRE(replay);
     REQUIRE(replay->isEnabled());
     CHECK(replay->text() == QStringLiteral("Play from start"));
+    auto* homeAction{window->findChild<QPushButton*>(QStringLiteral("homePrimaryAction"))};
+    REQUIRE(homeAction);
+    CHECK(homeAction->isVisible());
+    CHECK(homeAction->text() == QStringLiteral("Continue last playback"));
     auto* resume{window->findChild<QPushButton*>(QStringLiteral("resumeSavedPlayback"))};
     REQUIRE(resume);
     REQUIRE(resume->isVisible());
@@ -1926,6 +1931,130 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
     REQUIRE(session.shutdown());
 }
 
+TEST_CASE("desktop routes share playback and reselect an unavailable favorite without starting audio",
+          "[desktop-local-library]")
+{
+    using enum arch::LocalPlaybackState;
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const auto original{directory / "original.flac"};
+    const auto moved{directory / "moved.flac"};
+    REQUIRE(std::filesystem::copy_file(TONE_FERRY_SAMPLE, original));
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    bool                       routesSettled{};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    const auto widget{[&]<typename T>(std::type_identity<T>, const char* name) {
+        auto* child{window->findChild<T*>(QString::fromLatin1(name))};
+        REQUIRE(child);
+        return child;
+    }};
+    const auto button{[&](const char* name) { return widget(std::type_identity<QPushButton>{}, name); }};
+    auto*      pages{widget(std::type_identity<QTabWidget>{}, "localRoutes")};
+    auto*      homeAction{button("homePrimaryAction")};
+    CHECK_FALSE(homeAction->isVisible());
+    CHECK(button("playSample")->isVisible());
+    REQUIRE(pages->isTabVisible(1));
+    pages->setCurrentIndex(1);
+    REQUIRE(select_file(*button("addLocalToQueue"), QString::fromStdString(original.string())));
+    REQUIRE(wait_for([&] { return session.queue().size() == 1; }));
+    pages->setCurrentIndex(0);
+    REQUIRE(homeAction->isVisible());
+    CHECK(homeAction->text() == QStringLiteral("Open queue"));
+    homeAction->click();
+    REQUIRE(pages->currentIndex() == 1);
+    CHECK(device.writes_ == 0);
+    button("playQueuedItem")->click();
+    const auto& state{playback.state().snapshot_};
+    REQUIRE(wait_for([&] { return state.state_ == Playing; }));
+    const auto item{state.queue_.playbackItem_};
+    const auto db{open_queue_probe(directory)};
+    auto*      list{widget(std::type_identity<QListWidget>{}, "localFavorites")};
+    auto*      favorite{button("addLocalFavorite")};
+    auto*      enqueue{button("enqueueLocalFavorite")};
+    auto*      play{button("playLocalFavorite")};
+    auto*      replace{button("reselectLocalFavorite")};
+    auto*      history{widget(std::type_identity<QCheckBox>{}, "recordPlayHistory")};
+    auto*      recent{widget(std::type_identity<QListWidget>{}, "homeRecentPlays")};
+    pages->setCurrentIndex(2);
+    REQUIRE(wait_for([&] { return favorite->isEnabled(); }));
+    favorite->click();
+    REQUIRE(wait_for([&] { return list->count() == 1 && history->isEnabled(); }));
+    pages->setCurrentIndex(0);
+    REQUIRE(wait_for([&] { return recent->isVisible() && recent->count() == 1; }));
+    pages->setCurrentIndex(2);
+    REQUIRE(wait_for([&] { return list->count() == 1 && history->isEnabled(); }));
+    history->click();
+    REQUIRE(wait_for([&] { return history->isEnabled() && !history->isChecked(); }));
+
+    /* en: Block the Database lane before two route reads, then leave Favorites before its receipt.
+     * zh_CN: 在两次路由读取前阻塞 Database 域，并在收藏页回执前切离。 */
+    REQUIRE(sqlite3_exec(db.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK);
+    const auto unlock{[&] { return sqlite3_exec(db.get(), "ROLLBACK", nullptr, nullptr, nullptr); }};
+    const auto pending{session.set_font_scale(125, [](auto) {})};
+    pages->setCurrentIndex(0);
+    pages->setCurrentIndex(2);
+    pages->setCurrentIndex(1);
+    REQUIRE(unlock() == SQLITE_OK);
+    REQUIRE(pending);
+    pages->setCurrentIndex(0);
+    REQUIRE(session.load_local_library([&](auto&& result) noexcept { routesSettled = result.has_value(); }));
+    REQUIRE(wait_for([&] { return routesSettled && session.font_scale() == 125; }));
+    CHECK_FALSE(recent->isVisible());
+    CHECK(list->count() == 0);
+    CHECK(state.queue_.playbackItem_ == item);
+    CHECK(state.state_ == Playing);
+    CHECK(device.starts_ == 1);
+
+    pages->setCurrentIndex(2);
+    REQUIRE(wait_for([&] { return list->count() == 1; }));
+    list->setCurrentRow(0);
+    REQUIRE(enqueue->isEnabled());
+    enqueue->click();
+    REQUIRE(wait_for([&] { return session.queue().size() == 2 && !state.queue_.pending_; }));
+    CHECK(state.queue_.playbackItem_ == item);
+    CHECK(device.starts_ == 1);
+    REQUIRE(has_queue_row(db.get(), "SELECT 1 WHERE (SELECT count(DISTINCT track_id) FROM queue_items)=1"));
+    button("stopPlayback")->click();
+    REQUIRE(wait_for([&] { return state.state_ == Stopped && replace->isEnabled(); }));
+    std::filesystem::rename(original, moved);
+    play->click();
+    const auto* feedback{widget(std::type_identity<QLabel>{}, "queueStatus")};
+    REQUIRE(wait_for([&] { return feedback->text().contains(QStringLiteral("replacement file")); }));
+    CHECK(list->count() == 1);
+    CHECK(session.queue().size() == 2);
+    CHECK(device.starts_ == 1);
+    REQUIRE(select_file(*replace, {}));
+    CHECK_FALSE(state.queue_.pending_);
+    CHECK(has_queue_row(db.get(), "SELECT 1 WHERE (SELECT count(*) FROM track_sources)=1"));
+    REQUIRE(select_file(*replace, QString::fromStdString(moved.string())));
+    REQUIRE(wait_for([&] {
+        return has_queue_row(db.get(), "SELECT 1 WHERE (SELECT count(*) FROM track_sources)=2") &&
+               !state.queue_.pending_;
+    }));
+    CHECK(device.starts_ == 1);
+    CHECK(list->count() == 1);
+    CHECK(state.queue_.playbackItem_ == item);
+    CHECK(has_queue_row(db.get(), "SELECT 1 WHERE (SELECT count(DISTINCT selected_source_id) FROM queue_items)=1"));
+    play->click();
+    REQUIRE(wait_for([&] { return state.state_ == Playing && device.starts_ == 2; }));
+    CHECK(state.queue_.playbackItem_ != item);
+    CHECK(has_queue_row(db.get(),
+                        "SELECT 1 WHERE (SELECT count(*) FROM tracks)=1 AND (SELECT count(*) FROM queue_items)=3"));
+    REQUIRE(shell.shutdown());
+}
+
 TEST_CASE("desktop library restores favorites and applies playback history privacy", "[desktop-local-library]")
 {
     const QTemporaryDir directory;
@@ -1994,7 +2123,9 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
     }
     auto* window{playback_window()};
     REQUIRE(window);
-    auto* library{window->findChild<QDialog*>(QStringLiteral("localLibraryDialog"))};
+    auto* pages{window->findChild<QTabWidget*>(QStringLiteral("localRoutes"))};
+    REQUIRE(pages);
+    auto* library{window->findChild<QWidget*>(QStringLiteral("localFavoritesPage"))};
     REQUIRE(library);
     auto* openLibrary{window->findChild<QPushButton*>(QStringLiteral("openLocalLibrary"))};
     auto* openFile{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
@@ -2016,7 +2147,7 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
         REQUIRE(wait_for([&] { return library->isVisible() && record->isEnabled(); }));
         CHECK(recent->count() == 0);
         CHECK_FALSE(addFavorite->isEnabled());
-        library->reject();
+        pages->setCurrentIndex(0);
 
         REQUIRE(select_file(*openFile, QString::fromUtf8(TONE_FERRY_SAMPLE)));
         REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
@@ -2040,7 +2171,7 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
         REQUIRE(wait_for([&] { return library->isVisible() && record->isEnabled(); }));
         REQUIRE(favorites->count() == 1);
         CHECK_FALSE(record->isChecked());
-        library->reject();
+        pages->setCurrentIndex(0);
         REQUIRE(session.play_restored_from_start());
         REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
         QTest::mouseClick(openLibrary, Qt::LeftButton);
