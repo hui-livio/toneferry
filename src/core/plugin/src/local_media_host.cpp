@@ -675,12 +675,20 @@ domain::Result<std::string> LocalMediaHost::read_lyrics(const AssetRef&         
        zh_CN: 授权撤销后不得启动读取器，读取期间若撤销先完成也不得交付结果。 */
     if (const auto checked{capabilityStore_.validate_asset_ref(assetRef, context, clock_())}; !checked)
         return std::unexpected(checked.error());
-    auto text{reader(input->kind_, *input->stream_)};
-    /* en: Durable grants can also be revoked by another host instance; recheck their backing store on success.
-       zh_CN: 持久授权也可能被其他宿主实例撤销，成功时再核对其持久记录。 */
+    std::optional<LyricsCacheKey> key;
+    if (input->revision_ && input->validate_)
+        key.emplace(*context.provider_, *asset, input->kind_, std::move(*input->revision_));
+    auto text{reader(input->kind_, *input->stream_, key)};
+    /* en: Durable grants can be revoked by another host; a cache hit must also recheck the selected input itself.
+       zh_CN: 持久授权可被其他宿主撤销；命中缓存时也须复验所选输入本身。 */
     if (text)
+    {
         if (auto active{do_check_authorization(*asset, context)}; !active)
             return std::unexpected(std::move(active.error()));
+        if (input->validate_)
+            if (auto current{input->validate_()}; !current)
+                return std::unexpected(std::move(current.error()));
+    }
     if (const auto checked{capabilityStore_.validate_asset_ref(assetRef, context, clock_())}; !checked)
         return std::unexpected(checked.error());
     return text;

@@ -4,6 +4,7 @@ import ToneFerry.Core.Data;
 import ToneFerry.Platform.Arch.Detail.DatabaseCall;
 import ToneFerry.Platform.Arch.LocalFileHost;
 import ToneFerry.Platform.Arch.LocalLyrics;
+import ToneFerry.Platform.Arch.LocalLyricsCache;
 import ToneFerry.Platform.FFmpeg.LocalFlacDecoder;
 import ToneFerry.Platform.QuickJS;
 
@@ -167,6 +168,7 @@ public:
 
     app::Status dispose_provider(const domain::OperationContext& context)
     {
+        lyricsCache_.clear();
         const auto provider{std::move(provider_)};
         return provider ? provider->shutdown(context) : app::Status{};
     }
@@ -338,8 +340,14 @@ public:
  */
         if (error != domain::ErrorCode::Unsupported)
         {
+            lyricsCache_.clear();
             provider_.reset();
         }
+    }
+
+    LocalLyricsCache& lyrics_cache() noexcept
+    {
+        return lyricsCache_;
     }
 
     quickjs::LocalProviderSession& provider() noexcept
@@ -380,6 +388,7 @@ private:
     std::vector<std::byte>                         archive_;
     std::optional<plugin::Ed25519PublicKey>        key_;
     std::unique_ptr<quickjs::LocalProviderSession> provider_;
+    LocalLyricsCache                               lyricsCache_;
 };
 
 enum class Control
@@ -826,17 +835,21 @@ public:
                 if (!ref)
                     return std::unexpected(std::move(ref.error()));
                 std::optional<app::LyricsTimeline> timeline;
-                auto loaded{services_.provider().get_lyrics(request,
-                                                            [&](const domain::OperationContext& scoped) -> app::Status {
-                                                                auto parsed{load_local_lyrics(*host, *ref, scoped)};
-                                                                if (!parsed)
-                                                                    return std::unexpected(std::move(parsed.error()));
-                                                                timeline.emplace(std::move(*parsed));
-                                                                return {};
-                                                            })};
+                auto                               loaded{services_.provider().get_lyrics(
+                    request, [&](const domain::OperationContext& scoped) -> app::Status {
+                        auto parsed{load_local_lyrics(*host, *ref, scoped, &services_.lyrics_cache())};
+                        if (!parsed)
+                            return std::unexpected(std::move(parsed.error()));
+                        timeline.emplace(std::move(*parsed));
+                        return {};
+                    })};
                 if (!loaded)
                 {
-                    services_.discard_failed_provider(loaded.error().code_);
+                    /* en: Missing or malformed lyrics are ordinary host errors; a live Worker and its cache
+                       remain usable. Only a closed transport invalidates this session's cache.
+                       zh_CN: 歌词缺失或损坏是普通宿主错误；仍在运行的 Worker 及其缓存可继续使用。通道关闭才失效。 */
+                    if (!services_.provider().channel_open())
+                        services_.discard_failed_provider(loaded.error().code_);
                     return loaded;
                 }
                 auto offset{services_.lyrics_offset(track, request)};

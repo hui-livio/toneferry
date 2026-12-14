@@ -259,11 +259,25 @@ public:
         Sidecar,
     };
 
-    /** en: Host-only synchronous reader. The stream starts at zero, is borrowed only for the call, and contains
-     * the selected kind of input. Return only owned, bounded lyrics text or a structured error.
-     * zh_CN: 仅供宿主使用的同步读取器。流位于字节零，仅在调用期间借用，包含对应类型的输入。
+    /** en: Host-only, path-free cache identity for one authorized asset and input revision. It is not a grant.
+     * zh_CN: 仅供宿主使用，不含路径，标识一个已授权资产及其输入版本；不能用于授权。 */
+    struct LyricsCacheKey
+    {
+        domain::ProviderId   provider_;
+        domain::LocalAssetId asset_;
+        LyricsInputKind      kind_;
+        std::string          revision_;
+
+        bool operator==(const LyricsCacheKey&) const = default;
+    };
+
+    /** en: Host-only synchronous reader. The stream starts at zero and all inputs are borrowed only for
+     * this call. A key allows looking up a cached value but does not replace the enclosing authorization.
+     * Return only owned, bounded lyrics text or a structured error.
+     * zh_CN: 仅供宿主使用的同步读取器。流位于字节零，输入只在调用期间借用。可用键查询缓存，但不能代替外层授权。
      * 只返回有字节上限的自有歌词文本或结构化错误。 */
-    using LyricsReader = std::function<domain::Result<std::string>(LyricsInputKind, audio::IByteStream&)>;
+    using LyricsReader = std::function<domain::Result<std::string>(LyricsInputKind, audio::IByteStream&,
+                                                                   const std::optional<LyricsCacheKey>&)>;
 
     virtual ~LocalMediaHost() = default;
 
@@ -386,12 +400,17 @@ protected:
     [[nodiscard]] virtual domain::Result<ByteStream> do_open_stream(domain::LocalAssetId            asset,
                                                                     const domain::OperationContext& context) = 0;
 
-    /** en: Owned input opened after checking the current grant. The default uses the authorized audio stream.
-     * zh_CN: 复验当前授权后打开的自有输入。默认使用已授权的音频流。 */
+    /** en: Owned, checked input. For cacheable input, supply a revision from the open file and a validator
+     * that checks that same revision at its authorized location before delivering any successful result.
+     * The default input is not cacheable. The validator must not call back into LocalMediaHost.
+     * zh_CN: 已验权的自有输入。可缓存输入须提供从打开的文件取得的版本，以及在交付成功结果前验证授权位置仍对应
+     * 该版本的校验器。默认不可缓存；校验器不得重入 LocalMediaHost。 */
     struct LyricsInput
     {
-        LyricsInputKind kind_;
-        ByteStream      stream_;
+        LyricsInputKind                                 kind_;
+        ByteStream                                      stream_;
+        std::optional<std::string>                      revision_{};
+        std::move_only_function<domain::Result<void>()> validate_{};
     };
 
     /** en: Open an authorized lyrics input at zero without retaining callbacks or creating a playback grant.

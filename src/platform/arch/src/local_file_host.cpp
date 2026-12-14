@@ -94,7 +94,8 @@ std::unexpected<domain::ServiceError> open_error(int error, const Context& conte
     }
 }
 
-domain::Result<plugin::LocalFileIdentity> file_identity(const FileDescriptor& fd, const Context& context)
+domain::Result<plugin::LocalFileIdentity> file_identity(const FileDescriptor& fd, const Context& context,
+                                                        timespec* changedAt = nullptr)
 {
     struct stat info{};
     if (::fstat(fd.get(), &info) != 0)
@@ -113,6 +114,8 @@ domain::Result<plugin::LocalFileIdentity> file_identity(const FileDescriptor& fd
     {
         return fail(Unsupported, "local_media.file_timestamp_out_of_range", context);
     }
+    if (changedAt)
+        *changedAt = info.st_ctim;
     return plugin::LocalFileIdentity{
         .deviceId_           = std::to_string(info.st_dev),
         .inode_              = std::to_string(info.st_ino),
@@ -126,7 +129,17 @@ struct OpenFile
 {
     FileDescriptor            fd_;
     plugin::LocalFileIdentity identity_;
+    timespec                  changedAt_{};
 };
+
+std::string lyrics_revision(const OpenFile& file)
+{
+    const auto& revision{file.identity_};
+    /* en: ctime also changes when an in-place edit preserves the size and restores the saved mtime.
+       zh_CN: 原地编辑即使保持大小并恢复原 mtime，ctime 也会变化。 */
+    return std::format("{}:{}:{}:{}:{}:{}", revision.deviceId_, revision.inode_, revision.size_, revision.modifiedNs_,
+                       file.changedAt_.tv_sec, file.changedAt_.tv_nsec);
+}
 
 domain::Result<OpenFile> pin_file(const std::filesystem::path& path, const Context& context)
 {
@@ -144,10 +157,11 @@ domain::Result<OpenFile> pin_file(const std::filesystem::path& path, const Conte
     {
         return open_error(errno, context);
     }
-    auto identity{file_identity(pinned, context)};
+    timespec changedAt{};
+    auto     identity{file_identity(pinned, context, &changedAt)};
     if (!identity)
         return std::unexpected(std::move(identity.error()));
-    return OpenFile{std::move(pinned), std::move(*identity)};
+    return OpenFile{std::move(pinned), std::move(*identity), changedAt};
 }
 
 domain::Result<OpenFile> open_file(const std::filesystem::path& path, const Context& context,
@@ -166,7 +180,8 @@ domain::Result<OpenFile> open_file(const std::filesystem::path& path, const Cont
     {
         return open_error(errno, context);
     }
-    auto identity{file_identity(fd, context)};
+    timespec changedAt{};
+    auto     identity{file_identity(fd, context, &changedAt)};
     if (!identity)
     {
         return std::unexpected(std::move(identity.error()));
@@ -179,7 +194,7 @@ domain::Result<OpenFile> open_file(const std::filesystem::path& path, const Cont
     {
         return std::unexpected(std::move(active.error()));
     }
-    return OpenFile{std::move(fd), std::move(*identity)};
+    return OpenFile{std::move(fd), std::move(*identity), changedAt};
 }
 
 std::optional<data::LocalLyricsIdentity> selected_lyrics_identity(const plugin::LocalFileSelection& selection,
@@ -517,10 +532,21 @@ private:
         auto file{open_file(media->path_, context, &media->identity_)};
         if (!file)
             return std::unexpected(std::move(file.error()));
-        const auto input{[&](OpenFile&& source, LyricsInputKind kind) {
+        const auto input{[&](OpenFile&& source, LyricsInputKind kind, std::filesystem::path path) {
             const auto size{static_cast<off_t>(source.identity_.size_)};
+            auto       revision{lyrics_revision(source)};
             return LyricsInput{
-                kind, std::make_unique<FileStream>(std::move(source.fd_), size, context, std::move(source.identity_))};
+                kind, std::make_unique<FileStream>(std::move(source.fd_), size, context, std::move(source.identity_)),
+                revision, [path = std::move(path), revision = std::move(revision), context]() -> Status {
+                    /* en: Re-pin the pathname even on a cache hit, so replacing a sidecar after open cannot deliver old text.
+                       zh_CN: 即使命中缓存也重新固定路径，避免开流后替换伴随文件时交付旧文本。 */
+                    const auto pinned{pin_file(path, context)};
+                    if (!pinned)
+                        return std::unexpected(pinned.error());
+                    if (lyrics_revision(*pinned) != revision)
+                        return fail(IntegrityFailure, "lyrics.file_changed", context);
+                    return {};
+                }};
         }};
         if (const auto& lyrics{media->lyrics_}; lyrics)
         {
@@ -531,10 +557,10 @@ private:
             const plugin::LocalFileIdentity expected{std::to_string(lyrics->device_), std::to_string(lyrics->inode_),
                                                      lyrics->size_, lyrics->modifiedNs_, std::nullopt};
             return open_file(sibling, context, &expected).transform([&](OpenFile&& sidecar) {
-                return input(std::move(sidecar), LyricsInputKind::Sidecar);
+                return input(std::move(sidecar), LyricsInputKind::Sidecar, std::move(sibling));
             });
         }
-        return input(std::move(*file), LyricsInputKind::Embedded);
+        return input(std::move(*file), LyricsInputKind::Embedded, media->path_);
     }
 
     [[nodiscard]] Status do_persist_revocation(domain::LocalAssetId asset, const Context& context) override

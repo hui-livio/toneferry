@@ -2248,6 +2248,7 @@ TEST_CASE("local provider dispatches lyrics only with the signed capability and 
         })};
         REQUIRE_FALSE(missing);
         CHECK(missing.error().code_ == domain::ErrorCode::NotFound);
+        CHECK((*session)->channel_open());
         auto foreign{context};
         foreign.provider_ = domain::ProviderId{"wrong"};
         const auto denied{(*session)->get_lyrics(foreign, loader)};
@@ -2281,6 +2282,7 @@ TEST_CASE("local provider dispatches lyrics only with the signed capability and 
         const auto stale{(*session)->get_lyrics(context, loader)};
         REQUIRE_FALSE(stale);
         CHECK(stale.error().code_ == domain::ErrorCode::PluginFailure);
+        CHECK_FALSE((*session)->channel_open());
         CHECK(calls == 2);
     }
 }
