@@ -8,6 +8,7 @@ module;
 #include <QFileInfo>
 #include <QFont>
 #include <QFrame>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QKeySequence>
@@ -160,7 +161,7 @@ public:
                     begin_restored(false);
             }
             else if (homeMode_ == HomeAction::OpenQueue)
-                pages_.setCurrentWidget(&queueSection_);
+                open_queue_page();
             else if (homeMode_ == HomeAction::RepairSource && !toggle_.isEnabled())
                 show_status(text("Repair the installed signed local provider package and restart ToneFerry."));
             else
@@ -280,6 +281,7 @@ public:
         transport->addWidget(&previous_);
         transport->addWidget(&pause_);
         transport->addWidget(&next_);
+        transport->addWidget(&openQueue_);
         bottom->addLayout(transport);
         auto* optionsRow{new QHBoxLayout{&optionsBar_}};
         optionsRow->setContentsMargins(0, 0, 0, 0);
@@ -581,6 +583,8 @@ public:
          * zh_CN: 成员页面销毁时会发出 currentChanged，此时 QObject 尚未断开窗口接收者。 */
         disconnect(&pages_, nullptr, this, nullptr);
         disconnect(&favorites_, nullptr, this, nullptr);
+        disconnect(&queueList_, nullptr, this, nullptr);
+        disconnect(&stageQueueList_, nullptr, this, nullptr);
         lyricsList_.removeEventFilter(this);
         lyricsList_.viewport()->removeEventFilter(this);
         disconnect(lyricsList_.verticalScrollBar(), nullptr, this, nullptr);
@@ -722,9 +726,17 @@ private:
         timing->addWidget(&lyricsOffsetStatus_);
         stage->addWidget(&lyricsOffsetPanel_);
         lyricsOffsetPanel_.hide();
-        stage->addWidget(&lyricsStatus_);
-        stage->addWidget(&lyricsList_, 1);
-        stage->addWidget(&retryLyrics_, 0, Qt::AlignLeft);
+        auto* body{new QGridLayout{&stageBody_}};
+        body->setContentsMargins(0, 0, 0, 0);
+        auto* lyrics{new QVBoxLayout{&stageLyrics_}};
+        lyrics->setContentsMargins(0, 0, 0, 0);
+        lyrics->addWidget(&lyricsStatus_);
+        lyrics->addWidget(&lyricsList_, 1);
+        lyrics->addWidget(&retryLyrics_, 0, Qt::AlignLeft);
+        body->addWidget(&stageLyrics_, 0, 0);
+        body->addWidget(&stageQueue_, 0, 0, Qt::AlignRight);
+        setup_stage_queue();
+        stage->addWidget(&stageBody_, 1);
         shell.addWidget(&fullscreen_, 1);
         fullscreen_.hide();
         player.addWidget(&openFullscreen_);
@@ -733,7 +745,9 @@ private:
         connect(&fullscreenShortcut_, &QShortcut::activated, this,
                 [this] { show_fullscreen(!fullscreen_.isVisible()); });
         connect(&leaveFullscreenShortcut_, &QShortcut::activated, this, [this] {
-            if (lyricsOffsetPanel_.isVisible())
+            if (stageQueue_.isVisible())
+                show_stage_queue(false);
+            else if (lyricsOffsetPanel_.isVisible())
                 close_lyrics_timing();
             else
                 show_fullscreen(false);
@@ -743,6 +757,7 @@ private:
                 close_lyrics_timing();
             else
             {
+                show_stage_queue(false, false);
                 lyricsOffsetPanel_.show();
                 if (lyricsEarlier_.isEnabled())
                     lyricsEarlier_.setFocus();
@@ -753,6 +768,7 @@ private:
         connect(&lyricsEarlier_, &QPushButton::clicked, this, [this] { adjust_lyrics_offset(100); });
         connect(&lyricsLater_, &QPushButton::clicked, this, [this] { adjust_lyrics_offset(-100); });
         connect(&resetLyricsOffset_, &QPushButton::clicked, this, [this] { adjust_lyrics_offset(std::nullopt); });
+        leaveFullscreenShortcut_.setAutoRepeat(false);
         leaveFullscreenShortcut_.setEnabled(false);
         connect(&windowFullscreenShortcut_, &QShortcut::activated, this,
                 [this] { setWindowState(windowState() ^ Qt::WindowFullScreen); });
@@ -799,6 +815,7 @@ private:
         else
         {
             followLyrics_.stop();
+            show_stage_queue(false, false);
             lyricsOffsetPanel_.hide();
             offsetFocus_.clear();
             if (workspaceFocus_ && workspaceFocus_->isVisible() && workspaceFocus_->isEnabled())
@@ -1034,6 +1051,158 @@ private:
         request_library([this](auto complete) { return session_.load_local_library(std::move(complete)); });
     }
 
+    void setup_stage_queue()
+    {
+        openQueue_.setObjectName(QStringLiteral("openPlaybackQueue"));
+        openQueue_.setAccessibleName(text("Open playback queue"));
+        openQueue_.hide();
+        queueShortcut_.setEnabled(false);
+        stageQueue_.setObjectName(QStringLiteral("fullscreenQueuePanel"));
+        stageQueue_.setAccessibleName(text("Playback queue panel"));
+        stageQueue_.setFrameShape(QFrame::StyledPanel);
+        stageQueue_.setAutoFillBackground(true);
+        stageQueue_.setMinimumWidth(240);
+        closeStageQueue_.setObjectName(QStringLiteral("closeFullscreenQueue"));
+        stageQueueList_.setObjectName(QStringLiteral("fullscreenQueueList"));
+        stageQueueList_.setAccessibleName(text("Playback queue"));
+        stageQueueList_.setWordWrap(true);
+        stageQueueEmpty_.setObjectName(QStringLiteral("fullscreenQueueEmpty"));
+        stageQueueAdd_.setObjectName(QStringLiteral("fullscreenQueueAdd"));
+        stageQueueNext_.setObjectName(QStringLiteral("fullscreenQueueNext"));
+        stageQueuePlay_.setObjectName(QStringLiteral("fullscreenQueuePlay"));
+        stageQueueRemove_.setObjectName(QStringLiteral("fullscreenQueueRemove"));
+        auto* drawer{new QVBoxLayout{&stageQueue_}};
+        auto* heading{new QHBoxLayout{}};
+        heading->addWidget(&stageQueueCount_, 1);
+        heading->addWidget(&closeStageQueue_);
+        drawer->addLayout(heading);
+        drawer->addWidget(&stageQueueList_, 1);
+        drawer->addWidget(&stageQueueEmpty_, 1, Qt::AlignCenter);
+        auto* insert{new QHBoxLayout{}};
+        insert->addWidget(&stageQueueAdd_);
+        insert->addWidget(&stageQueueNext_);
+        drawer->addLayout(insert);
+        auto* actions{new QHBoxLayout{}};
+        actions->addWidget(&stageQueuePlay_);
+        actions->addWidget(&stageQueueRemove_);
+        drawer->addLayout(actions);
+        stageQueue_.hide();
+        connect(&openQueue_, &QPushButton::clicked, this, [this] {
+            if (fullscreen_.isVisible())
+                show_stage_queue(!stageQueue_.isVisible());
+            else
+                open_queue_page();
+        });
+        connect(&queueShortcut_, &QShortcut::activated, this, [this] {
+            if (fullscreen_.isVisible())
+            {
+                if (stageQueue_.isVisible())
+                    focus_stage_queue();
+                else
+                    show_stage_queue(true);
+            }
+            else
+                open_queue_page();
+        });
+        connect(&closeStageQueue_, &QPushButton::clicked, this, [this] { show_stage_queue(false); });
+        connect(&stageQueueAdd_, &QPushButton::clicked, this,
+                [this] { choose_queue_file(app::QueueInsertion::Append); });
+        connect(&stageQueueNext_, &QPushButton::clicked, this,
+                [this] { choose_queue_file(app::QueueInsertion::Next); });
+        connect(&stageQueueList_, &QListWidget::currentRowChanged, this, [this] { update_stage_queue_actions(); });
+        connect(&stageQueuePlay_, &QPushButton::clicked, this, [this] { play_stage_queue_row(); });
+        connect(&stageQueueRemove_, &QPushButton::clicked, this, [this] { remove_stage_queue_row(); });
+        /* en: Explicit keys avoid style-dependent single-click activation when merely selecting a row.
+           zh_CN: 使用明确的按键，避免某些样式在单击选行时同时激活条目。 */
+        const auto listShortcut{[this](Qt::Key key, auto action) {
+            auto* shortcut{
+                new QShortcut{QKeySequence{key}, &stageQueueList_}
+            };
+            shortcut->setContext(Qt::WidgetShortcut);
+            shortcut->setAutoRepeat(false);
+            connect(shortcut, &QShortcut::activated, this, action);
+        }};
+        listShortcut(Qt::Key_Return, [this] { play_stage_queue_row(); });
+        listShortcut(Qt::Key_Enter, [this] { play_stage_queue_row(); });
+        listShortcut(Qt::Key_Delete, [this] { remove_stage_queue_row(); });
+    }
+
+    void open_queue_page()
+    {
+        if (closing_ || !queueVM_.revision_)
+            return;
+        pages_.setCurrentWidget(&queueSection_);
+        focus_queue_list(queueList_);
+    }
+
+    void focus_queue_list(QListWidget& list)
+    {
+        if (const auto current{std::ranges::find(queueVM_.rows_, true, &arch::LocalQueueRowView::current_)};
+            current != queueVM_.rows_.end())
+            list.setCurrentRow(static_cast<int>(current - queueVM_.rows_.begin()));
+        list.setFocus();
+    }
+
+    void focus_stage_queue()
+    {
+        if (stageQueueList_.count())
+            focus_queue_list(stageQueueList_);
+        else if (stageQueueAdd_.isEnabled())
+            stageQueueAdd_.setFocus();
+        else
+            closeStageQueue_.setFocus();
+    }
+
+    void show_stage_queue(bool visible, bool restoreFocus = true)
+    {
+        if (closing_ || stageQueue_.isHidden() != visible ||
+            (visible && (!fullscreen_.isVisible() || !openQueue_.isEnabled())))
+            return;
+        /* en: Only one auxiliary panel is open. Showing the drawer changes focus, never the queue or playback.
+           zh_CN: 同时只打开一个辅助面板；显示队列浮层只改焦点，不改队列或播放。 */
+        if (visible && lyricsOffsetPanel_.isVisible())
+            close_lyrics_timing();
+        stageQueue_.setVisible(visible);
+        stageLyrics_.setEnabled(!visible);
+        if (visible)
+        {
+            stageQueue_.raise();
+            focus_stage_queue();
+        }
+        else if (restoreFocus)
+            openQueue_.setFocus();
+    }
+
+    void choose_queue_file(app::QueueInsertion insertion)
+    {
+        queueInsertion_ = insertion;
+        picker_.open();
+    }
+
+    void update_stage_queue_actions()
+    {
+        const auto selected{stageQueueList_.currentRow()};
+        const bool valid{queueVM_.editable_ && queueVM_.selected(selected).has_value()};
+        stageQueuePlay_.setEnabled(valid && !queueVM_.rows_[static_cast<std::size_t>(selected)].unavailable_);
+        stageQueueRemove_.setEnabled(valid);
+        stageQueueAdd_.setEnabled(queueVM_.editable_);
+        stageQueueNext_.setEnabled(queueVM_.editable_);
+    }
+
+    void play_stage_queue_row()
+    {
+        if (stageQueue_.isVisible() && stageQueuePlay_.isEnabled())
+            if (const auto id{queueVM_.selected(stageQueueList_.currentRow())})
+                submit_queue(session_.play_queued(*id));
+    }
+
+    void remove_stage_queue_row()
+    {
+        if (stageQueue_.isVisible() && stageQueueRemove_.isEnabled())
+            if (const auto id{queueVM_.selected(stageQueueList_.currentRow())})
+                submit_queue(session_.remove_queued(*id));
+    }
+
     void setup_queue()
     {
         auto* layout{new QVBoxLayout{&queueSection_}};
@@ -1057,14 +1226,8 @@ private:
         queueStatus_.setObjectName(QStringLiteral("queueStatus"));
         queueStatus_.setTextFormat(Qt::PlainText);
         queueStatus_.setWordWrap(true);
-        connect(&addToQueue_, &QPushButton::clicked, this, [this] {
-            queueInsertion_ = app::QueueInsertion::Append;
-            picker_.open();
-        });
-        connect(&playNext_, &QPushButton::clicked, this, [this] {
-            queueInsertion_ = app::QueueInsertion::Next;
-            picker_.open();
-        });
+        connect(&addToQueue_, &QPushButton::clicked, this, [this] { choose_queue_file(app::QueueInsertion::Append); });
+        connect(&playNext_, &QPushButton::clicked, this, [this] { choose_queue_file(app::QueueInsertion::Next); });
         connect(&queueList_, &QListWidget::currentRowChanged, this, [this](int row) {
             playQueued_.setEnabled(queueVM_.editable_ && row >= 0);
             removeQueued_.setEnabled(queueVM_.editable_ && row >= 0);
@@ -1134,6 +1297,29 @@ private:
         submit_queue(std::move(result));
     }
 
+    void render_queue_rows(QListWidget& list, std::optional<domain::QueueItemId> selected)
+    {
+        const QSignalBlocker blocker{list};
+        list.clear();
+        int currentRow{-1};
+        int selectedRow{-1};
+        for (const auto& row : queueVM_.rows_)
+        {
+            auto label{QString::fromUtf8(row.title_)};
+            if (row.current_)
+            {
+                currentRow = list.count();
+                label      = text("Current: %1").arg(label);
+            }
+            if (row.unavailable_)
+                label = text("%1 (unavailable)").arg(label);
+            if (row.id_ == selected)
+                selectedRow = list.count();
+            list.addItem(label);
+        }
+        list.setCurrentRow(selectedRow >= 0 ? selectedRow : currentRow >= 0 ? currentRow : list.count() ? 0 : -1);
+    }
+
     void refresh_queue(const arch::LocalQueueControls& controls, bool itemChanged)
     {
         const bool visible{controls.revision_.has_value()};
@@ -1144,6 +1330,11 @@ private:
         previous_.setVisible(visible);
         next_.setVisible(visible);
         queueSection_.setEnabled(visible && !closing_);
+        openQueue_.setVisible(visible);
+        openQueue_.setEnabled(visible && !closing_);
+        queueShortcut_.setEnabled(visible && !closing_);
+        if (!visible)
+            show_stage_queue(false, false);
         queueVM_.editable_ = controls.editable_;
         update_favorite_actions();
         addToQueue_.setEnabled(queueVM_.editable_);
@@ -1152,32 +1343,20 @@ private:
         next_.setEnabled(controls.canNext_);
         if (controls.revision_ != queueVM_.revision_)
         {
-            const auto           selected{queueVM_.selected(queueList_.currentRow())};
-            const QSignalBlocker blocker{queueList_};
-            queueVM_.rows_ = session_.queue();
-            queueList_.clear();
-            int currentRow{-1};
-            int selectedRow{-1};
-            for (const auto& row : queueVM_.rows_)
-            {
-                auto label{QString::fromUtf8(row.title_)};
-                if (row.current_)
-                {
-                    currentRow = queueList_.count();
-                    label      = text("Current: %1").arg(label);
-                }
-                if (row.unavailable_)
-                    label = text("%1 (unavailable)").arg(label);
-                if (row.id_ == selected)
-                    selectedRow = queueList_.count();
-                queueList_.addItem(label);
-            }
-            queueList_.setCurrentRow(selectedRow >= 0     ? selectedRow
-                                     : currentRow >= 0    ? currentRow
-                                     : queueList_.count() ? 0
-                                                          : -1);
+            const auto workspaceSelection{queueVM_.selected(queueList_.currentRow())};
+            const auto stageSelection{queueVM_.selected(stageQueueList_.currentRow())};
+            queueVM_.rows_     = session_.queue();
             queueVM_.revision_ = controls.revision_;
+            render_queue_rows(queueList_, workspaceSelection);
+            render_queue_rows(stageQueueList_, stageSelection);
+            const auto count{stageQueueList_.count()};
+            stageQueueCount_.setText(text("Queue (%1)").arg(count));
+            if (count == 0 && stageQueueList_.hasFocus())
+                closeStageQueue_.setFocus();
+            stageQueueList_.setVisible(count != 0);
+            stageQueueEmpty_.setVisible(count == 0);
         }
+        update_stage_queue_actions();
         playQueued_.setEnabled(queueVM_.editable_ && queueList_.currentRow() >= 0);
         removeQueued_.setEnabled(queueVM_.editable_ && queueList_.currentRow() >= 0);
         if (itemChanged)
@@ -1654,9 +1833,22 @@ private:
     QWidget                        fullscreen_{this};
     QPushButton                    openFullscreen_{text("Full-screen playback"), this};
     QPushButton                    closeFullscreen_{text("Back to workspace"), &fullscreen_};
-    QLabel                         lyricsStatus_{&fullscreen_};
-    QListWidget                    lyricsList_{&fullscreen_};
-    QPushButton                    retryLyrics_{text("Retry lyrics"), &fullscreen_};
+    QWidget                        stageBody_{&fullscreen_};
+    QWidget                        stageLyrics_{&stageBody_};
+    QLabel                         lyricsStatus_{&stageLyrics_};
+    QListWidget                    lyricsList_{&stageLyrics_};
+    QPushButton                    retryLyrics_{text("Retry lyrics"), &stageLyrics_};
+    QFrame                         stageQueue_{&stageBody_};
+    QLabel                         stageQueueCount_{text("Queue (0)"), &stageQueue_};
+    QLabel                         stageQueueEmpty_{text("Queue is empty."), &stageQueue_};
+    QPushButton                    closeStageQueue_{text("Close queue"), &stageQueue_};
+    QListWidget                    stageQueueList_{&stageQueue_};
+    QPushButton                    stageQueueAdd_{text("Add to queue…"), &stageQueue_};
+    QPushButton                    stageQueueNext_{text("Play next…"), &stageQueue_};
+    QPushButton                    stageQueuePlay_{text("Play selected"), &stageQueue_};
+    QPushButton                    stageQueueRemove_{text("Remove selected"), &stageQueue_};
+    QPushButton                    openQueue_{text("Queue"), this};
+    QShortcut                      queueShortcut_{QKeySequence{Qt::CTRL | Qt::Key_L}, this};
     QPushButton                    lyricsTiming_{text("Lyrics timing…"), &fullscreen_};
     QWidget                        lyricsOffsetPanel_{&fullscreen_};
     QLabel                         lyricsOffsetValue_{&lyricsOffsetPanel_};
