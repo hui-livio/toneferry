@@ -2,6 +2,7 @@ module;
 
 #include <QAccessible>
 #include <QApplication>
+#include <QButtonGroup>
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -24,12 +25,14 @@ module;
 #include <QPointer>
 #include <QPropertyAnimation>
 #include <QPushButton>
+#include <QRadioButton>
 #include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QStackedWidget>
 #include <QStyle>
 #include <QStyleHints>
 #include <QStyleOptionSlider>
@@ -158,8 +161,9 @@ void apply_desktop_theme(QWidget& window, const QString& name)
        zh_CN: 样式表用明确的调色板角色绘制原生 Qt 控件，切换主题后也保持可读。 */
     style +=
         QStringLiteral(
-            "QWidget#localPlaybackWindow, QWidget#workspaceCanvas, QWidget#homeContent { background:%1; }"
-            "QLabel, QCheckBox, QListWidget, QPushButton[toneferryRoute=\"true\"] { color:%2; }"
+            "QWidget#localPlaybackWindow, QWidget#workspaceCanvas, QWidget#homeContent, QWidget#settingsContent { "
+            "background:%1; }"
+            "QLabel, QCheckBox, QRadioButton, QListWidget, QPushButton[toneferryRoute=\"true\"] { color:%2; }"
             "QLabel[toneferryMuted=\"true\"] { color:%3; }"
             "QPushButton[toneferryRoute=\"true\"]:checked { color:%4; }"
             "QComboBox { color:%2; background:%5; border:1px solid %6; border-radius:6px; padding:4px 22px 4px 8px; }"
@@ -459,6 +463,7 @@ public:
         pages_.addTab(&homePage_, text("Home"));
         pages_.addTab(&queueSection_, text("Queue"));
         pages_.addTab(&libraryPage_, text("Favorites"));
+        pages_.addTab(&settingsPage_, text("Settings"));
         pages_.setTabVisible(pages_.indexOf(&queueSection_), false);
         pages_.setTabVisible(pages_.indexOf(&libraryPage_), false);
         pages_.tabBar()->hide();
@@ -557,6 +562,7 @@ public:
             sourceRequest_ = enable;
             set_enabled(false);
             toggle_.setEnabled(false);
+            refresh_settings_source();
             picker_.reject();
             pause_.setEnabled(false);
             stop_.setEnabled(false);
@@ -586,6 +592,7 @@ public:
         fontScaleStatus_.hide();
         connect(&fontScale_, &QComboBox::activated, this,
                 [this](int index) { save_font_scale(fontScale_.itemData(index).toInt()); });
+        setup_settings();
         connect(&fontPump_, &QTimer::timeout, this, [this] {
             /* en: Deliver settings completions while idle without running the transport's UI transitions.
              * zh_CN: 空闲时也交付设置回调，但不触发播放控件的状态转换。
@@ -850,7 +857,9 @@ public:
                                 : source == Enabled ? text("Disable local source")
                                                     : text("Enable local source"));
                 toggle_.setEnabled(true);
-                toggle_.setFocus();
+                refresh_settings_source();
+                if (toggle_.isVisible())
+                    toggle_.setFocus();
                 const bool outputClosed{snapshot.state_ == arch::LocalPlaybackState::OutputClosed};
                 set_enabled(source == Enabled && !outputClosed);
                 QString message;
@@ -1026,6 +1035,7 @@ public:
         fontScaleLabel_.setVisible(canEditScale);
         fontScale_.setVisible(canEditScale);
         fontScale_.setEnabled(canEditScale);
+        settingsFontScale_.setEnabled(canEditScale);
         libraryButton_.setVisible(canEditScale);
         pages_.setTabVisible(pages_.indexOf(&libraryPage_), canEditScale);
         refresh_navigation();
@@ -1068,6 +1078,7 @@ public:
             !started.error().messageKey_.starts_with("database.") &&
             !started.error().messageKey_.starts_with("settings."))
             render_home(HomeAction::RepairSource);
+        refresh_settings_source();
         show();
         return started;
     }
@@ -1081,7 +1092,9 @@ public:
         stageControls_->set_active(false);
         ++pageRequest_;
         fontScale_.setEnabled(false);
+        settingsFontScale_.setEnabled(false);
         toggle_.setEnabled(false);
+        refresh_settings_source();
         progress_.setEnabled(false);
         pump_.stop();
         pause_.setEnabled(false);
@@ -1166,7 +1179,8 @@ private:
         const std::array links{
             std::pair{&navHome_,      &homePage_    },
             std::pair{&navQueue_,     &queueSection_},
-            std::pair{&navFavorites_, &libraryPage_ }
+            std::pair{&navFavorites_, &libraryPage_ },
+            std::pair{&navSettings_,  &settingsPage_}
         };
         for (const auto& [button, page] : links)
         {
@@ -1192,8 +1206,165 @@ private:
         navHome_.setChecked(active == &homePage_);
         navQueue_.setChecked(active == &queueSection_);
         navFavorites_.setChecked(active == &libraryPage_);
+        navSettings_.setChecked(active == &settingsPage_);
         navQueue_.setVisible(pages_.isTabVisible(pages_.indexOf(&queueSection_)));
         navFavorites_.setVisible(pages_.isTabVisible(pages_.indexOf(&libraryPage_)));
+    }
+
+    void setup_settings()
+    {
+        settingsPage_.setObjectName(QStringLiteral("localSettingsPage"));
+        auto* outer{new QVBoxLayout{&settingsPage_}};
+        outer->setContentsMargins(0, 0, 0, 0);
+        auto* scroll{new QScrollArea{&settingsPage_}};
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidgetResizable(true);
+        outer->addWidget(scroll);
+        auto* content{new QWidget{scroll}};
+        content->setObjectName(QStringLiteral("settingsContent"));
+        scroll->setWidget(content);
+        auto* layout{new QVBoxLayout{content}};
+        layout->setContentsMargins(28, 22, 28, 22);
+        layout->setSpacing(16);
+        layout->addWidget(section_title(text("Settings"), content, 1.85));
+        auto* columns{new QHBoxLayout{}};
+        columns->setSpacing(14);
+        layout->addLayout(columns);
+        auto* categories{card(content)};
+        auto* categoryList{new QVBoxLayout{categories}};
+        categoryList->setContentsMargins(8, 8, 8, 8);
+        categoryList->setSpacing(4);
+        const std::array buttons{&appearanceCategory_, &sourcesCategory_};
+        for (std::size_t index{}; index < buttons.size(); ++index)
+        {
+            auto* button{buttons[index]};
+            button->setProperty("toneferryRoute", true);
+            button->setCheckable(true);
+            categoryList->addWidget(button);
+            connect(button, &QPushButton::clicked, this,
+                    [this, index] { show_settings_category(static_cast<int>(index)); });
+        }
+        columns->addWidget(categories, 0, Qt::AlignTop);
+        columns->addWidget(&settingsCategories_, 1);
+        layout->addStretch(1);
+
+        auto* appearance{new QWidget{&settingsCategories_}};
+        auto* appearanceLayout{new QVBoxLayout{appearance}};
+        appearanceLayout->setContentsMargins(0, 0, 0, 0);
+        auto* themeCard{card(appearance)};
+        auto* themeCardLayout{new QVBoxLayout{themeCard}};
+        themeCardLayout->setContentsMargins(16, 14, 16, 14);
+        themeCardLayout->addWidget(section_title(text("Theme"), themeCard));
+        auto* choices{new QGridLayout{}};
+        auto* group{new QButtonGroup{themeCard}};
+        for (int index{}; index < theme_.count(); ++index)
+        {
+            auto* choice{
+                new QRadioButton{theme_.itemText(index), themeCard}
+            };
+            group->addButton(choice, index);
+            choices->addWidget(choice, index / 2, index % 2);
+            if (index == theme_.currentIndex())
+                choice->setChecked(true);
+        }
+        connect(group, &QButtonGroup::idClicked, &theme_, &QComboBox::setCurrentIndex);
+        connect(&theme_, &QComboBox::currentIndexChanged, group, [group](int index) {
+            if (auto* choice{group->button(index)})
+                choice->setChecked(true);
+        });
+        themeCardLayout->addLayout(choices);
+        appearanceLayout->addWidget(themeCard);
+
+        auto* textCard{card(appearance)};
+        auto* textLayout{new QVBoxLayout{textCard}};
+        textLayout->setContentsMargins(16, 14, 16, 14);
+        textLayout->addWidget(section_title(text("Text and motion"), textCard));
+        auto* scaleRow{new QHBoxLayout{}};
+        auto* scaleLabel{
+            new QLabel{text("&Font size"), textCard}
+        };
+        scaleLabel->setBuddy(&settingsFontScale_);
+        scaleRow->addWidget(scaleLabel, 1);
+        settingsFontScale_.setAccessibleName(text("Font size"));
+        settingsFontScale_.setObjectName(QStringLiteral("settingsFontScale"));
+        for (int index{}; index < fontScale_.count(); ++index)
+            settingsFontScale_.addItem(fontScale_.itemText(index), fontScale_.itemData(index));
+        settingsFontScale_.setEnabled(false);
+        scaleRow->addWidget(&settingsFontScale_);
+        textLayout->addLayout(scaleRow);
+        settingsFontStatus_.setWordWrap(true);
+        settingsFontStatus_.setFocusPolicy(Qt::ClickFocus);
+        settingsFontStatus_.hide();
+        textLayout->addWidget(&settingsFontStatus_);
+        connect(&settingsFontScale_, &QComboBox::activated, this,
+                [this](int index) { save_font_scale(settingsFontScale_.itemData(index).toInt()); });
+        settingsMotion_.setChecked(reduceStageMotion_.isChecked());
+        connect(&settingsMotion_, &QCheckBox::toggled, &reduceStageMotion_, &QCheckBox::setChecked);
+        connect(&reduceStageMotion_, &QCheckBox::toggled, &settingsMotion_, &QCheckBox::setChecked);
+        textLayout->addWidget(&settingsMotion_);
+        auto* scope{
+            new QLabel{text("Theme and motion apply to this window. Font size is saved locally."), textCard}
+        };
+        scope->setWordWrap(true);
+        scope->setProperty("toneferryMuted", true);
+        textLayout->addWidget(scope);
+        appearanceLayout->addWidget(textCard);
+        appearanceLayout->addStretch(1);
+        settingsCategories_.addWidget(appearance);
+
+        auto* sources{new QWidget{&settingsCategories_}};
+        auto* sourcesLayout{new QVBoxLayout{sources}};
+        sourcesLayout->setContentsMargins(0, 0, 0, 0);
+        auto* localSource{card(sources)};
+        auto* sourceLayout{new QVBoxLayout{localSource}};
+        sourceLayout->setContentsMargins(16, 14, 16, 14);
+        sourceLayout->addWidget(section_title(text("Local files"), localSource));
+        settingsSourceState_.setWordWrap(true);
+        settingsSourceState_.setFocusPolicy(Qt::ClickFocus);
+        sourceLayout->addWidget(&settingsSourceState_);
+        settingsSourceAction_.setObjectName(QStringLiteral("settingsLocalProvider"));
+        sourceLayout->addWidget(&settingsSourceAction_, 0, Qt::AlignLeft);
+        sourcesLayout->addWidget(localSource);
+        sourcesLayout->addStretch(1);
+        settingsCategories_.addWidget(sources);
+        /* en: Both surfaces use the original Provider command and its completion; never start a second transition.
+           zh_CN: 两处使用原有音源命令和回执，不另起一条状态切换路径。 */
+        connect(&settingsSourceAction_, &QPushButton::clicked, &toggle_, &QPushButton::click);
+        connect(&settingsShortcut_, &QShortcut::activated, this, [this] {
+            if (closing_)
+                return;
+            if (fullscreen_.isVisible())
+                show_fullscreen(false);
+            pages_.setCurrentWidget(&settingsPage_);
+            (settingsCategories_.currentIndex() == 0 ? appearanceCategory_ : sourcesCategory_).setFocus();
+        });
+        show_settings_category(0);
+    }
+
+    void show_settings_category(int index)
+    {
+        settingsCategories_.setCurrentIndex(index);
+        appearanceCategory_.setChecked(index == 0);
+        sourcesCategory_.setChecked(index == 1);
+    }
+
+    void refresh_settings_source()
+    {
+        const auto state{session_.plugins().local_source_state()};
+        using enum app::PluginViewState;
+        const auto summary{state == Enabled                          ? text("Available · Offline playback")
+                           : state == Disabled                       ? text("Disabled")
+                           : state == Enabling || state == Disabling ? text("Changing source state…")
+                                                                     : text("Unavailable · Check the local provider")};
+        sourceState_.setText(summary);
+        settingsSourceState_.setText(summary);
+        settingsSourceAction_.setText(toggle_.isHidden() ? text("Local source unavailable") : toggle_.text());
+        const bool enabled{!closing_ && toggle_.isEnabled() && !toggle_.isHidden() && !sourceRequest_};
+        if (!enabled && settingsSourceAction_.hasFocus())
+            settingsSourceState_.setFocus();
+        settingsSourceAction_.setEnabled(enabled);
+        if (enabled && settingsSourceState_.hasFocus() && state != app::PluginViewState::Unavailable)
+            settingsSourceAction_.setFocus();
     }
 
     void update_theme()
@@ -1557,7 +1728,6 @@ private:
         homeMode_ = mode;
         const auto id{playback_.state().snapshot_.queue_.playbackItem_};
         const auto item{std::ranges::find(queueVM_.rows_, id, &arch::LocalQueueRowView::id_)};
-        const auto source{session_.plugins().local_source_state()};
         heroKicker_.setText(item == queueVM_.rows_.end() ? text("YOUR LOCAL MUSIC") : text("CURRENT QUEUE"));
         heroTitle_.setText(item == queueVM_.rows_.end() ? text("Listen on your terms")
                                                         : QString::fromUtf8(item->title_));
@@ -1567,12 +1737,7 @@ private:
                             : mode == HomeAction::EnableSource
                                 ? text("Enable the local source to play files you choose.")
                                 : text("Open a FLAC file or try the bundled sample. No internet required."));
-        using enum app::PluginViewState;
-        sourceState_.setText(source == Enabled    ? text("Available · Offline playback")
-                             : source == Disabled ? text("Disabled")
-                             : source == Enabling || source == Disabling
-                                 ? text("Changing source state…")
-                                 : text("Unavailable · Signed package required"));
+        refresh_settings_source();
         homeAction_.setEnabled(mode == HomeAction::RepairSource || !sourceRequest_);
         homeAction_.setVisible(mode != HomeAction::OpenFile);
         switch (mode)
@@ -1605,7 +1770,8 @@ private:
         homeRecent_.hide();
         favoritesVM_.snapshot_.reset();
         update_library();
-        if (!playback_.state().snapshot_.queue_.revision_ || pages_.currentWidget() == &queueSection_)
+        if (!playback_.state().snapshot_.queue_.revision_ || pages_.currentWidget() == &queueSection_ ||
+            pages_.currentWidget() == &settingsPage_)
             return;
         request_library([this](auto complete) { return session_.load_local_library(std::move(complete)); });
     }
@@ -2200,6 +2366,7 @@ private:
         status_.setFont(scaled);
         update_heading_fonts();
         fontScale_.setCurrentIndex(fontScale_.findData(percent));
+        settingsFontScale_.setCurrentIndex(settingsFontScale_.findData(percent));
     }
 
     void save_font_scale(int percent)
@@ -2213,6 +2380,12 @@ private:
          * zh_CN: 激活动作已改变下拉框选项；存储确认前仍显示已提交值。
          */
         fontScale_.setCurrentIndex(fontScale_.findData(*saved));
+        settingsFontScale_.setCurrentIndex(settingsFontScale_.findData(*saved));
+        settingsFontStatus_.setText(text("Saving font size…"));
+        settingsFontStatus_.show();
+        if (settingsFontScale_.hasFocus())
+            settingsFontStatus_.setFocus();
+        settingsFontScale_.setEnabled(false);
         fontScaleStatus_.setText(text("Saving font size…"));
         fontScaleStatus_.show();
         if (fontScale_.hasFocus())
@@ -2235,6 +2408,8 @@ private:
             {
                 window->fontScale_.setEnabled(false);
                 window->fontScaleStatus_.hide();
+                window->settingsFontScale_.setEnabled(false);
+                window->settingsFontStatus_.hide();
                 return;
             }
             const bool conflict{!result && result.error().code_ == domain::ErrorCode::Conflict};
@@ -2247,11 +2422,17 @@ private:
                                           : text("Font size could not be saved. Try again.")};
             window->fontScaleStatus_.setText(message);
             window->fontScale_.setEnabled(true);
+            window->settingsFontStatus_.setText(message);
+            window->settingsFontScale_.setEnabled(true);
+            if (window->settingsFontStatus_.hasFocus())
+                window->settingsFontScale_.setFocus();
             if (window->fontScaleStatus_.hasFocus())
             {
                 window->fontScale_.setFocus();
             }
-            QAccessibleAnnouncementEvent announcement{&window->fontScaleStatus_, message};
+            auto* feedback{window->pages_.currentWidget() == &window->settingsPage_ ? &window->settingsFontStatus_
+                                                                                    : &window->fontScaleStatus_};
+            QAccessibleAnnouncementEvent announcement{feedback, message};
             QAccessible::updateAccessibility(&announcement);
         };
         if (auto submitted{session_.set_font_scale(percent, complete)}; !submitted)
@@ -2352,9 +2533,20 @@ private:
     QPushButton                    navHome_{text("Home"), &navigation_};
     QPushButton                    navQueue_{text("Queue"), &navigation_};
     QPushButton                    navFavorites_{text("Favorites"), &navigation_};
+    QPushButton                    navSettings_{text("Settings"), &navigation_};
     QComboBox                      theme_{&shellHeader_};
     QTabWidget                     pages_{&workspace_};
     QWidget                        homePage_{this};
+    QWidget                        settingsPage_{&pages_};
+    QStackedWidget                 settingsCategories_{&settingsPage_};
+    QPushButton                    appearanceCategory_{text("Appearance"), &settingsPage_};
+    QPushButton                    sourcesCategory_{text("Sources"), &settingsPage_};
+    QComboBox                      settingsFontScale_{&settingsPage_};
+    QLabel                         settingsFontStatus_{&settingsPage_};
+    QCheckBox                      settingsMotion_{text("Reduce motion in full-screen playback"), &settingsPage_};
+    QLabel                         settingsSourceState_{&settingsPage_};
+    ShellButton                    settingsSourceAction_{text("Local source unavailable"), &settingsPage_};
+    QShortcut                      settingsShortcut_{QKeySequence{Qt::CTRL | Qt::Key_Comma}, this};
     HomeViewModel                  homeVM_;
     QueueViewModel                 queueVM_;
     FavoritesViewModel             favoritesVM_;
