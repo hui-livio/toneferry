@@ -174,3 +174,61 @@ TEST_CASE("desktop checkpoint restore is silent and retry preserves the service 
     REQUIRE(vm.activate());
     CHECK(port.commands_ == std::vector<std::string>{"checkpoint", "checkpoint", "from-start"});
 }
+
+TEST_CASE("shared playback projection follows committed lyrics positions and ignores stale sources",
+          "[desktop-playback-vm]")
+{
+    RecordingTransport               port;
+    ui::PlaybackViewModel            vm{port};
+    const arch::LocalLyricsSelection selected{domain::QueueItemId{domain::Uuid::random_v4()},
+                                              domain::TrackId{domain::Uuid::random_v4()},
+                                              domain::SourceId{domain::Uuid::random_v4()}};
+    auto                             snapshot{
+        arch::LocalPlaybackSnapshot{
+                                    .state_ = Playing, .positionMs_ = 400, .durationMs_ = 1800, .lyricsSelection_ = selected}
+    };
+    vm.apply(snapshot, Enabled);
+    const auto token{vm.begin_lyrics()};
+    REQUIRE(token);
+    CHECK_FALSE(vm.begin_lyrics());
+    const auto document{[&](std::string_view text) {
+        auto timeline{tone_ferry::core::application::LyricsTimeline::parse(text)};
+        REQUIRE(timeline);
+        return arch::LocalLyricsDocument{selected.item_, selected.track_, selected.source_, std::move(*timeline), -100};
+    }};
+    vm.complete_lyrics(*token, document("[00:00.500]first\n[00:01.000]second"));
+    CHECK(vm.state().lyrics_.phase_ == ui::LyricsPhase::Ready);
+    CHECK_FALSE(vm.state().lyrics_.currentLine_);
+    snapshot.positionMs_ = 1100;
+    vm.apply(snapshot, Enabled);
+    CHECK(vm.state().lyrics_.currentLine_ == 1);
+    snapshot.state_      = Seeking;
+    snapshot.positionMs_ = 0;
+    vm.apply(snapshot, Enabled);
+    CHECK(vm.state().lyrics_.currentLine_ == 1);
+    snapshot.state_      = Paused;
+    snapshot.positionMs_ = 700;
+    vm.apply(snapshot, Enabled);
+    CHECK(vm.state().lyrics_.currentLine_ == 0);
+    vm.apply(snapshot, Enabled);
+    CHECK(vm.state().lyrics_.currentLine_ == 0);
+
+    const auto old{vm.begin_lyrics()};
+    REQUIRE(old);
+    snapshot.lyricsSelection_->source_ = domain::SourceId{domain::Uuid::random_v4()};
+    vm.apply(snapshot, Enabled);
+    const auto fresh{vm.begin_lyrics()};
+    REQUIRE(fresh);
+    vm.complete_lyrics(*old, document("old lyrics"));
+    CHECK(vm.state().lyrics_.phase_ == ui::LyricsPhase::Loading);
+    CHECK_FALSE(vm.state().lyrics_.document_);
+    auto plain{document("plain lyrics")};
+    plain.source_ = snapshot.lyricsSelection_->source_;
+    vm.complete_lyrics(*fresh, std::move(plain));
+    CHECK(vm.state().lyrics_.phase_ == ui::LyricsPhase::Ready);
+    CHECK_FALSE(vm.state().lyrics_.currentLine_);
+    vm.apply(snapshot, Disabled);
+    CHECK_FALSE(vm.state().lyrics_.document_);
+    CHECK_FALSE(vm.begin_lyrics());
+    CHECK(port.commands_.empty());
+}

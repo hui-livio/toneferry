@@ -18,6 +18,27 @@ enum class PlaybackAction
     PlayFromStart
 };
 
+/** en: Lyrics presentation states, independent of playback failures.
+ * zh_CN: 歌词呈现状态，与播放失败无关。 */
+enum class LyricsPhase
+{
+    Unrequested,
+    Loading,
+    Ready,
+    Missing,
+    Failed
+};
+
+/** en: One owner-thread projection; only committed playback positions can change the highlighted line.
+ * zh_CN: 拥有者线程上的单份投影；只有已提交的播放位置可以改变高亮行。 */
+struct LyricsViewState
+{
+    LyricsPhase                                        phase_{LyricsPhase::Unrequested};
+    std::optional<platform::arch::LocalLyricsDocument> document_{};
+    std::optional<std::size_t>                         currentLine_{};
+    std::uint64_t                                      revision_{};
+};
+
 /** en: Owner-thread projection shared by desktop views. Position and queue identity come only from the delivered snapshot.
  * zh_CN: 桌面视图在拥有者线程共享的投影；位置与队列项标识只来自已交付的快照。 */
 struct PlaybackViewState
@@ -25,6 +46,7 @@ struct PlaybackViewState
     platform::arch::LocalPlaybackSnapshot snapshot_{};
     PlaybackAction                        primary_{PlaybackAction::None};
     bool                                  canSeek_{};
+    LyricsViewState                       lyrics_{};
 };
 
 /** en: Synchronous owner-thread commands of the local application facade; admission errors retain their original status.
@@ -86,7 +108,12 @@ public:
         else if (snapshot.state_ != Phase::Opening && snapshot.state_ != Phase::Failed &&
                  !(saved_ == Saved::Ready && snapshot.state_ == Phase::Paused))
             saved_ = Saved::None;
+        if (source != core::application::PluginViewState::Enabled)
+            snapshot.lyricsSelection_.reset();
+        if (state_.snapshot_.lyricsSelection_ != snapshot.lyricsSelection_)
+            reset_lyrics();
         state_.snapshot_ = std::move(snapshot);
+        update_lyrics_line();
         const auto phase = state_.snapshot_.state_;
         /* en: Disabling the provider preserves the checkpoint but must not offer playback until re-enabled.
          * zh_CN: 停用音源会保留检查点，但重新启用前不能提供播放操作。 */
@@ -110,6 +137,44 @@ public:
             state_.primary_ = PlaybackAction::None;
         state_.canSeek_ = state_.snapshot_.durationMs_ &&
                           (phase == Phase::Playing || (phase == Phase::Paused && saved_ == Saved::None));
+    }
+
+    /** en: Begin a read for the current saved source. The view dispatches it and must echo the token on completion.
+     * zh_CN: 为当前已保存来源开始读取，由视图投递并在完成时带回此标识。 */
+    [[nodiscard]] std::optional<std::uint64_t> begin_lyrics()
+    {
+        if (!state_.snapshot_.lyricsSelection_ || state_.lyrics_.phase_ == LyricsPhase::Loading)
+            return std::nullopt;
+        reset_lyrics();
+        state_.lyrics_.phase_ = LyricsPhase::Loading;
+        return state_.lyrics_.revision_;
+    }
+
+    /** en: Deliver one owned result on the owner thread; ignore stale requests and documents for another source.
+     * zh_CN: 在拥有者线程交付一份自有结果；忽略过期请求和其他来源的文档。 */
+    void complete_lyrics(std::uint64_t token, core::domain::Result<platform::arch::LocalLyricsDocument> result)
+    {
+        auto& lyrics{state_.lyrics_};
+        if (token != lyrics.revision_ || lyrics.phase_ != LyricsPhase::Loading)
+            return;
+        if (!result)
+        {
+            using enum core::domain::ErrorCode;
+            const auto code{result.error().code_};
+            lyrics.phase_ = code == NotFound || code == Unsupported ? LyricsPhase::Missing
+                            : code == Cancelled                     ? LyricsPhase::Unrequested
+                                                                    : LyricsPhase::Failed;
+            return;
+        }
+        if (state_.snapshot_.lyricsSelection_ !=
+            platform::arch::LocalLyricsSelection{result->item_, result->track_, result->source_})
+        {
+            lyrics.phase_ = LyricsPhase::Unrequested;
+            return;
+        }
+        lyrics.document_.emplace(std::move(*result));
+        lyrics.phase_ = LyricsPhase::Ready;
+        update_lyrics_line();
     }
 
     /** en: Submit the displayed action once; rejection leaves the projection intact. Await snapshots for actual playback.
@@ -189,6 +254,23 @@ public:
     }
 
 private:
+    void reset_lyrics()
+    {
+        const auto revision{state_.lyrics_.revision_ + 1};
+        state_.lyrics_ = {.revision_ = revision};
+    }
+
+    void update_lyrics_line()
+    {
+        auto&       lyrics{state_.lyrics_};
+        const auto& snapshot{state_.snapshot_};
+        /* en: Transitional snapshots may omit position; keep the last committed highlight while seeking or pausing.
+           zh_CN: 过渡快照可能不含位置；定位或暂停过程中保留最近已提交的高亮。 */
+        if (lyrics.document_ && (snapshot.state_ == Phase::Playing || snapshot.state_ == Phase::Paused))
+            lyrics.currentLine_ =
+                lyrics.document_->timeline_.current_line(snapshot.positionMs_, lyrics.document_->offsetMs_);
+    }
+
     enum class Saved
     {
         None,
