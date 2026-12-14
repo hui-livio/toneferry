@@ -143,6 +143,8 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name)
             "QFrame[toneferryThemeTile=\"true\"]:hover { background:%1; }"
             "QFrame[toneferryThemeTile=\"true\"][toneferrySelected=\"true\"] { border-color:%4; }"
             "QFrame[toneferryThemeTile=\"true\"][toneferryFocused=\"true\"] { border-color:%5; }"
+            "QWidget#fullscreenPlayback { border:2px solid transparent; }"
+            "QWidget#fullscreenPlayback:focus { border-color:%5; }"
             "QListWidget#fullscreenLyrics { border:0; background:transparent; }"
             "QListWidget#fullscreenLyrics::item { padding:8px 12px; }"
             "QListWidget#fullscreenLyrics:focus { border:1px solid %5; }"

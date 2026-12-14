@@ -149,6 +149,11 @@ void LocalPlaybackView::set_playback_title(const QString& title)
 void LocalPlaybackView::setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player)
 {
     fullscreen_.setObjectName(QStringLiteral("fullscreenPlayback"));
+    fullscreen_.setAccessibleName(text("Full-screen playback"));
+    fullscreen_.setFocusPolicy(Qt::StrongFocus);
+    fullscreen_.setAttribute(Qt::WA_StyledBackground);
+    fullscreen_.installEventFilter(this);
+    progress_.installEventFilter(this);
     openFullscreen_.setObjectName(QStringLiteral("openFullscreenPlayback"));
     closeFullscreen_.setObjectName(QStringLiteral("closeFullscreenPlayback"));
     lyricsStatus_.setObjectName(QStringLiteral("fullscreenLyricsStatus"));
@@ -334,6 +339,31 @@ bool LocalPlaybackView::eventFilter(QObject* target, QEvent* event)
             set_frame_state(*static_cast<QWidget*>(target)->parentWidget(), "toneferryFocused", focused);
         else if (auto* radio{qobject_cast<QRadioButton*>(target)}; radio && radio->group() == themeChoices_)
             set_frame_state(*radio->parentWidget(), "toneferryFocused", focused);
+    }
+    /* en: Only the focused stage or progress slider owns seeking, never a key bubbling up from a child.
+       zh_CN: 仅聚焦的舞台或进度条处理定位，不接管子控件向上传递的按键。 */
+    if (event->type() == QEvent::KeyPress && (target == &fullscreen_ || target == &progress_) &&
+        target == QApplication::focusWidget())
+    {
+        const auto* key{static_cast<QKeyEvent*>(event)};
+        if (target == &fullscreen_ && key->key() == Qt::Key_Space && key->modifiers() == Qt::NoModifier)
+        {
+            if (!key->isAutoRepeat())
+                pause_.click();
+            return true;
+        }
+        if ((key->key() == Qt::Key_Left || key->key() == Qt::Key_Right) &&
+            (key->modifiers() == Qt::NoModifier || key->modifiers() == Qt::ShiftModifier))
+        {
+            if (progress_.isEnabled() && !progress_.isSliderDown() && playback_.state().canSeek_)
+            {
+                const int  step{key->modifiers() == Qt::ShiftModifier ? 30000 : progress_.singleStep()};
+                const auto position{static_cast<std::int64_t>(progress_.value())};
+                const auto next{position + (key->key() == Qt::Key_Right ? step : -step)};
+                progress_.setValue(static_cast<int>(std::clamp<std::int64_t>(next, 0, progress_.maximum())));
+            }
+            return true;
+        }
     }
     if (target == lyricsList_.viewport() && event->type() == QEvent::Wheel)
         followLyrics_.start();

@@ -1287,6 +1287,91 @@ TEST_CASE("UI-14 keeps navigation and inline volume usable across desktop breakp
     REQUIRE(shell.shutdown());
 }
 
+TEST_CASE("UI-12 routes fullscreen seek keys only to the stage and progress slider", "[desktop-fullscreen-controls]")
+{
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const auto directory{std::filesystem::path{profile.path().toStdString()}};
+    const auto lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
+    auto* pause{window->findChild<QPushButton*>(QStringLiteral("pausePlayback"))};
+    auto* progress{window->findChild<QSlider*>(QStringLiteral("playbackProgress"))};
+    auto* volume{window->findChild<QSlider*>(QStringLiteral("playbackVolume"))};
+    auto* stage{window->findChild<QWidget*>(QStringLiteral("fullscreenPlayback"))};
+    auto* expand{window->findChild<QPushButton*>(QStringLiteral("openFullscreenPlayback"))};
+    auto* back{window->findChild<QPushButton*>(QStringLiteral("closeFullscreenPlayback"))};
+    REQUIRE((open && pause && progress && volume && stage && expand && back));
+    /* en: 40 s of mono 8 kHz, 16-bit silence distinguishes 5 s and 30 s jumps without hitting EOF.
+       zh_CN: 40 秒单声道 8 kHz、16 位静音夹具可区分 5 秒与 30 秒定位，不会直接到达曲尾。 */
+    REQUIRE(select_file(*open, QStringLiteral(TONE_FERRY_SEEK_FIXTURES "/keyboard_seek.flac")));
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    const auto& state{playback.state().snapshot_};
+    REQUIRE(wait_for([&] { return state.state_ == arch::LocalPlaybackState::Playing && progress->isEnabled(); }));
+    REQUIRE(progress->maximum() == 40000);
+    pause->click();
+    REQUIRE(wait_for([&] { return state.state_ == arch::LocalPlaybackState::Paused && progress->isEnabled(); }));
+    const auto pausedWrites{device.writes_.load()};
+    expand->click();
+    REQUIRE(back->hasFocus());
+    QTest::keyClick(back, Qt::Key_Right);
+    CHECK(progress->value() == 0);
+    auto* queue{window->findChild<QPushButton*>(QStringLiteral("openPlaybackQueue"))};
+    auto* rows{window->findChild<QListWidget*>(QStringLiteral("fullscreenQueueList"))};
+    REQUIRE((queue && rows));
+    queue->click();
+    REQUIRE(rows->hasFocus());
+    QTest::keyClick(rows, Qt::Key_Right);
+    CHECK(progress->value() == 0);
+    QTest::keyClick(rows, Qt::Key_Escape);
+    REQUIRE(queue->hasFocus());
+    volume->setFocus();
+    const auto gain{volume->value()};
+    QTest::keyClick(volume, Qt::Key_Left);
+    REQUIRE(wait_for([&] { return volume->isEnabled() && volume->value() == gain - volume->singleStep(); }));
+    CHECK(state.positionMs_ == 0);
+    CHECK(device.starts_ == 1);
+    const auto seek{[&](QWidget* target, Qt::Key key, Qt::KeyboardModifiers modifiers, int expected) {
+        target->setFocus();
+        REQUIRE(target->hasFocus());
+        QTest::keyClick(target, key, modifiers);
+        REQUIRE(progress->value() == expected);
+        REQUIRE(wait_for([&] {
+            return progress->isEnabled() && state.state_ == arch::LocalPlaybackState::Paused &&
+                   state.positionMs_ == static_cast<std::uint32_t>(expected);
+        }));
+    }};
+    back->setFocus();
+    QTest::keyClick(back, Qt::Key_Backtab);
+    REQUIRE(stage->hasFocus());
+    seek(stage, Qt::Key_Right, Qt::NoModifier, 5000);
+    seek(progress, Qt::Key_Right, Qt::ShiftModifier, 35000);
+    seek(stage, Qt::Key_Left, Qt::ShiftModifier, 5000);
+    seek(progress, Qt::Key_Left, Qt::NoModifier, 0);
+    seek(stage, Qt::Key_Right, Qt::ShiftModifier, 30000);
+    seek(stage, Qt::Key_Left, Qt::NoModifier, 25000);
+    seek(stage, Qt::Key_Left, Qt::ShiftModifier, 0);
+    CHECK(device.writes_ == pausedWrites);
+    stage->setFocus();
+    QTest::keyClick(stage, Qt::Key_Space);
+    REQUIRE(wait_for([&] { return state.state_ == arch::LocalPlaybackState::Playing; }));
+    REQUIRE(shell.shutdown());
+}
+
 TEST_CASE("fullscreen controls fade only when idle and unpinned", "[desktop-fullscreen-controls]")
 {
     const QTemporaryDir profile;
