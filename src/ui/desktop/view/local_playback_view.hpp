@@ -153,6 +153,7 @@ extern "C++"
 
         void setup_device_settings();
 
+        static QFrame* settings_focus_frame(QWidget& control, QWidget* parent);
         void setup_diagnostics();
 
         void show_diagnostic_feedback(const QString& message);

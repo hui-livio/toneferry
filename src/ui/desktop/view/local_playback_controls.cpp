@@ -149,6 +149,8 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name)
             "QListWidget#fullscreenLyrics::item { padding:8px 12px; }"
             "QListWidget#fullscreenLyrics:focus { border:1px solid %5; }"
             "QFrame#playbackArtwork { background:%3; border:1px solid %2; border-radius:8px; }"
+            "QFrame[toneferrySettingsFocus=\"true\"] { border:1px solid %6; padding:1px; border-radius:8px; }"
+            "QFrame[toneferrySettingsFocus=\"true\"][toneferryFocused=\"true\"] { border:2px solid %5; padding:0; }"
             "QFrame[toneferryStageEntry=\"true\"] { border:2px solid transparent; border-radius:8px; }"
             "QFrame[toneferryStageEntry=\"true\"][toneferryFocused=\"true\"] { border-color:%5; }"
             "QLabel#fullscreenArtwork { background:%3; border:1px solid %2; border-radius:16px; }"
