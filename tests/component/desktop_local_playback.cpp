@@ -1,5 +1,6 @@
 #include <QAccessible>
 #include <QApplication>
+#include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
@@ -3444,6 +3445,19 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
         auto* lyricsSize{window->findChild<QComboBox*>(QStringLiteral("fullscreenLyricsSize"))};
         REQUIRE(lyricsSize);
         CHECK(lyricsSize->currentText() == QStringLiteral("Medium"));
+        using Theme = domain::AppearanceTheme;
+        auto* theme{window->findChild<QComboBox*>(QStringLiteral("desktopTheme"))};
+        auto* choices{window->findChild<QButtonGroup*>(QStringLiteral("settingsThemeChoices"))};
+        REQUIRE(theme);
+        REQUIRE(choices);
+        const auto check_theme{[&](Theme expected) {
+            const auto appearance{session.appearance()};
+            REQUIRE(appearance);
+            CHECK(appearance->theme_ == expected);
+            CHECK(theme->currentIndex() == static_cast<int>(expected));
+            CHECK(choices->checkedId() == static_cast<int>(expected));
+        }};
+        check_theme(restart ? Theme::Dark : Theme::System);
         using Motion = domain::ReducedMotion;
         auto* motion{window->findChild<QComboBox*>(QStringLiteral("settingsReducedMotion"))};
         auto* reduce{window->findChild<QCheckBox*>(QStringLiteral("fullscreenReduceMotion"))};
@@ -3483,7 +3497,20 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
             auto* expand{window->findChild<QPushButton*>(QStringLiteral("openFullscreenPlayback"))};
             auto* status{window->findChild<QLabel*>(QStringLiteral("playbackStatus"))};
             REQUIRE((pages && settings && expand && status));
+            theme->setFocus();
+            REQUIRE(wait_for([&] { return theme->hasFocus(); }));
+            QTest::keyClick(theme, Qt::Key_Down);
+            check_theme(Theme::System);
+            REQUIRE(wait_for([&] { return choices->checkedId() == static_cast<int>(Theme::Light); }));
+            check_theme(Theme::Light);
             pages->setCurrentWidget(settings);
+            auto* dark{choices->button(static_cast<int>(Theme::Dark))};
+            REQUIRE(dark);
+            REQUIRE(dark->isVisible());
+            dark->click();
+            check_theme(Theme::Light);
+            REQUIRE(wait_for([&] { return theme->currentIndex() == static_cast<int>(Theme::Dark); }));
+            check_theme(Theme::Dark);
             REQUIRE(motion->isVisible());
             motion->setFocus();
             REQUIRE(wait_for([&] { return motion->hasFocus(); }));
@@ -3507,6 +3534,22 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
                                  nullptr, nullptr, nullptr) == SQLITE_OK);
             QTest::keyClick(reduce, Qt::Key_Space);
             REQUIRE(wait_for([&] { return status->text().contains(QStringLiteral("could not be saved")); }));
+            check_motion(Motion::Off);
+
+            /* en: Reject the second row of the appearance transaction after the theme row was written.
+             * zh_CN: 在主题行写入后拒绝外观事务的第二行，验证重启时主题也已回滚。 */
+            auto* back{window->findChild<QPushButton*>(QStringLiteral("closeFullscreenPlayback"))};
+            auto* feedback{window->findChild<QLabel*>(QStringLiteral("settingsAppearanceStatus"))};
+            auto* contrast{choices->button(static_cast<int>(Theme::HighContrast))};
+            REQUIRE((back && feedback && contrast));
+            back->click();
+            REQUIRE(contrast->isVisible());
+            contrast->click();
+            REQUIRE(feedback->text().contains(QStringLiteral("Saving")));
+            check_theme(Theme::Dark);
+            REQUIRE(wait_for([&] { return feedback->text().contains(QStringLiteral("could not be saved")); }));
+            CHECK(feedback->isVisible());
+            check_theme(Theme::Dark);
             check_motion(Motion::Off);
             REQUIRE(sqlite3_exec(db.get(), "DROP TRIGGER reject_motion", nullptr, nullptr, nullptr) == SQLITE_OK);
         }
