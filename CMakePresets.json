@@ -83,10 +83,7 @@
       "name": "fluent-desktop",
       "displayName": "Desktop player (Fluent-Qt, Clang Debug)",
       "inherits": "debug",
-      "binaryDir": "${sourceDir}/build/fluent-desktop",
-      "cacheVariables": {
-        "TONEFERRY_ENABLE_FLUENT_QT": "ON"
-      }
+      "binaryDir": "${sourceDir}/build/fluent-desktop"
     },
     {
       "name": "desktop",

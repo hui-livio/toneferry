@@ -42,21 +42,12 @@ jobs:
 
       - name: Install Arch desktop dependencies
         if: matrix.preset == 'debug' || matrix.preset == 'release'
-        run: |
-          args=()
-          if [[ "${{ matrix.preset }}" == debug ]]; then
-            args+=(--fluent)
-          fi
-          ./scripts/install_arch_deps.sh --noconfirm "${args[@]}"
+        run: ./scripts/install_arch_deps.sh --noconfirm --fluent
 
       - name: Configure
         run: |
           mkdir -p "build/${{ matrix.preset }}"
-          args=()
-          if [[ "${{ matrix.preset }}" == debug ]]; then
-            args+=(-DTONEFERRY_ENABLE_FLUENT_QT=ON)
-          fi
-          cmake --preset "${{ matrix.preset }}" "${args[@]}" -DTONEFERRY_EXPORT_DEPENDENCY_AUDIT=ON \
+          cmake --preset "${{ matrix.preset }}" -DTONEFERRY_EXPORT_DEPENDENCY_AUDIT=ON \
             --trace-expand --trace-format=json-v1 --trace-redirect="build/${{ matrix.preset }}/core-audit-trace.jsonl"
 
       - name: Check Core target dependencies

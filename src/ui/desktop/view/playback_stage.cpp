@@ -42,12 +42,12 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
-#ifdef TONE_FERRY_USE_FLUENT_QT
 #include <FluentQt/components/basicinput/Button.h>
 #include <FluentQt/components/basicinput/ComboBox.h>
 #include <FluentQt/components/basicinput/RadioButton.h>
 #include <FluentQt/components/foundation/ThemeRegistry.h>
-#endif
+#include <FluentQt/components/windowing/TitleBar.h>
+#include <FluentQt/components/windowing/Window.h>
 
 import std;
 import ToneFerry.Core.Application;
@@ -74,10 +74,12 @@ void LocalPlaybackView::setup_stage_content(QGridLayout& body)
     stageTrackSource_.setAccessibleName(text("Show local source"));
     stageTrackSource_.setEnabled(false);
     stageTrackSource_.hide();
-    auto* details{new QVBoxLayout{&stageTrackDetails_}};
+    auto* details{
+        new QBoxLayout{QBoxLayout::TopToBottom, &stageTrackDetails_}
+    };
     details->setContentsMargins(0, 0, 0, 0);
     details->setSpacing(4);
-    details->addWidget(&stageTrackTitle_);
+    details->addWidget(&stageTrackTitle_, 1);
     details->addWidget(&stageTrackSource_, 0, Qt::AlignLeft);
     stageTrackLayout_ = new QBoxLayout{QBoxLayout::LeftToRight, &stageTrack_};
     stageTrackLayout_->setContentsMargins(0, 0, 0, 0);
@@ -112,6 +114,12 @@ void LocalPlaybackView::arrange_stage()
     stageContentLayout_->setAlignment(&stageTrack_, wide ? Qt::AlignVCenter : Qt::Alignment{});
     stageTrackLayout_->setDirection(wide ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
     stageTrackLayout_->setSpacing(wide ? 16 : 12);
+    /* en: At large font sizes the Fluent frame can leave less than a full lyric row. Place the
+       source beside the elidable title instead of reducing either font or shrinking the viewport.
+       zh_CN: 大字号下 Fluent 窗框可能让歌词不足一行。将来源移至可省略的曲名旁，不缩小字号或压缩歌词视口。 */
+    const bool compact{!wide && area.height() < 4 * stageTrackTitle_.fontMetrics().height()};
+    auto*      details{static_cast<QBoxLayout*>(stageTrackDetails_.layout())};
+    details->setDirection(compact ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
     stageTrack_.setMaximumWidth(wide ? side : QWIDGETSIZE_MAX);
     if (stageArtwork_.width() != side || stageArtwork_.height() != side)
     {
@@ -379,7 +387,7 @@ bool LocalPlaybackView::eventFilter(QObject* target, QEvent* event)
             key == Qt::Key_Home || key == Qt::Key_End)
             followLyrics_.start();
     }
-    return QWidget::eventFilter(target, event);
+    return fluent::windowing::Window::eventFilter(target, event);
 }
 
 void LocalPlaybackView::show_fullscreen(bool visible, QWidget* opener)
@@ -392,9 +400,10 @@ void LocalPlaybackView::show_fullscreen(bool visible, QWidget* opener)
     if (visible)
         workspaceFocus_ = opener ? opener : focusWidget();
     workspace_.setVisible(!visible);
-    shellHeader_.setVisible(!visible);
+    titleBar()->setVisible(!visible);
     openFullscreen_.setVisible(!visible);
     fullscreen_.setVisible(visible);
+    update_theme();
     leaveFullscreenShortcut_.setEnabled(visible);
     stageControls_->set_active(visible);
     if (visible)

@@ -98,7 +98,8 @@ if(TARGET toneferry_desktop_local_playback)
         "TONE_FERRY_WORKER=\"$<TARGET_FILE:toneferry_quickjs_startup_worker>\"")
     set_target_properties(toneferry_desktop_local_playback_tests PROPERTIES CXX_SCAN_FOR_MODULES ON)
     toneferry_enable_warnings(toneferry_desktop_local_playback_tests)
-    add_test(NAME toneferry.desktop.local_playback COMMAND toneferry_desktop_local_playback_tests "~[desktop-playback-vm]~[desktop-restored-play]~[desktop-queue-restart]~[desktop-queue-navigation]~[desktop-local-library]~[desktop-local-lyrics]~[desktop-fullscreen-queue]~[desktop-fullscreen-controls]")
+    add_test(NAME toneferry.desktop.local_playback COMMAND toneferry_desktop_local_playback_tests "~[desktop-playback-vm]~[desktop-restored-play]~[desktop-queue-restart]~[desktop-queue-navigation]~[desktop-local-library]~[desktop-local-lyrics]~[desktop-fullscreen-queue]~[desktop-fullscreen-controls]~[desktop-settings]")
+    add_test(NAME toneferry.desktop.local_playback.settings COMMAND toneferry_desktop_local_playback_tests "[desktop-settings]")
     add_test(NAME toneferry.desktop.settings_focus_125 COMMAND toneferry_desktop_local_playback_tests "desktop settings focus rings*")
     set_tests_properties(toneferry.desktop.settings_focus_125 PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_STYLE_OVERRIDE=Fusion;QT_FONT_DPI=96;QT_SCALE_FACTOR=1.25" TIMEOUT 20)
@@ -113,7 +114,7 @@ if(TARGET toneferry_desktop_local_playback)
     set_tests_properties(toneferry.desktop.playback_view_model toneferry.desktop.local_playback toneferry.desktop.local_playback.restored
         toneferry.desktop.local_playback.queue_restart toneferry.desktop.local_playback.queue_navigation
         toneferry.desktop.local_playback.library toneferry.desktop.local_playback.lyrics toneferry.desktop.local_playback.fullscreen_queue
-        toneferry.desktop.local_playback.fullscreen_controls PROPERTIES
+        toneferry.desktop.local_playback.fullscreen_controls toneferry.desktop.local_playback.settings PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_STYLE_OVERRIDE=Fusion" TIMEOUT 20)
 endif()
 

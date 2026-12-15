@@ -221,10 +221,10 @@ public:
      */
     [[nodiscard]] domain::Result<FontScaleSnapshot> set_font_scale(int percent, std::int64_t expectedRevision);
 
-    /** en: On Database, atomically save theme and motion against the settings revision, preserving font size.
-     * Invalid enums fail with InvalidArgument; a stale revision fails with Conflict without changing either value.
-     * zh_CN: 在 Database 执行域按照设置修订号原子保存主题与动效，保留字号。无效枚举返回 InvalidArgument；
-     * 修订过期返回 Conflict，两个值均不改变。 */
+    /** en: On Database, atomically save theme, motion and accessibility mode against the settings revision, preserving font size.
+     * Invalid enums fail with InvalidArgument; a stale revision fails with Conflict without changing any value.
+     * zh_CN: 在 Database 执行域按照设置修订号原子保存主题、动效与无障碍模式，保留字号。无效枚举返回 InvalidArgument；
+     * 修订过期返回 Conflict，各值均不改变。 */
     [[nodiscard]] domain::Result<FontScaleSnapshot> set_appearance(domain::AppearancePreferences preferences,
                                                                    std::int64_t                  expectedRevision);
 

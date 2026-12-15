@@ -9,6 +9,18 @@ export import ToneFerry.UI.Desktop.PlaybackViewModel;
 export namespace tone_ferry::ui::desktop
 {
 
+/** en: Only failure to load the bundled Fluent-Qt resources raises this startup error.
+ * zh_CN: 仅在无法加载随包 Fluent-Qt 资源时抛出此启动错误。 */
+class FluentResourceError final : public std::runtime_error
+{
+public:
+    /** en: Carries a fixed diagnostic without any user data.
+     * zh_CN: 携带不含用户数据的固定诊断信息。 */
+    FluentResourceError() : std::runtime_error{"Fluent-Qt resources unavailable"}
+    {
+    }
+};
+
 /** en: Local playback window for the Qt application thread. The session and sample must outlive shutdown.
  * zh_CN: 在 Qt 应用线程使用的本地播放窗口；会话和样例文件须存活到关停完成。
  */
@@ -16,7 +28,8 @@ class LocalPlayback
 {
 public:
     /** en: Borrows the session and its application-wide VM on the owner thread; both must outlive the window.
- * zh_CN: 在拥有者线程借用会话及其应用级 VM；两者均须比窗口长寿。
+ * Throws FluentResourceError if the Fluent-Qt resources cannot be loaded.
+ * zh_CN: 在拥有者线程借用会话及其应用级 VM；两者均须比窗口长寿。Fluent-Qt 资源无法加载时抛出 FluentResourceError。
  */
     LocalPlayback(platform::arch::LocalPlaybackSession&                    session,
                   PlaybackViewModel<platform::arch::LocalPlaybackSession>& playback, std::filesystem::path sample);

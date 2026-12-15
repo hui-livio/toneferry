@@ -43,13 +43,14 @@ module;
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <FluentQt/FluentQt.h>
 
-#ifdef TONE_FERRY_USE_FLUENT_QT
 #include <FluentQt/components/basicinput/Button.h>
 #include <FluentQt/components/basicinput/ComboBox.h>
 #include <FluentQt/components/basicinput/RadioButton.h>
 #include <FluentQt/components/foundation/ThemeRegistry.h>
-#endif
+#include <FluentQt/components/windowing/TitleBar.h>
+#include <FluentQt/components/windowing/Window.h>
 
 module ToneFerry.UI.Desktop.LocalPlayback;
 
@@ -79,7 +80,15 @@ extern "C++"
         if (const auto* screen{QApplication::primaryScreen()})
             initial = initial.boundedTo(screen->availableGeometry().size() - QSize{24, 48});
         resize(initial);
-        auto* shell{new QVBoxLayout{this}};
+        /* en: Painted Mica tints the caption area independently of the app's solid surfaces.
+           zh_CN: 模拟云母材质会单独染色窗口按钮区，与应用的纯色表面不一致。 */
+        setBackdropEffect(fluent::windowing::BackdropEffect::Solid);
+        setCustomWindowChromeEnabled(true);
+        setCaptionButtonAccessibleNames(text("Minimize"), text("Maximize"), text("Close"), text("Restore"));
+        setCaptionButtonToolTips(text("Minimize"), text("Maximize"), text("Close"), text("Restore"));
+        auto* body{new QWidget{contentHost()}};
+        setContentWidget(body);
+        auto* shell{new QVBoxLayout{body}};
         shell->setContentsMargins(0, 0, 0, 0);
         shell->setSpacing(0);
         pages_.setObjectName(QStringLiteral("localRoutes"));
@@ -233,6 +242,7 @@ extern "C++"
         playerLayout_ = new QVBoxLayout{playerSlot};
         playerLayout_->setContentsMargins(0, 0, 0, 0);
         auto* player{new QFrame{playerSlot}};
+        player->setObjectName(QStringLiteral("playbackControls"));
         playerLayout_->addWidget(player);
         player->setFrameShape(QFrame::StyledPanel);
         playerColumns_ = new QBoxLayout{QBoxLayout::LeftToRight, player};
@@ -260,17 +270,13 @@ extern "C++"
             entry.setAutoDefault(false);
             entry.setFocusPolicy(Qt::StrongFocus);
             entry.setCursor(Qt::PointingHandCursor);
-#ifdef TONE_FERRY_USE_FLUENT_QT
             entry.setFluentStyle(ShellButton::Subtle);
             entry.setFocusVisual(false);
-#else
-            entry.setFlat(true);
-#endif
             entry.installEventFilter(this);
             connect(&entry, &QPushButton::clicked, this, [this, opener = &entry] { show_fullscreen(true, opener); });
             return frame;
         }};
-        auto* artworkEntryFrame{entryFrame(artworkEntry_)};
+        auto*      artworkEntryFrame{entryFrame(artworkEntry_)};
         artworkEntry_.setObjectName(QStringLiteral("openFullscreenFromArtwork"));
         artworkEntry_.setAccessibleName(text("Open full-screen playback from artwork"));
         artworkEntry_.setMinimumSize(40, 40);
@@ -752,6 +758,7 @@ extern "C++"
         fontScale_.setVisible(canEditScale);
         fontScale_.setEnabled(canEditScale);
         settingsFontScale_.setEnabled(canEditScale);
+        accessibilitySwitch_->setEnabled(canEditScale);
         if (const auto appearance{session_.appearance()})
             apply_appearance(*appearance);
         libraryButton_.setVisible(canEditScale);
@@ -818,6 +825,7 @@ extern "C++"
         libraryRequests_.invalidate();
         fontScale_.setEnabled(false);
         settingsFontScale_.setEnabled(false);
+        accessibilitySwitch_->setEnabled(false);
         toggle_.setEnabled(false);
         refresh_settings_source();
         progress_.setEnabled(false);
@@ -863,8 +871,13 @@ public:
 
 LocalPlayback::LocalPlayback(platform::arch::LocalPlaybackSession& session, view_detail::LocalPlaybackVM& playback,
                              std::filesystem::path sample)
-    : impl_{std::make_unique<Impl>(session, playback, std::move(sample))}
 {
+    /* en: Caption buttons resolve their icon font during Window construction, before the view body runs.
+       zh_CN: 窗口控制按钮在 Window 构造时解析图标字体，早于视图构造函数体。 */
+    static const bool kResourcesReady{fluent::initializeResources()};
+    if (!kResourcesReady)
+        throw FluentResourceError{};
+    impl_ = std::make_unique<Impl>(session, playback, std::move(sample));
 }
 
 LocalPlayback::~LocalPlayback()

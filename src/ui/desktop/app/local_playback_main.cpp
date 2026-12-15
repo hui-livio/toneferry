@@ -14,6 +14,7 @@ import ToneFerry.Platform.Arch.LocalPlaybackSession;
 import ToneFerry.UI.Desktop.LocalPlayback;
 
 int main(int argc, char** argv)
+try
 {
     const QApplication app{argc, argv};
     QApplication::setApplicationName(QStringLiteral("ToneFerry"));
@@ -70,4 +71,16 @@ int main(int argc, char** argv)
     const auto result{QApplication::exec()};
     const bool stopped{run_logged_host_operation(std::clog, HostOperation::Shutdown, [&] { return shell.shutdown(); })};
     return started && stopped ? result : EXIT_FAILURE;
+}
+catch (const tone_ferry::ui::desktop::FluentResourceError&)
+{
+    std::cerr << "ToneFerry: could not load desktop resources. Check the Fluent-Qt installation.\n";
+    return EXIT_FAILURE;
+}
+catch (const std::exception&)
+{
+    /* en: Third-party exception messages may contain local paths or other private details.
+       zh_CN: 第三方异常消息可能包含本地路径等隐私信息。 */
+    std::cerr << "ToneFerry: desktop initialization or execution failed.\n";
+    return EXIT_FAILURE;
 }

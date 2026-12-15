@@ -14,15 +14,18 @@ extern "C++"
     namespace arch        = platform::arch;
     using LocalPlaybackVM = PlaybackViewModel<arch::LocalPlaybackSession>;
 
-#ifdef TONE_FERRY_USE_FLUENT_QT
     using ShellButton      = fluent::basicinput::Button;
     using ShellComboBox    = fluent::basicinput::ComboBox;
     using ShellRadioButton = fluent::basicinput::RadioButton;
-#else
-    using ShellButton      = QPushButton;
-    using ShellComboBox    = QComboBox;
-    using ShellRadioButton = QRadioButton;
-#endif
+
+    class RouteButton final : public QPushButton
+    {
+    public:
+        using QPushButton::QPushButton;
+
+    private:
+        void initStyleOption(QStyleOptionButton* option) const override;
+    };
 
     class ThemeChoice final : public ShellRadioButton
     {
@@ -49,7 +52,7 @@ extern "C++"
     };
 
     void accent_button(ShellButton& button, bool primary = true);
-    QPalette apply_desktop_theme(QWidget& window, const QString& name);
+    QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVisible);
 
     class StageControls final : public QObject, private QAccessible::ActivationObserver
     {
@@ -64,6 +67,10 @@ extern "C++"
         void set_active(bool active);
 
         void keep_for_status(bool keep);
+
+        /** en: Apply the committed app preference on the UI thread, without changing system accessibility.
+         * zh_CN: 在界面线程应用已提交的应用偏好，不修改系统无障碍状态。 */
+        void set_accessibility_mode(bool enabled);
 
     private:
         void accessibilityActiveChanged(bool active) override;
@@ -92,6 +99,7 @@ extern "C++"
         bool                    active_{};
         bool                    statusPinned_{};
         bool                    accessibilityActive_{};
+        bool                    accessibilityMode_{};
     };
 
     class SeekSlider final : public QSlider
@@ -110,7 +118,7 @@ extern "C++"
     bool needs_file_reselection(domain::ErrorCode code, std::string_view messageKey);
     QString playback_error(domain::ErrorCode code, std::string_view messageKey = {}, bool canRestartSaved = false);
 
-    class LocalPlaybackView final : public QWidget
+    class LocalPlaybackView final : public fluent::windowing::Window
     {
     public:
         LocalPlaybackView(arch::LocalPlaybackSession& session, LocalPlaybackVM& playback, std::filesystem::path sample);
@@ -129,6 +137,10 @@ extern "C++"
         void update_heading_fonts();
 
         void update_shell_icons(const QPalette& palette);
+
+        void setup_search(QHBoxLayout& header);
+
+        void refresh_search();
 
         void setup_workspace(QVBoxLayout& shell);
 
@@ -289,25 +301,26 @@ extern "C++"
         QFrame                        shellHeader_{this};
         QWidget                       workspace_{this};
         QFrame                        navigation_{&workspace_};
-        QPushButton                   navHome_{text("Home"), &navigation_};
-        QPushButton                   navQueue_{text("Queue"), &navigation_};
-        QPushButton                   navFavorites_{text("Favorites"), &navigation_};
-        QPushButton                   navSettings_{text("Settings"), &navigation_};
-        QPushButton                   navSourceSettings_{text("Manage sources"), &navigation_};
-        ShellComboBox                 theme_{&shellHeader_};
+        RouteButton                   navHome_{text("Home"), &navigation_};
+        RouteButton                   navQueue_{text("Queue"), &navigation_};
+        RouteButton                   navFavorites_{text("Favorites"), &navigation_};
+        RouteButton                   navSettings_{text("Settings"), &navigation_};
+        RouteButton                   navSourceSettings_{text("Manage sources"), &navigation_};
+        ShellButton                   skin_{&shellHeader_};
+        std::array<QAction*, 4>       themeActions_{};
         QTabWidget                    pages_{&workspace_};
         QWidget                       homePage_{this};
         QWidget                       settingsPage_{&pages_};
         QStackedWidget                settingsCategories_{&settingsPage_};
-        QPushButton                   appearanceCategory_{text("Appearance"), &settingsPage_};
-        QPushButton                   sourcesCategory_{text("Sources"), &settingsPage_};
-        QPushButton                   devicesCategory_{text("Devices"), &settingsPage_};
+        RouteButton                   appearanceCategory_{text("Appearance"), &settingsPage_};
+        RouteButton                   sourcesCategory_{text("Sources"), &settingsPage_};
+        RouteButton                   devicesCategory_{text("Devices"), &settingsPage_};
         QLabel                        deviceName_{&settingsPage_};
         QLabel                        deviceDetails_{&settingsPage_};
         ShellButton                   openDevices_{text("Output"), this};
         bool                          deviceStartupFailed_{};
         bool                          startupSucceeded_{};
-        QPushButton                   diagnosticsCategory_{text("Diagnostics"), &settingsPage_};
+        RouteButton                   diagnosticsCategory_{text("Diagnostics"), &settingsPage_};
         QLabel                        diagnosticVersion_{&settingsPage_};
         QLabel                        diagnosticSource_{&settingsPage_};
         QLabel                        diagnosticOutput_{&settingsPage_};
@@ -319,6 +332,7 @@ extern "C++"
         ShellComboBox                 settingsFontScale_{&settingsPage_};
         QLabel                        settingsFontStatus_{&settingsPage_};
         ShellComboBox                 settingsMotion_{&settingsPage_};
+        QWidget*                      accessibilitySwitch_{};
         QLabel                        appearanceStatus_{&settingsPage_};
         QButtonGroup*                 themeChoices_{};
         QWidget*                      settingsViewport_{};
@@ -329,6 +343,10 @@ extern "C++"
         ShellButton                   settingsSourceAction_{text("Local source unavailable"), &settingsPage_};
         QShortcut                     settingsShortcut_{QKeySequence{Qt::CTRL | Qt::Key_Comma}, this};
         HomeViewModel                 homeVM_;
+
+        QLineEdit*      searchField_{};
+        SearchViewModel searchVM_;
+
         QueueViewModel<arch::LocalPlaybackSession> queueVM_{session_};
         FavoritesViewModel                         favoritesVM_;
         HomeAction                                 homeMode_{HomeAction::OpenFile};

@@ -15,10 +15,6 @@ if(TONEFERRY_BUILD_DESKTOP)
     set_target_properties(toneferry_desktop_shell PROPERTIES CXX_SCAN_FOR_MODULES ON AUTOMOC OFF AUTOUIC OFF)
 endif()
 
-if(TONEFERRY_ENABLE_FLUENT_QT AND NOT TARGET toneferry_arch_local_playback_session)
-    message(FATAL_ERROR "TONEFERRY_ENABLE_FLUENT_QT requires the complete desktop player (use the fluent-desktop preset).")
-endif()
-
 if(TARGET toneferry_arch_local_playback_session)
     add_library(toneferry_desktop_local_playback STATIC
         view/local_playback.cpp view/local_playback_controls.cpp view/playback_workspace.cpp view/playback_settings.cpp
@@ -29,14 +25,11 @@ if(TARGET toneferry_arch_local_playback_session)
             services/local_library_service.cppm)
     target_link_libraries(toneferry_desktop_local_playback PUBLIC toneferry_arch_local_playback_session
         PRIVATE Qt6::Widgets)
-    if(TONEFERRY_ENABLE_FLUENT_QT)
-        find_package(FluentQt 1.13.1 CONFIG QUIET GLOBAL)
-        if(NOT TARGET FluentQt::FluentQt)
-            message(FATAL_ERROR "Fluent-Qt 1.13.1 SDK required. On Arch Linux run: ./scripts/install_arch_deps.sh --fluent")
-        endif()
-        target_link_libraries(toneferry_desktop_local_playback PRIVATE FluentQt::FluentQt)
-        target_compile_definitions(toneferry_desktop_local_playback PRIVATE TONE_FERRY_USE_FLUENT_QT)
+    find_package(FluentQt 1.13.1 CONFIG QUIET GLOBAL)
+    if(NOT TARGET FluentQt::FluentQt)
+        message(FATAL_ERROR "Fluent-Qt 1.13.1 SDK required. On Arch Linux run: ./scripts/install_arch_deps.sh --fluent")
     endif()
+    target_link_libraries(toneferry_desktop_local_playback PRIVATE FluentQt::FluentQt)
     qt_add_resources(toneferry_desktop_local_playback toneferry_desktop_design
         PREFIX "/toneferry" BASE "${PROJECT_SOURCE_DIR}"
         FILES "${PROJECT_SOURCE_DIR}/design/tokens/toneferry-tokens.json"

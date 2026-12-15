@@ -15,7 +15,7 @@ Arch Linux 新机器在仓库根目录执行一次安装脚本。它会运行 `p
 官方插件契约要求 QuickJS-NG **精确匹配 0.18.0**。原生构建启用适配器时，CMake 会编译并运行小型探针，核对头文件与动态库版本。Arch 仓库更新后若版本不符，请用 `pacman -Q quickjs-ng` 核对系统包，使用提供兼容版本的构建环境；安装脚本不会自行降级或放宽版本要求。
 
 ```sh
-./scripts/install_arch_deps.sh
+./scripts/install_arch_deps.sh --fluent
 cmake --preset debug
 cmake --build --preset debug
 ctest --preset debug --output-on-failure
@@ -33,7 +33,7 @@ ctest --preset debug --output-on-failure
 
 ## 运行 Fluent-Qt 主窗口
 
-可选的 Fluent-Qt 不在 Arch 官方仓库。`--fluent` 优先复用已安装的 `fluent-qt` ≥ 1.13.1，否则下载并校验上游 x86_64 SDK 1.13.1-2，通过 `pacman -U` 安装（[离线准备](notes/spikes/desktop-shell.md#离线准备d-035)）。
+完整桌面播放器依赖 Fluent-Qt，不再提供原生 Qt 控件回退。Fluent-Qt 以 Qt 6 为底层，不在 Arch 官方仓库。`--fluent` 优先复用已安装的 `fluent-qt` ≥ 1.13.1，否则下载并校验上游 x86_64 SDK 1.13.1-2，通过 `pacman -U` 安装（[离线准备](notes/spikes/desktop-shell.md#离线准备d-035)）。
 
 ```sh
 ./scripts/install_arch_deps.sh --fluent
@@ -42,9 +42,9 @@ cmake --build --preset fluent-desktop --target toneferry_desktop
 ./build/fluent-desktop/toneferry_desktop
 ```
 
-也可在原有 Debug／Release 目录配置 `-DTONEFERRY_ENABLE_FLUENT_QT=ON`，继续运行同名可执行文件。两种构建复用同一主窗口与播放会话；不开启 Fluent-Qt 时用 Qt 原生按钮。未配置签名包时，可查看界面和切换主题，但不能播放；离屏测试使用测试签名，不能用于发布。
+`debug`、`release` 与 `fluent-desktop` 使用同一个 Fluent-Qt 无边框播放器。标题栏按 Ctrl+K 搜索本地曲名，点击衣服图标切换主题。打开文件、关于和退出也可从设置页右上角的「…」菜单访问。未配置签名包时，可查看界面和切换主题，但不能播放；离屏测试使用测试签名，不能用于发布。
 
-GitHub CI 的 Debug 配置用经摘要校验的 SDK 复用原有回归；普通本地 CMake 不下载依赖。分发使用静态 Fluent-Qt 的构建时须随包提供 SDK 的许可、第三方声明及对应许可文件。
+GitHub CI 的 Debug 和 Release 配置用经摘要校验的 SDK 复用原有回归；普通本地 CMake 不下载依赖。分发使用静态 Fluent-Qt 的构建时须随包提供 SDK 的许可、第三方声明及对应许可文件。
 
 ## 单独运行 Qt 演示壳
 

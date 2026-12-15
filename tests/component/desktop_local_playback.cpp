@@ -1,3 +1,4 @@
+#include <QAbstractItemModel>
 #include <QAccessible>
 #include <QApplication>
 #include <QButtonGroup>
@@ -12,10 +13,13 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
 #include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
@@ -3136,14 +3140,28 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
     auto*      recent{widget(std::type_identity<QListWidget>{}, "homeRecentPlays")};
     pages->setCurrentIndex(2);
     REQUIRE(wait_for([&] { return favorite->isEnabled(); }));
+    auto* search{widget(std::type_identity<QLineEdit>{}, "desktopSearch")};
+    auto* suggestions{search->property("suggestionModel").value<QAbstractItemModel*>()};
+    REQUIRE(suggestions);
+    QTest::keyClicks(search, "original");
+    REQUIRE(suggestions->rowCount() > 0);
+    const auto hasFavorite{[&] {
+        for (int i{}; i < suggestions->rowCount(); ++i)
+            if (suggestions->index(i, 0).data().toString().contains(QStringLiteral("Favorites")))
+                return true;
+        return false;
+    }};
+    CHECK_FALSE(hasFavorite());
     favorite->click();
     REQUIRE(wait_for([&] { return list->count() == 1 && history->isEnabled(); }));
+    CHECK(hasFavorite());
     pages->setCurrentIndex(0);
     REQUIRE(wait_for([&] { return recent->isVisible() && recent->count() == 1; }));
     pages->setCurrentIndex(2);
     REQUIRE(wait_for([&] { return list->count() == 1 && history->isEnabled(); }));
     history->click();
     REQUIRE(wait_for([&] { return history->isEnabled() && !history->isChecked(); }));
+    CHECK(suggestions->rowCount() == 0);
 
     /* en: Block the Database lane before two route reads, then leave Favorites before its receipt.
      * zh_CN: 在两次路由读取前阻塞 Database 域，并在收藏页回执前切离。 */
@@ -3356,7 +3374,7 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
     REQUIRE(shell.shutdown());
 }
 
-TEST_CASE("desktop global font size survives restart but lyrics size resets")
+TEST_CASE("desktop global font size survives restart but lyrics size resets", "[desktop-settings]")
 {
     const QTemporaryDir directory;
     REQUIRE(directory.isValid());
@@ -3448,7 +3466,10 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
         REQUIRE(lyricsSize);
         CHECK(lyricsSize->currentText() == QStringLiteral("Medium"));
         using Theme = domain::AppearanceTheme;
-        auto* theme{window->findChild<QComboBox*>(QStringLiteral("desktopTheme"))};
+        auto* theme{window->findChild<QPushButton*>(QStringLiteral("desktopTheme"))};
+        auto* menu{window->findChild<QMenu*>(QStringLiteral("themeMenu"))};
+        REQUIRE(menu);
+        REQUIRE(menu->actions().size() == 4);
         auto* choices{window->findChild<QButtonGroup*>(QStringLiteral("settingsThemeChoices"))};
         REQUIRE(theme);
         REQUIRE(choices);
@@ -3456,10 +3477,13 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
             const auto appearance{session.appearance()};
             REQUIRE(appearance);
             CHECK(appearance->theme_ == expected);
-            CHECK(theme->currentIndex() == static_cast<int>(expected));
+            CHECK(menu->actions().at(static_cast<int>(expected))->isChecked());
             CHECK(choices->checkedId() == static_cast<int>(expected));
         }};
         check_theme(restart ? Theme::Dark : Theme::System);
+        auto* accessibility{window->findChild<QWidget*>(QStringLiteral("settingsAccessibilityMode"))};
+        REQUIRE(accessibility);
+        CHECK(accessibility->property("isOn").toBool() == restart);
         using Motion = domain::ReducedMotion;
         auto* motion{window->findChild<QComboBox*>(QStringLiteral("settingsReducedMotion"))};
         auto* reduce{window->findChild<QCheckBox*>(QStringLiteral("fullscreenReduceMotion"))};
@@ -3501,7 +3525,11 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
             REQUIRE((pages && settings && expand && status));
             theme->setFocus();
             REQUIRE(wait_for([&] { return theme->hasFocus(); }));
-            QTest::keyClick(theme, Qt::Key_Down);
+            QTest::keyClick(theme, Qt::Key_Space);
+            REQUIRE(wait_for([&] { return menu->isVisible(); }));
+            QTest::keyClick(menu, Qt::Key_Down);
+            QTest::keyClick(menu, Qt::Key_Return);
+            REQUIRE_FALSE(menu->isVisible());
             check_theme(Theme::System);
             REQUIRE(wait_for([&] { return choices->checkedId() == static_cast<int>(Theme::Light); }));
             check_theme(Theme::Light);
@@ -3511,9 +3539,10 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
             REQUIRE(dark->isVisible());
             dark->click();
             check_theme(Theme::Light);
-            REQUIRE(wait_for([&] { return theme->currentIndex() == static_cast<int>(Theme::Dark); }));
+            REQUIRE(wait_for([&] { return menu->actions().at(static_cast<int>(Theme::Dark))->isChecked(); }));
             check_theme(Theme::Dark);
             REQUIRE(motion->isVisible());
+            window->activateWindow();
             motion->setFocus();
             REQUIRE(wait_for([&] { return motion->hasFocus(); }));
             QTest::keyClick(motion, Qt::Key_Down);
@@ -3553,7 +3582,14 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
             CHECK(feedback->isVisible());
             check_theme(Theme::Dark);
             check_motion(Motion::Off);
+            accessibility->setFocus();
+            QTest::keyClick(accessibility, Qt::Key_Space);
+            REQUIRE(feedback->text().contains(QStringLiteral("Saving")));
+            REQUIRE(wait_for([&] { return feedback->text().contains(QStringLiteral("could not be saved")); }));
+            CHECK_FALSE(accessibility->property("isOn").toBool());
             REQUIRE(sqlite3_exec(db.get(), "DROP TRIGGER reject_motion", nullptr, nullptr, nullptr) == SQLITE_OK);
+            QTest::keyClick(accessibility, Qt::Key_Space);
+            REQUIRE(wait_for([&] { return accessibility->property("isOn").toBool(); }));
         }
         else
         {
@@ -3569,7 +3605,337 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
     }
 }
 
-TEST_CASE("desktop settings focus rings meet UI-08 across themes")
+TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[desktop-settings]")
+{
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    const fixture::FixtureKey  key{1};
+    auto                       output{std::make_unique<RecordingOutput>()};
+    auto&                      device{*output};
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory.path().toStdString()};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    auto* search{window->findChild<QLineEdit*>(QStringLiteral("desktopSearch"))};
+    auto* skin{window->findChild<QPushButton*>(QStringLiteral("desktopTheme"))};
+    auto* menu{window->findChild<QMenu*>(QStringLiteral("themeMenu"))};
+    auto* more{window->findChild<QPushButton*>(QStringLiteral("settingsAppMenu"))};
+    REQUIRE((search && skin && menu && more));
+    CHECK_FALSE(more->isVisible());
+    const auto caption{[&](const QString& name) -> QPushButton* {
+        for (auto* button : window->findChildren<QPushButton*>())
+            if (button->isVisible() && button->accessibleName() == name)
+                return button;
+        return nullptr;
+    }};
+    REQUIRE(caption(QStringLiteral("Minimize")));
+    REQUIRE(caption(QStringLiteral("Maximize")));
+    REQUIRE(caption(QStringLiteral("Close")));
+    if (QApplication::platformName() == QStringLiteral("offscreen"))
+    {
+        caption(QStringLiteral("Maximize"))->click();
+        REQUIRE(wait_for([&] { return window->isMaximized() && caption(QStringLiteral("Restore")); }));
+        caption(QStringLiteral("Restore"))->click();
+        REQUIRE(wait_for([&] { return !window->isMaximized(); }));
+        caption(QStringLiteral("Minimize"))->click();
+        REQUIRE(wait_for([&] { return window->isMinimized(); }));
+        window->showNormal();
+        window->activateWindow();
+        REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    }
+    for (int width : {960, 1280})
+    {
+        window->resize(width, 650);
+        QApplication::processEvents();
+        CHECK(std::abs(search->mapTo(window, search->rect().center()).x() - width / 2) <= 2);
+        CHECK(search->isVisible());
+        CHECK(skin->isVisible());
+    }
+    QTest::mouseClick(skin, Qt::LeftButton);
+    REQUIRE(wait_for([&] { return menu->isVisible(); }));
+    REQUIRE(menu->actions().size() == 4);
+    if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_HEADER_CAPTURE")}; !path.isEmpty())
+    {
+        QTest::qWait(300);
+        REQUIRE(window->grab().save(path + QStringLiteral("-window.png")));
+        REQUIRE(menu->grab().save(path + QStringLiteral("-menu.png")));
+    }
+    QTest::keyClick(menu, Qt::Key_Escape);
+    REQUIRE_FALSE(menu->isVisible());
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    QFile tokens{QStringLiteral(":/toneferry/design/tokens/toneferry-tokens.json")};
+    REQUIRE(tokens.open(QIODevice::ReadOnly));
+    const auto design{QJsonDocument::fromJson(tokens.readAll()).object()};
+    const auto themes{design.value("themes").toObject()};
+    auto*      header{window->findChild<QFrame*>(QStringLiteral("shellHeader"))};
+    auto*      player{window->findChild<QFrame*>(QStringLiteral("playbackControls"))};
+    auto*      navigation{window->findChild<QFrame*>(QStringLiteral("workspaceNavigation"))};
+    auto*      expand{window->findChild<QPushButton*>(QStringLiteral("openFullscreenPlayback"))};
+    auto*      back{window->findChild<QPushButton*>(QStringLiteral("closeFullscreenPlayback"))};
+    REQUIRE((header && player && navigation && expand && back));
+    using Theme = domain::AppearanceTheme;
+    for (const auto& [mode, name] : {
+             std::pair{Theme::Light,        "light"       },
+             {Theme::Dark,         "dark"        },
+             {Theme::HighContrast, "highContrast"}
+    })
+    {
+        CAPTURE(name);
+        menu->actions().at(static_cast<int>(mode))->trigger();
+        REQUIRE(wait_for([&] {
+            return session.appearance() && session.appearance()->theme_ == mode &&
+                   menu->actions().at(static_cast<int>(mode))->isChecked();
+        }));
+        const auto colors{themes.value(QLatin1StringView{name}).toObject()};
+        const auto surface{colors.value("surface").toString().toLower()};
+        auto       image{window->grab().toImage()};
+        if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_HEADER_CAPTURE")}; !path.isEmpty())
+            REQUIRE(image.save(path + QStringLiteral("-%1.png").arg(QString::fromLatin1(name))));
+        /* en: Sample empty insets in the composed window; individual widget grabs miss backdrop bleed.
+           zh_CN: 在合成后的窗口内采样空白边距，单独截取控件会漏掉透出的窗口底色。 */
+        const auto sample{[&](QWidget* widget, QPoint point) {
+            return image.pixelColor(widget->mapTo(window, point) * image.devicePixelRatio()).name().toStdString();
+        }};
+        CHECK(sample(header, {10, 20}) == surface.toStdString());
+        auto* minimize{caption(QStringLiteral("Minimize"))};
+        REQUIRE(minimize);
+        CHECK(sample(minimize, {6, 10}) == surface.toStdString());
+        CHECK(sample(player, {8, 10}) == surface.toStdString());
+        CHECK(sample(navigation, {8, 10}) == surface.toStdString());
+        CHECK(sample(search, {search->width() / 2, 5}) ==
+              colors.value("elevatedSurface").toString().toLower().toStdString());
+        expand->click();
+        REQUIRE(back->isVisible());
+        image = window->grab().toImage();
+        const auto stage{design.value("stage").toObject().value("background").toString().toLower()};
+        CHECK(sample(player, {8, 10}) == (mode == Theme::HighContrast ? surface : stage).toStdString());
+        back->click();
+        REQUIRE(skin->isVisible());
+        image = window->grab().toImage();
+        CHECK(sample(player, {8, 10}) == surface.toStdString());
+        CHECK(session.appearance()->theme_ == mode);
+    }
+    QTest::keyClick(window, Qt::Key_Comma, Qt::ControlModifier);
+    REQUIRE(more->isVisible());
+    auto* appMenu{more->findChild<QMenu*>()};
+    REQUIRE(appMenu);
+    more->click();
+    REQUIRE(appMenu->isVisible());
+    CHECK(appMenu->actions().last()->text() == QStringLiteral("Quit"));
+    appMenu->close();
+    auto* add{window->findChild<QPushButton*>(QStringLiteral("addLocalToQueue"))};
+    auto* list{window->findChild<QListWidget*>(QStringLiteral("localPlaybackQueue"))};
+    REQUIRE((add && list));
+    REQUIRE(select_file(*add, QString::fromUtf8(TONE_FERRY_SAMPLE)));
+    REQUIRE(wait_for([&] { return list->count() == 1 && add->isEnabled(); }));
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier);
+    REQUIRE(search->hasFocus());
+    QTest::keyClicks(search, "sample");
+    auto* results{search->property("suggestionModel").value<QAbstractItemModel*>()};
+    REQUIRE(results);
+    REQUIRE(results->rowCount() == 1);
+    CHECK(results->index(0, 0).data().toString().contains(QStringLiteral("sample.flac")));
+    CHECK(device.starts_ == 0);
+    QTest::keyClick(search, Qt::Key_Down);
+    QTest::keyClick(search, Qt::Key_Return);
+    REQUIRE(wait_for([&] { return device.starts_ == 1; }));
+    REQUIRE(caption(QStringLiteral("Close")));
+    caption(QStringLiteral("Close"))->click();
+    REQUIRE(wait_for([&] { return !window->isVisible(); }));
+    REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("desktop search refreshes unchanged input and selects distinct same-name queue items", "[desktop-settings]")
+{
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory.path().toStdString()};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* search{window->findChild<QLineEdit*>(QStringLiteral("desktopSearch"))};
+    auto* add{window->findChild<QPushButton*>(QStringLiteral("addLocalToQueue"))};
+    auto* remove{window->findChild<QPushButton*>(QStringLiteral("removeQueuedItem"))};
+    auto* list{window->findChild<QListWidget*>(QStringLiteral("localPlaybackQueue"))};
+    REQUIRE((search && add && remove && list));
+    window->activateWindow();
+    search->setFocus();
+    REQUIRE(wait_for([&] { return search->hasFocus(); }));
+    QTest::keyClicks(search, "SAME");
+    auto* model{search->property("suggestionModel").value<QAbstractItemModel*>()};
+    REQUIRE(model);
+    const auto suggestions{[&] {
+        QStringList labels;
+        for (int i{}; i < model->rowCount(); ++i)
+            labels.append(model->index(i, 0).data().toString());
+        return labels;
+    }};
+    for (int i : {1, 2})
+    {
+        const auto folder{directory.filePath(QString::number(i))};
+        REQUIRE(QDir{}.mkpath(folder));
+        const auto path{folder + QStringLiteral("/same.flac")};
+        REQUIRE(QFile::copy(QString::fromUtf8(TONE_FERRY_SAMPLE), path));
+        REQUIRE(select_file(*add, path));
+        REQUIRE(wait_for([&] { return list->count() == i && add->isEnabled(); }));
+        CHECK(search->text() == QStringLiteral("SAME"));
+        REQUIRE(suggestions().size() == i);
+    }
+    CHECK(suggestions().first() != suggestions().last());
+    CHECK(device.starts_ == 0);
+    const auto items{session.queue()};
+    REQUIRE(items.size() == 2);
+    for (int row : {1, 0})
+    {
+        window->activateWindow();
+        search->setFocus();
+        REQUIRE(wait_for([&] { return search->hasFocus(); }));
+        search->selectAll();
+        QTest::keyClicks(search, "same");
+        for (int i{}; i <= row; ++i)
+            QTest::keyClick(search, Qt::Key_Down);
+        QTest::keyClick(search, Qt::Key_Return);
+        REQUIRE(wait_for(
+            [&] { return playback.state().snapshot_.queue_.playbackItem_ == items[row].id_ && add->isEnabled(); }));
+    }
+    search->setFocus();
+    search->selectAll();
+    QTest::keyClicks(search, "same");
+    list->setCurrentRow(1);
+    remove->click();
+    REQUIRE(wait_for([&] { return list->count() == 1; }));
+    CHECK(search->text() == QStringLiteral("same"));
+    CHECK(suggestions().filter(QStringLiteral("Queue")).size() == 1);
+    REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("desktop settings enable navigation focus outlines only in accessibility mode", "[desktop-settings]")
+{
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    const fixture::FixtureKey  key{1};
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
+                                       std::make_unique<RecordingOutput>(), directory.path().toStdString()};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    window->resize(GENERATE(960, 1280), 720);
+    QApplication::processEvents();
+    auto* nav{window->findChild<QFrame*>(QStringLiteral("workspaceNavigation"))};
+    REQUIRE(nav);
+    const auto links{nav->findChildren<QPushButton*>()};
+    const auto selected{std::ranges::find_if(links, [](const auto* link) { return link->isChecked(); })};
+    REQUIRE(selected != links.end());
+    auto* home{*selected};
+    auto* expand{window->findChild<QPushButton*>(QStringLiteral("openFullscreenPlayback"))};
+    auto* back{window->findChild<QPushButton*>(QStringLiteral("closeFullscreenPlayback"))};
+    auto* timer{window->findChild<QTimer*>(QStringLiteral("fullscreenControlsIdle"))};
+    REQUIRE((expand && back && timer));
+    const auto edge{[&] {
+        const auto image{home->grab().toImage()};
+        return image.pixelColor(image.width() / 2, 0);
+    }};
+    home->clearFocus();
+    const auto idle{edge()};
+    QTest::mouseClick(home, Qt::LeftButton);
+    CHECK(edge() == idle);
+    REQUIRE(home->hasFocus());
+    const auto clicked{home->grab().toImage()};
+    QTest::keyClick(home, Qt::Key_Tab);
+    auto* next{window->focusWidget()};
+    REQUIRE((next && next != home && nav->isAncestorOf(next)));
+    const auto keyboardFill{next->grab().toImage()};
+    QTest::keyClick(next, Qt::Key_Tab, Qt::ShiftModifier);
+    REQUIRE(home->hasFocus());
+    CHECK(keyboardFill != next->grab().toImage());
+    const auto tabbed{home->grab().toImage()};
+    if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_ACC_CAPTURE")}; !path.isEmpty())
+    {
+        REQUIRE(clicked.save(path + QStringLiteral("-click.png")));
+        REQUIRE(tabbed.save(path + QStringLiteral("-tab.png")));
+    }
+    /* en: A native inner rectangle is invisible to a border-only sample. Compare the entire
+       selected tile after a real keyboard round trip, including its icon and label.
+       zh_CN: 仅采样外边框无法发现原生内框。实际键盘往返后比较整个选中项，包括图标和文字。 */
+    CHECK(clicked == tabbed);
+    const auto settings{std::ranges::find_if(
+        links, [](const auto* button) { return button->accessibleName() == QStringLiteral("Settings"); })};
+    REQUIRE(settings != links.end());
+    for (qsizetype i{}; i < links.size() && !(*settings)->hasFocus(); ++i)
+    {
+        REQUIRE(window->focusWidget());
+        QTest::keyClick(window->focusWidget(), Qt::Key_Tab);
+    }
+    REQUIRE((*settings)->hasFocus());
+    QTest::keyClick(*settings, Qt::Key_Space);
+    REQUIRE((*settings)->isChecked());
+    const auto selectedByKeyboard{(*settings)->grab().toImage()};
+    QTest::mouseClick(*settings, Qt::LeftButton);
+    CHECK((*settings)->grab().toImage() == selectedByKeyboard);
+    if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_ACC_CAPTURE")}; !path.isEmpty())
+        REQUIRE(selectedByKeyboard.save(path + QStringLiteral("-settings-tab.png")));
+    auto* toggle{window->findChild<QWidget*>(QStringLiteral("settingsAccessibilityMode"))};
+    REQUIRE(toggle);
+    CHECK_FALSE(toggle->property("isOn").toBool());
+    for (bool enabled : {true, false})
+    {
+        REQUIRE(wait_for([&] { return QApplication::activeWindow() == window && window->focusWidget(); }));
+        QTest::keyClick(window->focusWidget(), Qt::Key_Comma, Qt::ControlModifier);
+        REQUIRE(toggle->isVisible());
+        auto* category{qobject_cast<QPushButton*>(window->focusWidget())};
+        REQUIRE(category);
+        const auto categoryEdge{[&] {
+            const auto image{category->grab().toImage()};
+            return image.pixelColor(image.width() / 2, 0);
+        }};
+        const auto focused{categoryEdge()};
+        category->clearFocus();
+        CHECK((focused != categoryEdge()) == !enabled);
+        category->setFocus(Qt::TabFocusReason);
+        if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_ACC_CAPTURE")}; !path.isEmpty())
+        {
+            QTest::qWait(250);
+            REQUIRE(window->grab().save(path + (enabled ? QStringLiteral("-off.png") : QStringLiteral("-on.png"))));
+        }
+        QTest::mouseClick(toggle, Qt::LeftButton);
+        REQUIRE(wait_for([&] { return toggle->property("isOn").toBool() == enabled; }));
+        QTest::mouseClick(home, Qt::LeftButton);
+        REQUIRE(home->isChecked());
+        REQUIRE(wait_for([&] { return home->hasFocus(); }));
+        CHECK((edge() != idle) == enabled);
+        home->clearFocus();
+        CHECK(edge() == idle);
+        home->setFocus(Qt::TabFocusReason);
+        CHECK((edge() != idle) == enabled);
+        expand->click();
+        REQUIRE(back->isVisible());
+        CHECK(timer->isActive() == !enabled);
+        back->click();
+        REQUIRE(home->isVisible());
+    }
+    REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("desktop settings focus rings meet UI-08 across themes", "[desktop-settings]")
 {
     const QTemporaryDir directory;
     REQUIRE(directory.isValid());
@@ -3589,6 +3955,10 @@ TEST_CASE("desktop settings focus rings meet UI-08 across themes")
     auto* choices{window->findChild<QButtonGroup*>(QStringLiteral("settingsThemeChoices"))};
     auto* appearance{qobject_cast<QPushButton*>(window->focusWidget())};
     REQUIRE((page && choices && appearance));
+    auto* accessibility{page->findChild<QWidget*>(QStringLiteral("settingsAccessibilityMode"))};
+    REQUIRE(accessibility);
+    QTest::mouseClick(accessibility, Qt::LeftButton);
+    REQUIRE(wait_for([&] { return accessibility->property("isOn").toBool(); }));
     const auto luminance{[](QColor color) {
         const auto linear{[](double c) { return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4); }};
         return 0.2126 * linear(color.redF()) + 0.7152 * linear(color.greenF()) + 0.0722 * linear(color.blueF());
@@ -3716,7 +4086,7 @@ TEST_CASE("desktop settings focus rings meet UI-08 across themes")
     REQUIRE(shell.shutdown());
 }
 
-TEST_CASE("desktop settings categories expose keyboard focus and accessible selection")
+TEST_CASE("desktop settings categories expose keyboard focus and accessible selection", "[desktop-settings]")
 {
     const bool narrow{GENERATE(false, true)};
     CAPTURE(narrow);
@@ -3813,7 +4183,7 @@ TEST_CASE("desktop settings categories expose keyboard focus and accessible sele
     REQUIRE(shell.shutdown());
 }
 
-TEST_CASE("desktop diagnostics checks storage and copies only summary fields")
+TEST_CASE("desktop diagnostics checks storage and copies only summary fields", "[desktop-settings]")
 {
     /* en: Never replace the user's clipboard during a desktop test run.
      * zh_CN: 在真实桌面执行测试时不得覆盖用户剪贴板。
@@ -3871,7 +4241,7 @@ TEST_CASE("desktop diagnostics checks storage and copies only summary fields")
     REQUIRE(shell.shutdown());
 }
 
-TEST_CASE("desktop font size keeps the committed value when storage rejects the write")
+TEST_CASE("desktop font size keeps the committed value when storage rejects the write", "[desktop-settings]")
 {
     const QTemporaryDir directory;
     REQUIRE(directory.isValid());
@@ -3945,7 +4315,7 @@ TEST_CASE("desktop font size keeps the committed value when storage rejects the 
     REQUIRE(shell.shutdown());
 }
 
-TEST_CASE("desktop font size reconciles pending saves with session state", "[font-scale]")
+TEST_CASE("desktop font size reconciles pending saves with session state", "[font-scale][desktop-settings]")
 {
     const QTemporaryDir directory;
     REQUIRE(directory.isValid());

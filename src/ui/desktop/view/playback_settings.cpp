@@ -1,4 +1,5 @@
 #include <QAccessible>
+#include <QAction>
 #include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
@@ -41,13 +42,16 @@
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <FluentQt/components/menus_toolbars/Menu.h>
 
-#ifdef TONE_FERRY_USE_FLUENT_QT
 #include <FluentQt/components/basicinput/Button.h>
 #include <FluentQt/components/basicinput/ComboBox.h>
 #include <FluentQt/components/basicinput/RadioButton.h>
+#include <FluentQt/components/basicinput/ToggleSwitch.h>
 #include <FluentQt/components/foundation/ThemeRegistry.h>
-#endif
+#include <FluentQt/components/textfields/LineEdit.h>
+#include <FluentQt/components/windowing/TitleBar.h>
+#include <FluentQt/components/windowing/Window.h>
 
 import std;
 import ToneFerry.Core.Application;
@@ -107,7 +111,31 @@ void LocalPlaybackView::setup_settings()
     auto* layout{new QVBoxLayout{content}};
     layout->setContentsMargins(28, 22, 28, 22);
     layout->setSpacing(16);
-    layout->addWidget(section_title(text("Settings"), content, 1.85));
+    auto* heading{new QHBoxLayout{}};
+    heading->addWidget(section_title(text("Settings"), content, 1.85));
+    heading->addStretch();
+    auto* more{
+        new ShellButton{QStringLiteral("…"), content}
+    };
+    more->setObjectName(QStringLiteral("settingsAppMenu"));
+    more->setAccessibleName(text("Application menu"));
+    more->setToolTip(more->accessibleName());
+    auto* menu{
+        new fluent::menus_toolbars::FluentMenu{more->accessibleName(), more}
+    };
+    menu->addAction(open_.text(), &open_, &QPushButton::click);
+    menu->addAction(text("About ToneFerry"), this, [this] {
+        QMessageBox::about(this, QStringLiteral("ToneFerry"),
+                           text("ToneFerry %1").arg(QString::fromUtf8(domain::project_version())));
+    });
+    menu->addSeparator();
+    menu->addAction(text("Quit"), this, &QWidget::close);
+    connect(more, &QPushButton::clicked, this, [more, menu, this] {
+        menu->actions().first()->setEnabled(open_.isEnabled());
+        menu->popup(more->mapToGlobal(more->rect().bottomLeft()));
+    });
+    heading->addWidget(more);
+    layout->addLayout(heading);
     auto* columns{new QHBoxLayout{}};
     columns->setSpacing(14);
     layout->addLayout(columns);
@@ -145,26 +173,23 @@ void LocalPlaybackView::setup_settings()
     themeTiles_->setSpacing(8);
     themeChoices_ = new QButtonGroup{themeCard};
     themeChoices_->setObjectName(QStringLiteral("settingsThemeChoices"));
-    for (int index{}; index < theme_.count(); ++index)
+    for (int index{}; index < static_cast<int>(themeActions_.size()); ++index)
     {
         auto* tile{new QFrame{themeCard}};
         tile->setProperty("toneferryThemeTile", true);
         auto* tileLayout{new QHBoxLayout{tile}};
         tileLayout->setContentsMargins(2, 2, 2, 2);
         auto* choice{
-            new ThemeChoice{theme_.itemText(index), tile}
+            new ThemeChoice{themeActions_[index]->text(), tile}
         };
         choice->setMinimumHeight(48);
-#ifndef TONE_FERRY_USE_FLUENT_QT
-        choice->setStyleSheet(QStringLiteral("QRadioButton { padding: 0 10px; spacing: 8px; }"));
-#endif
         tileLayout->addWidget(choice);
         themeChoices_->addButton(choice, index);
         themeTiles_->addWidget(tile, index / 2, index % 2);
         choice->installEventFilter(this);
         connect(choice, &QRadioButton::toggled, tile,
                 [tile](bool checked) { set_frame_state(*tile, "toneferrySelected", checked); });
-        if (index == theme_.currentIndex())
+        if (index == static_cast<int>(appearance_.theme_))
             choice->setChecked(true);
     }
     connect(themeChoices_, &QButtonGroup::idClicked, this, [this](int index) { choose_theme(index); });
@@ -220,6 +245,29 @@ void LocalPlaybackView::setup_settings()
         requested.motion_ = checked ? domain::ReducedMotion::On : domain::ReducedMotion::Off;
         save_appearance(requested);
     });
+    auto* accessibilityRow{new QHBoxLayout{}};
+    auto* label{
+        new QLabel{text("Accessibility mode"), textCard}
+    };
+    label->setWordWrap(true);
+    auto* toggle{new fluent::basicinput::ToggleSwitch{textCard}};
+    accessibilitySwitch_ = toggle;
+    toggle->setObjectName(QStringLiteral("settingsAccessibilityMode"));
+    toggle->setAccessibleName(label->text());
+    toggle->setFocusPolicy(Qt::StrongFocus);
+    toggle->setOnContent(text("On"));
+    toggle->setOffContent(text("Off"));
+    toggle->setToolTip(text("Show navigation focus outlines and keep full-screen playback controls visible."));
+    toggle->setAccessibleDescription(toggle->toolTip());
+    label->setBuddy(toggle);
+    accessibilityRow->addWidget(label, 1);
+    accessibilityRow->addWidget(toggle);
+    textLayout->addLayout(accessibilityRow);
+    connect(toggle, &fluent::basicinput::ToggleSwitch::toggled, this, [this](bool enabled) {
+        auto requested{appearance_};
+        requested.accessibilityMode_ = enabled;
+        save_appearance(requested);
+    });
     appearanceStatus_.setObjectName(QStringLiteral("settingsAppearanceStatus"));
     appearanceStatus_.setWordWrap(true);
     appearanceStatus_.hide();
@@ -273,7 +321,7 @@ void LocalPlaybackView::arrange_theme_tiles(int viewportWidth)
     if (columns == themeTileColumns_)
         return;
     themeTileColumns_ = columns;
-    for (int index{}; index < theme_.count(); ++index)
+    for (int index{}; index < static_cast<int>(themeActions_.size()); ++index)
     {
         auto* tile{themeChoices_->button(index)->parentWidget()};
         themeTiles_->removeWidget(tile);
@@ -519,14 +567,27 @@ void LocalPlaybackView::refresh_settings_source()
 void LocalPlaybackView::apply_appearance(domain::AppearancePreferences committed)
 {
     const bool themeChanged{committed.theme_ != appearance_.theme_};
+    const bool accessibilityChanged{committed.accessibilityMode_ != appearance_.accessibilityMode_};
     appearance_ = committed;
+    /* en: The Fluent switch emits toggled on programmatic changes too. Restore the committed value
+       while saving, and refresh navigation styles only after a successful receipt or reload.
+       zh_CN: Fluent 开关在程序设置时也发出 toggled。保存期间还原已提交值，回执成功或重新加载后才刷新导航样式。 */
+    {
+        const QSignalBlocker blocker{accessibilitySwitch_};
+        static_cast<fluent::basicinput::ToggleSwitch*>(accessibilitySwitch_)->setIsOn(committed.accessibilityMode_);
+    }
+    if (accessibilityChanged)
+    {
+        setProperty("accessibilityMode", committed.accessibilityMode_);
+        stageControls_->set_accessibility_mode(committed.accessibilityMode_);
+    }
     const auto index{static_cast<int>(committed.theme_)};
-    theme_.setCurrentIndex(index);
+    themeActions_[index]->setChecked(true);
     if (auto* choice{themeChoices_->button(index)})
         choice->setChecked(true);
     settingsMotion_.setCurrentIndex(static_cast<int>(committed.motion_));
     reduceStageMotion_.setChecked(committed.motion_ == domain::ReducedMotion::On);
-    if (themeChanged)
+    if (themeChanged || accessibilityChanged)
         update_theme();
 }
 
@@ -573,11 +634,26 @@ void LocalPlaybackView::save_appearance(domain::AppearancePreferences requested)
 
 void LocalPlaybackView::update_theme()
 {
-    const auto index{theme_.currentIndex()};
-    const bool dark{index == 2 || (index == 0 && QApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark)};
-    const auto palette{apply_desktop_theme(*this, index == 3 ? QStringLiteral("highContrast")
-                                                  : dark     ? QStringLiteral("dark")
-                                                             : QStringLiteral("light"))};
+    using enum domain::AppearanceTheme;
+    const bool stage{fullscreen_.isVisible()};
+    const bool dark{
+        stage || appearance_.theme_ == Dark ||
+        (appearance_.theme_ == System && QApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark)};
+    const auto        palette{apply_desktop_theme(*this,
+                                                  appearance_.theme_ == HighContrast ? QStringLiteral("highContrast")
+                                                  : dark                             ? QStringLiteral("dark")
+                                                                                     : QStringLiteral("light"),
+                                                  stage)};
+    const QJsonObject field{
+        {"controlDefault", palette.alternateBase().color().name()  },
+        {"textTertiary",   palette.placeholderText().color().name()}
+    };
+    static_cast<fluent::textfields::LineEdit*>(searchField_)
+        ->setThemeOverrides({
+            {"light",    field},
+            {"dark",     field},
+            {"contrast", field}
+    });
     update_shell_icons(palette);
     /* en: Item brushes use the semantic colors directly; the native view palette can resolve to system blue.
        zh_CN: 列表项画刷直接取语义色，原生视图的调色板可能解析成系统蓝色。 */

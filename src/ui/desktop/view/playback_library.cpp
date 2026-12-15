@@ -19,6 +19,7 @@
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
 #include <QMouseEvent>
@@ -42,12 +43,12 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
-#ifdef TONE_FERRY_USE_FLUENT_QT
 #include <FluentQt/components/basicinput/Button.h>
 #include <FluentQt/components/basicinput/ComboBox.h>
 #include <FluentQt/components/basicinput/RadioButton.h>
 #include <FluentQt/components/foundation/ThemeRegistry.h>
-#endif
+#include <FluentQt/components/windowing/TitleBar.h>
+#include <FluentQt/components/windowing/Window.h>
 
 import std;
 import ToneFerry.Core.Application;
@@ -217,7 +218,12 @@ void LocalPlaybackView::request_library(const LocalLibraryCommand& command)
 {
     if (closing_)
         return;
-    const auto              token{libraryRequests_.begin()};
+    const auto token{libraryRequests_.begin()};
+    const bool privacyChange{std::holds_alternative<SetLocalHistory>(command) ||
+                             std::holds_alternative<ClearLocalHistory>(command)};
+    searchVM_.begin_library(token, privacyChange);
+    if (privacyChange)
+        searchField_->clear();
     const QPointer<QWidget> focus{pages_.currentWidget() == &libraryPage_ ? libraryPage_.focusWidget() : nullptr};
     if (focus && libraryControls_.isAncestorOf(focus))
         libraryStatus_.setFocus();
@@ -231,6 +237,10 @@ void LocalPlaybackView::request_library(const LocalLibraryCommand& command)
         const auto receipt{window->libraryRequests_.finish(token)};
         if (receipt.idle_)
             window->libraryPump_.stop();
+        /* en: Search spans routes. A route change alone must not discard the newest global data.
+           zh_CN: 搜索跨路由共享；仅因切页不能丢弃最新的全局数据。 */
+        if (result && window->searchVM_.apply_library(token, *result))
+            window->refresh_search();
         /* en: Old page receipts may settle writes but cannot update the new page, focus or playback.
          * zh_CN: 旧页面的回执可结清写入，但不能更新新页面、焦点或播放。 */
         if (!receipt.current_)
