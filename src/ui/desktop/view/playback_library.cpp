@@ -107,7 +107,14 @@ void LocalPlaybackView::setup_library()
     clearHistory_.setObjectName(QStringLiteral("clearPlayHistory"));
     controls->addWidget(&recordHistory_);
     controls->addWidget(&clearHistory_);
-    layout->addWidget(&libraryControls_);
+    /* en: Scroll the actions and lists together, leaving feedback outside the disabled controls.
+       zh_CN: 操作和列表一起滚动，反馈留在可禁用的控件组之外。 */
+    auto* scroll{new QScrollArea{&libraryPage_}};
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    libraryControls_.setObjectName(QStringLiteral("libraryContent"));
+    scroll->setWidget(&libraryControls_);
+    layout->addWidget(scroll);
     libraryStatus_.setWordWrap(true);
     libraryStatus_.setFocusPolicy(Qt::ClickFocus);
     layout->addWidget(&libraryStatus_);

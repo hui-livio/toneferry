@@ -16,6 +16,8 @@
 #include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSlider>
 #include <QTabWidget>
 #include <QTemporaryDir>
@@ -765,11 +767,22 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     const std::filesystem::path directory{profile.path().toStdString()};
     const auto                  lock{arch::InstanceLock::acquire(directory)};
     REQUIRE(lock);
-    const auto music{profile.filePath(QStringLiteral("Song.flac"))};
-    const auto sidecar{profile.filePath(QStringLiteral("Song.lrc"))};
+    const auto song{QStringLiteral(
+        "Moonlight Sonata - Beethoven - Piano Sonata No. 14 in C-Sharp Minor, Op. 27 No. 2 - First Movement")};
+    const auto music{profile.filePath(song + QStringLiteral(".flac"))};
+    const auto sidecar{profile.filePath(song + QStringLiteral(".lrc"))};
     const auto other{profile.filePath(QStringLiteral("Other.flac"))};
+    const auto plain{profile.filePath(QStringLiteral("Plain.flac"))};
+    const auto plainSidecar{profile.filePath(QStringLiteral("Plain.lrc"))};
     REQUIRE(QFile::copy(QStringLiteral(TONE_FERRY_SAMPLE), music));
     REQUIRE(QFile::copy(QStringLiteral(TONE_FERRY_SAMPLE), other));
+    REQUIRE(QFile::copy(QStringLiteral(TONE_FERRY_SAMPLE), plain));
+    {
+        std::ofstream file{plainSidecar.toStdString()};
+        REQUIRE(file << "纯文本第一行\n");
+        for (int line{2}; line <= 24; ++line)
+            REQUIRE(file << "纯文本第" << line << "行\n");
+    }
     {
         std::ofstream file{sidecar.toStdString()};
         REQUIRE(file << "[00:01]明示歌词\n[00:01.200]第二行");
@@ -885,17 +898,46 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
                progress->value() == 1100 && lines->item(1)->font().bold();
     }));
     auto* timing{window->findChild<QPushButton*>(QStringLiteral("fullscreenLyricsTiming"))};
-    auto* offsetPanel{window->findChild<QWidget*>(QStringLiteral("fullscreenLyricsOffsetPanel"))};
+    auto* size{window->findChild<QComboBox*>(QStringLiteral("fullscreenLyricsSize"))};
+    auto* offsetPanel{window->findChild<QScrollArea*>(QStringLiteral("fullscreenLyricsOffsetPanel"))};
     auto* offsetValue{window->findChild<QLabel*>(QStringLiteral("fullscreenLyricsOffset"))};
     auto* offsetStatus{window->findChild<QLabel*>(QStringLiteral("fullscreenLyricsOffsetStatus"))};
     auto* later{window->findChild<QPushButton*>(QStringLiteral("fullscreenLyricsLater"))};
     auto* reset{window->findChild<QPushButton*>(QStringLiteral("fullscreenLyricsOffsetReset"))};
-    REQUIRE((timing && offsetPanel && offsetValue && offsetStatus && later && reset));
+    REQUIRE((timing && size && offsetPanel && offsetValue && offsetStatus && later && reset));
     REQUIRE(timing->isVisible());
-    timing->click();
+    window->activateWindow();
+    timing->setFocus();
+    REQUIRE(wait_for([&] { return timing->hasFocus(); }));
+    QTest::keyClick(timing, Qt::Key_Space);
     REQUIRE(offsetPanel->isVisible());
-    CHECK(offsetValue->text() == QStringLiteral("Lyrics offset: +125 ms"));
+    REQUIRE(size->hasFocus());
+    CHECK_FALSE(size->accessibleName().isEmpty());
+    REQUIRE(size->count() == 3);
+    REQUIRE(size->currentIndex() == 1);
+    const auto fontSize{[](const QFont& font) {
+        return font.pixelSize() > 0 ? static_cast<double>(font.pixelSize()) : font.pointSizeF();
+    }};
+    const auto medium{fontSize(lines->font())};
     const auto editStarts{device.starts_.load()};
+    const auto lyricsRevision{playback.state().lyrics_.revision_};
+    QTest::keyClick(size, Qt::Key_Up);
+    REQUIRE(size->currentIndex() == 0);
+    CHECK(fontSize(lines->font()) < medium);
+    QTest::keyClick(size, Qt::Key_Down);
+    CHECK(size->currentIndex() == 1);
+    CHECK(fontSize(lines->font()) == medium);
+    QTest::keyClick(size, Qt::Key_Down);
+    REQUIRE(size->currentIndex() == 2);
+    const auto large{fontSize(lines->font())};
+    CHECK(large > medium);
+    CHECK(fontSize(lines->item(1)->font()) == large);
+    CHECK(lines->item(1)->font().bold());
+    CHECK(playback.state().lyrics_.revision_ == lyricsRevision);
+    CHECK(playback.state().snapshot_.state_ == Paused);
+    CHECK(progress->value() == 1100);
+    CHECK(device.starts_ == editStarts);
+    CHECK(offsetValue->text() == QStringLiteral("Lyrics offset: +125 ms"));
     REQUIRE(sqlite3_exec(db.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK);
     later->click();
     CHECK(offsetValue->text() == QStringLiteral("Lyrics offset: +125 ms"));
@@ -927,6 +969,19 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     }));
     REQUIRE(*current);
     CHECK((*current)->offsetMs_ == 0);
+    /* en: At 1100 ms, −100 ms lands exactly on the first timestamp; one more step precedes it.
+       zh_CN: 播放位置为 1100 ms 时，−100 ms 恰好命中首句，再调一步就早于首句。 */
+    later->click();
+    REQUIRE(wait_for([&] { return offsetValue->text() == QStringLiteral("Lyrics offset: -100 ms"); }));
+    CHECK(lines->item(0)->font().bold());
+    later->click();
+    REQUIRE(wait_for([&] { return offsetValue->text() == QStringLiteral("Lyrics offset: -200 ms"); }));
+    CHECK_FALSE(playback.state().lyrics_.currentLine_);
+    CHECK_FALSE(lines->item(0)->font().bold());
+    CHECK_FALSE(lines->item(1)->font().bold());
+    reset->click();
+    REQUIRE(wait_for(
+        [&] { return offsetValue->text() == QStringLiteral("Lyrics offset: 0 ms") && lines->item(0)->font().bold(); }));
     CHECK(device.starts_ == editStarts);
     CHECK(progress->value() == 1100);
     window->activateWindow();
@@ -934,7 +989,15 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     auto* openQueue{window->findChild<QPushButton*>(QStringLiteral("openPlaybackQueue"))};
     auto* queuePanel{window->findChild<QWidget*>(QStringLiteral("fullscreenQueuePanel"))};
     auto* queueRows{window->findChild<QListWidget*>(QStringLiteral("fullscreenQueueList"))};
-    REQUIRE((openQueue && queuePanel && queueRows));
+    auto* source{window->findChild<QPushButton*>(QStringLiteral("fullscreenTrackSource"))};
+    auto* files{window->findChild<QListWidget*>(QStringLiteral("fullscreenSourceList"))};
+    REQUIRE((openQueue && queuePanel && queueRows && source && files));
+    source->click();
+    REQUIRE(files->isVisible());
+    CHECK_FALSE(offsetPanel->isVisible());
+    timing->click();
+    CHECK_FALSE(files->isVisible());
+    CHECK(offsetPanel->isVisible());
     openQueue->click();
     CHECK(queuePanel->isVisible());
     CHECK_FALSE(offsetPanel->isVisible());
@@ -962,6 +1025,47 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     CHECK(progress->value() == 1100);
     CHECK(window->findChildren<QSlider*>(QStringLiteral("playbackProgress")).size() == 1);
     CHECK(device.starts_ == startsAtExit);
+    auto* scale{window->findChild<QComboBox*>(QStringLiteral("fontScale"))};
+    REQUIRE((scale && scale->isEnabled()));
+    const auto initialWindowFont{fontSize(window->font())};
+    scale->setFocus();
+    QTest::keyClick(scale, Qt::Key_End);
+    REQUIRE(wait_for([&] { return session.font_scale() == 200 && scale->isEnabled(); }));
+    CHECK(fontSize(window->font()) == 2 * initialWindowFont);
+    window->resize(960, 600);
+    REQUIRE(wait_for([&] { return pause->height() >= pause->minimumSizeHint().height(); }));
+    expand->click();
+    REQUIRE(wait_for([&] { return timing->isVisible() && lines->count() == 2; }));
+    timing->click();
+    REQUIRE(wait_for([&] { return size->hasFocus(); }));
+    auto* earlier{window->findChild<QPushButton*>(QStringLiteral("fullscreenLyricsEarlier"))};
+    auto* heading{window->findChild<QLabel*>(QStringLiteral("fullscreenTrackTitle"))};
+    REQUIRE((earlier && heading));
+    QApplication::processEvents();
+    if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_TIMING_CAPTURE")}; !path.isEmpty())
+        REQUIRE(window->grab().save(path));
+    CHECK(window->size() == QSize(960, 600));
+    CHECK_FALSE(offsetPanel->horizontalScrollBar()->isVisible());
+    CHECK(size->visibleRegion().boundingRect() == size->rect());
+    for (auto* action : {later, reset, earlier})
+    {
+        CHECK(action->height() >= action->minimumSizeHint().height());
+        CHECK(action->width() >= action->minimumSizeHint().width());
+    }
+    CHECK(pause->height() >= pause->minimumSizeHint().height());
+    CHECK(heading->height() >= heading->fontMetrics().height());
+    CHECK(lines->viewport()->height() >= lines->sizeHintForRow(0));
+    CHECK(lines->item(0)->font().bold());
+    CHECK(progress->value() == 1100);
+    CHECK(device.starts_ == startsAtExit);
+    for (int step{}; step < 4 && !earlier->hasFocus(); ++step)
+        QTest::keyClick(window->focusWidget(), Qt::Key_Tab);
+    REQUIRE(earlier->hasFocus());
+    CHECK(earlier->visibleRegion().boundingRect() == earlier->rect());
+    QTest::keyClick(earlier, Qt::Key_Escape);
+    REQUIRE(timing->hasFocus());
+    QTest::keyClick(timing, Qt::Key_Escape);
+    REQUIRE(expand->hasFocus());
     pause->click();
     REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == Playing; }));
     const auto startsBeforeChange{device.starts_.load()};
@@ -1015,6 +1119,56 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     CHECK_FALSE(lines->isVisible());
     CHECK_FALSE(timing->isVisible());
     CHECK(device.starts_ == startsBeforeChange + 1);
+    source->click();
+    REQUIRE(files->isVisible());
+    REQUIRE(files->count() == 1);
+    CHECK(files->item(0)->text() == QStringLiteral("Other"));
+    REQUIRE(session.open_file(plain.toStdString(), "Plain", arch::LocalFileLifetime::UserSelection,
+                              std::filesystem::path{plainSidecar.toStdString()}));
+    REQUIRE(wait_for([&] { return session.poll().state_ == Playing && device.starts_ == startsBeforeChange + 2; }));
+    REQUIRE(wait_for([&] { return lines->isVisible() && lyricsStatus->text() == QStringLiteral("Unsynced lyrics"); }));
+    REQUIRE(lines->count() == 24);
+    REQUIRE(files->count() == 1);
+    CHECK(files->item(0)->text() == QStringLiteral("Plain"));
+    CHECK(lines->item(0)->text() == QStringLiteral("纯文本第一行"));
+    CHECK_FALSE(lines->item(0)->font().bold());
+    timing->click();
+    REQUIRE(size->isVisible());
+    CHECK(size->currentIndex() == 2);
+    CHECK(fontSize(lines->font()) == 2 * large);
+    CHECK_FALSE(offsetValue->isVisible());
+    CHECK_FALSE(later->isVisible());
+    CHECK(device.starts_ == startsBeforeChange + 2);
+    timing->click();
+    pause->click();
+    REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == Paused && progress->isEnabled(); }));
+    auto* scroll{lines->verticalScrollBar()};
+    REQUIRE(scroll->maximum() > 0);
+    scroll->triggerAction(QAbstractSlider::SliderPageStepAdd);
+    const auto readingPosition{scroll->value()};
+    REQUIRE(readingPosition > 0);
+    for (const int target : {1400, 200})
+    {
+        progress->setValue(target);
+        REQUIRE(wait_for([&] {
+            return playback.state().snapshot_.state_ == Paused &&
+                   playback.state().snapshot_.positionMs_ == static_cast<std::uint32_t>(target) &&
+                   progress->isEnabled();
+        }));
+        CHECK(scroll->value() == readingPosition);
+        CHECK_FALSE(playback.state().lyrics_.currentLine_);
+        for (int row{}; row < lines->count(); ++row)
+            CHECK_FALSE(lines->item(row)->font().bold());
+    }
+    /* en: Outlast the five-second manual-scroll grace period before testing live progress.
+       zh_CN: 等手动滚动的五秒保护期结束后，再检查实际播放进度推进时的行为。 */
+    QTest::qWait(5500);
+    pause->click();
+    REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == Playing; }));
+    device.consume_ = 4800;
+    REQUIRE(wait_for([&] { return playback.state().snapshot_.positionMs_ >= 300; }));
+    CHECK(scroll->value() == readingPosition);
+    CHECK_FALSE(playback.state().lyrics_.currentLine_);
     using tone_ferry::core::application::PluginViewState;
     REQUIRE(session.plugins().set_local_source_enabled(false));
     REQUIRE(wait_for([&] {
@@ -1022,6 +1176,376 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
         return session.plugins().local_source_state() == PluginViewState::Disabled;
     }));
     CHECK(cached_files() == 0);
+    REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("UI-14 keeps navigation and inline volume usable across desktop breakpoints", "[desktop-fullscreen-controls]")
+{
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const auto directory{std::filesystem::path{profile.path().toStdString()}};
+    const auto lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey  key{1};
+    auto                       output{std::make_unique<RecordingOutput>()};
+    auto&                      device{*output};
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    auto* frame{window->findChild<QFrame*>(QStringLiteral("playbackControls"))};
+    auto* nav{window->findChild<QFrame*>(QStringLiteral("workspaceNavigation"))};
+    auto* volume{window->findChild<QSlider*>(QStringLiteral("playbackVolume"))};
+    auto* scale{window->findChild<QComboBox*>(QStringLiteral("fontScale"))};
+    auto* expand{window->findChild<QPushButton*>(QStringLiteral("openFullscreenPlayback"))};
+    auto* back{window->findChild<QPushButton*>(QStringLiteral("closeFullscreenPlayback"))};
+    auto* volumeIcon{frame ? frame->findChild<QLabel*>(QStringLiteral("playbackVolumeIcon")) : nullptr};
+    REQUIRE((frame && nav && volume && volumeIcon && scale && expand && back));
+    CHECK_FALSE(volumeIcon->pixmap().isNull());
+    const auto links{nav->findChildren<QPushButton*>()};
+    REQUIRE(links.size() == 5);
+    CHECK(window->minimumSize() == QSize(960, 600));
+    window->resize(800, 480);
+    REQUIRE(window->size() == QSize(960, 600));
+    for (const int percent : {100, 200})
+    {
+        if (percent == 200)
+        {
+            scale->setFocus();
+            QTest::keyClick(scale, Qt::Key_End);
+            REQUIRE(wait_for([&] { return session.font_scale() == 200 && scale->isEnabled(); }));
+            auto* stop{frame->findChild<QPushButton*>(QStringLiteral("stopPlayback"))};
+            REQUIRE(stop);
+            REQUIRE(wait_for([&] {
+                return expand->height() >= expand->minimumSizeHint().height() &&
+                       stop->width() >= stop->minimumSizeHint().width();
+            }));
+        }
+        volume->setFocus();
+        for (const int width : {1280, 1200, 1199, 1099, 1023, 960, 1280})
+        {
+            CAPTURE(percent, width);
+            window->resize(width, 600);
+            QApplication::processEvents();
+            if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_BREAKPOINT_CAPTURE")}; !path.isEmpty())
+                REQUIRE(window->grab().save(QStringLiteral("%1-%2-%3.png").arg(path).arg(percent).arg(width)));
+            REQUIRE(window->size() == QSize(width, 600));
+            CHECK((nav->width() == 64) == (width < 1200));
+            for (auto* link : links)
+            {
+                CHECK(link->isVisible());
+                CHECK_FALSE(link->accessibleName().isEmpty());
+                CHECK_FALSE(link->icon().isNull());
+                CHECK(link->toolTip() == link->accessibleName());
+                CHECK(link->text() == (width < 1200 ? QString{} : link->accessibleName()));
+                CHECK(nav->rect().contains(link->geometry()));
+            }
+            CHECK(volume->hasFocus());
+            CHECK(frame->isAncestorOf(volume));
+            CHECK(volumeIcon->isVisible());
+            CHECK(volume->visibleRegion().boundingRect() == volume->rect());
+            CHECK(volume->width() >= volume->minimumSizeHint().width());
+            for (auto* control : frame->findChildren<QWidget*>())
+            {
+                if (!control->isVisible() ||
+                    (!qobject_cast<QAbstractButton*>(control) && !qobject_cast<QComboBox*>(control)))
+                    continue;
+                CAPTURE(control->objectName().toStdString());
+                CHECK(control->visibleRegion().boundingRect() == control->rect());
+                CHECK(control->width() >= control->minimumSizeHint().width());
+                CHECK(control->height() >= control->minimumSizeHint().height());
+            }
+            if (width == 960)
+            {
+                expand->click();
+                QApplication::processEvents();
+                CHECK_FALSE(nav->isVisible());
+                CHECK(volume->visibleRegion().boundingRect() == volume->rect());
+                back->click();
+                volume->setFocus();
+            }
+        }
+    }
+    CHECK(device.starts_ == 0);
+    device.manualDrain_ = true;
+    auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
+    auto* pause{frame->findChild<QPushButton*>(QStringLiteral("pausePlayback"))};
+    auto* title{frame->findChild<QLabel*>(QStringLiteral("playbackTitle"))};
+    auto* library{window->findChild<QPushButton*>(QStringLiteral("openLocalLibrary"))};
+    auto* recent{window->findChild<QListWidget*>(QStringLiteral("localRecentPlays"))};
+    auto* add{window->findChild<QPushButton*>(QStringLiteral("addLocalFavorite"))};
+    auto* clear{window->findChild<QPushButton*>(QStringLiteral("clearPlayHistory"))};
+    REQUIRE((open && pause && title && library && recent && add && clear));
+    const bool unbroken{GENERATE(false, true)};
+    const auto name{unbroken ? QString(180, QChar{'W'}) + QStringLiteral(".flac")
+                             : QStringLiteral("Moonlight Sonata - Beethoven - Piano Sonata No. 14 in C-Sharp Minor, "
+                                              "Op. 27 No. 2 - First Movement.flac")};
+    const auto file{profile.filePath(name)};
+    REQUIRE(QFile::copy(QStringLiteral(TONE_FERRY_SAMPLE), file));
+    REQUIRE(select_file(*open, file));
+    REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == arch::LocalPlaybackState::Playing; }));
+    if (unbroken)
+    {
+        auto* entry{frame->findChild<QPushButton*>(QStringLiteral("openFullscreenFromTitle"))};
+        REQUIRE(entry);
+        CHECK(entry->accessibleName().contains(name));
+        CHECK(entry->toolTip().contains(name));
+        CHECK(title->text().endsWith(QChar{0x2026}));
+        CHECK(title->fontMetrics().horizontalAdvance(title->text()) <= title->width());
+    }
+    else
+    {
+        pause->click();
+        REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == arch::LocalPlaybackState::Paused; }));
+        for (const int width : {960, 1280, 960})
+        {
+            CAPTURE(width);
+            window->resize(width, 600);
+            QApplication::processEvents();
+            if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_BREAKPOINT_CAPTURE")}; !path.isEmpty())
+                REQUIRE(window->grab().save(QStringLiteral("%1-title-%2.png").arg(path).arg(width)));
+            CHECK(title->text() == name);
+            CHECK(title->height() >= title->heightForWidth(title->width()));
+        }
+        library->click();
+        REQUIRE(wait_for([&] { return recent->count() == 1 && add->isEnabled() && clear->isEnabled(); }));
+        QApplication::processEvents();
+        CHECK(recent->viewport()->height() >= recent->sizeHintForRow(0));
+        for (auto* action : {add, clear})
+            CHECK(action->height() >= action->minimumSizeHint().height());
+        window->activateWindow();
+        add->setFocus();
+        REQUIRE(wait_for([&] { return add->hasFocus(); }));
+        for (int step{}; step < 5 && !clear->hasFocus(); ++step)
+            QTest::keyClick(window->focusWidget(), Qt::Key_Tab);
+        REQUIRE(clear->hasFocus());
+        CHECK(clear->visibleRegion().boundingRect() == clear->rect());
+        if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_BREAKPOINT_CAPTURE")}; !path.isEmpty())
+            REQUIRE(window->grab().save(path + QStringLiteral("-favorites.png")));
+        CHECK(device.starts_ == 1);
+    }
+    REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("UI-18 preserves inline volume and mute across fullscreen transitions", "[desktop-fullscreen-controls]")
+{
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const auto directory{std::filesystem::path{profile.path().toStdString()}};
+    const auto lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
+    auto* frame{window->findChild<QFrame*>(QStringLiteral("playbackControls"))};
+    auto* volume{window->findChild<QSlider*>(QStringLiteral("playbackVolume"))};
+    auto* mute{window->findChild<QCheckBox*>(QStringLiteral("playbackMuted"))};
+    auto* expand{window->findChild<QPushButton*>(QStringLiteral("openFullscreenPlayback"))};
+    auto* back{window->findChild<QPushButton*>(QStringLiteral("closeFullscreenPlayback"))};
+    REQUIRE((open && frame && volume && mute && expand && back));
+    window->resize(960, 600);
+    REQUIRE(select_file(*open, QStringLiteral(TONE_FERRY_SEEK_FIXTURES "/keyboard_seek.flac")));
+    const auto& state{playback.state().snapshot_};
+    REQUIRE(wait_for([&] { return state.state_ == arch::LocalPlaybackState::Playing && volume->isEnabled(); }));
+    const auto item{state.queue_.playbackItem_};
+    REQUIRE(item);
+    REQUIRE(volume->value() == 100);
+    REQUIRE(wait_for([&] { return device.frames_ >= 9600; }));
+    const auto drag{[&](int from, int to) {
+        REQUIRE(frame->isAncestorOf(volume));
+        REQUIRE(volume->visibleRegion().boundingRect() == volume->rect());
+        REQUIRE(mute->visibleRegion().boundingRect() == mute->rect());
+        const auto committed{state.options_.volume_};
+        const auto y{volume->height() / 2};
+        QTest::mousePress(volume, Qt::LeftButton, Qt::NoModifier, {from, y});
+        REQUIRE(volume->isSliderDown());
+        QTest::mouseMove(volume, {to, y});
+        const int preview{volume->sliderPosition()};
+        REQUIRE(preview != volume->value());
+        /* en: Deliver a real snapshot mid-drag. It must neither overwrite the preview nor commit it.
+           zh_CN: 拖动期间交付一次真实快照，不能覆盖预览或提前提交音量。 */
+        const auto position{state.positionMs_};
+        device.consume_ = 4800;
+        REQUIRE(wait_for([&] { return state.positionMs_ > position; }));
+        CHECK(volume->sliderPosition() == preview);
+        CHECK(state.options_.volume_ == committed);
+        CHECK(device.gain_ == committed);
+        CHECK_FALSE(state.queue_.pending_);
+        QTest::mouseRelease(volume, Qt::LeftButton, Qt::NoModifier, {to, y});
+        const auto expected{static_cast<float>(preview) / 100.0F};
+        REQUIRE(wait_for([&] {
+            return volume->isEnabled() && volume->value() == preview && state.options_.volume_ == expected &&
+                   device.gain_ == expected;
+        }));
+        CHECK_FALSE(mute->isChecked());
+        CHECK_FALSE(state.options_.muted_);
+    }};
+    drag(volume->width() - 3, 0);
+    REQUIRE(volume->value() == 0);
+    expand->click();
+    REQUIRE(wait_for([&] { return back->isVisible() && volume->isVisible(); }));
+    drag(2, volume->width() / 2);
+    const auto level{volume->value()};
+    REQUIRE(level > 0);
+    REQUIRE(level < 100);
+    mute->click();
+    REQUIRE(
+        wait_for([&] { return mute->isEnabled() && mute->isChecked() && state.options_.muted_ && device.gain_ == 0; }));
+    CHECK(state.options_.volume_ == static_cast<float>(level) / 100.0F);
+    back->click();
+    REQUIRE(expand->isVisible());
+    CHECK(volume->value() == level);
+    CHECK(mute->isChecked());
+    mute->click();
+    REQUIRE(wait_for([&] { return !state.options_.muted_ && device.gain_ == static_cast<float>(level) / 100.0F; }));
+    CHECK(volume->value() == level);
+    CHECK(state.queue_.playbackItem_ == item);
+    CHECK(state.state_ == arch::LocalPlaybackState::Playing);
+    CHECK(device.starts_ == 1);
+    REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("UI-12 routes playback shortcuts without overriding editors or duplicating seeks",
+          "[desktop-fullscreen-controls]")
+{
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const auto directory{std::filesystem::path{profile.path().toStdString()}};
+    const auto lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
+    auto* pause{window->findChild<QPushButton*>(QStringLiteral("pausePlayback"))};
+    auto* progress{window->findChild<QSlider*>(QStringLiteral("playbackProgress"))};
+    auto* volume{window->findChild<QSlider*>(QStringLiteral("playbackVolume"))};
+    auto* stage{window->findChild<QWidget*>(QStringLiteral("fullscreenPlayback"))};
+    auto* expand{window->findChild<QPushButton*>(QStringLiteral("openFullscreenPlayback"))};
+    auto* back{window->findChild<QPushButton*>(QStringLiteral("closeFullscreenPlayback"))};
+    REQUIRE((open && pause && progress && volume && stage && expand && back));
+    /* en: 40 s of mono 8 kHz, 16-bit silence distinguishes 5 s and 30 s jumps without hitting EOF.
+       zh_CN: 40 秒单声道 8 kHz、16 位静音夹具可区分 5 秒与 30 秒定位，不会直接到达曲尾。 */
+    REQUIRE(select_file(*open, QStringLiteral(TONE_FERRY_SEEK_FIXTURES "/keyboard_seek.flac")));
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    const auto& state{playback.state().snapshot_};
+    REQUIRE(wait_for([&] { return state.state_ == arch::LocalPlaybackState::Playing && progress->isEnabled(); }));
+    REQUIRE(progress->maximum() == 40000);
+    pause->click();
+    REQUIRE(wait_for([&] { return state.state_ == arch::LocalPlaybackState::Paused && progress->isEnabled(); }));
+    const auto pausedWrites{device.writes_.load()};
+    const auto first{state.queue_.playbackItem_};
+    REQUIRE(first);
+    REQUIRE(session.queue_file(TONE_FERRY_SAMPLE, "Second", tone_ferry::core::application::QueueInsertion::Append));
+    REQUIRE(wait_for([&] { return state.queue_.canNext_ && !state.queue_.pending_; }));
+    REQUIRE(session.queue().size() == 2);
+    const auto second{session.queue().back().id_};
+    QLineEdit  editor{window};
+    editor.setText(QStringLiteral("one two"));
+    editor.setCursorPosition(0);
+    editor.show();
+    editor.setFocus();
+    REQUIRE(editor.hasFocus());
+    QTest::keyClick(&editor, Qt::Key_Right, Qt::ControlModifier);
+    CHECK(editor.cursorPosition() == 4);
+    QTest::keyClick(&editor, Qt::Key_Down, Qt::ControlModifier);
+    CHECK(volume->isEnabled());
+    CHECK(state.queue_.playbackItem_ == first);
+    editor.hide();
+    expand->setFocus();
+    QTest::keyClick(expand, Qt::Key_Down, Qt::ControlModifier);
+    REQUIRE(wait_for([&] { return volume->isEnabled() && volume->value() == 95; }));
+    QTest::keyClick(expand, Qt::Key_M, Qt::ControlModifier);
+    REQUIRE(wait_for([&] { return volume->isEnabled() && state.options_.muted_; }));
+    expand->click();
+    REQUIRE(back->hasFocus());
+    QTest::keyClick(back, Qt::Key_M, Qt::ControlModifier);
+    REQUIRE(wait_for([&] { return volume->isEnabled() && !state.options_.muted_; }));
+    CHECK(volume->value() == 95);
+    volume->setFocus();
+    QTest::keyClick(volume, Qt::Key_Up, Qt::ControlModifier);
+    REQUIRE(wait_for([&] { return volume->isEnabled() && volume->value() == 100; }));
+    back->setFocus();
+    QTest::keyClick(back, Qt::Key_Right);
+    CHECK(progress->value() == 0);
+    auto* queue{window->findChild<QPushButton*>(QStringLiteral("openPlaybackQueue"))};
+    auto* rows{window->findChild<QListWidget*>(QStringLiteral("fullscreenQueueList"))};
+    REQUIRE((queue && rows));
+    queue->click();
+    REQUIRE(rows->hasFocus());
+    QTest::keyClick(rows, Qt::Key_Right);
+    CHECK(progress->value() == 0);
+    QTest::keyClick(rows, Qt::Key_Escape);
+    REQUIRE(queue->hasFocus());
+    volume->setFocus();
+    const auto gain{volume->value()};
+    QTest::keyClick(volume, Qt::Key_Left);
+    REQUIRE(wait_for([&] { return volume->isEnabled() && volume->value() == gain - volume->singleStep(); }));
+    CHECK(state.positionMs_ == 0);
+    CHECK(device.starts_ == 1);
+    const auto seek{[&](QWidget* target, Qt::Key key, Qt::KeyboardModifiers modifiers, int expected) {
+        target->setFocus();
+        REQUIRE(target->hasFocus());
+        QTest::keyClick(target, key, modifiers);
+        REQUIRE(progress->value() == expected);
+        REQUIRE(wait_for([&] {
+            return progress->isEnabled() && state.state_ == arch::LocalPlaybackState::Paused &&
+                   state.positionMs_ == static_cast<std::uint32_t>(expected);
+        }));
+    }};
+    back->setFocus();
+    QTest::keyClick(back, Qt::Key_Backtab);
+    REQUIRE(stage->hasFocus());
+    seek(stage, Qt::Key_Right, Qt::NoModifier, 5000);
+    seek(progress, Qt::Key_Right, Qt::ShiftModifier, 35000);
+    seek(stage, Qt::Key_Left, Qt::ShiftModifier, 5000);
+    seek(progress, Qt::Key_Left, Qt::NoModifier, 0);
+    seek(stage, Qt::Key_Right, Qt::ShiftModifier, 30000);
+    seek(stage, Qt::Key_Left, Qt::NoModifier, 25000);
+    seek(stage, Qt::Key_Left, Qt::ShiftModifier, 0);
+    progress->setFocus();
+    QTest::keyClick(progress, Qt::Key_Right, Qt::ControlModifier);
+    REQUIRE(wait_for([&] { return state.queue_.playbackItem_ == second && !state.queue_.pending_; }));
+    CHECK(state.positionMs_ == 0);
+    back->click();
+    queue->click();
+    auto* workspaceRows{window->findChild<QListWidget*>(QStringLiteral("localPlaybackQueue"))};
+    REQUIRE((workspaceRows && workspaceRows->hasFocus()));
+    QTest::keyClick(workspaceRows, Qt::Key_Left, Qt::ControlModifier);
+    REQUIRE(wait_for([&] { return state.queue_.playbackItem_ == first && !state.queue_.pending_; }));
+    CHECK(state.state_ == arch::LocalPlaybackState::Paused);
+    expand->click();
+    CHECK(device.writes_ == pausedWrites);
+    stage->setFocus();
+    QTest::keyClick(stage, Qt::Key_Space);
+    REQUIRE(wait_for([&] { return state.state_ == arch::LocalPlaybackState::Playing; }));
     REQUIRE(shell.shutdown());
 }
 
@@ -1164,10 +1688,17 @@ TEST_CASE("fullscreen queue panel shares committed rows and separates focus from
     auto* routes{window->findChild<QTabWidget*>(QStringLiteral("localRoutes"))};
     auto* workspaceList{window->findChild<QListWidget*>(QStringLiteral("localPlaybackQueue"))};
     REQUIRE((expand && openQueue && panel && empty && stage && list && add && play && routes && workspaceList));
+    auto* source{window->findChild<QPushButton*>(QStringLiteral("fullscreenTrackSource"))};
+    auto* sources{window->findChild<QWidget*>(QStringLiteral("fullscreenSourcePanel"))};
+    auto* closeSource{window->findChild<QPushButton*>(QStringLiteral("closeFullscreenSource"))};
+    auto* files{window->findChild<QListWidget*>(QStringLiteral("fullscreenSourceList"))};
+    auto* idle{window->findChild<QTimer*>(QStringLiteral("fullscreenControlsIdle"))};
+    REQUIRE((source && sources && closeSource && files && idle));
     const auto originalRoute{routes->currentIndex()};
     expand->setFocus();
     QTest::keyClick(expand, Qt::Key_Space);
     REQUIRE(stage->isVisible());
+    CHECK_FALSE(source->isVisible());
     QTest::keyClick(openQueue, Qt::Key_L, Qt::ControlModifier);
     REQUIRE(panel->isVisible());
     CHECK(empty->isVisible());
@@ -1217,13 +1748,74 @@ TEST_CASE("fullscreen queue panel shares committed rows and separates focus from
     REQUIRE_FALSE(panel->isVisible());
     CHECK(stage->isVisible());
     CHECK(window->focusWidget() == openQueue);
-    QTest::keyClick(openQueue, Qt::Key_Escape);
+    source->setFocus();
+    QTest::keyClick(source, Qt::Key_Space);
+    REQUIRE(sources->isVisible());
+    CHECK(sources->geometry().right() == sources->parentWidget()->contentsRect().right());
+    CHECK(closeSource->hasFocus());
+    CHECK(source->isEnabled());
+    if (const auto capture{qEnvironmentVariable("TONEFERRY_TEST_SOURCE_CAPTURE")}; !capture.isEmpty())
+        REQUIRE(window->grab().save(capture));
+    CHECK_FALSE(idle->isActive());
+    REQUIRE(files->count() == 1);
+    CHECK(files->item(0)->text() == QStringLiteral("first.flac"));
+    QTest::keyClick(closeSource, Qt::Key_L, Qt::ControlModifier);
+    REQUIRE(panel->isVisible());
+    CHECK_FALSE(sources->isVisible());
+    QTest::keyClick(list, Qt::Key_Escape);
+    source->click();
+    QTest::keyClick(closeSource, Qt::Key_Escape);
+    CHECK_FALSE(sources->isVisible());
+    CHECK(source->hasFocus());
+    CHECK(stage->isVisible());
+    CHECK(playback.state().snapshot_.state_ == Playing);
+    QTest::keyClick(source, Qt::Key_Escape);
     REQUIRE_FALSE(stage->isVisible());
     CHECK(routes->currentIndex() == originalRoute);
     CHECK(window->focusWidget() == expand);
     QTest::keyClick(expand, Qt::Key_L, Qt::ControlModifier);
     REQUIRE(routes->currentWidget()->isAncestorOf(workspaceList));
     CHECK(window->focusWidget() == workspaceList);
+    auto* artwork{window->findChild<QPushButton*>(QStringLiteral("openFullscreenFromArtwork"))};
+    auto* title{window->findChild<QPushButton*>(QStringLiteral("openFullscreenFromTitle"))};
+    auto* back{window->findChild<QPushButton*>(QStringLiteral("closeFullscreenPlayback"))};
+    REQUIRE((artwork && title && back));
+    CHECK(title->accessibleName().contains(QStringLiteral("first.flac")));
+    REQUIRE_FALSE(window->isFullScreen());
+    QTest::mouseClick(artwork, Qt::LeftButton);
+    REQUIRE(stage->isVisible());
+    CHECK_FALSE(window->isFullScreen());
+    CHECK_FALSE(artwork->isEnabled());
+    CHECK_FALSE(title->isEnabled());
+    REQUIRE(back->hasFocus());
+    /* en: The window mode and the playback view must survive each other's exit independently.
+       zh_CN: 窗口全屏与播放视图相互独立，退出其中之一不能改变另一项。 */
+    QTest::keyClick(back, Qt::Key_F11);
+    REQUIRE(wait_for([&] { return window->isFullScreen(); }));
+    REQUIRE(stage->isVisible());
+    QTest::keyClick(back, Qt::Key_Escape);
+    REQUIRE_FALSE(stage->isVisible());
+    CHECK(window->isFullScreen());
+    REQUIRE(artwork->hasFocus());
+    CHECK(routes->currentWidget()->isAncestorOf(workspaceList));
+    QTest::keyClick(artwork, Qt::Key_Tab);
+    REQUIRE(title->hasFocus());
+    QTest::keyClick(title, Qt::Key_Space);
+    REQUIRE(stage->isVisible());
+    CHECK(window->isFullScreen());
+    QTest::keyClick(back, Qt::Key_F11);
+    REQUIRE(wait_for([&] { return !window->isFullScreen(); }));
+    REQUIRE(stage->isVisible());
+    QTest::mouseClick(back, Qt::LeftButton);
+    REQUIRE_FALSE(stage->isVisible());
+    CHECK(title->hasFocus());
+    CHECK(routes->currentWidget()->isAncestorOf(workspaceList));
+    CHECK(playback.state().snapshot_.state_ == Playing);
+    const auto position{playback.state().snapshot_.positionMs_};
+    device.consume_ = 4800;
+    REQUIRE(wait_for([&] { return playback.state().snapshot_.positionMs_ > position; }));
+    CHECK(device.pauses_ == 0);
+    CHECK(device.stops_ == 0);
     CHECK(workspaceList->currentRow() == 0);
     CHECK(playback.state().snapshot_.queue_.playbackItem_ == current);
     CHECK(device.starts_ == 1);
@@ -2249,12 +2841,13 @@ TEST_CASE("second desktop exits before creating a database")
     CHECK_FALSE(std::filesystem::exists(profile / "toneferry.db"));
 }
 
-TEST_CASE("DB-03 DB-14 DB-15 recover the local queue across desktop processes", "[desktop-queue-restart]")
+TEST_CASE("QUEUE-01 DB-03 DB-14 DB-15 recover the local queue across desktop processes", "[desktop-queue-restart]")
 {
     const QTemporaryDir profile;
     REQUIRE(profile.isValid());
     const std::filesystem::path directory{profile.path().toStdString()};
-    REQUIRE(std::filesystem::copy_file(TONE_FERRY_SAMPLE, directory / "selected.flac"));
+    for (const auto* name : {"first.flac", "selected.flac", "next.flac"})
+        REQUIRE(std::filesystem::copy_file(TONE_FERRY_SAMPLE, directory / name));
     const auto start{[&](QProcess& process, const QString& phase) {
         auto env{QProcessEnvironment::systemEnvironment()};
         env.insert(QStringLiteral("TONEFERRY_QUEUE_PROFILE"), profile.path());
@@ -2264,7 +2857,26 @@ TEST_CASE("DB-03 DB-14 DB-15 recover the local queue across desktop processes", 
         process.start(QCoreApplication::applicationFilePath(), {QStringLiteral("local queue restart child")});
         REQUIRE(process.waitForStarted(5000));
     }};
-    QProcess   writer;
+    const auto restart{[&](const QString& phase) {
+        QProcess child;
+        start(child, phase);
+        const bool finished{child.waitForFinished(7000)};
+        INFO(phase.toStdString());
+        INFO(child.readAll().toStdString());
+        REQUIRE(finished);
+        REQUIRE(child.exitStatus() == QProcess::NormalExit);
+        REQUIRE(child.exitCode() == 0);
+    }};
+    const bool cleanExit{GENERATE(true, false)};
+    CAPTURE(cleanExit);
+    if (cleanExit)
+    {
+        restart(QStringLiteral("save"));
+        restart(QStringLiteral("navigate"));
+        return;
+    }
+
+    QProcess writer;
     start(writer, QStringLiteral("write"));
     QByteArray reported;
     REQUIRE(wait_for([&] {
@@ -2280,15 +2892,6 @@ TEST_CASE("DB-03 DB-14 DB-15 recover the local queue across desktop processes", 
     REQUIRE(writer.exitStatus() == QProcess::CrashExit);
     REQUIRE(QFileInfo{profile.filePath(QStringLiteral("toneferry.db-wal"))}.size() > 0);
 
-    const auto restart{[&](const QString& phase) {
-        QProcess child;
-        start(child, phase);
-        REQUIRE(child.waitForFinished(7000));
-        INFO(phase.toStdString());
-        INFO(child.readAll().toStdString());
-        REQUIRE(child.exitStatus() == QProcess::NormalExit);
-        REQUIRE(child.exitCode() == 0);
-    }};
     /* en: The first restart must read the crashed writer's WAL, without a prior probe checkpointing it.
      * zh_CN: 首次重启须读取崩溃写进程的 WAL，不能由探针先执行检查点。 */
     restart(QStringLiteral("resume"));
@@ -2305,8 +2908,8 @@ TEST_CASE("DB-03 DB-14 DB-15 recover the local queue across desktop processes", 
                          "current_item_id='00000000-0000-4000-8000-000000000000' WHERE queue_id='local'",
                          nullptr, nullptr, nullptr) == SQLITE_OK);
     restart(QStringLiteral("idle"));
-    CHECK(has_queue_row(probe.get(), "SELECT 1 FROM queue_state WHERE queue_id='local' AND revision=4 "
-                                     "AND current_item_id IS NULL AND (SELECT count(*) FROM queue_items)=2 "
+    CHECK(has_queue_row(probe.get(), "SELECT 1 FROM queue_state WHERE queue_id='local' AND revision=5 "
+                                     "AND current_item_id IS NULL AND (SELECT count(*) FROM queue_items)=3 "
                                      "AND NOT EXISTS(SELECT 1 FROM queue_resume_checkpoint)"));
     restart(QStringLiteral("idle"));
 }
@@ -2326,8 +2929,11 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
     const auto                 started{session.start()};
     if (!started)
         FAIL(started.error().messageKey_);
-    if (phase == "write")
+    if (phase == "write" || phase == "save")
     {
+        using enum tone_ferry::core::application::QueueInsertion;
+        REQUIRE(session.queue_file(directory / "first.flac", "First", Append));
+        REQUIRE(wait_for([&] { return !session.poll().queue_.pending_ && session.queue().size() == 1; }));
         REQUIRE(session.open_file(directory / "selected.flac", "Saved"));
         REQUIRE(wait_for(
             [&] { return session.poll().state_ == arch::LocalPlaybackState::Playing && device.frames_ >= 4800; }));
@@ -2337,11 +2943,12 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
             return session.poll().state_ == arch::LocalPlaybackState::Playing &&
                    has_queue_row(probe.get(), "SELECT 1 FROM queue_resume_checkpoint WHERE position_ms=100");
         }));
-        REQUIRE(session.queue_file(directory / "selected.flac", "Next",
-                                   tone_ferry::core::application::QueueInsertion::Next));
-        REQUIRE(wait_for([&] { return !session.poll().queue_.pending_ && session.queue().size() == 2; }));
         REQUIRE(session.update_options({.repeat_ = domain::RepeatMode::One, .shuffle_ = true, .volume_ = 0.375F}));
         REQUIRE(wait_for([&] { return session.poll().options_.shuffle_ && device.gain_ == 0.375F; }));
+        /* en: Shuffle pins Saved ahead of First; inserting Next now makes list and traversal orders distinct.
+         * zh_CN: 随机模式将 Saved 排在 First 之前；此时插入 Next 使列表与播放顺序确定不同。 */
+        REQUIRE(session.queue_file(directory / "next.flac", "Next", Next));
+        REQUIRE(wait_for([&] { return !session.poll().queue_.pending_ && session.queue().size() == 3; }));
         REQUIRE(session.update_options({.volume_ = 0.0F, .muted_ = true}));
         REQUIRE(wait_for([&] { return session.poll().options_.muted_ && device.gain_ == 0.0F; }));
         const auto savedTrack{session.saved_track()};
@@ -2351,6 +2958,11 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
             static_cast<void>(session.poll());
             return has_queue_row(probe.get(), "SELECT 1 FROM favorites");
         }));
+        if (phase == "save")
+        {
+            REQUIRE(session.shutdown());
+            return;
+        }
         /* en: Leave a newer write uncommitted in the crashed process; only its prior commit may survive.
          * zh_CN: 崩溃进程中保留一笔未提交的新写入，重启只能读到前一次提交。 */
         REQUIRE(sqlite3_exec(probe.get(),
@@ -2369,9 +2981,16 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
     CHECK(restored.options_.lastNonzeroVolume_ == 0.375F);
     CHECK(restored.options_.muted_);
     const auto persisted = open_queue_probe(directory);
-    REQUIRE(has_queue_row(persisted.get(), "SELECT 1 FROM favorites"));
-    REQUIRE(has_queue_row(persisted.get(), "SELECT 1 FROM queue_items WHERE position=0 AND shuffle_rank=0"));
-    REQUIRE(has_queue_row(persisted.get(), "SELECT 1 FROM queue_items WHERE position=1 AND shuffle_rank=1"));
+    REQUIRE(
+        has_queue_row(persisted.get(), "SELECT 1 FROM favorites JOIN queue_items USING(track_id) WHERE position=1"));
+    REQUIRE(has_queue_row(persisted.get(), "SELECT 1 FROM queue_items WHERE position=0 AND shuffle_rank=2"));
+    REQUIRE(has_queue_row(persisted.get(), "SELECT 1 FROM queue_items WHERE position=1 AND shuffle_rank=0"));
+    REQUIRE(has_queue_row(persisted.get(), "SELECT 1 FROM queue_items WHERE position=2 AND shuffle_rank=1"));
+    const auto rows{session.queue()};
+    REQUIRE(rows.size() == 3);
+    CHECK(rows[0].title_ == "First");
+    CHECK(rows[1].title_ == "Saved");
+    CHECK(rows[2].title_ == "Next");
     CHECK(device.starts_ == 0);
     CHECK(device.writes_ == 0);
     if (phase == "idle")
@@ -2384,8 +3003,9 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
     {
         REQUIRE(restored.state_ == arch::LocalPlaybackState::Paused);
         CHECK(restored.positionMs_ == 100);
+        REQUIRE(rows[1].current_);
         REQUIRE(session.resume_restored());
-        if (phase == "resume")
+        if (phase == "resume" || phase == "navigate")
         {
             REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Playing; }));
             CHECK(session.poll().positionMs_ == 100);
@@ -2394,6 +3014,16 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
             CHECK(device.startGain_ == 0.0F);
             REQUIRE(session.update_options({.muted_ = false}));
             REQUIRE(wait_for([&] { return session.poll().options_.volume_ == 0.375F && device.gain_ == 0.375F; }));
+            if (phase == "navigate")
+            {
+                for (const auto target : {rows[2].id_, rows[0].id_})
+                {
+                    REQUIRE(session.next());
+                    REQUIRE(wait_for([&] { return !session.poll().queue_.pending_; }));
+                    REQUIRE(session.poll().queue_.playbackItem_ == target);
+                    REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Playing; }));
+                }
+            }
             REQUIRE(session.update_options({.volume_ = 0.0F, .muted_ = true}));
             REQUIRE(wait_for([&] { return session.poll().options_.muted_ && device.gain_ == 0.0F; }));
         }
@@ -2683,7 +3313,7 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
     REQUIRE(shell.shutdown());
 }
 
-TEST_CASE("desktop font size survives a process restart")
+TEST_CASE("desktop global font size survives restart but lyrics size resets")
 {
     const QTemporaryDir directory;
     REQUIRE(directory.isValid());
@@ -2771,6 +3401,9 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
             }
         };
         check_size(restart ? 200 : 100);
+        auto* lyricsSize{window->findChild<QComboBox*>(QStringLiteral("fullscreenLyricsSize"))};
+        REQUIRE(lyricsSize);
+        CHECK(lyricsSize->currentText() == QStringLiteral("Medium"));
         if (!restart)
         {
             auto* toggle{window->findChild<QPushButton*>(QStringLiteral("toggleLocalProvider"))};
@@ -2790,6 +3423,8 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
                 check_size(percent);
                 REQUIRE(combo->hasFocus());
             }
+            lyricsSize->setCurrentIndex(2);
+            REQUIRE(lyricsSize->currentText() == QStringLiteral("Large"));
         }
         else
         {

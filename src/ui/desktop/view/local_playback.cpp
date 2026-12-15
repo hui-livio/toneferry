@@ -74,10 +74,11 @@ extern "C++"
     {
         setObjectName(QStringLiteral("localPlaybackWindow"));
         setWindowTitle(QCoreApplication::applicationName());
+        setMinimumSize(960, 600);
+        QSize initial{1280, 800};
         if (const auto* screen{QApplication::primaryScreen()})
-            resize(QSize{1120, 760}.boundedTo(screen->availableGeometry().size() - QSize{24, 48}));
-        else
-            resize(960, 680);
+            initial = initial.boundedTo(screen->availableGeometry().size() - QSize{24, 48});
+        resize(initial);
         auto* shell{new QVBoxLayout{this}};
         shell->setContentsMargins(0, 0, 0, 0);
         shell->setSpacing(0);
@@ -229,10 +230,10 @@ extern "C++"
         setup_queue();
         home->addStretch();
         auto* playerSlot{new QWidget{this}};
-        auto* playerLayout{new QVBoxLayout{playerSlot}};
-        playerLayout->setContentsMargins(0, 0, 0, 0);
+        playerLayout_ = new QVBoxLayout{playerSlot};
+        playerLayout_->setContentsMargins(0, 0, 0, 0);
         auto* player{new QFrame{playerSlot}};
-        playerLayout->addWidget(player);
+        playerLayout_->addWidget(player);
         player->setFrameShape(QFrame::StyledPanel);
         playerColumns_ = new QBoxLayout{QBoxLayout::LeftToRight, player};
         playerColumns_->setContentsMargins(16, 10, 16, 10);
@@ -272,7 +273,8 @@ extern "C++"
         auto* artworkEntryFrame{entryFrame(artworkEntry_)};
         artworkEntry_.setObjectName(QStringLiteral("openFullscreenFromArtwork"));
         artworkEntry_.setAccessibleName(text("Open full-screen playback from artwork"));
-        artworkEntry_.setFixedSize(40, 40);
+        artworkEntry_.setMinimumSize(40, 40);
+        artworkEntry_.setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         auto* artworkLayout{new QVBoxLayout{&artworkEntry_}};
         artworkLayout->setContentsMargins(0, 0, 0, 0);
         auto* artwork{new QFrame{&artworkEntry_}};
@@ -304,6 +306,7 @@ extern "C++"
         QSizePolicy titleEntryPolicy{QSizePolicy::Preferred, QSizePolicy::Preferred};
         titleEntryPolicy.setHeightForWidth(true);
         titleEntry_.setSizePolicy(titleEntryPolicy);
+        titleEntry_.setMinimumHeight(24);
         title_.setAttribute(Qt::WA_TransparentForMouseEvents);
         auto* titleLayout{new QVBoxLayout{&titleEntry_}};
         titleLayout->setContentsMargins(2, 0, 2, 0);
@@ -370,6 +373,7 @@ extern "C++"
         repeat_.setAccessibleName(text("Repeat mode"));
         repeat_.setObjectName(QStringLiteral("playbackRepeat"));
         shuffle_.setObjectName(QStringLiteral("playbackShuffle"));
+        volumeIcon_.setObjectName(QStringLiteral("playbackVolumeIcon"));
         volume_.setAccessibleName(text("Volume percent"));
         volume_.setObjectName(QStringLiteral("playbackVolume"));
         volume_.setRange(0, 100);
@@ -377,6 +381,7 @@ extern "C++"
         muted_.setObjectName(QStringLiteral("playbackMuted"));
         optionsRow->addWidget(&shuffle_);
         optionsRow->addWidget(&repeat_);
+        optionsRow->addWidget(&volumeIcon_);
         optionsRow->addWidget(&volume_, 1);
         optionsRow->addWidget(&muted_);
         playerOptions_->addWidget(&optionsBar_);
@@ -391,6 +396,33 @@ extern "C++"
         next_.setObjectName(QStringLiteral("nextPlayback"));
         connect(&previous_, &QPushButton::clicked, this, [this] { submit_queue(playback_.previous()); });
         connect(&next_, &QPushButton::clicked, this, [this] { submit_queue(playback_.next()); });
+        const auto shortcut{[this](Qt::Key key, auto action) {
+            auto* binding{
+                new QShortcut{QKeySequence{Qt::CTRL | key}, this}
+            };
+            binding->setAutoRepeat(key == Qt::Key_Up || key == Qt::Key_Down);
+            if (key != Qt::Key_M)
+            {
+                /* en: Disable before shortcut dispatch so editors keep their native word navigation.
+                   zh_CN: 在分派快捷键前禁用绑定，保留编辑框原生的按词移动操作。 */
+                connect(qApp, &QApplication::focusChanged, binding, [binding](QWidget*, QWidget* focus) {
+                    binding->setEnabled(!focus || !focus->testAttribute(Qt::WA_InputMethodEnabled));
+                });
+            }
+            connect(binding, &QShortcut::activated, this, [this, action] {
+                if (!closing_ && !optionsBar_.isHidden() && !volume_.isSliderDown())
+                    action();
+            });
+        }};
+        shortcut(Qt::Key_Left, [this] { previous_.click(); });
+        shortcut(Qt::Key_Right, [this] { next_.click(); });
+        shortcut(Qt::Key_M, [this] { muted_.click(); });
+        const auto adjustVolume{[this](int step) {
+            if (volume_.isEnabled())
+                volume_.setValue(volume_.value() + step);
+        }};
+        shortcut(Qt::Key_Up, [adjustVolume] { adjustVolume(5); });
+        shortcut(Qt::Key_Down, [adjustVolume] { adjustVolume(-5); });
         pause_.setObjectName(QStringLiteral("pausePlayback"));
         pause_.setEnabled(false);
         playerActions_ = new QHBoxLayout{};
@@ -669,8 +701,9 @@ extern "C++"
         update_theme();
         update_heading_fonts();
         arrange_player_columns();
-        stageControls_ = std::make_unique<StageControls>(*this, *playerSlot, *player, fullscreen_, stageQueue_,
-                                                         lyricsSettingsPanel_, reduceStageMotion_);
+        stageControls_ = std::make_unique<StageControls>(
+            *this, *playerSlot, *player, fullscreen_,
+            std::array<QWidget*, 3>{&stageQueue_, &stageSource_, &lyricsSettingsPanel_}, reduceStageMotion_);
     }
 
     LocalPlaybackView::~LocalPlaybackView()
@@ -683,7 +716,9 @@ extern "C++"
         disconnect(&stageQueueList_, nullptr, this, nullptr);
         artworkEntry_.removeEventFilter(this);
         titleEntry_.removeEventFilter(this);
-        stageBody_.removeEventFilter(this);
+        fullscreen_.removeEventFilter(this);
+        progress_.removeEventFilter(this);
+        stageContent_.removeEventFilter(this);
         stageTrackTitle_.removeEventFilter(this);
         settingsViewport_->removeEventFilter(this);
         for (auto* button : themeChoices_->buttons())

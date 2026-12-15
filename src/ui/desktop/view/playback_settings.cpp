@@ -468,6 +468,7 @@ void LocalPlaybackView::refresh_settings_source()
                        : state == Enabling || state == Disabling ? text("Changing source state…")
                                                                  : text("Unavailable · Check the local provider")};
     sourceState_.setText(summary);
+    stageSourceState_.setText(summary);
     settingsSourceState_.setText(summary);
     settingsSourceAction_.setText(toggle_.isHidden() ? text("Local source unavailable") : toggle_.text());
     const bool enabled{!closing_ && toggle_.isEnabled() && !toggle_.isHidden() && !sourceRequest_};
@@ -540,6 +541,7 @@ void LocalPlaybackView::update_theme()
     const auto palette{apply_desktop_theme(*this, index == 3 ? QStringLiteral("highContrast")
                                                   : dark     ? QStringLiteral("dark")
                                                              : QStringLiteral("light"))};
+    update_shell_icons(palette);
     /* en: Item brushes use the semantic colors directly; the native view palette can resolve to system blue.
        zh_CN: 列表项画刷直接取语义色，原生视图的调色板可能解析成系统蓝色。 */
     lyricHighlightText_    = palette.highlight();
@@ -567,7 +569,9 @@ void LocalPlaybackView::apply_font_scale(int percent)
     fontScale_.setCurrentIndex(fontScale_.findData(percent));
     settingsFontScale_.setCurrentIndex(settingsFontScale_.findData(percent));
     arrange_theme_tiles(settingsViewport_->width());
-    arrange_player_columns();
+    /* en: Measure the new font after nested layouts discard their cached button widths.
+       zh_CN: 等内层布局丢弃按钮的旧宽度后再按新字号测量。 */
+    QMetaObject::invokeMethod(this, [this] { arrange_player_columns(); }, Qt::QueuedConnection);
     update_lyrics_font();
 }
 

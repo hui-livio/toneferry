@@ -143,6 +143,8 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name)
             "QFrame[toneferryThemeTile=\"true\"]:hover { background:%1; }"
             "QFrame[toneferryThemeTile=\"true\"][toneferrySelected=\"true\"] { border-color:%4; }"
             "QFrame[toneferryThemeTile=\"true\"][toneferryFocused=\"true\"] { border-color:%5; }"
+            "QWidget#fullscreenPlayback { border:2px solid transparent; }"
+            "QWidget#fullscreenPlayback:focus { border-color:%5; }"
             "QListWidget#fullscreenLyrics { border:0; background:transparent; }"
             "QListWidget#fullscreenLyrics::item { padding:8px 12px; }"
             "QListWidget#fullscreenLyrics:focus { border:1px solid %5; }"
@@ -150,9 +152,11 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name)
             "QFrame[toneferryStageEntry=\"true\"] { border:2px solid transparent; border-radius:8px; }"
             "QFrame[toneferryStageEntry=\"true\"][toneferryFocused=\"true\"] { border-color:%5; }"
             "QLabel#fullscreenArtwork { background:%3; border:1px solid %2; border-radius:16px; }"
-            "QFrame#fullscreenQueuePanel { background:%3; border:1px solid %6; border-radius:12px; }"
+            "QFrame#fullscreenQueuePanel, QFrame#fullscreenSourcePanel { background:%3; border:1px solid %6; "
+            "border-radius:12px; }"
             "QPushButton[toneferryRoute=\"true\"] { text-align:left; padding:8px 12px; border-radius:8px; border:1px "
             "solid transparent; }"
+            "QFrame#workspaceNavigation QPushButton { padding:8px 5px; }"
             "QPushButton[toneferryRoute=\"true\"]:checked { background:%3; border-left:3px solid %4; }"
             "QPushButton[toneferryRoute=\"true\"]:hover { background:%3; }"
             "QPushButton[toneferryRoute=\"true\"]:focus { border:2px solid %5; }")
@@ -167,7 +171,9 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name)
        zh_CN: 样式表用明确的调色板角色绘制原生 Qt 控件，切换主题后也保持可读。 */
     style +=
         QStringLiteral(
-            "QWidget#localPlaybackWindow, QWidget#workspaceCanvas, QWidget#homeContent, QWidget#settingsContent { "
+            "QWidget#localPlaybackWindow, QWidget#workspaceCanvas, QWidget#homeContent, QWidget#lyricsSettingsContent, "
+            "QWidget#libraryContent, "
+            "QWidget#settingsContent { "
             "background:%1; }"
             "QLabel, QCheckBox, QRadioButton, QListWidget, QPushButton[toneferryRoute=\"true\"] { color:%2; }"
             "QLabel[toneferryMuted=\"true\"] { color:%3; }"
@@ -252,9 +258,9 @@ QSize StageEntryButton::minimumSizeHint() const
     return layout() ? layout()->totalMinimumSize().expandedTo(QSize{40, 24}) : ShellButton::minimumSizeHint();
 }
 
-StageControls::StageControls(QWidget& owner, QWidget& slot, QWidget& frame, QWidget& stage, QWidget& queue,
-                             QWidget& timing, QCheckBox& reduceMotion)
-    : QObject{&owner}, owner_{owner}, slot_{slot}, frame_{frame}, stage_{stage}, panels_{&queue, &timing},
+StageControls::StageControls(QWidget& owner, QWidget& slot, QWidget& frame, QWidget& stage,
+                             std::array<QWidget*, 3> panels, QCheckBox& reduceMotion)
+    : QObject{&owner}, owner_{owner}, slot_{slot}, frame_{frame}, stage_{stage}, panels_{panels},
       reduceMotion_{reduceMotion}
 {
     frame_.setObjectName(QStringLiteral("playbackControls"));
