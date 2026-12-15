@@ -186,6 +186,8 @@ extern "C++"
 
         void save_appearance(domain::AppearancePreferences requested);
 
+        void set_appearance_busy(bool busy);
+
         void update_theme();
 
         void setup_stage_content(QGridLayout& body);
@@ -333,6 +335,7 @@ extern "C++"
         QLabel                        settingsFontStatus_{&settingsPage_};
         ShellComboBox                 settingsMotion_{&settingsPage_};
         QWidget*                      accessibilitySwitch_{};
+        QPointer<QWidget>             appearanceFocus_;
         QLabel                        appearanceStatus_{&settingsPage_};
         QButtonGroup*                 themeChoices_{};
         QWidget*                      settingsViewport_{};

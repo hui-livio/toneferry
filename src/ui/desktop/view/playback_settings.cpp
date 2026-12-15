@@ -269,6 +269,7 @@ void LocalPlaybackView::setup_settings()
         save_appearance(requested);
     });
     appearanceStatus_.setObjectName(QStringLiteral("settingsAppearanceStatus"));
+    appearanceStatus_.setFocusPolicy(Qt::ClickFocus);
     appearanceStatus_.setWordWrap(true);
     appearanceStatus_.hide();
     textLayout->addWidget(&appearanceStatus_);
@@ -598,6 +599,43 @@ void LocalPlaybackView::choose_theme(int index)
     save_appearance(requested);
 }
 
+void LocalPlaybackView::set_appearance_busy(bool busy)
+{
+    /* en: All editors share a single revision. Park focus before disabling the origin, and
+       never reclaim it if the user moved to another page or control while waiting.
+       zh_CN: 所有编辑入口共享同一修订号。禁用前暂存焦点，等待期间若用户切页或移走焦点则不抢回。 */
+    auto*      focus{focusWidget()};
+    const auto buttons{themeChoices_->buttons()};
+    if (busy && (focus == &skin_ || focus == &settingsMotion_ || focus == accessibilitySwitch_ ||
+                 focus == &reduceStageMotion_ || buttons.contains(qobject_cast<QAbstractButton*>(focus))))
+    {
+        appearanceFocus_ = focus;
+        if (appearanceStatus_.isVisible())
+            appearanceStatus_.setFocus();
+        else
+            park_focus();
+    }
+    const bool enabled{!busy && !closing_ && session_.appearance().has_value()};
+    for (auto* action : themeActions_)
+        action->setEnabled(enabled);
+    for (auto* button : buttons)
+        button->setEnabled(enabled);
+    skin_.setEnabled(enabled);
+    settingsMotion_.setEnabled(enabled);
+    reduceStageMotion_.setEnabled(enabled);
+    const bool writable{enabled && startupSucceeded_ && session_.font_scale().has_value()};
+    accessibilitySwitch_->setEnabled(writable);
+    settingsFontScale_.setEnabled(writable);
+    fontScale_.setEnabled(writable);
+    if (!busy)
+    {
+        if (appearanceFocus_ && appearanceFocus_->isVisible() && appearanceFocus_->isEnabled() &&
+            (appearanceStatus_.hasFocus() || status_.hasFocus()))
+            appearanceFocus_->setFocus();
+        appearanceFocus_.clear();
+    }
+}
+
 void LocalPlaybackView::save_appearance(domain::AppearancePreferences requested)
 {
     apply_appearance(appearance_);
@@ -613,6 +651,7 @@ void LocalPlaybackView::save_appearance(domain::AppearancePreferences requested)
         return;
     appearanceStatus_.setText(text("Saving appearance…"));
     appearanceStatus_.show();
+    set_appearance_busy(true);
     fontPump_.start(10);
     const auto complete{[window = QPointer<LocalPlaybackView>{this}](app::Status result) {
         if (!window || window->closing_)
@@ -625,6 +664,7 @@ void LocalPlaybackView::save_appearance(domain::AppearancePreferences requested)
             window->apply_font_scale(*scale);
         const auto message{result ? text("Appearance saved.") : text("Appearance could not be saved. Try again.")};
         window->appearanceStatus_.setText(message);
+        window->set_appearance_busy(false);
         if (!result && !window->appearanceStatus_.isVisible())
             window->show_status(message);
     }};
@@ -704,14 +744,13 @@ void LocalPlaybackView::save_font_scale(int percent)
     settingsFontStatus_.show();
     if (settingsFontScale_.hasFocus())
         settingsFontStatus_.setFocus();
-    settingsFontScale_.setEnabled(false);
     fontScaleStatus_.setText(text("Saving font size…"));
     fontScaleStatus_.show();
     if (fontScale_.hasFocus())
     {
         fontScaleStatus_.setFocus();
     }
-    fontScale_.setEnabled(false);
+    set_appearance_busy(true);
     fontPump_.start(10);
     const auto complete = [window = QPointer<LocalPlaybackView>{this}](app::Status result) {
         if (!window || window->closing_)
@@ -744,9 +783,8 @@ void LocalPlaybackView::save_font_scale(int percent)
                                ? text("Font size changed elsewhere. Choose a size again to change it.")
                                : text("Font size could not be saved. Try again.")};
         window->fontScaleStatus_.setText(message);
-        window->fontScale_.setEnabled(true);
         window->settingsFontStatus_.setText(message);
-        window->settingsFontScale_.setEnabled(true);
+        window->set_appearance_busy(false);
         if (window->settingsFontStatus_.hasFocus())
             window->settingsFontScale_.setFocus();
         if (window->fontScaleStatus_.hasFocus())

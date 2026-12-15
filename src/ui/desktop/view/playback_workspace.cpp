@@ -227,10 +227,132 @@ void LocalPlaybackView::update_shell_icons(const QPalette& palette)
         secondary));
 }
 
+namespace
+{
+class LocalSearch final : public fluent::textfields::AutoSuggestBox
+{
+public:
+    /** en: The parent owns this field and its model on the UI thread. Only edits change the query;
+       Fluent's arrow-key preview replaces the displayed text, not the search term.
+       zh_CN: 父控件在 UI 线程拥有输入框和模型。只有编辑改变查询词，Fluent 方向键预览只改变显示文字。 */
+    explicit LocalSearch(QWidget* parent) : AutoSuggestBox{parent}
+    {
+        setSuggestionModel(model_);
+        connect(this, &QLineEdit::textEdited, this, [this](const QString& value) {
+            query_ = value;
+            preview_.clear();
+        });
+        connect(this, &QLineEdit::textChanged, this, [this](const QString& value) {
+            if (value.isEmpty())
+            {
+                query_.clear();
+                preview_.clear();
+            }
+        });
+        connect(this, &AutoSuggestBox::suggestionChosen, this, [this](const QVariant& key) { preview_ = key; });
+        connect(this, &AutoSuggestBox::suggestionListOpenChanged, this, [this](bool open) {
+            /* en: Fluent consumes the first Escape in its popup filter, before keyPressEvent.
+               Restore the actual input on dismissal; submission carries its own stable key.
+               zh_CN: Fluent 弹层在 keyPressEvent 前消费首次 Esc。关闭时恢复用户输入，提交另带稳定键。 */
+            if (!open && preview_.isValid())
+            {
+                preview_.clear();
+                setText(query_);
+            }
+        });
+    }
+
+    /** en: Return the unmodified user input, including whitespace and case.
+       zh_CN: 返回用户原始输入，保留空白和大小写。 */
+    [[nodiscard]] const QString& query() const
+    {
+        return query_;
+    }
+
+    /** en: Refresh the borrowed matches synchronously. Keep the highlighted model index only
+       when its stable identity still exists; otherwise Enter must not activate a neighbor.
+       zh_CN: 同步刷新借用的匹配项。仅当稳定标识仍存在时保留高亮索引，否则 Enter 不能激活相邻项。 */
+    void present(std::span<const SearchViewModel::Match> matches)
+    {
+        QStandardItem* retained{};
+        if (preview_.isValid() && isSuggestionListOpen())
+        {
+            const auto found{
+                std::ranges::find(matches, preview_.toString().toStdString(), &SearchViewModel::Match::key_)};
+            if (found != matches.end())
+            {
+                const auto rows{model_->match(model_->index(0, 0), Qt::UserRole, preview_, 1, Qt::MatchExactly)};
+                if (!rows.isEmpty())
+                    retained = model_->itemFromIndex(rows.first());
+            }
+        }
+        /* en: Fluent tracks its current row with a persistent index. Keep that row alive while
+           replacing the rest; removing it alone would silently select its successor.
+           zh_CN: Fluent 用持久索引跟踪当前行。刷新其余行时保留该行；单独删除高亮行会静默选中后继项。 */
+        if (retained)
+        {
+            const int row{retained->row()};
+            model_->removeRows(row + 1, model_->rowCount() - row - 1);
+            model_->removeRows(0, row);
+        }
+        else
+        {
+            model_->clear();
+            if (preview_.isValid())
+            {
+                preview_.clear();
+                setText(query_);
+            }
+        }
+        int row{};
+        for (const auto& match : matches)
+        {
+            using enum SearchViewModel::Source;
+            const auto source{match.source_ == Queue      ? view_detail::text("Queue")
+                              : match.source_ == Favorite ? view_detail::text("Favorites")
+                                                          : view_detail::text("Recent plays")};
+            const auto label{view_detail::text("%1 — %2 %3")
+                                 .arg(QString::fromStdString(match.title_), source, QString::number(match.position_))};
+            const auto key{QString::fromStdString(match.key_)};
+            if (retained && key == preview_)
+            {
+                retained->setText(label);
+                if (text() != label)
+                    setText(label);
+            }
+            else
+            {
+                auto* item{new QStandardItem{label}};
+                item->setData(key, Qt::UserRole);
+                model_->insertRow(row, item);
+            }
+            ++row;
+        }
+    }
+
+private:
+    void keyPressEvent(QKeyEvent* event) override
+    {
+        if (event->key() == Qt::Key_Escape && event->modifiers() == Qt::NoModifier && !isInputMethodComposing() &&
+            !isSuggestionListOpen())
+        {
+            clear();
+            event->accept();
+            return;
+        }
+        AutoSuggestBox::keyPressEvent(event);
+    }
+
+    QStandardItemModel* const model_{new QStandardItemModel{this}};
+    QString                   query_;
+    QVariant                  preview_;
+};
+} /* namespace */
+
 void LocalPlaybackView::setup_search(QHBoxLayout& header)
 {
     using Search = fluent::textfields::AutoSuggestBox;
-    auto* search{new Search{&shellHeader_}};
+    auto* search{new LocalSearch{&shellHeader_}};
     searchField_ = search;
     search->setObjectName(QStringLiteral("desktopSearch"));
     search->setPlaceholderText(text("Search songs, artists or albums"));
@@ -248,10 +370,6 @@ void LocalPlaybackView::setup_search(QHBoxLayout& header)
         search->setFocus(Qt::ShortcutFocusReason);
         search->selectAll();
     });
-    search->setSuggestionModel(new QStandardItemModel{search});
-    /* en: Fluent also writes the highlighted label to the editor. Rebuilding on that programmatic
-       change would erase the selection before querySubmitted delivers its stable key.
-       zh_CN: Fluent 也会将高亮标签写入编辑框；若此时重建列表，会在 querySubmitted 交付稳定键之前清除选择。 */
     connect(search, &QLineEdit::textEdited, this, [this] { refresh_search(); });
     connect(search, &QLineEdit::textChanged, this, [this](const QString& value) {
         if (value.isEmpty())
@@ -278,34 +396,17 @@ void LocalPlaybackView::setup_search(QHBoxLayout& header)
 
 void LocalPlaybackView::refresh_search()
 {
-    auto*      search{static_cast<fluent::textfields::AutoSuggestBox*>(searchField_)};
-    auto*      model{static_cast<QStandardItemModel*>(search->suggestionModel())};
-    const auto query{search->text().trimmed()};
+    auto*      search{static_cast<LocalSearch*>(searchField_)};
+    const auto query{search->query().trimmed()};
     if (query.isEmpty())
     {
         searchVM_.clear();
-        if (model->rowCount())
-            model->clear();
+        search->present({});
         return;
     }
-    const auto matches{searchVM_.filter(queueVM_.rows(), [&](std::string_view title) {
+    search->present(searchVM_.filter(queueVM_.rows(), [&](std::string_view title) {
         return QString::fromUtf8(title).contains(query, Qt::CaseInsensitive);
-    })};
-    /* en: UserRole survives display localization and duplicate filenames. Never dispatch a command
-       while replacing suggestions in response to a database or queue receipt.
-       zh_CN: UserRole 不依赖本地化文字和同名文件。数据库或队列回执更新建议时不得触发播放命令。 */
-    model->clear();
-    for (const auto& match : matches)
-    {
-        using enum SearchViewModel::Source;
-        const auto source{match.source_ == Queue      ? text("Queue")
-                          : match.source_ == Favorite ? text("Favorites")
-                                                      : text("Recent plays")};
-        auto*      item{new QStandardItem{
-            text("%1 — %2 %3").arg(QString::fromStdString(match.title_), source, QString::number(match.position_))}};
-        item->setData(QString::fromStdString(match.key_), Qt::UserRole);
-        model->appendRow(item);
-    }
+    }));
 }
 
 void LocalPlaybackView::setup_workspace(QVBoxLayout& shell)

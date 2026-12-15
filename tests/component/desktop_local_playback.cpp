@@ -3800,27 +3800,167 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
     CHECK(device.starts_ == 0);
     const auto items{session.queue()};
     REQUIRE(items.size() == 2);
-    for (int row : {1, 0})
+    window->activateWindow();
+    search->setFocus();
+    REQUIRE(wait_for([&] { return search->hasFocus(); }));
+    search->selectAll();
+    QTest::keyClicks(search, "SaMe");
+    QTest::keyClick(search, Qt::Key_Down);
+    REQUIRE(search->property("isSuggestionListOpen").toBool());
+    QTest::keyClick(search, Qt::Key_Escape);
+    CHECK_FALSE(search->property("isSuggestionListOpen").toBool());
+    CHECK(search->text() == QStringLiteral("SaMe"));
+    QTest::keyClick(search, Qt::Key_Escape);
+    CHECK(search->text().isEmpty());
+    CHECK(model->rowCount() == 0);
+    CHECK(device.starts_ == 0);
+
+    SECTION("a queue receipt moves the previewed item before Enter")
     {
-        window->activateWindow();
-        search->setFocus();
-        REQUIRE(wait_for([&] { return search->hasFocus(); }));
         search->selectAll();
         QTest::keyClicks(search, "same");
-        for (int i{}; i <= row; ++i)
-            QTest::keyClick(search, Qt::Key_Down);
+        list->setCurrentRow(0);
+        remove->click();
+        QTest::keyClick(search, Qt::Key_Down);
+        QTest::keyClick(search, Qt::Key_Down);
+        REQUIRE(wait_for([&] { return list->count() == 1 && add->isEnabled(); }));
+        REQUIRE(model->rowCount() == 1);
+        CHECK(search->text() == suggestions().first());
+        CHECK(device.starts_ == 0);
         QTest::keyClick(search, Qt::Key_Return);
-        REQUIRE(wait_for(
-            [&] { return playback.state().snapshot_.queue_.playbackItem_ == items[row].id_ && add->isEnabled(); }));
+        REQUIRE(wait_for([&] { return playback.state().snapshot_.queue_.playbackItem_ == items[1].id_; }));
     }
-    search->setFocus();
-    search->selectAll();
-    QTest::keyClicks(search, "same");
-    list->setCurrentRow(1);
-    remove->click();
-    REQUIRE(wait_for([&] { return list->count() == 1; }));
-    CHECK(search->text() == QStringLiteral("same"));
-    CHECK(suggestions().filter(QStringLiteral("Queue")).size() == 1);
+    SECTION("removing a preview must not select its successor")
+    {
+        search->selectAll();
+        QTest::keyClicks(search, "same");
+        list->setCurrentRow(0);
+        remove->click();
+        QTest::keyClick(search, Qt::Key_Down);
+        REQUIRE(wait_for([&] { return list->count() == 1 && add->isEnabled(); }));
+        REQUIRE(model->rowCount() == 1);
+        CHECK(search->text() == QStringLiteral("same"));
+        QTest::keyClick(search, Qt::Key_Return);
+        const auto afterEnter{session.poll()};
+        CHECK(afterEnter.queue_.editable_);
+        CHECK_FALSE(afterEnter.queue_.playbackItem_);
+        CHECK(device.starts_ == 0);
+    }
+    SECTION("an unrelated removal keeps the first suggestion selected")
+    {
+        search->selectAll();
+        QTest::keyClicks(search, "same");
+        list->setCurrentRow(1);
+        remove->click();
+        QTest::keyClick(search, Qt::Key_Down);
+        REQUIRE(wait_for([&] { return list->count() == 1 && add->isEnabled(); }));
+        REQUIRE(model->rowCount() == 1);
+        CHECK(device.starts_ == 0);
+        QTest::keyClick(search, Qt::Key_Return);
+        REQUIRE(wait_for([&] { return playback.state().snapshot_.queue_.playbackItem_ == items[0].id_; }));
+    }
+    SECTION("both same-name entries play and editing remains live")
+    {
+        for (int row : {1, 0})
+        {
+            window->activateWindow();
+            search->setFocus();
+            REQUIRE(wait_for([&] { return search->hasFocus(); }));
+            search->selectAll();
+            QTest::keyClicks(search, "same");
+            for (int i{}; i <= row; ++i)
+                QTest::keyClick(search, Qt::Key_Down);
+            QTest::keyClick(search, Qt::Key_Return);
+            REQUIRE(wait_for(
+                [&] { return playback.state().snapshot_.queue_.playbackItem_ == items[row].id_ && add->isEnabled(); }));
+        }
+        search->setFocus();
+        search->selectAll();
+        QTest::keyClicks(search, "same");
+        list->setCurrentRow(1);
+        remove->click();
+        REQUIRE(wait_for([&] { return list->count() == 1; }));
+        CHECK(search->text() == QStringLiteral("same"));
+        CHECK(suggestions().filter(QStringLiteral("Queue")).size() == 1);
+    }
+    REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("desktop settings gate all appearance controls until the shared save settles", "[desktop-settings]")
+{
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    const fixture::FixtureKey  key{1};
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
+                                       std::make_unique<RecordingOutput>(), directory.path().toStdString()};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* pages{window->findChild<QTabWidget*>("localRoutes")};
+    auto* settings{window->findChild<QWidget*>("localSettingsPage")};
+    auto* toggle{window->findChild<QWidget*>("settingsAccessibilityMode")};
+    auto* choices{window->findChild<QButtonGroup*>("settingsThemeChoices")};
+    auto* menu{window->findChild<QMenu*>("themeMenu")};
+    auto* skin{window->findChild<QPushButton*>("desktopTheme")};
+    auto* motion{window->findChild<QComboBox*>("settingsReducedMotion")};
+    auto* stageMotion{window->findChild<QCheckBox*>("fullscreenReduceMotion")};
+    auto* scale{window->findChild<QComboBox*>("settingsFontScale")};
+    auto* homeScale{window->findChild<QComboBox*>("fontScale")};
+    REQUIRE((pages && settings && toggle && choices && menu && skin && motion && stageMotion && scale && homeScale));
+    pages->setCurrentWidget(settings);
+    window->activateWindow();
+    auto* dark{choices->button(static_cast<int>(domain::AppearanceTheme::Dark))};
+    REQUIRE(dark);
+    dark->setFocus();
+    REQUIRE(wait_for([&] { return dark->hasFocus(); }));
+    const auto check{[&](bool enabled) {
+        CHECK(toggle->isEnabled() == enabled);
+        CHECK(skin->isEnabled() == enabled);
+        CHECK(motion->isEnabled() == enabled);
+        CHECK(stageMotion->isEnabled() == enabled);
+        CHECK(scale->isEnabled() == enabled);
+        CHECK(homeScale->isEnabled() == enabled);
+        for (auto* button : choices->buttons())
+            CHECK(button->isEnabled() == enabled);
+        for (auto* action : menu->actions())
+            CHECK(action->isEnabled() == enabled);
+    }};
+    const auto db{open_queue_probe(directory.path().toStdString())};
+    REQUIRE(sqlite3_exec(db.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK);
+    dark->click();
+    check(false);
+    QTest::mouseClick(toggle, Qt::LeftButton);
+    REQUIRE(sqlite3_exec(db.get(), "ROLLBACK", nullptr, nullptr, nullptr) == SQLITE_OK);
+    REQUIRE(wait_for([&] { return session.appearance()->theme_ == domain::AppearanceTheme::Dark; }));
+    check(true);
+    CHECK_FALSE(toggle->property("isOn").toBool());
+    CHECK_FALSE(session.appearance()->accessibilityMode_);
+    scale->setFocus();
+    QTest::keyClick(scale, Qt::Key_Down);
+    check(false);
+    REQUIRE(wait_for([&] { return session.font_scale() == 125 && scale->isEnabled(); }));
+    check(true);
+    CHECK(scale->hasFocus());
+    toggle->setFocus();
+    QTest::keyClick(toggle, Qt::Key_Space);
+    check(false);
+    REQUIRE(wait_for([&] { return session.appearance()->accessibilityMode_; }));
+    check(true);
+    CHECK(toggle->hasFocus());
+    REQUIRE(sqlite3_exec(db.get(),
+                         "CREATE TRIGGER reject_accessibility BEFORE UPDATE ON settings "
+                         "WHEN NEW.key='appearance.accessibilityMode' BEGIN SELECT RAISE(ABORT,'test'); END;",
+                         nullptr, nullptr, nullptr) == SQLITE_OK);
+    QTest::keyClick(toggle, Qt::Key_Space);
+    check(false);
+    REQUIRE(wait_for([&] { return toggle->isEnabled(); }));
+    check(true);
+    CHECK(toggle->hasFocus());
+    CHECK(toggle->property("isOn").toBool());
+    CHECK(session.appearance()->accessibilityMode_);
+    REQUIRE(sqlite3_exec(db.get(), "DROP TRIGGER reject_accessibility", nullptr, nullptr, nullptr) == SQLITE_OK);
     REQUIRE(shell.shutdown());
 }
 
