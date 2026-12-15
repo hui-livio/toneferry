@@ -158,6 +158,7 @@ void LocalPlaybackView::setup_settings()
     divider->setObjectName(QStringLiteral("settingsDivider"));
     divider->setFixedHeight(1);
     textLayout->addWidget(divider);
+    settingsFontStatus_.setObjectName(QStringLiteral("settingsFontStatus"));
     settingsFontStatus_.setWordWrap(true);
     settingsFontStatus_.setFocusPolicy(Qt::ClickFocus);
     settingsFontStatus_.hide();
