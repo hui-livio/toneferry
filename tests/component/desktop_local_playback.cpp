@@ -3494,10 +3494,39 @@ TEST_CASE("desktop font size keeps the committed value when storage rejects the 
     REQUIRE(window);
     auto* combo{window->findChild<QComboBox*>(QStringLiteral("fontScale"))};
     auto* feedback{window->findChild<QLabel*>(QStringLiteral("fontScaleStatus"))};
+    auto* settings{window->findChild<QComboBox*>(QStringLiteral("settingsFontScale"))};
+    auto* status{window->findChild<QLabel*>(QStringLiteral("settingsFontStatus"))};
+    auto* pages{window->findChild<QTabWidget*>(QStringLiteral("localRoutes"))};
+    auto* page{window->findChild<QWidget*>(QStringLiteral("localSettingsPage"))};
     REQUIRE(combo);
     REQUIRE(feedback);
-    QTest::keyClick(combo, Qt::Key_Down);
-    REQUIRE(wait_for([&] { return session.font_scale() == 125 && combo->isEnabled(); }));
+    REQUIRE(settings);
+    REQUIRE(status);
+    REQUIRE(pages);
+    REQUIRE(page);
+    const auto change{[&](QComboBox* source, QLabel* message, int committed) {
+        REQUIRE(source->isVisible());
+        source->setFocus();
+        REQUIRE(wait_for([&] { return source->hasFocus(); }));
+        QTest::keyClick(source, Qt::Key_Down);
+        CHECK_FALSE(combo->isEnabled());
+        CHECK_FALSE(settings->isEnabled());
+        CHECK(combo->currentData().toInt() == committed);
+        CHECK(settings->currentData().toInt() == committed);
+        CHECK(window->focusWidget() == message);
+        REQUIRE(wait_for([&] { return combo->isEnabled() && settings->isEnabled(); }));
+        CHECK(message->isVisible());
+        CHECK(window->focusWidget() == source);
+        CHECK(combo->currentData() == settings->currentData());
+        CHECK(feedback->text() == status->text());
+    }};
+    change(combo, feedback, 100);
+    REQUIRE(session.font_scale() == 125);
+    REQUIRE(settings->currentData().toInt() == 125);
+    pages->setCurrentWidget(page);
+    change(settings, status, 125);
+    REQUIRE(session.font_scale() == 150);
+    REQUIRE(combo->currentData().toInt() == 150);
     const auto savedFont{window->font()};
 
     /* en: Reject only settings writes in this disposable database, without waiting for a lock timeout.
@@ -3514,12 +3543,14 @@ TEST_CASE("desktop font size keeps the committed value when storage rejects the 
                          "CREATE TRIGGER reject_update BEFORE UPDATE ON settings "
                          "BEGIN SELECT RAISE(ABORT, 'test'); END;",
                          nullptr, nullptr, nullptr) == SQLITE_OK);
-    QTest::keyClick(combo, Qt::Key_Down);
-    REQUIRE(wait_for([&] { return feedback->isVisible() && feedback->text().contains(QStringLiteral("could not")); }));
-    CHECK(combo->isEnabled());
-    CHECK(combo->currentText() == QStringLiteral("125%"));
+    change(settings, status, 150);
+    CHECK(status->text().contains(QStringLiteral("could not")));
+    pages->setCurrentIndex(0);
+    change(combo, feedback, 150);
+    CHECK(feedback->text().contains(QStringLiteral("could not")));
+    CHECK(combo->currentText() == QStringLiteral("150%"));
     CHECK(window->font() == savedFont);
-    CHECK(session.font_scale() == 125);
+    CHECK(session.font_scale() == 150);
     REQUIRE(shell.shutdown());
 }
 
