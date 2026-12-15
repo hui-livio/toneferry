@@ -18,14 +18,7 @@ function(toneferry_configure_uuid_backend target)
     set(core_source_dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/core/domain/src")
 
     if(backend STREQUAL "libuuid")
-        find_package(PkgConfig REQUIRED)
-        pkg_check_modules(TONEFERRY_UUID QUIET IMPORTED_TARGET "uuid>=2.41")
-        if(NOT TARGET PkgConfig::TONEFERRY_UUID)
-            message(FATAL_ERROR
-                "ToneFerry requires system libuuid >= 2.41 for UUID v7. "
-                "Install util-linux-libs on Arch Linux or uuid-dev on Ubuntu 26.04 or newer."
-            )
-        endif()
+        toneferry_require_modules(TONEFERRY_UUID util-linux-libs "uuid>=2.41")
         target_sources("${target}" PRIVATE "${core_source_dir}/uuid/libuuid_backend.cpp")
         target_link_libraries("${target}" PRIVATE PkgConfig::TONEFERRY_UUID)
     elseif(backend STREQUAL "custom")

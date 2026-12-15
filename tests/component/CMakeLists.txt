@@ -83,8 +83,8 @@ if(TONEFERRY_BUILD_QUICKJS_ADAPTER)
 endif()
 
 if(TARGET toneferry_desktop_local_playback)
-    find_package(SQLite3 3.35 REQUIRED)
-    find_package(Qt6 6.8 REQUIRED COMPONENTS Test)
+    toneferry_require_package(SQLite3 sqlite 3.35)
+    toneferry_require_package(Qt6 qt6-base 6.8 COMPONENTS Test)
     qt_add_executable(toneferry_desktop_local_playback_tests desktop_local_playback.cpp playback_view_model.cpp)
     target_link_libraries(toneferry_desktop_local_playback_tests PRIVATE
         toneferry_desktop_local_playback toneferry_test_support toneferry_arch_qt_audio_output
@@ -115,7 +115,7 @@ if(TARGET toneferry_desktop_local_playback)
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    find_package(SQLite3 3.35 REQUIRED)
+    toneferry_require_package(SQLite3 sqlite 3.35)
     add_dependencies(toneferry_tests toneferry_database_maintenance)
     target_sources(toneferry_tests PRIVATE database_service.cpp instance_lock.cpp)
     target_link_libraries(toneferry_tests PRIVATE toneferry::core_data toneferry_arch_instance_lock toneferry_arch_local_file_host SQLite3::SQLite3)

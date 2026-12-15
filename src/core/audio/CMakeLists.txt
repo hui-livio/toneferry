@@ -17,8 +17,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_E
 endif()
 
 if(TONEFERRY_BUILD_SAMPLE_PREVIEW)
-    find_package(PkgConfig REQUIRED)
-    pkg_check_modules(TONEFERRY_FFMPEG REQUIRED IMPORTED_TARGET
+    toneferry_require_modules(TONEFERRY_FFMPEG ffmpeg
         "libavformat>=59.16.100" "libavcodec>=59.24.100" "libavutil>=57.24.100")
     add_library(toneferry_sample_decoder STATIC src/sample_decoder.cpp)
     target_sources(toneferry_sample_decoder PUBLIC FILE_SET CXX_MODULES FILES sample_decoder.cppm)

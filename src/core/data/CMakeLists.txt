@@ -1,6 +1,7 @@
-find_package(SQLite3 3.35 REQUIRED)
+toneferry_require_package(SQLite3 sqlite 3.35)
 if(NOT EXISTS "${PROJECT_SOURCE_DIR}/third_party/ormpp/ormpp/query.hpp")
-    message(FATAL_ERROR "Prepare the pinned query headers with git submodule update --init third_party/ormpp")
+    message(FATAL_ERROR "Prepare the pinned query headers with git submodule update --init third_party/ormpp\n"
+        "Or install all Arch build dependencies: ./scripts/install_arch_deps.sh")
 endif()
 
 set(initial_migration "${CMAKE_CURRENT_SOURCE_DIR}/migrations/0001_initial.sql")

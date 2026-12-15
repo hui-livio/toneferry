@@ -1,10 +1,12 @@
 find_package(Catch2 3 CONFIG QUIET)
 if(NOT Catch2_FOUND OR NOT TARGET Catch2::Catch2WithMain)
-    message(FATAL_ERROR
-        "ToneFerry tests require Catch2 v3. Install the system catch2 package, "
-        "provide Catch2_DIR, or configure with -DTONEFERRY_BUILD_TESTS=OFF.")
+    toneferry_missing_dependency("ToneFerry tests require Catch2 v3. Alternatively set -DTONEFERRY_BUILD_TESTS=OFF." catch2)
 endif()
 include(Catch)
+if(EXISTS "/etc/arch-release")
+    add_test(NAME toneferry.architecture.install_arch_deps
+             COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_install_arch_deps.sh")
+endif()
 
 if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 22
    AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 23)
@@ -27,6 +29,11 @@ add_subdirectory(e2e)
 add_test(NAME toneferry.core.host COMMAND toneferry_core_test_host)
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING AND TONEFERRY_BUILD_QUICKJS_ADAPTER)
+        add_test(NAME toneferry.architecture.dependency_reconfigure
+                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_dependency_reconfigure.py")
+        set_tests_properties(toneferry.architecture.dependency_reconfigure PROPERTIES ENVIRONMENT "CXX=${CMAKE_CXX_COMPILER}")
+    endif()
     add_test(NAME toneferry.architecture.module_layout COMMAND "${Python3_EXECUTABLE}"
              "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_module_layout.py")
     add_test(NAME toneferry.architecture.playback_comments COMMAND "${Python3_EXECUTABLE}"
@@ -35,6 +42,9 @@ if(Python3_Interpreter_FOUND)
              "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_plugin_storage_schema.py")
     add_test(NAME toneferry.DB-15.schema COMMAND "${Python3_EXECUTABLE}"
              "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_queue_resume_schema.py")
+elseif(EXISTS "/etc/arch-release")
+    message(WARNING "Python tests skipped. Install with: sudo pacman -S --needed python\n"
+        "Or install all build dependencies: ./scripts/install_arch_deps.sh")
 endif()
 catch_discover_tests(toneferry_tests TEST_SPEC "~[offline-acceptance]" TEST_PREFIX "toneferry."
                     DISCOVERY_MODE PRE_TEST)

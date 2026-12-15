@@ -40,43 +40,21 @@ jobs:
         with:
           submodules: true
 
-      - name: Build QuickJS-NG 0.18.0 for the desktop presets
+      - name: Install Arch desktop dependencies
         if: matrix.preset == 'debug' || matrix.preset == 'release'
         run: |
-          set -euo pipefail
-          pacman -S --needed --noconfirm qt6-base qt6-multimedia qt6-multimedia-ffmpeg ffmpeg libpipewire
-          rev=d7215b0ad3fc2c562e8317fd9bca058fd4863804 # v0.18.0
-          archive="$RUNNER_TEMP/quickjs-ng.tar.gz"
-          curl --retry 3 -fsSL "https://codeload.github.com/quickjs-ng/quickjs/tar.gz/$rev" -o "$archive"
-          echo "a49defe70cbcae9226d9fac025af116e87ebae2440dcff1ca3c80b79e1cdef0b  $archive" | sha256sum --check
-          mkdir -p "$RUNNER_TEMP/quickjs-ng-src"
-          tar -xzf "$archive" -C "$RUNNER_TEMP/quickjs-ng-src" --strip-components=1
-          cmake -S "$RUNNER_TEMP/quickjs-ng-src" -B "$RUNNER_TEMP/quickjs-ng-build" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/quickjs-ng"
-          cmake --build "$RUNNER_TEMP/quickjs-ng-build" --parallel
-          cmake --install "$RUNNER_TEMP/quickjs-ng-build"
-
-      - name: Prepare pinned Fluent-Qt SDK for the desktop UI check
-        if: matrix.preset == 'debug'
-        run: |
-          set -euo pipefail
-          archive="$RUNNER_TEMP/fluent-qt-1.13.1-2-x86_64.pkg.tar.zst"
-          curl --retry 3 -fsSL "https://github.com/calvinhxx/Fluent-Qt/releases/download/v1.13.1/fluent-qt-1.13.1-2-x86_64.pkg.tar.zst" -o "$archive"
-          echo "4559fd23b53a9853e8f3aab0f5c98a44119e6f08881a43a72a84bb98beb76de1  $archive" | sha256sum --check
-          mkdir -p "$RUNNER_TEMP/fluent-qt"
-          bsdtar -xf "$archive" -C "$RUNNER_TEMP/fluent-qt"
+          args=()
+          if [[ "${{ matrix.preset }}" == debug ]]; then
+            args+=(--fluent)
+          fi
+          ./scripts/install_arch_deps.sh --noconfirm "${args[@]}"
 
       - name: Configure
         run: |
           mkdir -p "build/${{ matrix.preset }}"
           args=()
-          if [[ "${{ matrix.preset }}" == debug || "${{ matrix.preset }}" == release ]]; then
-            prefix="$RUNNER_TEMP/quickjs-ng"
-            if [[ "${{ matrix.preset }}" == debug ]]; then
-              prefix+=";$RUNNER_TEMP/fluent-qt/usr"
-              args+=(-DTONEFERRY_ENABLE_FLUENT_QT=ON)
-            fi
-            args+=(-DCMAKE_PREFIX_PATH="$prefix" -DCMAKE_INSTALL_RPATH="$RUNNER_TEMP/quickjs-ng/lib")
+          if [[ "${{ matrix.preset }}" == debug ]]; then
+            args+=(-DTONEFERRY_ENABLE_FLUENT_QT=ON)
           fi
           cmake --preset "${{ matrix.preset }}" "${args[@]}" -DTONEFERRY_EXPORT_DEPENDENCY_AUDIT=ON \
             --trace-expand --trace-format=json-v1 --trace-redirect="build/${{ matrix.preset }}/core-audit-trace.jsonl"

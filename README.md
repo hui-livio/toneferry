@@ -10,9 +10,12 @@ ToneFerry 是面向 Arch Linux 桌面的音乐播放器。第一个交付目标�
 
 准备 CMake 4.5+、Ninja 1.11+、支持 C++23 和 `import std` 的编译器／标准库组合、pkg-config、Linux 默认 UUID 后端 libuuid ≥ 2.41、libsodium、libzip、SQLite ≥ 3.35 和 Catch2 v3。Iguana 可使用兼容的系统头文件；如使用仓库锁定版本，先显式执行 `git submodule update --init third_party/iguana third_party/ormpp`。Linux 数据层还需要已锁定的 ormpp 0.2.2 头文件；即使用系统 Iguana 也须准备 `third_party/ormpp`。普通配置与构建不会下载依赖，详细约束见[工程设计](docs/03-开发设计文档.md#5-依赖约束)。
 
-`debug` 和 `release` 默认构建桌面播放器 `toneferry_desktop` 及其 QuickJS Worker。在 Arch 上还需准备 `qt6-base`、Qt 6.11 或以上的 `qt6-multimedia`（含 `MultimediaPrivate`）、`qt6-multimedia-ffmpeg`、`ffmpeg`、`libpipewire` 和提供 `qjsConfig.cmake` 的 QuickJS-NG。若 QuickJS-NG 安装在独立前缀，配置时加 `-DCMAKE_PREFIX_PATH=/path/to/quickjs-ng`；若共享库不在系统加载路径中，再指定 `-DCMAKE_INSTALL_RPATH=/path/to/quickjs-ng/lib`，供暂存安装测试加载。
+Arch Linux 新机器在仓库根目录执行一次安装脚本。它会运行 `pacman -Syu --needed`（包含系统升级，确认前请检查事务），并初始化上述两个子模块。以普通用户运行，仅安装软件包时调用 `sudo`。已有依赖时可直接配置。`debug` 和 `release` 使用系统 Qt 6（`qt6-base`、Qt 6.11+ 的 `qt6-multimedia` 含 `MultimediaPrivate`、`qt6-multimedia-ffmpeg`）、`ffmpeg`、`libpipewire` 和 `quickjs-ng`，无需指定目录或 RPATH。仅缺 QuickJS-NG 时可执行 `sudo pacman -S --needed quickjs-ng`。
+
+官方插件契约要求 QuickJS-NG **精确匹配 0.18.0**。原生构建启用适配器时，CMake 会编译并运行小型探针，核对头文件与动态库版本。Arch 仓库更新后若版本不符，请用 `pacman -Q quickjs-ng` 核对系统包，使用提供兼容版本的构建环境；安装脚本不会自行降级或放宽版本要求。
 
 ```sh
+./scripts/install_arch_deps.sh
 cmake --preset debug
 cmake --build --preset debug
 ctest --preset debug --output-on-failure
@@ -30,15 +33,16 @@ ctest --preset debug --output-on-failure
 
 ## 运行 Fluent-Qt 主窗口
 
-安装 Fluent-Qt SDK（验证版本 1.13.1，离线准备见 [U0 依赖记录](notes/spikes/desktop-shell.md#离线准备d-035)），再运行：
+可选的 Fluent-Qt 不在 Arch 官方仓库。`--fluent` 优先复用已安装的 `fluent-qt` ≥ 1.13.1，否则下载并校验上游 x86_64 SDK 1.13.1-2，通过 `pacman -U` 安装（[离线准备](notes/spikes/desktop-shell.md#离线准备d-035)）。
 
 ```sh
+./scripts/install_arch_deps.sh --fluent
 cmake --preset fluent-desktop
 cmake --build --preset fluent-desktop --target toneferry_desktop
 ./build/fluent-desktop/toneferry_desktop
 ```
 
-若依赖解包到独立前缀，配置时传 `-DCMAKE_PREFIX_PATH='/path/to/quickjs-ng;/path/to/fluent-qt/usr'`，按需保留上文的 `CMAKE_INSTALL_RPATH`。也可在原有 Debug／Release 目录配置 `-DTONEFERRY_ENABLE_FLUENT_QT=ON`，继续运行同名可执行文件。两种构建复用同一主窗口与播放会话；不开启 Fluent-Qt 时用 Qt 原生按钮。未配置签名包时，可查看界面和切换主题，但不能播放；离屏测试使用测试签名，不能用于发布。
+也可在原有 Debug／Release 目录配置 `-DTONEFERRY_ENABLE_FLUENT_QT=ON`，继续运行同名可执行文件。两种构建复用同一主窗口与播放会话；不开启 Fluent-Qt 时用 Qt 原生按钮。未配置签名包时，可查看界面和切换主题，但不能播放；离屏测试使用测试签名，不能用于发布。
 
 GitHub CI 的 Debug 配置用经摘要校验的 SDK 复用原有回归；普通本地 CMake 不下载依赖。分发使用静态 Fluent-Qt 的构建时须随包提供 SDK 的许可、第三方声明及对应许可文件。
 
