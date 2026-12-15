@@ -46,6 +46,7 @@
 #include <FluentQt/components/basicinput/Button.h>
 #include <FluentQt/components/basicinput/ComboBox.h>
 #include <FluentQt/components/basicinput/RadioButton.h>
+#include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/foundation/ThemeRegistry.h>
 #include <FluentQt/components/windowing/TitleBar.h>
 #include <FluentQt/components/windowing/Window.h>
@@ -356,6 +357,7 @@ StageControls::StageControls(QWidget& owner, QWidget& slot, QWidget& frame, QWid
             reveal();
     });
     connect(&reduceMotion_, &QCheckBox::toggled, this, [this] { activity(); });
+    connect(&fluent::MotionPolicy::instance(), &fluent::MotionPolicy::modeChanged, this, [this] { activity(); });
     connect(qApp, &QApplication::focusChanged, this, [this](QWidget* from, QWidget* to) {
         if (belongs(from) || belongs(to))
             activity();
@@ -407,8 +409,8 @@ bool StageControls::belongs(const QWidget* child) const
 bool StageControls::pinned() const
 {
     const auto* focus{QApplication::focusWidget()};
-    return statusPinned_ || reduceMotion_.isChecked() || accessibilityMode_ || accessibilityActive_ ||
-           QAccessible::isActive() ||
+    return statusPinned_ || reduceMotion_.isChecked() || !fluent::MotionPolicy::instance().shouldAnimate() ||
+           accessibilityMode_ || accessibilityActive_ || QAccessible::isActive() ||
            frame_.style()->styleHint(QStyle::SH_Widget_Animation_Duration, nullptr, &frame_) == 0 || focus == &frame_ ||
            (focus && frame_.isAncestorOf(focus)) ||
            std::ranges::any_of(panels_, [](const QWidget* panel) { return panel->isVisible(); }) ||
@@ -482,7 +484,7 @@ void StageControls::begin_fade()
     if (!active_ || pinned())
         return;
     effect_->setEnabled(true);
-    fade_.setDuration(150);
+    fade_.setDuration(fluent::MotionPolicy::instance().resolvedDuration(150));
     fade_.setStartValue(1.0);
     fade_.setEndValue(0.0);
     fade_.start();

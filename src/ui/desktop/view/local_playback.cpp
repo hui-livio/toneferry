@@ -1,6 +1,9 @@
 module;
 
 #include <QAccessible>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+#include <QAccessibilityHints>
+#endif
 #include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
@@ -48,6 +51,7 @@ module;
 #include <FluentQt/components/basicinput/Button.h>
 #include <FluentQt/components/basicinput/ComboBox.h>
 #include <FluentQt/components/basicinput/RadioButton.h>
+#include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/foundation/ThemeRegistry.h>
 #include <FluentQt/components/windowing/TitleBar.h>
 #include <FluentQt/components/windowing/Window.h>
@@ -710,6 +714,46 @@ extern "C++"
         stageControls_ = std::make_unique<StageControls>(
             *this, *playerSlot, *player, fullscreen_,
             std::array<QWidget*, 3>{&stageQueue_, &stageSource_, &lyricsSettingsPanel_}, reduceStageMotion_);
+
+        /* en: The single player owns the application-wide policy while alive. Do not leak it into
+           the next window when the same application instance hosts another session.
+           zh_CN: 单一播放器在存活期间管理全局动效策略；同一应用实例换会话时不能把偏好带入下一个窗口。 */
+        connect(this, &QObject::destroyed, qApp, [previous = fluent::MotionPolicy::instance().mode()] {
+            fluent::MotionPolicy::instance().setMode(previous);
+        });
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+        if (const auto* hints{QApplication::styleHints()->accessibility()})
+            connect(hints, &QAccessibilityHints::motionPreferenceChanged, this, [this] { update_motion(); });
+#endif
+        update_motion();
+    }
+
+    void LocalPlaybackView::changeEvent(QEvent* event)
+    {
+        fluent::windowing::Window::changeEvent(event);
+        if (event->type() == QEvent::StyleChange && stageControls_ && !closing_)
+            update_motion();
+    }
+
+    void LocalPlaybackView::update_motion()
+    {
+        using Mode = fluent::MotionPolicy::Mode;
+        using enum domain::ReducedMotion;
+        bool disable{appearance_.motion_ == On};
+        if (appearance_.motion_ == System)
+        {
+            /* en: Qt 6.11 exposes only the style duration. On 6.12+ the platform can also signal
+               reduced motion without changing styles. Neither input rewrites the stored preference.
+               zh_CN: Qt 6.11 使用样式时长；6.12 起平台也可在样式不变时通知减少动效。两者都不回写偏好。 */
+            disable = style()->styleHint(QStyle::SH_Widget_Animation_Duration, nullptr, this) == 0;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+            if (const auto* hints{QApplication::styleHints()->accessibility()})
+                disable = disable || hints->motionPreference() == Qt::MotionPreference::ReducedMotion;
+#endif
+        }
+        /* en: Fluent Reduced still animates short transitions; the desktop contract requires zero duration.
+           zh_CN: Fluent 的 Reduced 仍有短过渡，桌面契约要求时长为零。 */
+        fluent::MotionPolicy::instance().setMode(disable ? Mode::Disabled : Mode::Full);
     }
 
     LocalPlaybackView::~LocalPlaybackView()

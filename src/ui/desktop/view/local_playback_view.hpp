@@ -190,6 +190,10 @@ extern "C++"
 
         void update_theme();
 
+        void update_motion();
+
+        void changeEvent(QEvent* event) override;
+
         void setup_stage_content(QGridLayout& body);
 
         void arrange_stage();

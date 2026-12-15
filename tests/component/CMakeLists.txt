@@ -87,7 +87,7 @@ if(TARGET toneferry_desktop_local_playback)
     toneferry_require_package(Qt6 qt6-base 6.8 COMPONENTS Test)
     qt_add_executable(toneferry_desktop_local_playback_tests desktop_local_playback.cpp playback_view_model.cpp)
     target_link_libraries(toneferry_desktop_local_playback_tests PRIVATE
-        toneferry_desktop_local_playback toneferry_test_support toneferry_arch_qt_audio_output
+        toneferry_desktop_local_playback FluentQt::FluentQt toneferry_test_support toneferry_arch_qt_audio_output
         Qt6::Widgets Qt6::Test Qt6::MultimediaPrivate SQLite3::SQLite3 toneferry_arch_instance_lock Catch2::Catch2)
     add_dependencies(toneferry_desktop_local_playback_tests toneferry_desktop)
     target_compile_definitions(toneferry_desktop_local_playback_tests PRIVATE

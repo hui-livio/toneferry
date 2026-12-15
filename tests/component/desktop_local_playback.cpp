@@ -1,3 +1,4 @@
+#include <QAbstractAnimation>
 #include <QAbstractItemModel>
 #include <QAccessible>
 #include <QApplication>
@@ -13,6 +14,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
+#include <QGraphicsEffect>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
@@ -22,6 +24,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QProcess>
+#include <QProxyStyle>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -35,6 +38,7 @@
 #include <catch2/catch_session.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <FluentQt/components/foundation/MotionPolicy.h>
 #include <cerrno>
 #include <csignal>
 #include <sqlite3.h>
@@ -3494,6 +3498,10 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
             CHECK(session.appearance()->motion_ == expected);
             CHECK(motion->currentIndex() == static_cast<int>(expected));
             CHECK(reduce->isChecked() == (expected == Motion::On));
+            if (expected != Motion::System)
+                CHECK(
+                    fluent::MotionPolicy::instance().mode() ==
+                    (expected == Motion::On ? fluent::MotionPolicy::Mode::Disabled : fluent::MotionPolicy::Mode::Full));
         }};
         check_motion(restart ? Motion::Off : Motion::System);
         if (!restart)
@@ -3884,6 +3892,125 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
         CHECK(suggestions().filter(QStringLiteral("Queue")).size() == 1);
     }
     REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("desktop settings apply committed Fluent motion to menus switches and stage", "[desktop-settings]")
+{
+    using Mode   = fluent::MotionPolicy::Mode;
+    using Motion = domain::ReducedMotion;
+    auto&               policy{fluent::MotionPolicy::instance()};
+    const auto          previous{policy.mode()};
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    const auto                profile{std::filesystem::path{directory.path().toStdString()}};
+    const fixture::FixtureKey key{1};
+
+    /* en: Use a window-local style hint rather than changing the desktop's accessibility settings.
+       zh_CN: 用窗口局部样式模拟系统关闭动画，不修改用户桌面的无障碍偏好。 */
+    class NoAnimations final : public QProxyStyle
+    {
+        int styleHint(StyleHint hint, const QStyleOption* option, const QWidget* widget,
+                      QStyleHintReturn* data) const override
+        {
+            return hint == SH_Widget_Animation_Duration ? 0 : QProxyStyle::styleHint(hint, option, widget, data);
+        }
+    } noAnimations;
+
+    Mode initialSystemMode{Mode::Full};
+    for (bool restart : {false, true})
+    {
+        CAPTURE(restart);
+        CHECK(policy.mode() == previous);
+        arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
+                                           std::make_unique<RecordingOutput>(), profile};
+        desktop::PlaybackViewModel playback{session};
+        desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+        REQUIRE(shell.start());
+        auto* window{playback_window()};
+        REQUIRE(window);
+        window->activateWindow();
+        REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+        auto* pages{window->findChild<QTabWidget*>("localRoutes")};
+        auto* settings{window->findChild<QWidget*>("localSettingsPage")};
+        auto* motion{window->findChild<QComboBox*>("settingsReducedMotion")};
+        auto* reduce{window->findChild<QCheckBox*>("fullscreenReduceMotion")};
+        auto* expand{window->findChild<QPushButton*>("openFullscreenPlayback")};
+        auto* back{window->findChild<QPushButton*>("closeFullscreenPlayback")};
+        auto* idle{window->findChild<QTimer*>("fullscreenControlsIdle")};
+        auto* skin{window->findChild<QPushButton*>("desktopTheme")};
+        auto* menu{window->findChild<QMenu*>("themeMenu")};
+        auto* toggle{window->findChild<QWidget*>("settingsAccessibilityMode")};
+        REQUIRE((pages && settings && motion && reduce && expand && back && idle && skin && menu && toggle));
+        const auto disabled{[&] {
+            CHECK(policy.mode() == Mode::Disabled);
+            CHECK(policy.resolvedDuration(150) == 0);
+            CHECK_FALSE(policy.shouldAnimate(true, fluent::MotionPolicy::Kind::Continuous));
+        }};
+        const auto systemMode{policy.mode()};
+        pages->setCurrentWidget(settings);
+        if (!restart)
+        {
+            REQUIRE(session.appearance()->motion_ == Motion::System);
+            initialSystemMode = systemMode;
+            expand->click();
+            REQUIRE(back->isVisible());
+            auto* controls{window->findChild<QFrame*>("playbackControls")};
+            REQUIRE(controls);
+            REQUIRE(controls->graphicsEffect());
+            if (systemMode == Mode::Full)
+            {
+                REQUIRE(idle->isActive());
+                REQUIRE(QMetaObject::invokeMethod(idle, "timeout"));
+                CHECK(controls->graphicsEffect()->isEnabled());
+            }
+            window->setStyle(&noAnimations);
+            disabled();
+            CHECK_FALSE(idle->isActive());
+            CHECK(controls->isVisible());
+            CHECK_FALSE(controls->graphicsEffect()->isEnabled());
+            CHECK(session.appearance()->motion_ == Motion::System);
+            window->setStyle(nullptr);
+            CHECK(policy.mode() == systemMode);
+            back->click();
+            motion->setFocus();
+            QTest::keyClick(motion, Qt::Key_Down);
+            CHECK(policy.mode() == systemMode);
+            REQUIRE(wait_for([&] { return reduce->isChecked() && motion->isEnabled(); }));
+        }
+        REQUIRE(session.appearance()->motion_ == Motion::On);
+        disabled();
+        expand->click();
+        REQUIRE(back->isVisible());
+        CHECK_FALSE(idle->isActive());
+        back->click();
+        if (restart)
+        {
+            const auto still{[](QWidget* widget) {
+                for (auto* animation : widget->findChildren<QAbstractAnimation*>())
+                    CHECK(animation->state() != QAbstractAnimation::Running);
+            }};
+            skin->click();
+            REQUIRE(menu->isVisible());
+            still(menu);
+            QTest::keyClick(menu, Qt::Key_Escape);
+            window->activateWindow();
+            REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+            QTest::mouseClick(toggle, Qt::LeftButton);
+            REQUIRE(wait_for([&] { return toggle->property("isOn").toBool() && toggle->isEnabled(); }));
+            CHECK(toggle->property("knobPosition").toDouble() == 1.0);
+            still(toggle);
+            motion->setFocus();
+            QTest::keyClick(motion, Qt::Key_Down);
+            disabled();
+            REQUIRE(wait_for([&] { return session.appearance()->motion_ == Motion::Off && motion->isEnabled(); }));
+            CHECK(policy.mode() == Mode::Full);
+            QTest::keyClick(motion, Qt::Key_Home);
+            REQUIRE(wait_for([&] { return session.appearance()->motion_ == Motion::System && motion->isEnabled(); }));
+            CHECK(policy.mode() == initialSystemMode);
+        }
+        REQUIRE(shell.shutdown());
+    }
+    CHECK(policy.mode() == previous);
 }
 
 TEST_CASE("desktop settings gate all appearance controls until the shared save settles", "[desktop-settings]")

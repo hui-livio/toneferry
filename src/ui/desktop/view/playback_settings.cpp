@@ -570,6 +570,7 @@ void LocalPlaybackView::apply_appearance(domain::AppearancePreferences committed
     const bool themeChanged{committed.theme_ != appearance_.theme_};
     const bool accessibilityChanged{committed.accessibilityMode_ != appearance_.accessibilityMode_};
     appearance_ = committed;
+    update_motion();
     /* en: The Fluent switch emits toggled on programmatic changes too. Restore the committed value
        while saving, and refresh navigation styles only after a successful receipt or reload.
        zh_CN: Fluent 开关在程序设置时也发出 toggled。保存期间还原已提交值，回执成功或重新加载后才刷新导航样式。 */
