@@ -298,6 +298,11 @@ public:
      */
     [[nodiscard]] core::application::Status seek(std::uint32_t                            positionMs,
                                                  std::optional<core::domain::QueueItemId> expectedItem = std::nullopt);
+    /** en: On the owner thread, request a signed millisecond offset from Core's position for this item.
+     * Stale items are ignored. Unavailable seeks return InvalidState; poll for completion.
+     * zh_CN: 在拥有者线程按 Core 中该项的位置请求有符号毫秒偏移。忽略过期项；不可定位时返回
+     * InvalidState，受理后轮询结果。 */
+    [[nodiscard]] core::application::Status seek_by(std::int64_t offsetMs, core::domain::QueueItemId expectedItem);
     /** en: Continues a confirmed pause or explicitly starts a committed idle/stopped selection. If paused at confirmed
      * EOF, advances without reopening the outgoing item. The owner polls for the resulting state.
      * zh_CN: 继续已确认的暂停，或显式启动空闲／停止时已提交的选曲。若暂停时已确认曲终，不重开旧项，按规则推进。

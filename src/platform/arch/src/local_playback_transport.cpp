@@ -61,7 +61,8 @@ app::Status LocalPlaybackSession::Impl::pause()
     });
 }
 
-app::Status LocalPlaybackSession::Impl::seek(std::uint32_t positionMs, std::optional<domain::QueueItemId> expectedItem)
+app::Status LocalPlaybackSession::Impl::seek(std::variant<std::uint32_t, app::SeekByCommand> request,
+                                             std::optional<domain::QueueItemId>              expectedItem)
 {
     const auto before{player_.snapshot()};
     if (expectedItem && expectedItem != before.currentItem_)
@@ -75,12 +76,21 @@ app::Status LocalPlaybackSession::Impl::seek(std::uint32_t positionMs, std::opti
     if (!track || !track->durationMs_ || track->savingItem_ || track->itemSaveError_ ||
         (track_ && track->control_ != Control::Running && track->control_ != Control::Paused))
         return failure(domain::ErrorCode::InvalidState, "local_playback.seek_unavailable");
-    const auto target{std::min(positionMs, track->durationMs_.load())};
-    auto       sought{player_.handle(app::SeekCommand{target, before.currentItem_})};
+    /* en: Sample before comparing revisions: a clock update alone must not restart the audio pipeline.
+       zh_CN: 在比较修订号前交付时钟采样，避免仅因时钟更新而重启音频管线。 */
+    const auto* relative{std::get_if<app::SeekByCommand>(&request)};
+    if (relative && track_ && !accept_checkpoint_clock(*track_, take_clock_sample(*track_)))
+        return failure(domain::ErrorCode::InvalidState, "local_playback.seek_unavailable");
+    const auto revision{player_.snapshot().revision_};
+    auto sought{relative
+                    ? player_.handle(*relative)
+                    : player_.handle(app::SeekCommand{
+                          std::min(std::get<std::uint32_t>(request), track->durationMs_.load()), before.currentItem_})};
     if (!sought)
         return std::unexpected{std::move(sought.error().error_)};
-    if (sought->revision_ == before.revision_)
+    if (sought->revision_ == revision)
         return {};
+    const auto target{sought->positionMs_};
     if (track_)
     {
         /* en: The old Audio task keeps the device until its stop completion.

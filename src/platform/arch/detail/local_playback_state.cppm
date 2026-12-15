@@ -192,7 +192,8 @@ public:
 
     app::Status pause();
 
-    app::Status seek(std::uint32_t positionMs, std::optional<domain::QueueItemId> expectedItem = std::nullopt);
+    app::Status seek(std::variant<std::uint32_t, app::SeekByCommand> request,
+                     std::optional<domain::QueueItemId>              expectedItem = std::nullopt);
 
     app::Status resume();
 

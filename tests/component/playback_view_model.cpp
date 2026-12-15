@@ -80,6 +80,13 @@ struct RecordingTransport
         return record("from-start");
     }
 
+    Status seek_by(std::int64_t offsetMs, domain::QueueItemId item)
+    {
+        CHECK(offsetMs == -5000);
+        soughtItem_ = item;
+        return record("seek_by");
+    }
+
     Status seek(std::uint32_t ms, std::optional<domain::QueueItemId> item)
     {
         soughtMs_   = ms;
@@ -196,6 +203,9 @@ TEST_CASE("desktop playback views share committed state and submit item-bound in
     CHECK(other.snapshot_.positionMs_ == 500);
     snapshot.positionMs_ = 1190;
     vm.apply(snapshot, Enabled);
+    REQUIRE(vm.seek_by(-5000));
+    REQUIRE_FALSE(vm.seek_by(-5000));
+    CHECK(port.soughtItem_ == b);
     CHECK(bottom.snapshot_.positionMs_ == 1190);
     REQUIRE(vm.update_options({.muted_ = true}));
     CHECK_FALSE(other.snapshot_.options_.muted_);
@@ -205,8 +215,8 @@ TEST_CASE("desktop playback views share committed state and submit item-bound in
     REQUIRE(vm.previous());
     REQUIRE(vm.next());
     REQUIRE(vm.stop());
-    CHECK(port.commands_ ==
-          std::vector<std::string>{"resume", "open", "pause", "resume", "seek", "mute", "previous", "next", "stop"});
+    CHECK(port.commands_ == std::vector<std::string>{"resume", "open", "pause", "resume", "seek", "seek_by", "mute",
+                                                     "previous", "next", "stop"});
 }
 
 TEST_CASE("desktop checkpoint restore is silent and retry preserves the service error", "[desktop-playback-vm]")

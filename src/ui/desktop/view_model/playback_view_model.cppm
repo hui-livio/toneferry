@@ -314,6 +314,17 @@ public:
         return pending(transport_.seek(ms, item));
     }
 
+    /** en: Forward a signed millisecond step for the displayed item on the owner thread. Reject unavailable
+     * seeks without changing the snapshot; only Core computes the target.
+     * zh_CN: 在拥有者线程转发当前显示项的有符号毫秒步长。不可定位时拒绝且不修改快照，目标仅由 Core 计算。 */
+    [[nodiscard]] Status seek_by(std::int64_t offsetMs)
+    {
+        const auto item{state_.snapshot_.queue_.playbackItem_};
+        if (!state_.canSeek_ || !item)
+            return unavailable();
+        return pending(transport_.seek_by(offsetMs, *item));
+    }
+
     /** en: Submit explicit mode/gain changes; observers see only the next committed snapshot, not the request.
      * zh_CN: 提交显式模式及增益变更；观察者只看到随后已提交的快照，而非请求值。 */
     [[nodiscard]] Status update_options(core::domain::PlaybackOptionsPatch patch)

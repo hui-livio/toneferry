@@ -197,7 +197,7 @@ app::Status LocalPlaybackSession::Impl::previous()
     if (target != before.currentItem_)
         return select_queued(*target);
     if (before.canSeek_ && (track_ || releasedTrack_))
-        return seek(0);
+        return seek(0U);
     const auto* item{find_queue_item(target)};
     if (!item)
         return failure(domain::ErrorCode::InvalidState, "queue.itemNotFound");
