@@ -511,7 +511,7 @@ void LocalPlaybackView::save_appearance(domain::AppearancePreferences requested)
             apply_appearance(requested);
         return;
     }
-    if (requested == appearance_ || fontPump_.isActive())
+    if (requested == appearance_ || !settingsVM_.begin_appearance())
         return;
     appearanceStatus_.setText(text("Saving appearance…"));
     appearanceStatus_.show();
@@ -520,10 +520,11 @@ void LocalPlaybackView::save_appearance(domain::AppearancePreferences requested)
         if (!window || window->closing_)
             return;
         window->fontPump_.stop();
+        const auto outcome{window->settingsVM_.finish(result)};
         if (const auto committed{window->session_.appearance()})
             window->apply_appearance(*committed);
         if (const auto scale{window->session_.font_scale()};
-            scale && !result && result.error().code_ == domain::ErrorCode::Conflict)
+            scale && outcome == SettingsViewModel::Outcome::Conflict)
             window->apply_font_scale(*scale);
         const auto message{result ? text("Appearance saved.") : text("Appearance could not be saved. Try again.")};
         window->appearanceStatus_.setText(message);
@@ -578,21 +579,15 @@ void LocalPlaybackView::apply_font_scale(int percent)
 void LocalPlaybackView::save_font_scale(int percent)
 {
     const auto saved{session_.font_scale()};
-    if (fontPump_.isActive() && saved)
-    {
-        fontScale_.setCurrentIndex(fontScale_.findData(*saved));
-        settingsFontScale_.setCurrentIndex(settingsFontScale_.findData(*saved));
+    if (closing_ || !saved)
         return;
-    }
-    if (closing_ || !saved || *saved == percent)
-    {
-        return;
-    }
     /* en: Activation already moved the combo. Keep the committed value visible until storage confirms.
      * zh_CN: 激活动作已改变下拉框选项；存储确认前仍显示已提交值。
      */
     fontScale_.setCurrentIndex(fontScale_.findData(*saved));
     settingsFontScale_.setCurrentIndex(settingsFontScale_.findData(*saved));
+    if (!settingsVM_.begin_font_scale(saved, percent))
+        return;
     settingsFontStatus_.setText(text("Saving font size…"));
     settingsFontStatus_.show();
     if (settingsFontScale_.hasFocus())
@@ -612,6 +607,7 @@ void LocalPlaybackView::save_font_scale(int percent)
             return;
         }
         window->fontPump_.stop();
+        const auto outcome{window->settingsVM_.finish(result)};
         /* en: External shutdown drains admitted saves after the session snapshot becomes unavailable.
          * zh_CN: 从外部关停会话时，快照会先失效，再交付已受理保存的回调。
          */
@@ -624,16 +620,17 @@ void LocalPlaybackView::save_font_scale(int percent)
             window->settingsFontStatus_.hide();
             return;
         }
-        const bool conflict{!result && result.error().code_ == domain::ErrorCode::Conflict};
-        if (result || conflict)
+        using enum SettingsViewModel::Outcome;
+        if (outcome != Failed)
         {
             window->apply_font_scale(*current);
             if (const auto appearance{window->session_.appearance()})
                 window->apply_appearance(*appearance);
         }
-        const auto message{result     ? text("Font size saved.")
-                           : conflict ? text("Font size changed elsewhere. Choose a size again to change it.")
-                                      : text("Font size could not be saved. Try again.")};
+        const auto message{outcome == Saved ? text("Font size saved.")
+                           : outcome == Conflict
+                               ? text("Font size changed elsewhere. Choose a size again to change it.")
+                               : text("Font size could not be saved. Try again.")};
         window->fontScaleStatus_.setText(message);
         window->fontScale_.setEnabled(true);
         window->settingsFontStatus_.setText(message);

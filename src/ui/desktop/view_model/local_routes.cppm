@@ -8,6 +8,48 @@ import ToneFerry.UI.Desktop.PlaybackViewModel;
 
 export namespace tone_ferry::ui::desktop
 {
+/** en: Owner-thread write gate for font and appearance changes. The session owns committed values.
+ * zh_CN: 字体与外观变更共用的拥有者线程写入入口。已提交值由会话持有。 */
+class SettingsViewModel
+{
+public:
+    /** en: A conflict requires refreshing both settings; a failed write leaves the display unchanged.
+     * zh_CN: 冲突时需刷新两项设置；写入失败时保持原显示。 */
+    enum class Outcome
+    {
+        Saved,
+        Conflict,
+        Failed
+    };
+
+    /** en: Reserve the shared write slot only for a changed, loaded scale. Pair acceptance with finish().
+     * zh_CN: 仅在已加载的比例发生变化时占用共享写入槽。受理后须调用 finish()。 */
+    [[nodiscard]] bool begin_font_scale(std::optional<int> committed, int requested) noexcept
+    {
+        return committed && *committed != requested && begin_appearance();
+    }
+
+    /** en: Reserve the slot for a changed appearance; reject overlapping writes without queuing a retry.
+     * zh_CN: 为已变化的外观占用写入槽；拒绝重叠写入，不排队重试。 */
+    [[nodiscard]] bool begin_appearance() noexcept
+    {
+        return !std::exchange(saving_, true);
+    }
+
+    /** en: Release once on synchronous rejection or completion. Only conflict refreshes a rejected revision.
+     * zh_CN: 同步拒绝或异步完成时释放一次。写入被拒时仅冲突会刷新版本。 */
+    [[nodiscard]] Outcome finish(const core::application::Status& result) noexcept
+    {
+        saving_ = false;
+        if (result)
+            return Outcome::Saved;
+        return result.error().code_ == core::domain::ErrorCode::Conflict ? Outcome::Conflict : Outcome::Failed;
+    }
+
+private:
+    bool saving_{};
+};
+
 /** en: The primary local action on Home, derived without submitting a command.
  * zh_CN: 首页本地主操作，仅从状态推导，不提交命令。 */
 enum class HomeAction
