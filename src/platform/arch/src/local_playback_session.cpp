@@ -370,6 +370,11 @@ app::Status LocalPlaybackSession::seek(std::uint32_t positionMs, std::optional<d
     return impl_->seek(positionMs, expectedItem);
 }
 
+app::Status LocalPlaybackSession::seek_by(std::int64_t offsetMs, domain::QueueItemId expectedItem)
+{
+    return impl_->seek(app::SeekByCommand{offsetMs}, expectedItem);
+}
+
 app::Status LocalPlaybackSession::resume()
 {
     return impl_->resume();

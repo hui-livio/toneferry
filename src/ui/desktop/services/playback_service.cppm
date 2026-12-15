@@ -26,6 +26,7 @@ concept PlaybackTransport =
         { t.next() } -> std::same_as<core::application::Status>;
         { t.previous() } -> std::same_as<core::application::Status>;
         { t.stop() } -> std::same_as<core::application::Status>;
+        { t.seek_by(std::int64_t{}, *item) } -> std::same_as<core::application::Status>;
         { t.seek(ms, item) } -> std::same_as<core::application::Status>;
     };
 

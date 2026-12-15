@@ -358,9 +358,11 @@ bool LocalPlaybackView::eventFilter(QObject* target, QEvent* event)
             if (progress_.isEnabled() && !progress_.isSliderDown() && playback_.state().canSeek_)
             {
                 const int  step{key->modifiers() == Qt::ShiftModifier ? 30000 : progress_.singleStep()};
-                const auto position{static_cast<std::int64_t>(progress_.value())};
-                const auto next{position + (key->key() == Qt::Key_Right ? step : -step)};
-                progress_.setValue(static_cast<int>(std::clamp<std::int64_t>(next, 0, progress_.maximum())));
+                if (playback_.seek_by(key->key() == Qt::Key_Right ? step : -step))
+                {
+                    pause_.setEnabled(false);
+                    show_status(text("Seeking…"));
+                }
             }
             return true;
         }

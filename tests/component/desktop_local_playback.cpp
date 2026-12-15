@@ -18,6 +18,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QSignalBlocker>
 #include <QSlider>
 #include <QTabWidget>
 #include <QTemporaryDir>
@@ -1514,15 +1515,21 @@ TEST_CASE("UI-12 routes playback shortcuts without overriding editors or duplica
         target->setFocus();
         REQUIRE(target->hasFocus());
         QTest::keyClick(target, key, modifiers);
-        REQUIRE(progress->value() == expected);
         REQUIRE(wait_for([&] {
-            return progress->isEnabled() && state.state_ == arch::LocalPlaybackState::Paused &&
+            return progress->isEnabled() && progress->value() == expected &&
+                   state.state_ == arch::LocalPlaybackState::Paused &&
                    state.positionMs_ == static_cast<std::uint32_t>(expected);
         }));
     }};
     back->setFocus();
     QTest::keyClick(back, Qt::Key_Backtab);
     REQUIRE(stage->hasFocus());
+    /* en: Diverge the display from the paused clock without submitting a slider seek.
+       zh_CN: 仅改变显示值使其偏离暂停时钟，不提交滑块定位。 */
+    {
+        const QSignalBlocker blocker{progress};
+        progress->setValue(1200);
+    }
     seek(stage, Qt::Key_Right, Qt::NoModifier, 5000);
     seek(progress, Qt::Key_Right, Qt::ShiftModifier, 35000);
     seek(stage, Qt::Key_Left, Qt::ShiftModifier, 5000);
@@ -1545,7 +1552,16 @@ TEST_CASE("UI-12 routes playback shortcuts without overriding editors or duplica
     CHECK(device.writes_ == pausedWrites);
     stage->setFocus();
     QTest::keyClick(stage, Qt::Key_Space);
-    REQUIRE(wait_for([&] { return state.state_ == arch::LocalPlaybackState::Playing; }));
+    REQUIRE(wait_for([&] { return state.state_ == arch::LocalPlaybackState::Playing && progress->isEnabled(); }));
+    REQUIRE(session.seek_by(5000, second));
+    CHECK(session.poll().state_ == arch::LocalPlaybackState::Playing);
+    device.consume_ = 4800;
+    REQUIRE(wait_for([&] { return state.positionMs_ > 0; }));
+    const auto expected{state.positionMs_ + 5000};
+    stage->setFocus();
+    QTest::keyClick(stage, Qt::Key_Right);
+    REQUIRE(
+        wait_for([&] { return state.state_ == arch::LocalPlaybackState::Playing && state.positionMs_ == expected; }));
     REQUIRE(shell.shutdown());
 }
 
