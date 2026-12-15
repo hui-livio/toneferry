@@ -111,6 +111,7 @@ void LocalPlaybackView::setup_settings()
     themeTiles_ = new QGridLayout{};
     themeTiles_->setSpacing(8);
     themeChoices_ = new QButtonGroup{themeCard};
+    themeChoices_->setObjectName(QStringLiteral("settingsThemeChoices"));
     for (int index{}; index < theme_.count(); ++index)
     {
         auto* tile{new QFrame{themeCard}};
@@ -186,6 +187,7 @@ void LocalPlaybackView::setup_settings()
         requested.motion_ = checked ? domain::ReducedMotion::On : domain::ReducedMotion::Off;
         save_appearance(requested);
     });
+    appearanceStatus_.setObjectName(QStringLiteral("settingsAppearanceStatus"));
     appearanceStatus_.setWordWrap(true);
     appearanceStatus_.hide();
     textLayout->addWidget(&appearanceStatus_);
