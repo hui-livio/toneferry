@@ -560,8 +560,7 @@ void LocalPlaybackView::save_appearance(domain::AppearancePreferences requested)
         const auto outcome{window->settingsVM_.finish(result)};
         if (const auto committed{window->session_.appearance()})
             window->apply_appearance(*committed);
-        if (const auto scale{window->session_.font_scale()};
-            scale && outcome == SettingsViewModel::Outcome::Conflict)
+        if (const auto scale{window->session_.font_scale()}; scale && outcome == SettingsViewModel::Outcome::Conflict)
             window->apply_font_scale(*scale);
         const auto message{result ? text("Appearance saved.") : text("Appearance could not be saved. Try again.")};
         window->appearanceStatus_.setText(message);
