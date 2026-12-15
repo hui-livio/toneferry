@@ -7,6 +7,7 @@
 #include <QDialog>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEnterEvent>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -3592,34 +3593,77 @@ TEST_CASE("desktop settings focus rings meet UI-08 across themes")
         const auto linear{[](double c) { return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4); }};
         return 0.2126 * linear(color.redF()) + 0.7152 * linear(color.greenF()) + 0.0722 * linear(color.blueF());
     }};
+    const auto contrast{[&](QColor first, QColor second) {
+        const auto a{luminance(first)};
+        const auto b{luminance(second)};
+        return (std::max(a, b) + 0.05) / (std::min(a, b) + 0.05);
+    }};
+    const auto checkText{[&](QWidget& widget, QRect region) {
+        CAPTURE(widget.objectName().toStdString(), widget.isEnabled(), widget.underMouse());
+        REQUIRE(widget.visibleRegion().contains(region));
+        const auto image{window->grab(QRect(widget.mapTo(window, region.topLeft()), region.size())).toImage()};
+        std::unordered_map<QRgb, int> counts;
+        for (int y{}; y < image.height(); ++y)
+            for (int x{}; x < image.width(); ++x)
+                ++counts[image.pixel(x, y)];
+        REQUIRE_FALSE(counts.empty());
+        /* en: Sample inside the text band, excluding borders and indicators. The dominant color
+         * is the fill; repeated glyph pixels screen out isolated rendering artifacts.
+         * zh_CN: 在文字带内采样，排除边框和指示图标。出现最多的颜色为底色，
+         * 仅用重复出现的字形像素估算对比度，避免孤立渲染噪点。
+         */
+        const auto background{std::ranges::max_element(counts, {}, &decltype(counts)::value_type::second)->first};
+        double     ratio{};
+        for (const auto& [pixel, count] : counts)
+            if (count >= 2)
+                ratio = std::max(ratio, contrast(QColor{background}, QColor{pixel}));
+        CHECK(ratio >= 4.5);
+    }};
+    const auto checkHover{[&](QWidget& widget, QRect region) {
+        /* en: Deliver widget enter/leave events directly; Wayland does not reliably warp the cursor.
+         * zh_CN: 直接交付控件进入和离开事件，避免依赖 Wayland 无法稳定执行的指针移动。
+         */
+        const auto  center{widget.rect().center()};
+        QEnterEvent enter{QPointF{center}, QPointF{widget.mapTo(window, center)}, QPointF{widget.mapToGlobal(center)}};
+        QCoreApplication::sendEvent(&widget, &enter);
+        REQUIRE(widget.underMouse());
+        checkText(widget, region);
+        QEvent leave{QEvent::Leave};
+        QCoreApplication::sendEvent(&widget, &leave);
+        REQUIRE_FALSE(widget.underMouse());
+    }};
     const auto checkRing{[&](QWidget* control, QWidget* frame, bool checkIdleBorder = false) {
         REQUIRE(control->isVisible());
         CAPTURE(control->objectName().toStdString());
         control->setFocus(Qt::TabFocusReason);
         REQUIRE(
             wait_for([&] { return control->hasFocus() && frame->visibleRegion().boundingRect() == frame->rect(); }));
-        /* en: Sample the straight top edge away from rounded corners in logical pixels.
-           zh_CN: 避开圆角，按逻辑像素采样顶部直边。 */
-        const auto edge{[&] {
-            const auto start{frame->mapTo(window, QPoint{frame->width() / 2, -1})};
-            return window->grab(QRect(start, QSize(1, 4))).toImage().scaled(1, 4);
+        /* en: Align the top edge to a device row at quarter scales. A 2 DIP ring at 125% fills
+         * two rows and blends into a third; never resample that transition as ink or background.
+         * zh_CN: 四分之一档缩放时让顶边对齐物理像素行。125% 下 2 个逻辑像素的焦点环
+         * 覆盖两整行和一个混色行；不把过渡行重采样为环色或背景色。 */
+        constexpr int kInset{4};
+        const auto    edge{[&] {
+            const auto start{frame->mapTo(window, QPoint{frame->width() / 2, -kInset})};
+            return window->grab(QRect(start, QSize(1, 2 * kInset))).toImage();
         }};
-        const auto image{edge()};
-        const auto ring{image.pixelColor(0, 1)};
-        CHECK(image.pixelColor(0, 2) == ring);
-        const auto contrast{[&](QColor first, QColor second) {
-            const auto a{luminance(first)};
-            const auto b{luminance(second)};
-            return (std::max(a, b) + 0.05) / (std::min(a, b) + 0.05);
-        }};
-        for (int row : {0, 3})
+        const auto    image{edge()};
+        const auto    scale{image.devicePixelRatio()};
+        const auto    top{qRound(kInset * scale)};
+        const auto    ring{image.pixelColor(0, top)};
+        for (int row{1}; row < qFloor(2 * scale); ++row)
+            CHECK(image.pixelColor(0, top + row) == ring);
+        for (int row : {top - 1, top + qCeil(2 * scale)})
             CHECK(contrast(ring, image.pixelColor(0, row)) >= 3.0);
         control->clearFocus();
         const auto idle{edge()};
-        CHECK(idle.pixelColor(0, 1) != ring);
+        CHECK(idle.pixelColor(0, top) != ring);
         if (checkIdleBorder)
-            CHECK(contrast(idle.pixelColor(0, 1), idle.pixelColor(0, 0)) >= 3.0);
+            CHECK(contrast(idle.pixelColor(0, top), idle.pixelColor(0, top - 1)) >= 3.0);
     }};
+    auto*      feedback{page->findChild<QLabel*>(QStringLiteral("settingsAppearanceStatus"))};
+    REQUIRE(feedback);
+    const auto db{open_queue_probe(directory.path().toStdString())};
     using Theme = domain::AppearanceTheme;
     for (auto theme : {Theme::Light, Theme::Dark, Theme::HighContrast})
     {
@@ -3632,6 +3676,16 @@ TEST_CASE("desktop settings focus rings meet UI-08 across themes")
         REQUIRE(session.appearance());
         REQUIRE(session.appearance()->theme_ == theme);
         checkRing(tile, tile->parentWidget());
+        REQUIRE(sqlite3_exec(db.get(),
+                             "CREATE TRIGGER reject_appearance BEFORE UPDATE ON settings "
+                             "WHEN NEW.key='appearance.reduceMotion' BEGIN SELECT RAISE(ABORT,'test'); END;",
+                             nullptr, nullptr, nullptr) == SQLITE_OK);
+        choices->button(static_cast<int>(theme == Theme::Dark ? Theme::Light : Theme::Dark))->click();
+        REQUIRE(feedback->text().contains(QStringLiteral("Saving")));
+        REQUIRE(wait_for([&] { return feedback->text().contains(QStringLiteral("could not be saved")); }));
+        REQUIRE(session.appearance()->theme_ == theme);
+        checkText(*feedback, feedback->rect());
+        REQUIRE(sqlite3_exec(db.get(), "DROP TRIGGER reject_appearance", nullptr, nullptr, nullptr) == SQLITE_OK);
         const auto categories{appearance->parentWidget()->findChildren<QPushButton*>()};
         REQUIRE(categories.size() == 4);
         int checked{};
@@ -3639,6 +3693,7 @@ TEST_CASE("desktop settings focus rings meet UI-08 across themes")
         {
             category->click();
             checkRing(category, category);
+            checkHover(*category, category->rect().adjusted(8, 5, -8, -5));
             for (const auto* name : {"settingsFontScale", "settingsReducedMotion", "settingsLocalProvider",
                                      "diagnosticsCheckStorage", "diagnosticsCopy"})
             {
@@ -3647,6 +3702,11 @@ TEST_CASE("desktop settings focus rings meet UI-08 across themes")
                 if (control->isVisible())
                 {
                     checkRing(control, control->parentWidget(), true);
+                    const auto region{control->rect().adjusted(7, 5, qobject_cast<QComboBox*>(control) ? -24 : -7, -5)};
+                    checkHover(*control, region);
+                    control->setEnabled(false);
+                    checkText(*control, region);
+                    control->setEnabled(true);
                     ++checked;
                 }
             }

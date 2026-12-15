@@ -123,6 +123,10 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name)
     colors.strokeFocusOuter                                         = focus;
     colors.textPrimary                                              = foreground;
     colors.textSecondary                                            = secondary;
+    /* en: Pair the disabled text and fill with ToneFerry tokens rather than mixing in Fluent defaults.
+       zh_CN: 禁用态文字和底色成对使用 ToneFerry token，不混用 Fluent 默认配色。 */
+    colors.textDisabled      = secondary;
+    colors.controlDisabled   = elevated;
     colors.textAccentPrimary = colors.accentDefault = colors.accentSecondary = colors.accentTertiary = accent;
     colors.textOnAccent                                                                              = onAccent;
     colors.subtleSecondary                                                                           = elevated;
@@ -168,6 +172,11 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name)
                             "%1; border-radius:8px; padding:7px 14px; }"
                             "QPushButton[toneferryAccent=\"true\"]:focus { border:2px solid %3; }")
                  .arg(accent.name(), onAccent.name(), focus.name());
+    /* en: A stylesheet-painted settings frame can make Fusion disregard the disabled palette on its button.
+       zh_CN: 设置外框由样式表绘制时，Fusion 可能忽略内部按钮的禁用态调色板。 */
+    style += QStringLiteral("QFrame[toneferrySettingsFocus=\"true\"] QPushButton:disabled { color:%1; background:%2; "
+                            "border:1px solid %3; border-radius:6px; }")
+                 .arg(secondary.name(), elevated.name(), border.name());
 #endif
     /* en: Style sheets paint native Qt controls with their own palette roles, including after a theme switch.
        zh_CN: 样式表用明确的调色板角色绘制原生 Qt 控件，切换主题后也保持可读。 */
