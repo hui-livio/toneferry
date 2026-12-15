@@ -3153,8 +3153,13 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
     REQUIRE(unlock() == SQLITE_OK);
     REQUIRE(pending);
     pages->setCurrentIndex(0);
+    auto* progress{widget(std::type_identity<QSlider>{}, "playbackProgress")};
+    progress->setFocus();
+    REQUIRE(window->focusWidget() == progress);
     REQUIRE(session.load_local_library([&](auto&& result) noexcept { routesSettled = result.has_value(); }));
     REQUIRE(wait_for([&] { return routesSettled && session.font_scale() == 125; }));
+    CHECK(pages->currentIndex() == 0);
+    CHECK(window->focusWidget() == progress);
     CHECK_FALSE(recent->isVisible());
     CHECK(list->count() == 0);
     CHECK(state.queue_.playbackItem_ == item);
