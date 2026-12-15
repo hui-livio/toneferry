@@ -62,6 +62,23 @@ import ToneFerry.UI.Desktop.LocalLibraryService;
 
 namespace tone_ferry::ui::desktop::view_detail
 {
+QFrame* LocalPlaybackView::settings_focus_frame(QWidget& control, QWidget* parent)
+{
+    /* en: Reserve the ring outside native and Fluent painting so focus never resizes the control.
+       zh_CN: 在原生和 Fluent 绘制区域外预留焦点环，避免聚焦时控件尺寸变化。 */
+    auto* frame{new QFrame{parent}};
+    frame->setProperty("toneferrySettingsFocus", true);
+    frame->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Maximum);
+    auto* layout{new QHBoxLayout{frame}};
+    layout->setContentsMargins(1, 1, 1, 1);
+    layout->addWidget(&control);
+    connect(qApp, &QApplication::focusChanged, frame, [frame, &control](QWidget* from, QWidget* to) {
+        if (from == &control || to == &control)
+            set_frame_state(*frame, "toneferryFocused", to == &control);
+    });
+    return frame;
+}
+
 void LocalPlaybackView::setup_settings()
 {
     settingsPage_.setObjectName(QStringLiteral("localSettingsPage"));
@@ -74,6 +91,18 @@ void LocalPlaybackView::setup_settings()
     auto* content{new QWidget{scroll}};
     content->setObjectName(QStringLiteral("settingsContent"));
     scroll->setWidget(content);
+    /* en: Resolve the current focus after layout changes, including shortcut jumps back to a category.
+       zh_CN: 布局更新后再定位当前焦点，包括快捷键跳回分类的情况。 */
+    connect(
+        qApp, &QApplication::focusChanged, scroll,
+        [scroll, content] {
+            if (auto* focus{QApplication::focusWidget()}; focus && content->isAncestorOf(focus))
+            {
+                auto* parent{focus->parentWidget()};
+                scroll->ensureWidgetVisible(parent->property("toneferrySettingsFocus").toBool() ? parent : focus, 0, 0);
+            }
+        },
+        Qt::QueuedConnection);
     settingsViewport_ = scroll->viewport();
     auto* layout{new QVBoxLayout{content}};
     layout->setContentsMargins(28, 22, 28, 22);
@@ -93,6 +122,10 @@ void LocalPlaybackView::setup_settings()
         button->setProperty("toneferryRoute", true);
         button->setCheckable(true);
         categoryList->addWidget(button);
+        /* en: Keep categories contiguous even when playback controls are constructed between them.
+           zh_CN: 即使播放控件穿插构造，也让分类在焦点链中保持连续。 */
+        if (index > 0)
+            QWidget::setTabOrder(buttons[index - 1], button);
         connect(button, &QPushButton::clicked, this,
                 [this, index] { show_settings_category(static_cast<int>(index)); });
     }
@@ -153,7 +186,7 @@ void LocalPlaybackView::setup_settings()
     for (int index{}; index < fontScale_.count(); ++index)
         settingsFontScale_.addItem(fontScale_.itemText(index), fontScale_.itemData(index));
     settingsFontScale_.setEnabled(false);
-    scaleRow->addWidget(&settingsFontScale_);
+    scaleRow->addWidget(settings_focus_frame(settingsFontScale_, textCard));
     textLayout->addLayout(scaleRow);
     auto* divider{new QFrame{textCard}};
     divider->setObjectName(QStringLiteral("settingsDivider"));
@@ -175,7 +208,7 @@ void LocalPlaybackView::setup_settings()
     settingsMotion_.setObjectName(QStringLiteral("settingsReducedMotion"));
     settingsMotion_.setAccessibleName(text("Reduced motion"));
     settingsMotion_.addItems({text("Follow system"), text("On"), text("Off")});
-    motionRow->addWidget(&settingsMotion_);
+    motionRow->addWidget(settings_focus_frame(settingsMotion_, textCard));
     textLayout->addLayout(motionRow);
     connect(&settingsMotion_, &QComboBox::activated, this, [this](int index) {
         auto requested{appearance_};
@@ -206,7 +239,7 @@ void LocalPlaybackView::setup_settings()
     settingsSourceState_.setFocusPolicy(Qt::ClickFocus);
     sourceLayout->addWidget(&settingsSourceState_);
     settingsSourceAction_.setObjectName(QStringLiteral("settingsLocalProvider"));
-    sourceLayout->addWidget(&settingsSourceAction_, 0, Qt::AlignLeft);
+    sourceLayout->addWidget(settings_focus_frame(settingsSourceAction_, localSource), 0, Qt::AlignLeft);
     sourcesLayout->addWidget(localSource);
     sourcesLayout->addStretch(1);
     settingsCategories_.addWidget(sources);
@@ -326,13 +359,14 @@ void LocalPlaybackView::setup_diagnostics()
         content->addWidget(label);
     }
     diagnosticVersion_.setText(text("ToneFerry %1").arg(QString::fromUtf8(domain::project_version())));
+    diagnosticsCategory_.setObjectName(QStringLiteral("diagnosticsCategory"));
     diagnosticStorage_.setObjectName(QStringLiteral("diagnosticsStorageStatus"));
     diagnosticStorage_.setFocusPolicy(Qt::ClickFocus);
     checkStorage_.setObjectName(QStringLiteral("diagnosticsCheckStorage"));
     copyDiagnostics_.setObjectName(QStringLiteral("diagnosticsCopy"));
     auto* actions{new QHBoxLayout{}};
-    actions->addWidget(&checkStorage_);
-    actions->addWidget(&copyDiagnostics_);
+    actions->addWidget(settings_focus_frame(checkStorage_, summary));
+    actions->addWidget(settings_focus_frame(copyDiagnostics_, summary));
     actions->addStretch(1);
     content->addLayout(actions);
     auto* note{
