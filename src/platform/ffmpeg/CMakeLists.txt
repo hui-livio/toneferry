@@ -1,5 +1,4 @@
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(TONEFERRY_FFMPEG REQUIRED IMPORTED_TARGET
+toneferry_require_modules(TONEFERRY_FFMPEG ffmpeg
     "libavformat>=59.16.100" "libavcodec>=59.24.100" "libavutil>=57.24.100" "libswresample>=4.5.100")
 
 add_library(toneferry_platform_ffmpeg STATIC src/local_flac_decoder.cpp src/local_flac_output.cpp)

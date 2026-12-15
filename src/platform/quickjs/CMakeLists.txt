@@ -4,9 +4,36 @@ endif()
 include(CheckCXXSymbolExists)
 check_cxx_symbol_exists(posix_spawn_file_actions_addclosefrom_np "spawn.h" TONEFERRY_HAVE_SPAWN_CLOSEFROM)
 if(NOT TONEFERRY_HAVE_SPAWN_CLOSEFROM)
-    message(FATAL_ERROR "The QuickJS startup adapter requires posix_spawn_file_actions_addclosefrom_np (glibc 2.34+).")
+    toneferry_missing_dependency("The QuickJS startup adapter requires posix_spawn_file_actions_addclosefrom_np (glibc 2.34+)." glibc)
 endif()
-find_package(qjs CONFIG REQUIRED)
+find_package(qjs CONFIG QUIET)
+if(NOT qjs_FOUND OR NOT TARGET qjs)
+    toneferry_missing_dependency("QuickJS-NG 0.18.0 (qjsConfig.cmake) is required." quickjs-ng)
+endif()
+
+# Arch can upgrade the headers and shared library independently of the plugin contract.
+# Recheck on every configure, even when the package directory did not change.
+if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
+    try_run(qjs_status qjs_compiled
+        SOURCE_FROM_CONTENT qjs_version.cpp [=[
+            #include <quickjs.h>
+            #include <cstdio>
+            int main()
+            {
+                std::printf("headers %d.%d.%d%s, library %s", QJS_VERSION_MAJOR, QJS_VERSION_MINOR,
+                            QJS_VERSION_PATCH, QJS_VERSION_SUFFIX, JS_GetVersion());
+            }
+        ]=]
+        NO_CACHE LINK_LIBRARIES qjs
+        COMPILE_OUTPUT_VARIABLE qjs_build_log RUN_OUTPUT_VARIABLE qjs_versions)
+    if(NOT qjs_compiled)
+        toneferry_missing_dependency("Cannot build the QuickJS-NG 0.18.0 version probe:\n${qjs_build_log}" quickjs-ng)
+    endif()
+    if(NOT qjs_status STREQUAL "0" OR NOT qjs_versions STREQUAL "headers 0.18.0, library 0.18.0")
+        message(FATAL_ERROR "ToneFerry requires QuickJS-NG 0.18.0 exactly. Detected: ${qjs_versions} "
+            "(probe status: ${qjs_status}). Check the system package with:\n  pacman -Q quickjs-ng")
+    endif()
+endif()
 # Only wire types are shared with the adapter; the JS runtime stays in the worker.
 add_library(toneferry_quickjs_protocol STATIC)
 target_sources(toneferry_quickjs_protocol PUBLIC FILE_SET CXX_MODULES FILES detail/startup_protocol.cppm)

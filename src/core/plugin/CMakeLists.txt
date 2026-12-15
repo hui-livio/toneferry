@@ -1,7 +1,6 @@
 # The package fixtures in tests also link these two imported targets.
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(TONEFERRY_SODIUM REQUIRED IMPORTED_TARGET GLOBAL "libsodium>=1.0.14")
-pkg_check_modules(TONEFERRY_ZIP REQUIRED IMPORTED_TARGET GLOBAL "libzip>=1.0")
+toneferry_require_modules(TONEFERRY_SODIUM libsodium GLOBAL "libsodium>=1.0.14")
+toneferry_require_modules(TONEFERRY_ZIP libzip GLOBAL "libzip>=1.0")
 
 include(tone_ferry_iguana)
 toneferry_find_iguana(toneferry_iguana_include)

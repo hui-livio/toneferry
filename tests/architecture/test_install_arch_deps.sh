@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+installer=$(realpath "$(dirname "$0")/../../scripts/install_arch_deps.sh")
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export trace=$tmp/trace
+# Keep real package managers, Git and network tools out of PATH, even in root CI.
+for cmd in bash dirname mktemp rm sha256sum; do
+    ln -s "$(command -v "$cmd")" "$tmp/$cmd"
+done
+cat >"$tmp/mock" <<'MOCK'
+#!/bin/bash
+case ${0##*/} in
+    sudo) exec "$@" ;;
+    git) echo "git $*" >>"$trace" ;;
+    pacman)
+        echo "$*" >>"$trace"
+        case $1 in
+            -Syu) exit "${install_status:-0}" ;;
+            -T) exit "${query_status:-0}" ;;
+            -U) [[ -s ${!#} ]] || exit 98 ;;
+            *) exit 99 ;;
+        esac ;;
+    sha256sum)
+        read -r digest package
+        [[ $1 == --check && $digest =~ ^[0-9a-f]{64}$ && -s $package ]] || exit 97
+        echo "verified $package" >>"$trace" ;;
+    curl) echo curl >>"$trace"; printf invalid >"${!#}" ;;
+esac
+MOCK
+chmod +x "$tmp/mock"
+for cmd in sudo git pacman curl; do ln -s mock "$tmp/$cmd"; done
+
+run() {
+    local expected=$1 status=0
+    shift
+    : >"$trace"
+    PATH=$tmp "$installer" "$@" || status=$?
+    [[ $status == "$expected" ]]
+}
+
+run 2 --invalid
+[[ ! -s $trace ]]
+run 0
+grep -q '^-Syu --needed base-devel .* quickjs-ng ' "$trace"
+grep -qx 'git submodule update --init third_party/iguana third_party/ormpp' "$trace"
+install_status=42 run 42
+[[ $(wc -l <"$trace") == 1 ]]
+run 0 --noconfirm --fluent
+grep -q '^-Syu --needed --noconfirm ' "$trace"
+[[ $(tail -1 "$trace") == '-T fluent-qt>=1.13.1' ]]
+query_status=1 run 1 --fluent
+[[ $(tail -1 "$trace") == '-T fluent-qt>=1.13.1' ]]
+query_status=127 run 1 --fluent
+[[ $(tail -1 "$trace") == curl ]]
+
+# Only the success case substitutes the verifier; the corrupt archive above uses real SHA-256.
+ln -sf mock "$tmp/sha256sum"
+query_status=127 run 0 --noconfirm --fluent
+package=$(sed -n 's/^verified //p' "$trace")
+[[ $package == */fluent-qt-*.pkg.tar.zst ]]
+[[ $(tail -1 "$trace") == "-U --needed --noconfirm $package" ]]
+[[ ! -e $(dirname "$package") ]]

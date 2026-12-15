@@ -31,7 +31,8 @@ function(toneferry_find_iguana result)
 
     if(NOT EXISTS "${bundled}/iguana/json_reader.hpp")
         message(FATAL_ERROR "Compatible Iguana headers are required. Run git submodule update --init third_party/iguana "
-            "or set TONEFERRY_IGUANA_INCLUDE_DIR to a compatible include root.")
+            "or set TONEFERRY_IGUANA_INCLUDE_DIR to a compatible include root.\n"
+            "Or install all Arch build dependencies: ./scripts/install_arch_deps.sh")
     endif()
     set(${result} "${bundled}" PARENT_SCOPE)
 endfunction()
