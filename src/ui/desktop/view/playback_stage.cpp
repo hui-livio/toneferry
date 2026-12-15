@@ -125,8 +125,8 @@ void LocalPlaybackView::arrange_stage()
 void LocalPlaybackView::update_stage_title()
 {
     const auto& title{trackTitle_};
-    const auto visible{QFontMetrics{stageTrackTitle_.font()}.elidedText(title, Qt::ElideRight,
-                                                                        stageTrackTitle_.contentsRect().width())};
+    const auto  visible{QFontMetrics{stageTrackTitle_.font()}.elidedText(title, Qt::ElideRight,
+                                                                         stageTrackTitle_.contentsRect().width())};
     stageTrackTitle_.setText(visible);
     stageTrackTitle_.setAccessibleName(title);
     stageTrackTitle_.setToolTip(visible != title ? QStringLiteral("<p>%1</p>").arg(title.toHtmlEscaped()) : QString{});
@@ -360,7 +360,7 @@ bool LocalPlaybackView::eventFilter(QObject* target, QEvent* event)
         {
             if (progress_.isEnabled() && !progress_.isSliderDown() && playback_.state().canSeek_)
             {
-                const int  step{key->modifiers() == Qt::ShiftModifier ? 30000 : progress_.singleStep()};
+                const int step{key->modifiers() == Qt::ShiftModifier ? 30000 : progress_.singleStep()};
                 if (playback_.seek_by(key->key() == Qt::Key_Right ? step : -step))
                 {
                     pause_.setEnabled(false);

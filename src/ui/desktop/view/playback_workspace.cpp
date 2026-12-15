@@ -305,10 +305,10 @@ void LocalPlaybackView::arrange_player_columns()
     const int titleHeight{std::max(24, title_.heightForWidth(available))};
     if (titleEntry_.minimumHeight() != titleHeight)
         titleEntry_.setMinimumHeight(titleHeight);
-    const bool           aligned{stacked && optionsWidth > 0 &&
-                                 innerWidth >= actionsWidth + optionsWidth + playerOptions_->spacing()};
-    const auto           optionsDirection{aligned ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom};
-    const auto           direction{stacked ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight};
+    const bool aligned{stacked && optionsWidth > 0 &&
+                       innerWidth >= actionsWidth + optionsWidth + playerOptions_->spacing()};
+    const auto optionsDirection{aligned ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom};
+    const auto direction{stacked ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight};
     const bool reflow{playerOptions_->direction() != optionsDirection || playerColumns_->direction() != direction};
     if (playerOptions_->direction() != optionsDirection)
         playerOptions_->setDirection(optionsDirection);
