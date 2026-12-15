@@ -44,6 +44,9 @@ run 2 --invalid
 [[ ! -s $trace ]]
 run 0
 grep -q '^-Syu --needed base-devel .* quickjs-ng ' "$trace"
+for font in noto-fonts noto-fonts-cjk; do
+    grep -Eq "^-Syu .* $font( |$)" "$trace"
+done
 grep -qx 'git submodule update --init third_party/iguana third_party/ormpp' "$trace"
 install_status=42 run 42
 [[ $(wc -l <"$trace") == 1 ]]
