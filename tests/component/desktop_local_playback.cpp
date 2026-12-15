@@ -3444,6 +3444,18 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
         auto* lyricsSize{window->findChild<QComboBox*>(QStringLiteral("fullscreenLyricsSize"))};
         REQUIRE(lyricsSize);
         CHECK(lyricsSize->currentText() == QStringLiteral("Medium"));
+        using Motion = domain::ReducedMotion;
+        auto* motion{window->findChild<QComboBox*>(QStringLiteral("settingsReducedMotion"))};
+        auto* reduce{window->findChild<QCheckBox*>(QStringLiteral("fullscreenReduceMotion"))};
+        REQUIRE(motion);
+        REQUIRE(reduce);
+        const auto check_motion{[&](Motion expected) {
+            REQUIRE(session.appearance());
+            CHECK(session.appearance()->motion_ == expected);
+            CHECK(motion->currentIndex() == static_cast<int>(expected));
+            CHECK(reduce->isChecked() == (expected == Motion::On));
+        }};
+        check_motion(restart ? Motion::Off : Motion::System);
         if (!restart)
         {
             auto* toggle{window->findChild<QPushButton*>(QStringLiteral("toggleLocalProvider"))};
@@ -3465,6 +3477,38 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
             }
             lyricsSize->setCurrentIndex(2);
             REQUIRE(lyricsSize->currentText() == QStringLiteral("Large"));
+
+            auto* pages{window->findChild<QTabWidget*>(QStringLiteral("localRoutes"))};
+            auto* settings{window->findChild<QWidget*>(QStringLiteral("localSettingsPage"))};
+            auto* expand{window->findChild<QPushButton*>(QStringLiteral("openFullscreenPlayback"))};
+            auto* status{window->findChild<QLabel*>(QStringLiteral("playbackStatus"))};
+            REQUIRE((pages && settings && expand && status));
+            pages->setCurrentWidget(settings);
+            REQUIRE(motion->isVisible());
+            motion->setFocus();
+            REQUIRE(wait_for([&] { return motion->hasFocus(); }));
+            QTest::keyClick(motion, Qt::Key_Down);
+            check_motion(Motion::System);
+            REQUIRE(wait_for([&] { return reduce->isChecked(); }));
+            check_motion(Motion::On);
+            expand->click();
+            REQUIRE(reduce->isVisible());
+            QTest::keyClick(reduce, Qt::Key_Space);
+            check_motion(Motion::On);
+            REQUIRE(wait_for([&] { return !reduce->isChecked(); }));
+            check_motion(Motion::Off);
+
+            /* en: Remove the injected trigger before restart to restore the expected schema.
+             * zh_CN: 重启前移除注入的触发器，恢复预期的数据库结构。 */
+            const auto db{open_queue_probe(profile)};
+            REQUIRE(sqlite3_exec(db.get(),
+                                 "CREATE TRIGGER reject_motion BEFORE UPDATE ON settings "
+                                 "WHEN NEW.key='appearance.reduceMotion' BEGIN SELECT RAISE(ABORT,'test'); END;",
+                                 nullptr, nullptr, nullptr) == SQLITE_OK);
+            QTest::keyClick(reduce, Qt::Key_Space);
+            REQUIRE(wait_for([&] { return status->text().contains(QStringLiteral("could not be saved")); }));
+            check_motion(Motion::Off);
+            REQUIRE(sqlite3_exec(db.get(), "DROP TRIGGER reject_motion", nullptr, nullptr, nullptr) == SQLITE_OK);
         }
         else
         {
