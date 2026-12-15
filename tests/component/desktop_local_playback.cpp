@@ -786,7 +786,9 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     }
     {
         std::ofstream file{sidecar.toStdString()};
-        REQUIRE(file << "[00:01]明示歌词\n[00:01.200]第二行");
+        REQUIRE(file << "[00:01]明示歌词\n[00:01.200]第二行\n");
+        for (int second{2}; second < 24; ++second)
+            REQUIRE(file << std::format("[00:{:02}]后续歌词\n", second));
     }
     const fixture::FixtureKey key{1};
     std::ifstream             provider{TONE_FERRY_PROVIDER, std::ios::binary};
@@ -834,7 +836,7 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     REQUIRE(*current);
     CHECK((*current)->track_ == *track);
     CHECK((*current)->offsetMs_ == -250);
-    REQUIRE((*current)->timeline_.lines().size() == 2);
+    REQUIRE((*current)->timeline_.lines().size() == 24);
     CHECK((*current)->timeline_.lines().front().text_ == "明示歌词");
     CHECK((*current)->timeline_.current_line(1250, (*current)->offsetMs_) == 0);
     CHECK(session.poll().state_ == Playing);
@@ -874,7 +876,7 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     const auto windowMode{window->windowState()};
     expand->setFocus();
     QTest::keyClick(expand, Qt::Key_Space);
-    REQUIRE(wait_for([&] { return fullscreen->isVisible() && lines->count() == 2 && progress->isEnabled(); }));
+    REQUIRE(wait_for([&] { return fullscreen->isVisible() && lines->count() == 24 && progress->isEnabled(); }));
     CHECK(window->focusWidget() == back);
     CHECK_FALSE(routes->isVisible());
     CHECK(progress->isVisible());
@@ -893,6 +895,24 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
         return playback.state().snapshot_.state_ == Paused && progress->value() == 1400 &&
                lines->item(1)->font().bold();
     }));
+    auto* scroll{lines->verticalScrollBar()};
+    REQUIRE(scroll->maximum() > 0);
+    scroll->setSliderDown(true);
+    scroll->setSliderPosition(scroll->maximum());
+    QTest::qWait(1000);
+    const auto    manualPosition{scroll->value()};
+    QElapsedTimer sinceRelease;
+    sinceRelease.start();
+    scroll->setSliderDown(false);
+    REQUIRE_FALSE(lines->viewport()->rect().intersects(lines->visualItemRect(lines->item(0))));
+    progress->setValue(900);
+    REQUIRE(wait_for([&] { return playback.state().snapshot_.positionMs_ == 900 && lines->item(0)->font().bold(); }));
+    CHECK_FALSE(lines->item(1)->font().bold());
+    CHECK(scroll->value() == manualPosition);
+    REQUIRE(wait_for([&] { return lines->viewport()->rect().intersects(lines->visualItemRect(lines->item(0))); }));
+    CHECK(sinceRelease.elapsed() >= 5000);
+    CHECK(playback.state().snapshot_.state_ == Paused);
+    CHECK(progress->value() == 900);
     progress->setValue(1100);
     REQUIRE(wait_for([&] {
         return playback.state().snapshot_.state_ == Paused && playback.state().snapshot_.positionMs_ == 1100 &&
@@ -1036,7 +1056,7 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     window->resize(960, 600);
     REQUIRE(wait_for([&] { return pause->height() >= pause->minimumSizeHint().height(); }));
     expand->click();
-    REQUIRE(wait_for([&] { return timing->isVisible() && lines->count() == 2; }));
+    REQUIRE(wait_for([&] { return timing->isVisible() && lines->count() == 24; }));
     timing->click();
     REQUIRE(wait_for([&] { return size->hasFocus(); }));
     auto* earlier{window->findChild<QPushButton*>(QStringLiteral("fullscreenLyricsEarlier"))};
@@ -1143,7 +1163,6 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     timing->click();
     pause->click();
     REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == Paused && progress->isEnabled(); }));
-    auto* scroll{lines->verticalScrollBar()};
     REQUIRE(scroll->maximum() > 0);
     scroll->triggerAction(QAbstractSlider::SliderPageStepAdd);
     const auto readingPosition{scroll->value()};

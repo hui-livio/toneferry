@@ -186,10 +186,13 @@ void LocalPlaybackView::setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player)
     lyricsList_.installEventFilter(this);
     lyricsStatus_.setTextFormat(Qt::PlainText);
     lyricsStatus_.setWordWrap(true);
+    /* en: The full reading interval starts on release; holding the thumb must never recenter the list.
+       zh_CN: 从松开滑块开始保留完整阅读时间，按住滑块期间不能自动回到当前行。 */
+    followLyrics_.setTimerType(Qt::PreciseTimer);
     followLyrics_.setSingleShot(true);
     followLyrics_.setInterval(5000);
     connect(&followLyrics_, &QTimer::timeout, this, [this] { follow_current_lyric(); });
-    connect(lyricsList_.verticalScrollBar(), &QScrollBar::sliderPressed, this, [this] { followLyrics_.start(); });
+    connect(lyricsList_.verticalScrollBar(), &QScrollBar::sliderReleased, this, [this] { followLyrics_.start(); });
     connect(lyricsList_.verticalScrollBar(), &QScrollBar::actionTriggered, this, [this] { followLyrics_.start(); });
     auto* stage{new QVBoxLayout{&fullscreen_}};
     stage->setContentsMargins(24, 10, 24, 12);
@@ -597,7 +600,8 @@ void LocalPlaybackView::mark_lyric(std::optional<std::size_t> line, bool current
 
 void LocalPlaybackView::follow_current_lyric()
 {
-    if (fullscreen_.isVisible() && !followLyrics_.isActive() && shownLine_)
+    if (fullscreen_.isVisible() && !lyricsList_.verticalScrollBar()->isSliderDown() && !followLyrics_.isActive() &&
+        shownLine_)
         if (auto* item{lyricsList_.item(static_cast<int>(*shownLine_))})
             lyricsList_.scrollToItem(item, QAbstractItemView::PositionAtCenter);
 }
