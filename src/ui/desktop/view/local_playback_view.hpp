@@ -357,6 +357,7 @@ extern "C++"
         QLabel                                     fontScaleLabel_{text("&Font size"), this};
         QComboBox                                  fontScale_{this};
         QLabel                                     fontScaleStatus_{this};
+        SettingsViewModel                          settingsVM_;
         QTimer                                     fontPump_;
         ShellButton                                libraryButton_{text("Favorites and recent plays…"), this};
         QWidget                                    libraryPage_{this};

@@ -477,3 +477,22 @@ TEST_CASE("desktop lyrics intents handle synchronous rejection and ignore late s
     REQUIRE(service.reads_.size() == 3);
     std::move(service.reads_.back())(document(first));
 }
+
+TEST_CASE("font and appearance share one settings write until rejection or completion", "[desktop-playback-vm]")
+{
+    ui::SettingsViewModel settings;
+    using enum ui::SettingsViewModel::Outcome;
+    CHECK_FALSE(settings.begin_font_scale(std::nullopt, 125));
+    CHECK_FALSE(settings.begin_font_scale(100, 100));
+    REQUIRE(settings.begin_font_scale(100, 125));
+    CHECK_FALSE(settings.begin_appearance());
+    CHECK_FALSE(settings.begin_font_scale(100, 150));
+    CHECK(settings.finish(std::unexpected(domain::ServiceError{
+              .code_ = domain::ErrorCode::StorageFailure, .messageKey_ = "test.write", .safeDetails_ = {}})) == Failed);
+    REQUIRE(settings.begin_appearance());
+    CHECK_FALSE(settings.begin_font_scale(100, 125));
+    CHECK(settings.finish(std::unexpected(domain::ServiceError{
+              .code_ = domain::ErrorCode::Conflict, .messageKey_ = "test.conflict", .safeDetails_ = {}})) == Conflict);
+    REQUIRE(settings.begin_font_scale(150, 125));
+    CHECK(settings.finish({}) == Saved);
+}
