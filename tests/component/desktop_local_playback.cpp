@@ -1421,7 +1421,8 @@ TEST_CASE("UI-18 preserves inline volume and mute across fullscreen transitions"
     REQUIRE(shell.shutdown());
 }
 
-TEST_CASE("UI-12 routes fullscreen seek keys only to the stage and progress slider", "[desktop-fullscreen-controls]")
+TEST_CASE("UI-12 routes playback shortcuts without overriding editors or duplicating seeks",
+          "[desktop-fullscreen-controls]")
 {
     const QTemporaryDir profile;
     REQUIRE(profile.isValid());
@@ -1460,8 +1461,38 @@ TEST_CASE("UI-12 routes fullscreen seek keys only to the stage and progress slid
     pause->click();
     REQUIRE(wait_for([&] { return state.state_ == arch::LocalPlaybackState::Paused && progress->isEnabled(); }));
     const auto pausedWrites{device.writes_.load()};
+    const auto first{state.queue_.playbackItem_};
+    REQUIRE(first);
+    REQUIRE(session.queue_file(TONE_FERRY_SAMPLE, "Second", tone_ferry::core::application::QueueInsertion::Append));
+    REQUIRE(wait_for([&] { return state.queue_.canNext_ && !state.queue_.pending_; }));
+    REQUIRE(session.queue().size() == 2);
+    const auto second{session.queue().back().id_};
+    QLineEdit  editor{window};
+    editor.setText(QStringLiteral("one two"));
+    editor.setCursorPosition(0);
+    editor.show();
+    editor.setFocus();
+    REQUIRE(editor.hasFocus());
+    QTest::keyClick(&editor, Qt::Key_Right, Qt::ControlModifier);
+    CHECK(editor.cursorPosition() == 4);
+    QTest::keyClick(&editor, Qt::Key_Down, Qt::ControlModifier);
+    CHECK(volume->isEnabled());
+    CHECK(state.queue_.playbackItem_ == first);
+    editor.hide();
+    expand->setFocus();
+    QTest::keyClick(expand, Qt::Key_Down, Qt::ControlModifier);
+    REQUIRE(wait_for([&] { return volume->isEnabled() && volume->value() == 95; }));
+    QTest::keyClick(expand, Qt::Key_M, Qt::ControlModifier);
+    REQUIRE(wait_for([&] { return volume->isEnabled() && state.options_.muted_; }));
     expand->click();
     REQUIRE(back->hasFocus());
+    QTest::keyClick(back, Qt::Key_M, Qt::ControlModifier);
+    REQUIRE(wait_for([&] { return volume->isEnabled() && !state.options_.muted_; }));
+    CHECK(volume->value() == 95);
+    volume->setFocus();
+    QTest::keyClick(volume, Qt::Key_Up, Qt::ControlModifier);
+    REQUIRE(wait_for([&] { return volume->isEnabled() && volume->value() == 100; }));
+    back->setFocus();
     QTest::keyClick(back, Qt::Key_Right);
     CHECK(progress->value() == 0);
     auto* queue{window->findChild<QPushButton*>(QStringLiteral("openPlaybackQueue"))};
@@ -1499,6 +1530,18 @@ TEST_CASE("UI-12 routes fullscreen seek keys only to the stage and progress slid
     seek(stage, Qt::Key_Right, Qt::ShiftModifier, 30000);
     seek(stage, Qt::Key_Left, Qt::NoModifier, 25000);
     seek(stage, Qt::Key_Left, Qt::ShiftModifier, 0);
+    progress->setFocus();
+    QTest::keyClick(progress, Qt::Key_Right, Qt::ControlModifier);
+    REQUIRE(wait_for([&] { return state.queue_.playbackItem_ == second && !state.queue_.pending_; }));
+    CHECK(state.positionMs_ == 0);
+    back->click();
+    queue->click();
+    auto* workspaceRows{window->findChild<QListWidget*>(QStringLiteral("localPlaybackQueue"))};
+    REQUIRE((workspaceRows && workspaceRows->hasFocus()));
+    QTest::keyClick(workspaceRows, Qt::Key_Left, Qt::ControlModifier);
+    REQUIRE(wait_for([&] { return state.queue_.playbackItem_ == first && !state.queue_.pending_; }));
+    CHECK(state.state_ == arch::LocalPlaybackState::Paused);
+    expand->click();
     CHECK(device.writes_ == pausedWrites);
     stage->setFocus();
     QTest::keyClick(stage, Qt::Key_Space);

@@ -396,6 +396,33 @@ extern "C++"
         next_.setObjectName(QStringLiteral("nextPlayback"));
         connect(&previous_, &QPushButton::clicked, this, [this] { submit_queue(playback_.previous()); });
         connect(&next_, &QPushButton::clicked, this, [this] { submit_queue(playback_.next()); });
+        const auto shortcut{[this](Qt::Key key, auto action) {
+            auto* binding{
+                new QShortcut{QKeySequence{Qt::CTRL | key}, this}
+            };
+            binding->setAutoRepeat(key == Qt::Key_Up || key == Qt::Key_Down);
+            if (key != Qt::Key_M)
+            {
+                /* en: Disable before shortcut dispatch so editors keep their native word navigation.
+                   zh_CN: 在分派快捷键前禁用绑定，保留编辑框原生的按词移动操作。 */
+                connect(qApp, &QApplication::focusChanged, binding, [binding](QWidget*, QWidget* focus) {
+                    binding->setEnabled(!focus || !focus->testAttribute(Qt::WA_InputMethodEnabled));
+                });
+            }
+            connect(binding, &QShortcut::activated, this, [this, action] {
+                if (!closing_ && !optionsBar_.isHidden() && !volume_.isSliderDown())
+                    action();
+            });
+        }};
+        shortcut(Qt::Key_Left, [this] { previous_.click(); });
+        shortcut(Qt::Key_Right, [this] { next_.click(); });
+        shortcut(Qt::Key_M, [this] { muted_.click(); });
+        const auto adjustVolume{[this](int step) {
+            if (volume_.isEnabled())
+                volume_.setValue(volume_.value() + step);
+        }};
+        shortcut(Qt::Key_Up, [adjustVolume] { adjustVolume(5); });
+        shortcut(Qt::Key_Down, [adjustVolume] { adjustVolume(-5); });
         pause_.setObjectName(QStringLiteral("pausePlayback"));
         pause_.setEnabled(false);
         playerActions_ = new QHBoxLayout{};
