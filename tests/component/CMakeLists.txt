@@ -127,6 +127,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         "TONE_FERRY_DATABASE_MAINTENANCE_BINARY=\"$<TARGET_FILE:toneferry_database_maintenance>\"")
 endif()
 
+if(TARGET toneferry_arch_media_control)
+    target_sources(toneferry_tests PRIVATE media_control.cpp)
+    target_link_libraries(toneferry_tests PRIVATE toneferry_arch_media_control)
+endif()
+
 if(TARGET toneferry_arch_instance_bus)
     toneferry_require_package(Qt6 qt6-base 6.8 COMPONENTS DBus)
     find_program(TONEFERRY_DBUS_RUN_SESSION dbus-run-session REQUIRED)
