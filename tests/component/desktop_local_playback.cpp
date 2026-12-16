@@ -5682,7 +5682,7 @@ std::filesystem::path extract_installed_sample(QProcess& desktop, const std::fil
     REQUIRE(!qEnvironmentVariableIsEmpty("TMPDIR"));
     const QDir scratch{QDir::tempPath()};
     REQUIRE(scratch.entryList(QDir::Files).isEmpty());
-    desktop.setProgram(QString::fromStdString((bin / "toneferry_desktop").string()));
+    desktop.setProgram(QString::fromStdString((bin / "toneferry").string()));
     desktop.setProcessChannelMode(QProcess::MergedChannels);
     desktop.start();
     REQUIRE(desktop.waitForStarted());

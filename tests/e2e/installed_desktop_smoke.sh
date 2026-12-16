@@ -20,9 +20,13 @@ trap 'rm -rf -- "$root"' EXIT
 DESTDIR="$root/stage" "$cmake" --install "$desktop_build" --config "$config" --prefix /usr --component ToneFerryDesktop
 [[ $bindir == /* ]] || bindir=/usr/$bindir
 bin="$root/stage$bindir"
-for exe in toneferry_desktop toneferry_quickjs_startup_worker; do
+for exe in toneferry toneferry_desktop toneferry_quickjs_startup_worker; do
     [[ -x "$bin/$exe" ]] || { echo "Missing installed executable: $bin/$exe" >&2; exit 1; }
 done
+[[ $(readlink -- "$bin/toneferry") == toneferry_desktop ]] || {
+    echo "Expected a relocatable toneferry link to the installed toneferry_desktop" >&2
+    exit 1
+}
 
 mkdir -m 700 "$root/home" "$root/runtime" "$root/tmp"
 cd "$root/home"

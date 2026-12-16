@@ -1,17 +1,30 @@
 # TF-P003 首轮平台交接
 
-2026-12-16，基线 `453ec7f`。按 [D-009／D-028 与 D-002](../../docs/10-设计决策与缺口清单.md) 和 [03 应用身份](../../docs/03-开发设计文档.md#应用身份和-d-bus) 复核。**T08 可开始接入，T10 固定设备仍缺原生证据。** 以下是开发探针与接口建议，未修改生产入口。
+2026-12-16，基线 `453ec7f`。按 [D-009／D-028 与 D-002](../../docs/10-设计决策与缺口清单.md) 和 [03 应用身份](../../docs/03-开发设计文档.md#应用身份和-d-bus) 复核。**T08 可开始接入，T10 固定设备仍缺原生证据。** 首轮记录开发探针与接口建议，后续 S4-01 补验见下。
 
 ## 给 T08 和 T13 的交接
 
 |对象|现状与动作|
 |---|---|
 |应用 ID|已确认 `io.github.hui_livio.ToneFerry`。保留 Qt 应用名 `ToneFerry`。桌面入口装至 `/usr/share/applications/<ID>.desktop`，图标为 `/usr/share/icons/hicolor/{scalable,16x16,32x32,48x48,64x64,128x128,256x256}/apps/<ID>`，分别使用 SVG 和 PNG。|
-|启动命令|03 模板要求 `Exec=toneferry %U` 和 `TryExec=toneferry`。[当前构建](../../src/ui/desktop/CMakeLists.txt) 安装 `toneferry_desktop` 与同目录 `toneferry_quickjs_startup_worker`。主控、平台和打包共同确认 `toneferry` 命令的安装方式，保留 Worker 相对位置，复跑暂存安装测试并实际打开多文件。建议包名 `toneferry`，待定。|
+|启动命令|03 模板要求 `Exec=toneferry %U` 和 `TryExec=toneferry`。[当前构建](../../src/ui/desktop/CMakeLists.txt) 安装 `toneferry_desktop` 与同目录 `toneferry_quickjs_startup_worker`。S4-01 已添加同目录的相对链接 `toneferry → toneferry_desktop`，保留原命令。Desktop Entry 发布和多文件 URI 处理仍待接入。建议包名 `toneferry`，待定。|
 |资源|正式本地源放在 `/usr/share/toneferry/plugins/local-file/<version>/`，许可在 `/usr/share/licenses/<package>/LICENSE`。[现入口](../../src/ui/desktop/app/local_playback_main.cpp) 仍读内嵌资源，交给 T12/T13。|
 |XDG|[12 数据目录](../../docs/12-数据访问与持久化详细设计.md) 及 03 约定配置、数据、缓存、状态、运行时根均加小写 `toneferry/`。数据继续用 `GenericDataLocation/toneferry`，保留同目录下的 `toneferry.db` 和 `instance.lock`。若改用带组织名或应用名的路径会分裂配置和实例锁。仅验证了数据根解析，其他目录仍需逐项接入。|
 
 建议由主控维护一份身份定义，供 Qt、安装模板和服务共用。应用总线名为 `io.github.hui_livio.ToneFerry.Application`，对象路径将 ID 按点拆成段，取 `/io/github/hui_livio/ToneFerry/Application`。MPRIS 的规范化建议保留此 ID 原大小写及下划线，服务名为 `org.mpris.MediaPlayer2.io.github.hui_livio.ToneFerry`，对象路径固定为 `/org/mpris/MediaPlayer2`。两项注册独立处理。下方验证 Qt 接受这些名称，具体派生规则待主控冻结。
+
+## S4-01 安装命令复验（2026-12-16）
+
+在 `c37221d` 上补齐启动命令。Debug 全栈未配置签名桌面包。新断言在旧规则下报告暂存目录缺少 `toneferry`；修复后运行以下检查，6 项通过。
+
+```sh
+cmake --preset debug
+cmake --build build/debug --target toneferry_tests -j2
+ctest --test-dir build/debug --no-tests=error --output-on-failure \
+  -R '^toneferry\.(desktop\.installed_runtime|local_media\.installed_.*|architecture\.module_layout|architecture\.playback_comments)$'
+```
+
+[暂存脚本](../../tests/e2e/installed_desktop_smoke.sh) 核对两条命令、相对链接和同目录 Worker。[安装用例](../../tests/component/desktop_local_playback.cpp) 通过新命令启动，未签名时预期 `Forbidden`，随后独立用测试签名源和暂存 Worker 播放提取出的样例。另在 `DESTDIR` 下向带空格的前缀重复安装两次，移走整个 bin 目录后从 PATH 启动两条命令，均报告预期的未签名结果。未验证正式签名、URI 或二次启动转发。重跑下方 D-002 探针仍无输出设备。
 
 ## 单实例开发与验收边界
 
