@@ -3,7 +3,12 @@ target_sources(toneferry_tests PRIVATE offline_playback_acceptance.cpp)
 # Keep both required IDs visible, including builds without an installable desktop.
 set(local_runner toneferry_tests)
 if(TARGET toneferry_desktop_local_playback_tests)
-    target_link_libraries(toneferry_tests PRIVATE toneferry::quickjs_adapter toneferry_arch_local_file_host
+    include(GNUInstallDirs)
+    target_sources(toneferry_tests PRIVATE local_provider_package.cpp)
+    set_property(SOURCE local_provider_package.cpp TARGET_DIRECTORY toneferry_tests APPEND PROPERTY COMPILE_DEFINITIONS
+        "TONE_FERRY_TEST_BINDIR=\"${CMAKE_INSTALL_FULL_BINDIR}\""
+        "TONE_FERRY_TEST_DATADIR=\"${CMAKE_INSTALL_FULL_DATADIR}\"")
+    target_link_libraries(toneferry_tests PRIVATE toneferry_desktop_provider toneferry::quickjs_adapter toneferry_arch_local_file_host
         toneferry_platform_ffmpeg toneferry_arch_qt_audio_output Qt6::MultimediaPrivate)
     set_property(SOURCE offline_playback_acceptance.cpp TARGET_DIRECTORY toneferry_tests APPEND PROPERTY COMPILE_DEFINITIONS
         "TONE_FERRY_LOCAL_PROVIDER_SOURCE=\"${PROJECT_SOURCE_DIR}/plugins/local_file/index.js\""
@@ -23,6 +28,11 @@ if(TARGET toneferry_desktop_local_playback_tests)
         "LOCAL-01 installed file replacement" --warn NoAssertions)
     add_test(NAME toneferry.desktop.installed_runtime COMMAND ${stage_desktop}
         "$<TARGET_FILE:toneferry_desktop_local_playback_tests>" "${signed_desktop}")
+    if(TONEFERRY_LOCAL_PROVIDER_ARCHIVE)
+        add_test(NAME toneferry.desktop.installed_provider_missing COMMAND ${stage_desktop}
+            "$<TARGET_FILE:toneferry_desktop_local_playback_tests>" "${signed_desktop}" --remove-provider)
+        set_tests_properties(toneferry.desktop.installed_provider_missing PROPERTIES TIMEOUT 30 RESOURCE_LOCK desktop_install)
+    endif()
     if(TONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE)
         list(PREPEND local_runner unshare --user --map-root-user --net --)
         add_test(NAME toneferry.local_media.installed_playback COMMAND ${local_runner} --pipewire
