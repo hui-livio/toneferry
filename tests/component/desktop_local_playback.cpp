@@ -5178,6 +5178,17 @@ TEST_CASE("desktop diagnostics checks storage and copies only summary fields", "
     REQUIRE((category && check && copy && status));
     category->click();
     REQUIRE(status->isVisible());
+    auto* warning{page->findChild<QLabel*>(QStringLiteral("desktopBusWarning"))};
+    REQUIRE(warning);
+    shell.set_bus_availability(true, false);
+    CHECK(warning->isVisible());
+    CHECK(warning->text().contains(QStringLiteral("MPRIS")));
+    shell.set_bus_availability(false, true);
+    CHECK(warning->text().contains(QStringLiteral("File forwarding")));
+    shell.set_bus_availability(true, true);
+    CHECK_FALSE(warning->isVisible());
+    shell.set_bus_availability(false, false);
+    CHECK(warning->isVisible());
     CHECK(status->text() == QStringLiteral("Local storage: Not checked"));
     const auto verify{[&](const QString& expected) {
         REQUIRE(check->isEnabled());
@@ -5758,6 +5769,96 @@ TEST_CASE("local file loss or replacement requires explicit reselection before p
     REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
     CHECK(device.starts_ == 2);
     CHECK(progress->maximum() == (retryPath == selected ? 1801 : 1800));
+}
+
+TEST_CASE("T12.2 disabled restart skips archive loading and a rejected enable stays silent", "[desktop-settings]")
+{
+    using enum tone_ferry::core::application::PluginViewState;
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    const fixture::FixtureKey wrong{2};
+    const auto                trusted{signed_provider(key)};
+    const auto                changed{signed_provider(wrong)};
+    std::atomic<unsigned>     loads{};
+    std::atomic<bool>         replace{};
+    const auto                loader{[&]() -> domain::Result<std::vector<std::byte>> {
+        ++loads;
+        return replace ? changed : trusted;
+    }};
+    {
+        arch::LocalPlaybackSession session{
+            TONE_FERRY_WORKER, {}, key.publicKey_, std::make_unique<RecordingOutput>(), directory, loader};
+        REQUIRE(session.start());
+        CHECK(loads == 1);
+        REQUIRE(session.plugins().set_local_source_enabled(false));
+        CHECK_FALSE(session.plugins().set_local_source_enabled(true));
+        /* en: Shut down before polling the disable receipt. The final Database save owns the handoff.
+         * zh_CN: 在轮询停用回执之前关停，交给 Database 最终保存接管。 */
+        REQUIRE(session.shutdown());
+    }
+
+    auto                       output{std::make_unique<RecordingOutput>()};
+    auto&                      device{*output};
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, trusted,   key.publicKey_,
+                                       std::move(output), directory, loader};
+    REQUIRE(session.start());
+    auto& plugins{session.plugins()};
+    CHECK(loads == 1);
+    REQUIRE(plugins.local_source_state() == Disabled);
+    CHECK_FALSE(session.media_snapshot().canControl_);
+    const auto db{open_queue_probe(directory)};
+    const auto disabled{[&] {
+        return has_queue_row(db.get(),
+                             "SELECT 1 FROM plugins WHERE plugin_id='toneferry.local-file' AND state='disabled'");
+    }};
+    REQUIRE(disabled());
+    const auto await{[&](auto state) {
+        return wait_for([&] {
+            static_cast<void>(session.poll());
+            return plugins.local_source_state() == state;
+        });
+    }};
+    replace = true;
+    REQUIRE(plugins.set_local_source_enabled(true));
+    REQUIRE(await(Unavailable));
+    CHECK(loads == 2);
+    CHECK(disabled());
+    CHECK_FALSE(session.media_snapshot().canControl_);
+    CHECK_FALSE(session.open_file(TONE_FERRY_SAMPLE, "Blocked"));
+    replace = false;
+    REQUIRE(sqlite3_exec(db.get(),
+                         "CREATE TRIGGER deny_enable BEFORE UPDATE ON plugins "
+                         "WHEN NEW.state='enabled' BEGIN SELECT RAISE(ABORT,'denied'); END",
+                         nullptr, nullptr, nullptr) == SQLITE_OK);
+    REQUIRE(plugins.set_local_source_enabled(true));
+    REQUIRE(await(Unavailable));
+    CHECK(loads == 3);
+    CHECK(disabled());
+    CHECK_FALSE(session.media_snapshot().canControl_);
+    REQUIRE(sqlite3_exec(db.get(), "DROP TRIGGER deny_enable", nullptr, nullptr, nullptr) == SQLITE_OK);
+    REQUIRE(plugins.set_local_source_enabled(true));
+    REQUIRE(await(Enabled));
+    CHECK(loads == 4);
+    CHECK(session.media_snapshot().canControl_);
+    CHECK_FALSE(disabled());
+    CHECK(device.starts_ == 0);
+    REQUIRE(sqlite3_exec(db.get(),
+                         "CREATE TRIGGER deny_disable BEFORE UPDATE ON plugins "
+                         "WHEN NEW.state='disabled' BEGIN SELECT RAISE(ABORT,'denied'); END",
+                         nullptr, nullptr, nullptr) == SQLITE_OK);
+    REQUIRE(plugins.set_local_source_enabled(false));
+    REQUIRE(await(Unavailable));
+    CHECK_FALSE(disabled());
+    CHECK_FALSE(session.media_snapshot().canControl_);
+    REQUIRE(sqlite3_exec(db.get(), "DROP TRIGGER deny_disable", nullptr, nullptr, nullptr) == SQLITE_OK);
+    REQUIRE(plugins.set_local_source_enabled(false));
+    REQUIRE(await(Disabled));
+    CHECK(disabled());
+    REQUIRE(session.shutdown());
 }
 
 TEST_CASE("desktop source settings stay disabled across restart until verified enable", "[desktop-settings]")

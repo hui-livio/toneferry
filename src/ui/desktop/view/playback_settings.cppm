@@ -77,6 +77,10 @@ public:
      * zh_CN: 根据当前会话快照刷新限定字段的诊断摘要。 */
     virtual void refresh_diagnostics() = 0;
 
+    /** en: Show registration failures in Diagnostics on the UI thread. Never include bus data in copied text.
+     * zh_CN: 在 UI 线程将注册失败显示在诊断页，复制摘要不含总线信息。 */
+    virtual void set_bus_availability(bool forwarding, bool media) = 0;
+
     /** en: Project provider availability to the settings page and the host's source summary.
      * zh_CN: 将音源可用状态投影到设置页及宿主摘要。 */
     virtual void refresh_settings_source() = 0;

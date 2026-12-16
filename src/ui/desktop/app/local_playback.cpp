@@ -73,6 +73,12 @@ public:
             mediaRefresh_ = std::move(refresh);
     }
 
+    void set_bus_availability(bool forwarding, bool media)
+    {
+        if (!closing_)
+            settings_->set_bus_availability(forwarding, media);
+    }
+
     void media_command_accepted(bool stopped)
     {
         if (closing_)
@@ -947,6 +953,11 @@ core::application::Status LocalPlayback::open_files(std::vector<std::filesystem:
 void LocalPlayback::set_media_refresh(std::function<void()> refresh)
 {
     impl_->view_.set_media_refresh(std::move(refresh));
+}
+
+void LocalPlayback::set_bus_availability(bool forwarding, bool media)
+{
+    impl_->view_.set_bus_availability(forwarding, media);
 }
 
 void LocalPlayback::media_command_accepted(bool stopped)
