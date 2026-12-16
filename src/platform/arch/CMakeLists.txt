@@ -57,6 +57,12 @@ if(TONEFERRY_BUILD_DESKTOP AND TARGET toneferry_quickjs_adapter AND TARGET tonef
     target_link_libraries(toneferry_arch_instance_bus PUBLIC toneferry::core_domain PRIVATE Qt6::DBus)
     toneferry_enable_warnings(toneferry_arch_instance_bus)
 
+    add_library(toneferry_arch_mpris STATIC src/mpris.cpp)
+    target_sources(toneferry_arch_mpris PUBLIC FILE_SET CXX_MODULES FILES mpris.cppm)
+    target_compile_definitions(toneferry_arch_mpris PRIVATE TONE_FERRY_APPLICATION_ID="${TONEFERRY_APPLICATION_ID}")
+    target_link_libraries(toneferry_arch_mpris PUBLIC toneferry::core_domain PRIVATE Qt6::DBus)
+    toneferry_enable_warnings(toneferry_arch_mpris)
+
     add_library(toneferry_arch_local_playback_session STATIC src/local_playback_session.cpp
         src/local_playback_library.cpp src/local_playback_queue.cpp src/local_playback_transport.cpp)
     target_sources(toneferry_arch_local_playback_session
