@@ -44,6 +44,14 @@ void accent_button(fluent::basicinput::Button& button, bool primary = true);
     zh_CN: 在 UI 线程修改借用控件的布尔样式属性后刷新。 */
 void set_frame_state(QWidget& frame, const char* property, bool value);
 
+/** en: On the UI thread scale the window and Fluent roles from the original font at 100–200 percent.
+    zh_CN: 在 UI 线程按 100% 至 200% 比例从原始字体缩放窗口和 Fluent 字体角色。 */
+void scale_window_font(QWidget& window, const QFont& baseline, int percent);
+
+/** en: Resolve labels, buttons and menu metrics after the window font changes. Both widgets are borrowed.
+    zh_CN: 窗口字体变化后刷新标签、按钮和菜单度量。两个控件均为借用。 */
+void refresh_control_fonts(QWidget& window, QWidget& stage);
+
 /** en: Apply the active UI theme and return the matching palette for child components.
     zh_CN: 应用当前界面主题，并返回供子组件使用的调色板。 */
 [[nodiscard]] QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVisible);

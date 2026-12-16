@@ -19,6 +19,7 @@ module;
 #include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/foundation/ThemeRegistry.h>
 #include <FluentQt/components/layout/Card.h>
+#include <FluentQt/components/menus_toolbars/Menu.h>
 #include <FluentQt/components/textfields/Label.h>
 
 module ToneFerry.UI.Desktop.ViewSupport;
@@ -61,6 +62,63 @@ void accent_button(ShellButton& button, bool primary)
 {
     button.setFluentStyle(primary ? ShellButton::Accent : ShellButton::Standard);
     button.setProperty("toneferryAccent", primary);
+}
+
+void scale_window_font(QWidget& window, const QFont& baseline, int percent)
+{
+    /* en: Always scale the original point or pixel size, not the previous selection.
+     * zh_CN: 始终按初始点数或像素字号换算，不在上次选择的字号上叠加。
+     */
+    const auto ratio{percent / 100.0};
+    auto       scaled{baseline};
+    if (baseline.pixelSize() > 0)
+    {
+        scaled.setPixelSize(qRound(baseline.pixelSize() * ratio));
+    }
+    else
+    {
+        scaled.setPointSizeF(baseline.pointSizeF() * ratio);
+    }
+    window.setFont(scaled);
+    /* en: Fluent text roles use pixel tokens, not the inherited Qt point size. Apply the same
+       absolute scale to each baseline once, then refresh the current theme without switching modes.
+       zh_CN: Fluent 文字角色按像素 Token 而非继承的 Qt 点数计算。两个基准分别只缩放一次，
+       刷新当前主题时不切换明暗模式。 */
+    auto& registry{fluent::ThemeRegistry::instance()};
+    if (!qFuzzyCompare(registry.fontScale(), ratio))
+    {
+        registry.setFontScale(ratio);
+        fluent::FluentElement::refreshTheme();
+    }
+}
+
+void refresh_control_fonts(QWidget& window, QWidget& stage)
+{
+    /* en: Apply the user's scale explicitly to controls that resolve their own fonts from the active style.
+       zh_CN: 对由当前样式自行解析字体的控件显式应用用户字号。 */
+    for (auto* button : window.findChildren<ShellButton*>())
+        button->setFont(window.font());
+    for (auto* label : stage.findChildren<QLabel*>())
+        if (label->metaObject() == &QLabel::staticMetaObject && !label->property("toneferryHeadingScale").isValid())
+            label->setFont(window.font());
+    for (auto* label : window.findChildren<QLabel*>())
+    {
+        const auto scale{label->property("toneferryHeadingScale").toDouble()};
+        if (scale <= 0)
+            continue;
+        auto heading{window.font()};
+        heading.setBold(true);
+        if (window.font().pixelSize() > 0)
+            heading.setPixelSize(qRound(window.font().pixelSize() * scale));
+        else if (window.font().pointSizeF() > 0)
+            heading.setPointSizeF(window.font().pointSizeF() * scale);
+        label->setFont(heading);
+    }
+    /* en: Hidden menus can receive Fluent's batched refresh too late for popup positioning.
+       Resolve their roles before the very first sizeHint() and action layout at this scale.
+       zh_CN: 隐藏菜单可能在弹出定位后才收到 Fluent 的批量刷新；在首次测量和排布菜单项前更新字体角色。 */
+    for (auto* menu : window.findChildren<fluent::menus_toolbars::FluentMenu*>())
+        menu->onThemeUpdated();
 }
 
 QJsonObject desktop_tokens()

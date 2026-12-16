@@ -13,6 +13,7 @@ export extern "C++"
     class QColor;
     class QComboBox;
     class QFileDialog;
+    class QFont;
     class QFrame;
     class QLabel;
     class QObject;
