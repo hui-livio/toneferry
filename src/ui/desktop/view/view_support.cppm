@@ -3,21 +3,7 @@ export module ToneFerry.UI.Desktop.ViewSupport;
 import std;
 import ToneFerry.Core.Domain;
 
-extern "C++"
-{
-    class QWidget;
-    class QPushButton;
-    class QFrame;
-    class QLabel;
-    class QPalette;
-    class QString;
-    class QCheckBox;
-
-    namespace fluent::basicinput
-    {
-    class Button;
-    }
-}
+import ToneFerry.UI.Desktop.ViewTypes;
 
 export namespace tone_ferry::ui::desktop::view_detail
 {

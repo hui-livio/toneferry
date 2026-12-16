@@ -4,17 +4,7 @@ import std;
 import ToneFerry.Core.Domain;
 import ToneFerry.Platform.Arch.LocalPlaybackSession;
 
-extern "C++"
-{
-    class QAction;
-    class QCheckBox;
-    class QColor;
-    class QComboBox;
-    class QLabel;
-    class QPushButton;
-    class QString;
-    class QWidget;
-}
+import ToneFerry.UI.Desktop.ViewTypes;
 
 export namespace tone_ferry::ui::desktop::view_detail
 {

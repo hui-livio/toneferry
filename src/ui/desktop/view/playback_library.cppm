@@ -7,14 +7,7 @@ import ToneFerry.Platform.Arch.LocalPlaybackSession;
 import ToneFerry.UI.Desktop.LocalRoutes;
 import ToneFerry.UI.Desktop.PlaybackViewModel;
 
-extern "C++"
-{
-    class QWidget;
-    class QTabWidget;
-    class QPushButton;
-    class QTimer;
-    class QStringListModel;
-}
+import ToneFerry.UI.Desktop.ViewTypes;
 
 export namespace tone_ferry::ui::desktop::view_detail
 {

@@ -22,9 +22,9 @@ namespace arch   = platform::arch;
 namespace app    = core::application;
 namespace domain = core::domain;
 
-void Transport::bind()
+void Transport::bind(QObject& context)
 {
-    QObject::connect(&toggle_, &QPushButton::clicked, &window_, [this] {
+    QObject::connect(&toggle_, &QPushButton::clicked, &context, [this] {
         const bool enable{!retryDisable_ && session_.plugins().local_source_state() != app::PluginViewState::Enabled};
         if (!session_.plugins().set_local_source_enabled(enable))
         {
@@ -43,7 +43,7 @@ void Transport::bind()
         pump_.start(10);
     });
 
-    QObject::connect(&pause_, &QPushButton::clicked, &window_, [this] {
+    QObject::connect(&pause_, &QPushButton::clicked, &context, [this] {
         if (playback_.state().primary_ == PlaybackAction::PlayFromStart)
         {
             begin_restored(false);
@@ -65,7 +65,7 @@ void Transport::bind()
         else
             show_status(playback_error(result.error().code_, result.error().messageKey_));
     });
-    QObject::connect(&stop_, &QPushButton::clicked, &window_, [this] {
+    QObject::connect(&stop_, &QPushButton::clicked, &context, [this] {
         if (const auto stopped{playback_.stop()}; stopped)
         {
             const auto* focus{window_.focusWidget()};

@@ -515,6 +515,11 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
     body->addWidget(&navigation_);
     body->addWidget(&pages_, 1);
     shell.addWidget(&workspace_, 1);
+    /* en: Reparenting the pages can leave the focus chain starting at a hidden control.
+       Make the home route the initial keyboard target regardless of component construction order.
+       zh_CN: 重新挂载页面后焦点链可能从隐藏控件开始。明确以首页路由作为初始键盘焦点，
+       避免依赖组件构造顺序。 */
+    navHome_.setFocus(Qt::OtherFocusReason);
 }
 
 void WorkspaceView::resize_navigation(int width)

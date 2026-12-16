@@ -27,7 +27,7 @@ if(TARGET toneferry_arch_local_playback_session)
     target_link_libraries(toneferry_desktop_local_playback PUBLIC toneferry_arch_local_playback_session
         PRIVATE Qt6::Widgets)
     target_sources(toneferry_desktop_local_playback PRIVATE FILE_SET view_components TYPE CXX_MODULES FILES
-        view/view_support.cppm view/playback_workspace.cppm view/home_page.cppm view/playback_bar.cppm
+        view/view_types.cppm view/view_support.cppm view/playback_workspace.cppm view/home_page.cppm view/playback_bar.cppm
         view/playback_stage.cppm view/playback_settings.cppm view/playback_library.cppm view/playback_queue.cppm
         view/transport.cppm)
     find_package(FluentQt 1.13.3 CONFIG QUIET GLOBAL)

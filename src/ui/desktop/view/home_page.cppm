@@ -3,15 +3,7 @@ export module ToneFerry.UI.Desktop.HomePage;
 import std;
 import ToneFerry.UI.Desktop.LocalRoutes;
 
-extern "C++"
-{
-    class QWidget;
-    class QPushButton;
-    class QComboBox;
-    class QLabel;
-    class QString;
-    class QStringListModel;
-}
+import ToneFerry.UI.Desktop.ViewTypes;
 
 export namespace tone_ferry::ui::desktop::view_detail
 {

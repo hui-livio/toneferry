@@ -1073,6 +1073,8 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     QTest::keyClick(scale, Qt::Key_End);
     REQUIRE(wait_for([&] { return session.font_scale() == 200 && scale->isEnabled(); }));
     CHECK(fontSize(window->font()) == 2 * initialWindowFont);
+    CHECK(fontSize(lyricsStatus->font()) == fontSize(window->font()));
+    CHECK(fontSize(offsetValue->font()) == fontSize(window->font()));
     window->resize(960, 600);
     REQUIRE(wait_for([&] { return pause->height() >= pause->minimumSizeHint().height(); }));
     expand->click();
