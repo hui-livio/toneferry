@@ -42,7 +42,10 @@
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <FluentQt/components/layout/Divider.h>
+#include <FluentQt/components/layout/SettingGroup.h>
 #include <FluentQt/components/menus_toolbars/Menu.h>
+#include <FluentQt/components/textfields/Label.h>
 
 #include <FluentQt/components/basicinput/Button.h>
 #include <FluentQt/components/basicinput/ComboBox.h>
@@ -114,7 +117,7 @@ void LocalPlaybackView::setup_settings()
     layout->setContentsMargins(28, 22, 28, 22);
     layout->setSpacing(16);
     auto* heading{new QHBoxLayout{}};
-    heading->addWidget(section_title(text("Settings"), content, 1.85));
+    heading->addWidget(section_title(text("Settings"), content, Typography::FontRole::Title));
     heading->addStretch();
     auto* more{
         new ShellButton{QStringLiteral("…"), content}
@@ -167,7 +170,10 @@ void LocalPlaybackView::setup_settings()
     auto* appearanceLayout{new QVBoxLayout{appearance}};
     appearanceLayout->setContentsMargins(0, 0, 0, 0);
     appearanceLayout->setSpacing(14);
-    auto* themeCard{card(appearance)};
+    auto* group{new fluent::layout::SettingGroup{appearance}};
+    group->setCardSpacing(14);
+    appearanceLayout->addWidget(group);
+    auto* themeCard{card(group)};
     auto* themeCardLayout{new QVBoxLayout{themeCard}};
     themeCardLayout->setContentsMargins(16, 14, 16, 14);
     themeCardLayout->addWidget(section_title(text("Theme"), themeCard));
@@ -196,16 +202,21 @@ void LocalPlaybackView::setup_settings()
     }
     connect(themeChoices_, &QButtonGroup::idClicked, this, [this](int index) { choose_theme(index); });
     themeCardLayout->addLayout(themeTiles_);
-    appearanceLayout->addWidget(themeCard);
+    group->addCard(themeCard, fluent::WidgetOwnership::Owned);
 
-    auto* textCard{card(appearance)};
+    auto* textCard{card(group)};
     auto* textLayout{new QVBoxLayout{textCard}};
     textLayout->setContentsMargins(16, 14, 16, 14);
     textLayout->addWidget(section_title(text("Text and motion"), textCard));
+    /* en: A Field would associate its caption with the focus frame. Keep the mnemonic
+       attached to the editor itself so Alt+F transfers focus directly to the combo.
+       zh_CN: Field 会将标签关联到外层焦点框。将助记键直接关联到编辑器，
+       让 Alt+F 能直接聚焦下拉框。 */
     auto* scaleRow{new QHBoxLayout{}};
     auto* scaleLabel{
-        new QLabel{text("&Font size"), textCard}
+        new fluent::textfields::Label{text("&Font size"), textCard}
     };
+    scaleLabel->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
     scaleLabel->setBuddy(&settingsFontScale_);
     scaleRow->addWidget(scaleLabel, 1);
     settingsFontScale_.setAccessibleName(text("Font size"));
@@ -215,10 +226,7 @@ void LocalPlaybackView::setup_settings()
     settingsFontScale_.setEnabled(false);
     scaleRow->addWidget(settings_focus_frame(settingsFontScale_, textCard));
     textLayout->addLayout(scaleRow);
-    auto* divider{new QFrame{textCard}};
-    divider->setObjectName(QStringLiteral("settingsDivider"));
-    divider->setFixedHeight(1);
-    textLayout->addWidget(divider);
+    textLayout->addWidget(new fluent::layout::Divider{Qt::Horizontal, textCard});
     settingsFontStatus_.setObjectName(QStringLiteral("settingsFontStatus"));
     settingsFontStatus_.setWordWrap(true);
     settingsFontStatus_.setFocusPolicy(Qt::ClickFocus);
@@ -228,8 +236,9 @@ void LocalPlaybackView::setup_settings()
             [this](int index) { save_font_scale(settingsFontScale_.itemData(index).toInt()); });
     auto* motionRow{new QHBoxLayout{}};
     auto* motionLabel{
-        new QLabel{text("&Reduced motion"), textCard}
+        new fluent::textfields::Label{text("&Reduced motion"), textCard}
     };
+    motionLabel->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
     motionLabel->setBuddy(&settingsMotion_);
     motionRow->addWidget(motionLabel, 1);
     settingsMotion_.setObjectName(QStringLiteral("settingsReducedMotion"));
@@ -249,8 +258,9 @@ void LocalPlaybackView::setup_settings()
     });
     auto* accessibilityRow{new QHBoxLayout{}};
     auto* label{
-        new QLabel{text("Accessibility mode"), textCard}
+        new fluent::textfields::Label{text("Accessibility mode"), textCard}
     };
+    label->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
     label->setWordWrap(true);
     auto* toggle{new fluent::basicinput::ToggleSwitch{textCard}};
     accessibilitySwitch_ = toggle;
@@ -275,13 +285,17 @@ void LocalPlaybackView::setup_settings()
     appearanceStatus_.setWordWrap(true);
     appearanceStatus_.hide();
     textLayout->addWidget(&appearanceStatus_);
-    appearanceLayout->addWidget(textCard);
+    group->addCard(textCard, fluent::WidgetOwnership::Owned);
     appearanceLayout->addStretch(1);
     settingsCategories_.addWidget(appearance);
 
     auto* sources{new QWidget{&settingsCategories_}};
     auto* sourcesLayout{new QVBoxLayout{sources}};
     sourcesLayout->setContentsMargins(0, 0, 0, 0);
+    /* en: Unlike a SettingCard description, the source state must take focus while its action
+       is disabled and restore it on completion. Keep it as a separate control inside a Card.
+       zh_CN: 音源状态在操作禁用时需接收焦点，完成后再归还。SettingCard 的描述不提供此接口，
+       因而在 Card 中保留独立状态控件。 */
     auto* localSource{card(sources)};
     auto* sourceLayout{new QVBoxLayout{localSource}};
     sourceLayout->setContentsMargins(16, 14, 16, 14);
@@ -365,8 +379,9 @@ void LocalPlaybackView::setup_device_settings()
     details->setContentsMargins(16, 14, 16, 14);
     details->addWidget(section_title(text("Audio output"), output));
     auto* route{
-        new QLabel{text("Output policy: Follow system default"), output}
+        new fluent::textfields::Label{text("Output policy: Follow system default"), output}
     };
+    route->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
     route->setWordWrap(true);
     details->addWidget(route);
     for (auto* label : {&deviceName_, &deviceDetails_})
@@ -379,10 +394,11 @@ void LocalPlaybackView::setup_device_settings()
     deviceDetails_.setObjectName(QStringLiteral("settingsOutputDetails"));
     deviceDetails_.setProperty("toneferryMuted", true);
     auto* guidance{
-        new QLabel{text("To use another device, change the default in your system sound settings, "
-                        "then restart ToneFerry."),
-                   output}
+        new fluent::textfields::Label{text("To use another device, change the default in your system sound settings, "
+                                           "then restart ToneFerry."),
+                                      output}
     };
+    guidance->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
     guidance->setWordWrap(true);
     details->addWidget(guidance);
     layout->addWidget(output);
@@ -421,10 +437,11 @@ void LocalPlaybackView::setup_diagnostics()
     actions->addStretch(1);
     content->addLayout(actions);
     auto* note{
-        new QLabel{text("The summary excludes file paths, track titles, device names and raw logs."), summary}
+        new fluent::textfields::Label{text("The summary excludes file paths, track titles, device names and raw logs."),
+                                      summary}
     };
     note->setWordWrap(true);
-    note->setProperty("toneferryMuted", true);
+    note->setTextColorRole(fluent::textfields::Label::TextColorRole::Secondary);
     content->addWidget(note);
     diagnosticFeedback_.setWordWrap(true);
     diagnosticFeedback_.hide();
@@ -678,10 +695,9 @@ void LocalPlaybackView::save_appearance(domain::AppearancePreferences requested)
 void LocalPlaybackView::update_theme()
 {
     using enum domain::AppearanceTheme;
-    const bool stage{fullscreen_.isVisible()};
-    const bool dark{
-        stage || appearance_.theme_ == Dark ||
-        (appearance_.theme_ == System && QApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark)};
+    const bool        stage{fullscreen_.isVisible()};
+    const bool        dark{stage || appearance_.theme_ == Dark ||
+                           (appearance_.theme_ == System && systemScheme_ == Qt::ColorScheme::Dark)};
     const auto        palette{apply_desktop_theme(*this,
                                                   appearance_.theme_ == HighContrast ? QStringLiteral("highContrast")
                                                   : dark                             ? QStringLiteral("dark")

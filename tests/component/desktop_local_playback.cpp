@@ -31,6 +31,7 @@
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QStyleHints>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTest>
@@ -41,6 +42,9 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/foundation/ThemeRegistry.h>
+#include <FluentQt/components/layout/Card.h>
+#include <FluentQt/components/layout/Divider.h>
+#include <FluentQt/components/layout/SettingGroup.h>
 #include <cerrno>
 #include <csignal>
 #include <sqlite3.h>
@@ -3692,6 +3696,39 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
     auto*      back{window->findChild<QPushButton*>(QStringLiteral("closeFullscreenPlayback"))};
     REQUIRE((header && player && navigation && expand && back));
     using Theme = domain::AppearanceTheme;
+    auto* group{window->findChild<fluent::layout::SettingGroup*>()};
+    REQUIRE(group);
+    REQUIRE(group->count() == 2);
+    CHECK(group->findChild<fluent::layout::Divider*>());
+    auto* home{window->findChild<QWidget*>("homeContent")};
+    REQUIRE(home);
+    CHECK(home->findChildren<fluent::layout::Card*>().size() == 2);
+    for (const auto* id : {"settingsFontScale", "settingsReducedMotion", "settingsAccessibilityMode"})
+    {
+        auto* control{group->findChild<QWidget*>(QString::fromLatin1(id))};
+        REQUIRE(control);
+        CHECK_FALSE(control->accessibleName().isEmpty());
+        CHECK(std::ranges::any_of(group->findChildren<QLabel*>(),
+                                  [control](auto* label) { return label->buddy() == control; }));
+    }
+    /* en: Offscreen and WSLg may ignore a requested system scheme. Deliver the Qt notification
+       directly without changing the host preference, then sample the composited window.
+       zh_CN: 离屏和 WSLg 可能忽略系统配色请求。直接交付 Qt 通知，不修改宿主偏好，
+       再对合成后的窗口采样。 */
+    const auto notifyScheme{[](Qt::ColorScheme scheme) {
+        REQUIRE(QMetaObject::invokeMethod(QApplication::styleHints(), "colorSchemeChanged", Qt::DirectConnection,
+                                          Q_ARG(Qt::ColorScheme, scheme)));
+    }};
+    for (const auto scheme : {Qt::ColorScheme::Dark, Qt::ColorScheme::Light})
+    {
+        notifyScheme(scheme);
+        const auto tokensForScheme{themes.value(scheme == Qt::ColorScheme::Dark ? "dark" : "light").toObject()};
+        const auto frame{window->grab().toImage()};
+        CHECK(frame.pixelColor(header->mapTo(window, QPoint{10, 20}) * frame.devicePixelRatio()) ==
+              QColor{tokensForScheme.value("surface").toString()});
+        REQUIRE(session.appearance());
+        CHECK(session.appearance()->theme_ == Theme::System);
+    }
     for (const auto& [mode, name] : {
              std::pair{Theme::Light,        "light"       },
              {Theme::Dark,         "dark"        },
@@ -3706,6 +3743,20 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
         }));
         const auto colors{themes.value(QLatin1StringView{name}).toObject()};
         const auto surface{colors.value("surface").toString().toLower()};
+        notifyScheme(mode == Theme::Light ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
+        skin->click();
+        REQUIRE(wait_for([&] { return menu->isVisible(); }));
+        /* en: Check the actual menu fill away from text, shadow and the active row.
+           zh_CN: 避开文字、阴影和当前选中行，测量菜单实际底色。 */
+        const auto row{menu->actionGeometry(menu->actions().first())};
+        REQUIRE(row.isValid());
+        const auto matchesSurface{[&] {
+            const auto popup{menu->grab().toImage()};
+            return popup.pixelColor(QPoint{row.right() - 10, row.center().y()} * popup.devicePixelRatio()) ==
+                   QColor{surface};
+        }};
+        CHECK(QTest::qWaitFor(matchesSurface, 500));
+        menu->close();
         /* en: Fluent widgets share base classes with native controls. Only explicit fallbacks
            should receive the window's type-specific style rules.
            zh_CN: Fluent 控件与原生控件共享基类，窗口中的类型样式只能命中明确保留的回退控件。 */
@@ -3752,8 +3803,24 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
         CHECK(sample(player, {8, 10}) == surface.toStdString());
         CHECK(session.appearance()->theme_ == mode);
     }
+    notifyScheme(QApplication::styleHints()->colorScheme());
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
     QTest::keyClick(window, Qt::Key_Comma, Qt::ControlModifier);
     REQUIRE(more->isVisible());
+    auto* choices{group->findChild<QButtonGroup*>("settingsThemeChoices")};
+    REQUIRE(choices);
+    REQUIRE(choices->buttons().size() == 4);
+    auto* firstTile{choices->button(0)->parentWidget()};
+    auto* lastTile{choices->button(3)->parentWidget()};
+    choices->button(0)->setFocus();
+    for (int width : {1400, 960, 1400})
+    {
+        CAPTURE(width);
+        window->resize(width, 650);
+        REQUIRE(wait_for([&] { return (firstTile->y() == lastTile->y()) == (width == 1400); }));
+        CHECK(choices->button(0)->hasFocus());
+    }
     auto* appMenu{more->findChild<QMenu*>()};
     REQUIRE(appMenu);
     more->click();
