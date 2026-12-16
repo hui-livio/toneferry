@@ -11,6 +11,8 @@ import ToneFerry.Core.Application;
 import ToneFerry.Core.Plugin;
 import ToneFerry.Core.Domain;
 import ToneFerry.Platform.Arch.InstanceBus;
+import ToneFerry.Platform.Arch.Mpris;
+import ToneFerry.Platform.Arch.MediaControl;
 import ToneFerry.Platform.Arch.LocalFileHost;
 import ToneFerry.UI.Desktop.LocalProviderPackage;
 import ToneFerry.Platform.Arch.QtAudioOutput;
@@ -204,15 +206,46 @@ try
             std::cerr << "ToneFerry: " << accepted.error().messageKey_ << '\n';
     /* en: The listener borrows the running shell and dies before it. A missing bus never disables local playback.
      * zh_CN: 监听器借用已启动的窗口并先于窗口销毁。缺失总线不影响本地播放。 */
-    auto bus{Bus::listen(dataDirectory, [&shell](std::vector<std::string> uris) -> domain::Result<void> {
+    const auto open{[&shell](std::vector<std::string> uris) -> domain::Result<void> {
         auto batch{parse_files(uris, true)};
         if (!batch)
             return std::unexpected{std::move(batch.error())};
         return shell.open_files(std::move(*batch));
-    })};
+    }};
+    auto       bus{Bus::listen(dataDirectory, open)};
     if (!bus)
         std::cerr << "ToneFerry: " << bus.error().messageKey_ << '\n';
+    /* en: Media control and file forwarding have independent bus names. Only the window owns
+     * completion delivery. A system command wakes that same pump without using widget actions.
+     * zh_CN: 媒体控制与文件转发各自注册总线名称。窗口独占回执交付，系统命令只唤醒
+     * 同一轮询入口，不模拟控件操作。 */
+    auto media{arch::Mpris::listen([&session] { return arch::project_media_state(session.media_snapshot()); },
+                                   [&shell, &session, &open](arch::MprisCommand command) -> domain::Result<void> {
+                                       using enum arch::MprisAction;
+                                       switch (command.action_)
+                                       {
+                                       case Raise:
+                                           return open({});
+                                       case Quit:
+                                           shell.close_window();
+                                           return {};
+                                       case OpenUri:
+                                           return open({std::move(command.uri_)});
+                                       default:
+                                           auto result{arch::dispatch_media_command(session, command)};
+                                           if (result)
+                                               shell.media_command_accepted(command.action_ == Stop);
+                                           return result;
+                                       }
+                                   })};
+    if (media)
+        shell.set_media_refresh([listener = media->get()] { listener->refresh(); });
+    else
+        std::cerr << "ToneFerry: " << media.error().messageKey_ << '\n';
     const auto result{QApplication::exec()};
+    shell.set_media_refresh({});
+    if (media)
+        (*media)->stop_accepting();
     if (bus)
         (*bus)->stop_accepting();
     const bool stopped{run_logged_host_operation(std::clog, HostOperation::Shutdown, [&] { return shell.shutdown(); })};
