@@ -321,14 +321,18 @@ public:
      * owner. PlayNow selects the new row and clears the old checkpoint; Next inserts after current (or appends
      * without an anchor); Append only appends. Returns the committed queue. Stale revisions return Conflict.
      * Favorite modes reuse the existing track and recheck its latest source. List and shuffle orders are updated together; deadline/cancellation are checked before mutation and commit.
+     * PlayNow also accepts a borrowed ordered tail of active assets. The entire batch commits at one revision
+     * or rolls back, with the first item selected in both normal and shuffle order.
      * zh_CN: 在 Database 域为 owner 的活动资产原子新建曲目、公共来源及队列项。PlayNow 选中新项并清除旧检查点；
      * Next 插在当前项后（无锚点则追加），Append 只追加。返回已提交队列；旧修订号返回 Conflict。
-     * 收藏模式复用已有曲目并复核最新来源。同时维护列表及随机顺序；变更前和提交前检查截止时间及取消。 */
+     * 收藏模式复用已有曲目并复核最新来源。同时维护列表及随机顺序；变更前和提交前检查截止时间及取消。
+     * PlayNow 可借用有序的后续活动资产。整批在同一修订号提交或回滚，列表和随机顺序均选中首项。 */
     [[nodiscard]] domain::Result<LocalQueueSnapshot>
     insert_local_playback(const LocalQueueItem& item, domain::LocalAssetId asset, domain::SourceId source,
                           const domain::ProviderId& owner, domain::AggregateRevision expectedRevision,
                           domain::SteadyTimePoint deadline, domain::CancellationView cancellation = {},
-                          LocalQueueInsertMode mode = LocalQueueInsertMode::PlayNow);
+                          LocalQueueInsertMode                  mode      = LocalQueueInsertMode::PlayNow,
+                          std::span<const domain::LocalAssetId> following = {});
 
     /** en: On Database, optionally removes one entry, compacts list order and selects the caller's target atomically.
      * A target must exist after removal. Only a change of current clears its checkpoint. An unchanged selection
