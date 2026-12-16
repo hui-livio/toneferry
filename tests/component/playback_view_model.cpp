@@ -30,8 +30,9 @@ struct RecordingTransport
     }
 
     Status open_file(std::filesystem::path path, std::string title, arch::LocalFileLifetime lifetime,
-                     std::optional<std::filesystem::path> lyrics)
+                     std::optional<std::filesystem::path> lyrics, std::vector<std::filesystem::path> following)
     {
+        CHECK(following.empty());
         CHECK(path == "/selected.flac");
         CHECK(title == "Local");
         CHECK(lifetime == arch::LocalFileLifetime::UserSelection);

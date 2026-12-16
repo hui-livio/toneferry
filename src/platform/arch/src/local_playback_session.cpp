@@ -296,9 +296,10 @@ app::PluginApplicationService& LocalPlaybackSession::plugins() noexcept
 }
 
 app::Status LocalPlaybackSession::open_file(std::filesystem::path path, std::string displayName,
-                                            LocalFileLifetime lifetime, std::optional<std::filesystem::path> lyrics)
+                                            LocalFileLifetime lifetime, std::optional<std::filesystem::path> lyrics,
+                                            std::vector<std::filesystem::path> following)
 {
-    return impl_->open_file(std::move(path), std::move(displayName), lifetime, std::move(lyrics));
+    return impl_->open_file(std::move(path), std::move(displayName), lifetime, std::move(lyrics), std::move(following));
 }
 
 app::Status LocalPlaybackSession::queue_file(std::filesystem::path path, std::string displayName,

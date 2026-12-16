@@ -19,8 +19,11 @@ namespace tone_ferry::platform::arch
 {
 app::Status LocalPlaybackSession::Impl::open_file(std::filesystem::path path, std::string displayName,
                                                   LocalFileLifetime                    lifetime,
-                                                  std::optional<std::filesystem::path> lyrics)
+                                                  std::optional<std::filesystem::path> lyrics,
+                                                  std::vector<std::filesystem::path>   following)
 {
+    if (!following.empty() && (!queue_ || lifetime != LocalFileLifetime::UserSelection))
+        return failure(domain::ErrorCode::InvalidArgument, "queue.invalidBatch");
     if (closing_ || !root_.accepts_commands())
     {
         return failure(domain::ErrorCode::InvalidState, "local_playback.closed");
@@ -67,6 +70,7 @@ app::Status LocalPlaybackSession::Impl::open_file(std::filesystem::path path, st
         auto track{std::make_shared<Track>(player_.event_context(), services_.make_track_host(lifetime), item.id_)};
         if (queue_ && lifetime == LocalFileLifetime::UserSelection)
             track->newItem_.emplace(item, queue_->revision_);
+        track->followingFiles_ = std::move(following);
         /* en: shortcut: cap the track, including subsequent seeks, at one hour until I/O has separate deadlines.
          * zh_CN: 整轨及后续定位共用一小时上限，待读写具备独立截止后移除。
          */

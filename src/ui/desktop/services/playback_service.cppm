@@ -16,7 +16,8 @@ concept PlaybackTransport =
              std::optional<core::domain::QueueItemId> item, std::uint32_t ms,
              std::optional<std::filesystem::path> lyrics) {
         {
-            t.open_file(std::move(path), std::move(title), lifetime, std::move(lyrics))
+            t.open_file(std::move(path), std::move(title), lifetime, std::move(lyrics),
+                        std::vector<std::filesystem::path>{})
         } -> std::same_as<core::application::Status>;
         { t.pause() } -> std::same_as<core::application::Status>;
         { t.resume() } -> std::same_as<core::application::Status>;

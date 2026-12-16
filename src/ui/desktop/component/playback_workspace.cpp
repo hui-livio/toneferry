@@ -85,20 +85,21 @@ public:
 
 private:
     void setup_search();
-    QFrame                  shellHeader_{&window_};
-    QFrame                  navigation_{&workspace_};
-    QPushButton&            navHome_{*make_route_button(text("Home"), &navigation_)};
-    QPushButton&            navQueue_{*make_route_button(text("Queue"), &navigation_)};
-    QPushButton&            navFavorites_{*make_route_button(text("Favorites"), &navigation_)};
-    QPushButton&            navSettings_{*make_route_button(text("Settings"), &navigation_)};
-    QPushButton&            navSourceSettings_{*make_route_button(text("Manage sources"), &navigation_)};
-    ShellButton             skin_{&shellHeader_};
-    std::array<QAction*, 4> themeActions_{};
-    Qt::ColorScheme         systemScheme_{Qt::ColorScheme::Unknown};
-    QLineEdit*              searchField_{};
-    QWidget*                queueSection_{};
-    QWidget*                libraryPage_{};
-    QWidget*                settingsPage_{};
+    QFrame                    shellHeader_{&window_};
+    fluent::textfields::Label brand_{QStringLiteral("ToneFerry"), &shellHeader_};
+    QFrame                    navigation_{&workspace_};
+    QPushButton&              navHome_{*make_route_button(text("Home"), &navigation_)};
+    QPushButton&              navQueue_{*make_route_button(text("Queue"), &navigation_)};
+    QPushButton&              navFavorites_{*make_route_button(text("Favorites"), &navigation_)};
+    QPushButton&              navSettings_{*make_route_button(text("Settings"), &navigation_)};
+    QPushButton&              navSourceSettings_{*make_route_button(text("Manage sources"), &navigation_)};
+    ShellButton               skin_{&shellHeader_};
+    std::array<QAction*, 4>   themeActions_{};
+    Qt::ColorScheme           systemScheme_{Qt::ColorScheme::Unknown};
+    QLineEdit*                searchField_{};
+    QWidget*                  queueSection_{};
+    QWidget*                  libraryPage_{};
+    QWidget*                  settingsPage_{};
 };
 
 void WorkspaceView::update_fonts()
@@ -118,6 +119,11 @@ void WorkspaceView::update_fonts()
 
 void WorkspaceView::apply_palette(const QPalette& palette)
 {
+    /* en: The Fluent title bar keeps its own palette. Bind its label to the workspace WindowText
+     * role explicitly. Label::Primary would install a local stylesheet on every theme change.
+     * zh_CN: Fluent 标题栏有独立调色板，显式把品牌标签绑定到工作区的 WindowText。
+     * Label 的 Primary 角色会在每次换肤时设置局部样式表。 */
+    brand_.setPalette(palette);
     const QJsonObject field{
         {"controlDefault", palette.alternateBase().color().name()  },
         {"textTertiary",   palette.placeholderText().color().name()}
@@ -395,17 +401,14 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
     window_.setWindowIcon(QIcon{mark});
     auto* logo{new QLabel{&shellHeader_}};
     logo->setPixmap(mark.scaled(28, 28, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-    auto* brand{
-        new fluent::textfields::Label{QStringLiteral("ToneFerry"), &shellHeader_}
-    };
-    brand->setObjectName(QStringLiteral("desktopBrand"));
-    brand->setFluentTypography(Typography::FontRole::BodyStrong);
+    brand_.setObjectName(QStringLiteral("desktopBrand"));
+    brand_.setFluentTypography(Typography::FontRole::BodyStrong);
     auto* leading{new QWidget{&shellHeader_}};
     leading->setAttribute(Qt::WA_TransparentForMouseEvents);
     auto* left{new QHBoxLayout{leading}};
     left->setContentsMargins(0, 0, 0, 0);
     left->addWidget(logo);
-    left->addWidget(brand);
+    left->addWidget(&brand_);
     left->addStretch();
     /* en: Span the brand across the caption counterweight, so a larger title can use the
        otherwise blank space without pushing search off center.

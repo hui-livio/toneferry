@@ -126,3 +126,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_compile_definitions(toneferry_tests PRIVATE
         "TONE_FERRY_DATABASE_MAINTENANCE_BINARY=\"$<TARGET_FILE:toneferry_database_maintenance>\"")
 endif()
+
+if(TARGET toneferry_arch_instance_bus)
+    toneferry_require_package(Qt6 qt6-base 6.8 COMPONENTS DBus)
+    find_program(TONEFERRY_DBUS_RUN_SESSION dbus-run-session REQUIRED)
+    add_executable(toneferry_instance_bus_tests instance_bus.cpp)
+    add_dependencies(toneferry_tests toneferry_instance_bus_tests)
+    target_link_libraries(toneferry_instance_bus_tests PRIVATE toneferry_arch_instance_bus
+        toneferry_arch_instance_lock Qt6::DBus Catch2::Catch2)
+    toneferry_enable_warnings(toneferry_instance_bus_tests)
+    add_test(NAME toneferry.desktop.instance_bus
+        COMMAND "${TONEFERRY_DBUS_RUN_SESSION}" -- "$<TARGET_FILE:toneferry_instance_bus_tests>" "[instance-bus]")
+    add_test(NAME toneferry.desktop.instance_no_bus COMMAND toneferry_instance_bus_tests "[instance-no-bus]")
+    set_tests_properties(toneferry.desktop.instance_no_bus PROPERTIES ENVIRONMENT "DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null")
+    set_tests_properties(toneferry.desktop.instance_bus toneferry.desktop.instance_no_bus PROPERTIES TIMEOUT 15)
+endif()

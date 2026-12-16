@@ -132,9 +132,9 @@ public:
         };
     }
 
-    std::unique_ptr<plugin::LocalMediaHost> make_track_host(LocalFileLifetime lifetime) const
+    std::unique_ptr<plugin::LocalMediaHost> make_track_host(LocalFileLifetime lifetime, bool requireFlac = false) const
     {
-        return persists_selection(lifetime) ? make_local_file_host(assetStore_) : make_local_file_host();
+        return persists_selection(lifetime) ? make_local_file_host(assetStore_, requireFlac) : make_local_file_host();
     }
 
     bool persists_selection(LocalFileLifetime lifetime) const noexcept
@@ -310,14 +310,13 @@ public:
                                                       deadline, cancellation);
     }
 
-    domain::Result<data::LocalQueueSnapshot> insert_selection(const data::LocalQueueItem& item,
-                                                              domain::LocalAssetId asset, domain::SourceId source,
-                                                              domain::AggregateRevision       revision,
-                                                              const domain::OperationContext& context,
-                                                              data::LocalQueueInsertMode      mode)
+    domain::Result<data::LocalQueueSnapshot>
+    insert_selection(const data::LocalQueueItem& item, domain::LocalAssetId asset, domain::SourceId source,
+                     domain::AggregateRevision revision, const domain::OperationContext& context,
+                     data::LocalQueueInsertMode mode, std::span<const domain::LocalAssetId> following = {})
     {
         return database_->insert_local_playback(item, asset, source, *context.provider_, revision, context.deadline_,
-                                                context.cancellation_.observe(), mode);
+                                                context.cancellation_.observe(), mode, following);
     }
 
     app::Status checkpoint_storage(domain::SteadyTimePoint deadline) override
@@ -420,6 +419,8 @@ struct Track
     std::optional<domain::AggregateRevision> resolvedRevision_{};
     domain::QueueItemId                      item_;
     std::optional<NewQueueItem>              newItem_{};
+    std::vector<std::filesystem::path>       followingFiles_;
+    std::vector<domain::LocalAssetId>        followingAssets_;
     std::optional<std::uint32_t>             targetMs_{};
     std::optional<app::RestoreRequestId>     restoreRequest_{};
     std::atomic<std::uint32_t>               durationMs_{};

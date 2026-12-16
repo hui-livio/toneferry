@@ -1445,6 +1445,43 @@ TEST_CASE("local playback inserts only a verified selection and preserves the qu
     CHECK(availability->items_.back().id_ == appended.id_);
     CHECK(availability->items_.back().unavailable_);
     CHECK_FALSE(availability->items_[2].unavailable_);
+    SECTION("an open batch commits in order or restores the entire previous queue")
+    {
+        const auto shuffled{db.update_local_playback_options({.shuffle_ = true}, 7, deadline)};
+        REQUIRE(shuffled);
+        const auto head{makeItem()};
+        const auto firstAsset{makeAsset()};
+        const auto second{makeAsset()};
+        const auto third{makeAsset()};
+        const auto openBatch{[&](domain::LocalAssetId finalAsset) {
+            const std::array tail{second, finalAsset};
+            return db.insert_local_playback(head, firstAsset, domain::SourceId{firstAsset.value()}, owner, 8, deadline,
+                                            {}, data::LocalQueueInsertMode::PlayNow, tail);
+        }};
+        const auto count{sql.scalar("SELECT count(*) FROM tracks")};
+        CHECK_FALSE(openBatch(domain::LocalAssetId{domain::Uuid::random_v4()}));
+        const auto unchanged{db.load_local_queue()};
+        REQUIRE(unchanged);
+        CHECK(unchanged->revision_ == 8);
+        CHECK(unchanged->items_ == shuffled->items_);
+        CHECK(unchanged->current_ == last.id_);
+        CHECK(sql.scalar("SELECT count(*) FROM tracks") == count);
+        const auto inserted{openBatch(third)};
+        REQUIRE(inserted);
+        REQUIRE(inserted->items_.size() == 7);
+        CHECK(inserted->revision_ == 9);
+        CHECK(inserted->current_ == head.id_);
+        CHECK(inserted->items_[3].id_ == head.id_);
+        CHECK(inserted->items_[6].id_ == appended.id_);
+        const std::array expected{firstAsset, second, third};
+        for (std::size_t i{}; i < expected.size(); ++i)
+        {
+            const auto& row{inserted->items_[3 + i]};
+            REQUIRE(row.selection_);
+            CHECK(row.selection_->stableId_ == expected[i].value().to_string());
+            CHECK(row.shuffleRank_ == static_cast<std::int64_t>(i + 1));
+        }
+    }
     SECTION("shuffle commits ranks and preserves list order through insertion and removal")
     {
         auto shuffled = db.update_local_playback_options({.shuffle_ = true}, 7, deadline);

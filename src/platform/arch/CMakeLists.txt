@@ -50,6 +50,13 @@ endif()
 
 if(TONEFERRY_BUILD_DESKTOP AND TARGET toneferry_quickjs_adapter AND TARGET toneferry_platform_ffmpeg
    AND TARGET toneferry_arch_qt_audio_output)
+    toneferry_require_package(Qt6 qt6-base 6.8 COMPONENTS DBus)
+    add_library(toneferry_arch_instance_bus STATIC src/instance_bus.cpp)
+    target_sources(toneferry_arch_instance_bus PUBLIC FILE_SET CXX_MODULES FILES instance_bus.cppm)
+    target_compile_definitions(toneferry_arch_instance_bus PRIVATE TONE_FERRY_APPLICATION_ID="${TONEFERRY_APPLICATION_ID}")
+    target_link_libraries(toneferry_arch_instance_bus PUBLIC toneferry::core_domain PRIVATE Qt6::DBus)
+    toneferry_enable_warnings(toneferry_arch_instance_bus)
+
     add_library(toneferry_arch_local_playback_session STATIC src/local_playback_session.cpp
         src/local_playback_library.cpp src/local_playback_queue.cpp src/local_playback_transport.cpp)
     target_sources(toneferry_arch_local_playback_session

@@ -168,7 +168,7 @@ public:
     }
 
     app::Status open_file(std::filesystem::path path, std::string displayName, LocalFileLifetime lifetime,
-                          std::optional<std::filesystem::path> lyrics);
+                          std::optional<std::filesystem::path> lyrics, std::vector<std::filesystem::path> following);
 
     app::Status queue_file(std::filesystem::path path, std::string displayName, app::QueueInsertion insertion,
                            std::optional<std::filesystem::path> lyrics);

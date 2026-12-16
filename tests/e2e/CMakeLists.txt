@@ -3,7 +3,12 @@ target_sources(toneferry_tests PRIVATE offline_playback_acceptance.cpp)
 # Keep both required IDs visible, including builds without an installable desktop.
 set(local_runner toneferry_tests)
 if(TARGET toneferry_desktop_local_playback_tests)
-    target_link_libraries(toneferry_tests PRIVATE toneferry::quickjs_adapter toneferry_arch_local_file_host
+    include(GNUInstallDirs)
+    target_sources(toneferry_tests PRIVATE local_provider_package.cpp)
+    set_property(SOURCE local_provider_package.cpp TARGET_DIRECTORY toneferry_tests APPEND PROPERTY COMPILE_DEFINITIONS
+        "TONE_FERRY_TEST_BINDIR=\"${CMAKE_INSTALL_FULL_BINDIR}\""
+        "TONE_FERRY_TEST_DATADIR=\"${CMAKE_INSTALL_FULL_DATADIR}\"")
+    target_link_libraries(toneferry_tests PRIVATE toneferry_desktop_provider toneferry::quickjs_adapter toneferry_arch_local_file_host
         toneferry_platform_ffmpeg toneferry_arch_qt_audio_output Qt6::MultimediaPrivate)
     set_property(SOURCE offline_playback_acceptance.cpp TARGET_DIRECTORY toneferry_tests APPEND PROPERTY COMPILE_DEFINITIONS
         "TONE_FERRY_LOCAL_PROVIDER_SOURCE=\"${PROJECT_SOURCE_DIR}/plugins/local_file/index.js\""
@@ -14,6 +19,19 @@ if(TARGET toneferry_desktop_local_playback_tests)
     set(stage_desktop bash "${CMAKE_CURRENT_SOURCE_DIR}/installed_desktop_smoke.sh" "${CMAKE_COMMAND}"
         "$<TARGET_PROPERTY:toneferry_desktop,BINARY_DIR>" "$<CONFIG>" "${CMAKE_INSTALL_BINDIR}")
     set(signed_desktop "$<BOOL:${TONEFERRY_LOCAL_PROVIDER_ARCHIVE}>")
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND AND TARGET toneferry_arch_instance_bus)
+        set(open_test "${CMAKE_CURRENT_SOURCE_DIR}/desktop_open.py" "${PROJECT_SOURCE_DIR}/assets/audio/sample.flac")
+        add_test(NAME toneferry.desktop.installed_open COMMAND ${stage_desktop}
+            "${Python3_EXECUTABLE}" "${signed_desktop}" --open-files ${open_test})
+        set_tests_properties(toneferry.desktop.installed_open PROPERTIES TIMEOUT 30 RESOURCE_LOCK desktop_install)
+        if(TONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE AND TONEFERRY_LOCAL_PROVIDER_ARCHIVE)
+            add_test(NAME toneferry.desktop.installed_open_playback
+                COMMAND unshare --user --map-root-user --net -- ${stage_desktop}
+                "${Python3_EXECUTABLE}" "${signed_desktop}" --open-files ${open_test} --playback)
+            set_tests_properties(toneferry.desktop.installed_open_playback PROPERTIES TIMEOUT 40 RESOURCE_LOCK desktop_install)
+        endif()
+    endif()
     set(local_runner ${stage_desktop} "$<TARGET_FILE:toneferry_tests>" "${signed_desktop}")
     add_test(NAME toneferry.local_media.installed_revocation COMMAND ${local_runner}
         "LOCAL-01 revoked playback reference" --warn NoAssertions)
@@ -23,6 +41,11 @@ if(TARGET toneferry_desktop_local_playback_tests)
         "LOCAL-01 installed file replacement" --warn NoAssertions)
     add_test(NAME toneferry.desktop.installed_runtime COMMAND ${stage_desktop}
         "$<TARGET_FILE:toneferry_desktop_local_playback_tests>" "${signed_desktop}")
+    if(TONEFERRY_LOCAL_PROVIDER_ARCHIVE)
+        add_test(NAME toneferry.desktop.installed_provider_missing COMMAND ${stage_desktop}
+            "$<TARGET_FILE:toneferry_desktop_local_playback_tests>" "${signed_desktop}" --remove-provider)
+        set_tests_properties(toneferry.desktop.installed_provider_missing PROPERTIES TIMEOUT 30 RESOURCE_LOCK desktop_install)
+    endif()
     if(TONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE)
         list(PREPEND local_runner unshare --user --map-root-user --net --)
         add_test(NAME toneferry.local_media.installed_playback COMMAND ${local_runner} --pipewire

@@ -259,10 +259,11 @@ void LocalPlaybackSession::Impl::save_new_item(const std::shared_ptr<Track>& tra
         auto       queued{root_.post(
             app::WorkerDomain::Database, context,
             [this, selection, asset = *track->asset_, source = track->source().id_,
+             following = std::move(track->followingAssets_),
              reply](const domain::OperationContext& current, std::stop_token stop) -> app::Status {
                 const std::stop_callback cancel{stop, [&current] { current.cancellation_.cancel(); }};
                 auto saved{services_.insert_selection(selection.item_, asset, source, selection.expectedRevision_,
-                                                      current, data::LocalQueueInsertMode::PlayNow)};
+                                                      current, data::LocalQueueInsertMode::PlayNow, following)};
                 if (!saved)
                     return std::unexpected{std::move(saved.error())};
                 reply->emplace(std::move(*saved));
@@ -460,6 +461,24 @@ app::Status LocalPlaybackSession::Impl::submit(std::shared_ptr<Track>           
             if (!reference)
             {
                 return std::unexpected(std::move(reference.error()));
+            }
+            /* en: Import each explicit selection on Plugin before preparing audio. Only the first file
+             * starts playback. Its first-frame receipt commits the ordered asset IDs in one transaction.
+             * zh_CN: 在 Plugin 域逐个导入明确选择的文件，再准备首曲音频。只有首曲起播，
+             * 首帧回执在同一事务中提交有序的资产标识。 */
+            for (auto& path : std::exchange(track->followingFiles_, {}))
+            {
+                auto       host{services_.make_track_host(LocalFileLifetime::UserSelection, true)};
+                const auto name{path.filename().string()};
+                auto       grant{host->authorize({std::move(path), name, std::nullopt}, current)};
+                if (!grant)
+                    return std::unexpected{std::move(grant.error())};
+                if (auto imported{provider.import_local(*host, grant->assetRef_, current)}; !imported)
+                {
+                    services_.discard_failed_provider(imported.error().code_);
+                    return std::unexpected{std::move(imported.error())};
+                }
+                track->followingAssets_.push_back(grant->asset_);
             }
             auto resolved{provider.resolve_playback(*track->host_, *reference, current)};
             if (!resolved)

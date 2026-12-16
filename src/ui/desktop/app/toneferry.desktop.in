@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=ToneFerry
+Name[zh_CN]=音渡
+Comment=Play local FLAC files
+Comment[zh_CN]=播放本地 FLAC 文件
+Exec=toneferry %U
+TryExec=toneferry
+Icon=@TONEFERRY_APPLICATION_ID@
+Terminal=false
+StartupNotify=true
+Categories=AudioVideo;Audio;Player;
+MimeType=audio/flac;
+Keywords=music;audio;player;
