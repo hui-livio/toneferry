@@ -1,138 +1,110 @@
-#include <QAccessible>
+module;
+
 #include <QActionGroup>
 #include <QApplication>
-#include <QButtonGroup>
-#include <QCheckBox>
-#include <QClipboard>
-#include <QCloseEvent>
-#include <QComboBox>
-#include <QFile>
-#include <QFileDialog>
-#include <QFileInfo>
-#include <QFont>
-#include <QFontMetrics>
 #include <QFrame>
-#include <QGraphicsOpacityEffect>
 #include <QGridLayout>
 #include <QHBoxLayout>
-#include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
-#include <QKeySequence>
 #include <QLabel>
-#include <QListWidget>
-#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
-#include <QPointer>
-#include <QPropertyAnimation>
-#include <QPushButton>
-#include <QRadioButton>
-#include <QResizeEvent>
-#include <QScreen>
-#include <QScrollArea>
-#include <QScrollBar>
 #include <QShortcut>
-#include <QSignalBlocker>
-#include <QSlider>
-#include <QStackedWidget>
 #include <QStandardItemModel>
-#include <QStringListModel>
-#include <QStyle>
 #include <QStyleHints>
-#include <QStyleOptionSlider>
-#include <QTabBar>
 #include <QTabWidget>
-#include <QTimer>
 #include <QVBoxLayout>
-#include <FluentQt/components/collections/ListView.h>
-#include <FluentQt/components/layout/Card.h>
+#include <FluentQt/components/basicinput/Button.h>
 #include <FluentQt/components/layout/Divider.h>
 #include <FluentQt/components/menus_toolbars/Menu.h>
 #include <FluentQt/components/textfields/AutoSuggestBox.h>
 #include <FluentQt/components/textfields/Label.h>
-#include <FluentQt/design/IconCatalog.h>
-
-#include <FluentQt/components/basicinput/Button.h>
-#include <FluentQt/components/basicinput/CheckBox.h>
-#include <FluentQt/components/basicinput/ComboBox.h>
-#include <FluentQt/components/basicinput/RadioButton.h>
-#include <FluentQt/components/foundation/ThemeRegistry.h>
 #include <FluentQt/components/windowing/TitleBar.h>
 #include <FluentQt/components/windowing/Window.h>
+#include <FluentQt/design/IconCatalog.h>
+
+module ToneFerry.UI.Desktop.Workspace;
 
 import std;
-import ToneFerry.Core.Application;
-import ToneFerry.Core.Audio;
 import ToneFerry.Core.Domain;
-import ToneFerry.UI.Desktop.PlaybackViewModel;
+import ToneFerry.Core.Application;
 import ToneFerry.UI.Desktop.LocalRoutes;
-import ToneFerry.UI.Desktop.LocalLibraryService;
 import ToneFerry.Platform.Arch.LocalPlaybackSession;
-
-#include "local_playback_view.hpp"
+import ToneFerry.UI.Desktop.ViewSupport;
 
 namespace tone_ferry::ui::desktop::view_detail
 {
-QFrame* LocalPlaybackView::card(QWidget* parent)
+namespace
 {
-    return new fluent::layout::Card{parent};
-}
+namespace domain  = core::domain;
+using ShellButton = fluent::basicinput::Button;
 
-QLabel* LocalPlaybackView::section_title(const QString& title, QWidget* parent, Typography::FontRole role)
+class WorkspaceView final : public QObject, public Workspace, private WorkspaceHost
 {
-    auto* label{
-        new fluent::textfields::Label{title, parent}
-    };
-    label->setFluentTypography(role);
-    label->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
-    return label;
-}
+public:
+    explicit WorkspaceView(WorkspaceHost host) : WorkspaceHost{std::move(host)}
+    {
+    }
 
-void LocalPlaybackView::update_heading_fonts()
+    void setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget& library, QWidget& settings) override;
+
+    QPushButton& skin() override
+    {
+        return skin_;
+    }
+
+    std::array<QAction*, 4>& actions() override
+    {
+        return themeActions_;
+    }
+
+    void refresh_navigation() override;
+    void refresh_search() override;
+
+    void clear_search() override
+    {
+        searchField_->clear();
+    }
+
+    void resize_navigation(int width) override;
+
+    void compact_navigation(bool stacked) override
+    {
+        navigation_.layout()->setContentsMargins(12, stacked ? 10 : 18, 12, stacked ? 8 : 16);
+        navigation_.layout()->setSpacing(stacked ? 4 : 6);
+    }
+
+    void update_fonts() override;
+    void apply_palette(const QPalette& palette) override;
+
+    bool dark_system() const override
+    {
+        return systemScheme_ == Qt::ColorScheme::Dark;
+    }
+
+private:
+    void setup_search();
+    QFrame                  shellHeader_{&window_};
+    QFrame                  navigation_{&workspace_};
+    QPushButton&            navHome_{*make_route_button(text("Home"), &navigation_)};
+    QPushButton&            navQueue_{*make_route_button(text("Queue"), &navigation_)};
+    QPushButton&            navFavorites_{*make_route_button(text("Favorites"), &navigation_)};
+    QPushButton&            navSettings_{*make_route_button(text("Settings"), &navigation_)};
+    QPushButton&            navSourceSettings_{*make_route_button(text("Manage sources"), &navigation_)};
+    ShellButton             skin_{&shellHeader_};
+    std::array<QAction*, 4> themeActions_{};
+    Qt::ColorScheme         systemScheme_{Qt::ColorScheme::Unknown};
+    QLineEdit*              searchField_{};
+    QWidget*                queueSection_{};
+    QWidget*                libraryPage_{};
+    QWidget*                settingsPage_{};
+};
+
+void WorkspaceView::update_fonts()
 {
-    /* en: Apply the user's scale explicitly to controls that resolve their own fonts from the active style.
-       zh_CN: 对由当前样式自行解析字体的控件显式应用用户字号。 */
-    for (auto* button : findChildren<ShellButton*>())
-        button->setFont(font());
-    for (auto* root : {static_cast<QWidget*>(&navigation_), &settingsPage_})
-        for (auto* button : root->findChildren<QPushButton*>())
-            if (button->property("toneferryRoute").toBool())
-                button->setFont(font());
-    for (auto* root : {&settingsPage_, &fullscreen_})
-        for (auto* label : root->findChildren<QLabel*>())
-            if (label->metaObject() == &QLabel::staticMetaObject && !label->property("toneferryHeadingScale").isValid())
-                label->setFont(font());
-    for (auto* combo : {&settingsFontScale_, &lyricsSize_})
-    {
-        /* en: Use a standard glyph when the installed platform fonts lack the Fluent icon font.
-           zh_CN: 已安装的平台字体缺少 Fluent 图标字体时，使用通用箭头字形。 */
-        combo->setChevronGlyph(QStringLiteral("▾"));
-        combo->setFont(font());
-    }
-    for (auto* button : themeChoices_->buttons())
-    {
-        static_cast<ThemeChoice*>(button)->setTextFont(font());
-    }
-    for (auto* label : findChildren<QLabel*>())
-    {
-        const auto scale{label->property("toneferryHeadingScale").toDouble()};
-        if (scale <= 0)
-            continue;
-        auto heading{font()};
-        heading.setBold(true);
-        if (font().pixelSize() > 0)
-            heading.setPixelSize(qRound(font().pixelSize() * scale));
-        else if (font().pointSizeF() > 0)
-            heading.setPointSizeF(font().pointSizeF() * scale);
-        label->setFont(heading);
-    }
-    /* en: Hidden menus can receive Fluent's batched refresh too late for popup positioning.
-       Resolve their roles before the very first sizeHint() and action layout at this scale.
-       zh_CN: 隐藏菜单可能在弹出定位后才收到 Fluent 的批量刷新；在首次测量和排布菜单项前更新字体角色。 */
-    for (auto* menu : findChildren<fluent::menus_toolbars::FluentMenu*>())
-        menu->onThemeUpdated();
-
+    for (auto* button : navigation_.findChildren<QPushButton*>())
+        button->setFont(window_.font());
     /* en: Fluent scales text but keeps the default field and row heights fixed. Allow space for
        the resolved line height plus insets without reducing the normal pointer targets.
        zh_CN: Fluent 缩放文字但默认输入框和行高固定。按解析后的行高加内边距留空间，不缩小常规点击区域。 */
@@ -141,12 +113,21 @@ void LocalPlaybackView::update_heading_fonts()
     search->setInputHeight(inputHeight);
     search->setMinimumWidth(std::clamp(search->minimumSizeHint().width(), 280, search->maximumWidth()));
     search->setSuggestionItemHeight(std::max(40, search->themeFont(search->suggestionFontRole()).lineHeight + 12));
-    titleBar()->setTitleBarHeight(std::max(56, inputHeight + 14));
-    update_stage_title();
+    window_.titleBar()->setTitleBarHeight(std::max(56, inputHeight + 14));
 }
 
-void LocalPlaybackView::update_shell_icons(const QPalette& palette)
+void WorkspaceView::apply_palette(const QPalette& palette)
 {
+    const QJsonObject field{
+        {"controlDefault", palette.alternateBase().color().name()  },
+        {"textTertiary",   palette.placeholderText().color().name()}
+    };
+    static_cast<fluent::textfields::LineEdit*>(searchField_)
+        ->setThemeOverrides({
+            {"light",    field},
+            {"dark",     field},
+            {"contrast", field}
+    });
     /* en: The SDK paints catalog glyphs. Only the custom shirt outline has no matching icon.
        zh_CN: 目录图标由 SDK 绘制，仅保留没有匹配字形的衣服轮廓。 */
     const auto icon{[&](auto draw, QBrush ink) {
@@ -200,8 +181,6 @@ void LocalPlaybackView::update_shell_icons(const QPalette& palette)
         secondary));
 }
 
-namespace
-{
 class LocalSearch final : public fluent::textfields::AutoSuggestBox
 {
 public:
@@ -344,9 +323,8 @@ private:
     QString                   query_;
     QVariant                  preview_;
 };
-} /* namespace */
 
-void LocalPlaybackView::setup_search()
+void WorkspaceView::setup_search()
 {
     using Search = fluent::textfields::AutoSuggestBox;
     auto* search{new LocalSearch{&shellHeader_}};
@@ -388,7 +366,7 @@ void LocalPlaybackView::setup_search()
     });
 }
 
-void LocalPlaybackView::refresh_search()
+void WorkspaceView::refresh_search()
 {
     auto*      search{static_cast<LocalSearch*>(searchField_)};
     const auto query{search->query().trimmed()};
@@ -403,15 +381,18 @@ void LocalPlaybackView::refresh_search()
     }));
 }
 
-void LocalPlaybackView::setup_workspace(QVBoxLayout& shell)
+void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget& library, QWidget& settings)
 {
+    queueSection_ = &queue;
+    libraryPage_  = &library;
+    settingsPage_ = &settings;
     shellHeader_.setObjectName(QStringLiteral("shellHeader"));
-    titleBar()->setContentWidget(&shellHeader_);
+    window_.titleBar()->setContentWidget(&shellHeader_);
     auto* header{new QGridLayout{&shellHeader_}};
     header->setContentsMargins(16, 6, 16, 6);
     header->setSpacing(0);
     const QPixmap mark{QStringLiteral(":/toneferry/assets/branding/toneferry-icon-preview.png")};
-    setWindowIcon(QIcon{mark});
+    window_.setWindowIcon(QIcon{mark});
     auto* logo{new QLabel{&shellHeader_}};
     logo->setPixmap(mark.scaled(28, 28, Qt::KeepAspectRatio, Qt::SmoothTransformation));
     auto* brand{
@@ -434,11 +415,14 @@ void LocalPlaybackView::setup_workspace(QVBoxLayout& shell)
     header->setColumnStretch(2, 2);
     header->setColumnStretch(3, 1);
     const auto alignSearch{[this, header] {
-        const auto inset{titleBar()->systemReservedTrailingWidth() - titleBar()->systemReservedLeadingWidth()};
+        const auto inset{window_.titleBar()->systemReservedTrailingWidth() -
+                         window_.titleBar()->systemReservedLeadingWidth()};
         header->setColumnMinimumWidth(1, std::max(0, inset - 8));
     }};
-    connect(titleBar(), &fluent::windowing::TitleBar::systemReservedTrailingWidthChanged, &shellHeader_, alignSearch);
-    connect(titleBar(), &fluent::windowing::TitleBar::systemReservedLeadingWidthChanged, &shellHeader_, alignSearch);
+    connect(window_.titleBar(), &fluent::windowing::TitleBar::systemReservedTrailingWidthChanged, &shellHeader_,
+            alignSearch);
+    connect(window_.titleBar(), &fluent::windowing::TitleBar::systemReservedLeadingWidthChanged, &shellHeader_,
+            alignSearch);
     alignSearch();
     setup_search();
     header->addWidget(searchField_, 0, 2);
@@ -484,7 +468,7 @@ void LocalPlaybackView::setup_workspace(QVBoxLayout& shell)
         if (appearance_.theme_ == domain::AppearanceTheme::System)
             update_theme();
     });
-    titleBar()->refreshChromeExclusions();
+    window_.titleBar()->refreshChromeExclusions();
 
     workspace_.setObjectName(QStringLiteral("workspaceCanvas"));
     navigation_.setObjectName(QStringLiteral("workspaceNavigation"));
@@ -492,10 +476,10 @@ void LocalPlaybackView::setup_workspace(QVBoxLayout& shell)
     nav->setContentsMargins(12, 18, 12, 16);
     nav->setSpacing(6);
     const std::array links{
-        std::pair{&navHome_,      &homePage_    },
-        std::pair{&navQueue_,     &queueSection_},
-        std::pair{&navFavorites_, &libraryPage_ },
-        std::pair{&navSettings_,  &settingsPage_}
+        std::pair{&navHome_,      &homePage_   },
+        std::pair{&navQueue_,     queueSection_},
+        std::pair{&navFavorites_, libraryPage_ },
+        std::pair{&navSettings_,  settingsPage_}
     };
     for (const auto& [button, page] : links)
     {
@@ -533,85 +517,12 @@ void LocalPlaybackView::setup_workspace(QVBoxLayout& shell)
     shell.addWidget(&workspace_, 1);
 }
 
-void LocalPlaybackView::arrange_player_columns()
+void WorkspaceView::resize_navigation(int width)
 {
-    if (!playerActions_)
-        return;
-    constexpr std::array weights{2, 5, 3};
-    const auto           margins{playerColumns_->contentsMargins()};
-    const int            innerWidth{contentWidget()->width() - margins.left() - margins.right() - 2};
-    const int            actionsWidth{playerActions_->sizeHint().width()};
-    const int            optionsWidth{optionsBar_.isHidden() ? 0 : optionsBar_.sizeHint().width()};
-    const std::array     widths{playerColumns_->itemAt(0)->widget()->sizeHint().width(),
-                                playerColumns_->itemAt(1)->widget()->sizeHint().width(),
-                                std::max(actionsWidth, optionsWidth)};
-    const auto           extra{innerWidth - 2 * kPlayerColumnGap - std::ranges::fold_left(widths, 0, std::plus{})};
-    /* en: The summary ignores its preferred width. Give a long title a full row rather than clipping
-       wrapped lines in the narrow first column.
-       zh_CN: 摘要忽略首选宽度；长曲名改用整行，避免在狭窄首列裁掉换行后的文字。 */
-    const auto metrics{title_.fontMetrics()};
-    const auto fits{[&](int width) {
-        const auto bounds{metrics.boundingRect(0, 0, width, 0, Qt::TextWordWrap, trackTitle_)};
-        return bounds.width() <= width && bounds.height() <= 2 * metrics.lineSpacing();
-    }};
-    const int  columnWidth{title_.minimumWidth() + extra * weights.front() / 10};
-    const bool stacked{extra < 0 || !fits(columnWidth)};
-    /* en: Before Fluent lays out its content host, the provisional width may leave no title
-       space. The label cannot shrink below its minimum, even during this first measurement.
-       zh_CN: Fluent 内容区首次布局前，临时宽度可能没有给标题留出空间。
-       即使在这次预测量中，标题也不会缩到标签的最小宽度以下。 */
-    const int  available{stacked ? title_.minimumWidth() + std::max(0, innerWidth - widths.front()) : columnWidth};
-    const auto shown{stacked && !fits(available) ? metrics.elidedText(trackTitle_, Qt::ElideRight, available)
-                                                 : trackTitle_};
-    if (shown != title_.text())
-        title_.setText(shown);
-    titleEntry_.setToolTip(shown == trackTitle_ ? QString{}
-                                                : QStringLiteral("<p>%1</p>").arg(trackTitle_.toHtmlEscaped()));
-    const int titleHeight{std::max(24, title_.heightForWidth(available))};
-    if (titleEntry_.minimumHeight() != titleHeight)
-        titleEntry_.setMinimumHeight(titleHeight);
-    const bool aligned{stacked && optionsWidth > 0 &&
-                       innerWidth >= actionsWidth + optionsWidth + playerOptions_->spacing()};
-    const auto optionsDirection{aligned ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom};
-    const auto direction{stacked ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight};
-    const bool reflow{playerOptions_->direction() != optionsDirection || playerColumns_->direction() != direction};
-    if (playerOptions_->direction() != optionsDirection)
-        playerOptions_->setDirection(optionsDirection);
-    if (playerColumns_->direction() != direction)
-    {
-        playerColumns_->setDirection(direction);
-        playerColumns_->setSpacing(stacked ? kPlayerRowGap : kPlayerColumnGap);
-        /* en: Give the taller player room by tightening only the navigation's gaps, not its hit targets.
-           zh_CN: 播放栏变高时只收紧导航间距，不缩小可点击区域。 */
-        navigation_.layout()->setContentsMargins(12, stacked ? 10 : 18, 12, stacked ? 8 : 16);
-        navigation_.layout()->setSpacing(stacked ? 4 : 6);
-    }
-    /* en: Give every column its full text width before sharing unused space. Reflow the existing widgets
-       instead of rebuilding them so focus, the seek gesture and the volume slider all survive a resize.
-       zh_CN: 先为各列保留完整文字宽度，再分配剩余空间。只重排原控件而不重建，缩放时保留焦点、
-       定位手势和内嵌音量滑块。 */
-    for (std::size_t index{}; index < widths.size(); ++index)
-    {
-        const auto stretch{stacked ? 0 : widths[index] + extra * weights[index] / 10};
-        if (playerColumns_->stretch(static_cast<int>(index)) != stretch)
-            playerColumns_->setStretch(static_cast<int>(index), stretch);
-    }
-    if (reflow)
-    {
-        /* en: Propagate the new row height before the first paint at this width.
-       zh_CN: 在新宽度首次绘制前将重排后的行高传给外层布局。 */
-        playerColumns_->activate();
-        playerLayout_->activate();
-        contentWidget()->layout()->activate();
-    }
-}
 
-void LocalPlaybackView::resizeEvent(QResizeEvent* event)
-{
-    fluent::windowing::Window::resizeEvent(event);
     /* en: Preserve the route buttons and keyboard focus when crossing the rail breakpoint.
        zh_CN: 跨越侧栏断点时保留原路由按钮和键盘焦点。 */
-    const bool compact{width() < 1200};
+    const bool compact{width < 1200};
     if (compact != navHome_.text().isEmpty())
     {
         navigation_.setMinimumWidth(compact ? 64 : 0);
@@ -622,208 +533,30 @@ void LocalPlaybackView::resizeEvent(QResizeEvent* event)
             button->setText(compact ? QString{} : button->accessibleName());
         }
     }
-    arrange_player_columns();
 }
 
-void LocalPlaybackView::refresh_navigation()
+void WorkspaceView::refresh_navigation()
 {
     const auto* active{pages_.currentWidget()};
     /* en: The scrollable routes can shrink vertically without being held to an inactive page's minimum.
        zh_CN: 可滚动页面可以纵向缩小，不受未激活页面的最小高度约束。 */
     auto pagePolicy{pages_.sizePolicy()};
-    pagePolicy.setVerticalPolicy(active == &queueSection_ ? QSizePolicy::Preferred : QSizePolicy::Ignored);
+    pagePolicy.setVerticalPolicy(active == queueSection_ ? QSizePolicy::Preferred : QSizePolicy::Ignored);
     if (pagePolicy != pages_.sizePolicy())
         pages_.setSizePolicy(pagePolicy);
     navHome_.setChecked(active == &homePage_);
-    navQueue_.setChecked(active == &queueSection_);
-    navFavorites_.setChecked(active == &libraryPage_);
-    navSettings_.setChecked(active == &settingsPage_);
-    navQueue_.setVisible(pages_.isTabVisible(pages_.indexOf(&queueSection_)));
-    navFavorites_.setVisible(pages_.isTabVisible(pages_.indexOf(&libraryPage_)));
+    navQueue_.setChecked(active == queueSection_);
+    navFavorites_.setChecked(active == libraryPage_);
+    navSettings_.setChecked(active == settingsPage_);
+    navQueue_.setVisible(pages_.isTabVisible(pages_.indexOf(queueSection_)));
+    navFavorites_.setVisible(pages_.isTabVisible(pages_.indexOf(libraryPage_)));
 }
 
-const arch::LocalPlaybackSnapshot& LocalPlaybackView::poll_snapshot(bool startup)
+} /* namespace */
+
+std::unique_ptr<Workspace> make_workspace(WorkspaceHost host)
 {
-    /* en: Only the window owner drains session completions; every consumer reads the same VM projection.
-     * zh_CN: 仅窗口拥有者消费会话回执，所有使用者读取同一 VM 投影。 */
-    const auto previousPhase = playback_.state().snapshot_.state_;
-    const auto previousItem{playback_.state().snapshot_.queue_.playbackItem_};
-    auto       polled{session_.poll()};
-    playback_.apply(std::move(polled), session_.plugins().local_source_state(), startup);
-    const auto& snapshot{playback_.state().snapshot_};
-    using enum arch::LocalPlaybackState;
-    stageControls_->keep_for_status(snapshot.error_.has_value() || snapshot.state_ == Opening ||
-                                    snapshot.state_ == Seeking || snapshot.state_ == Pausing ||
-                                    snapshot.state_ == Resuming || snapshot.state_ == Stopping);
-    refresh_queue(snapshot.queue_, previousItem != snapshot.queue_.playbackItem_);
-    refresh_device_settings();
-    if (pages_.currentWidget() == &settingsPage_ && settingsCategories_.currentIndex() == 3)
-        refresh_diagnostics();
-    if (fullscreen_.isVisible())
-        refresh_fullscreen();
-    render_home(homeVM_.action(session_.plugins().local_source_state(), playback_.state(), !queueVM_.rows().empty()));
-    if (!startup && pages_.currentWidget() == &homePage_ && snapshot.queue_.revision_ &&
-        previousPhase != snapshot.state_ &&
-        (snapshot.state_ == arch::LocalPlaybackState::Playing || snapshot.state_ == arch::LocalPlaybackState::Finished))
-        request_library(LoadLocalLibrary{});
-    return snapshot;
-}
-
-void LocalPlaybackView::render_home(HomeAction mode)
-{
-    homeMode_ = mode;
-    const auto id{playback_.state().snapshot_.queue_.playbackItem_};
-    const auto item{std::ranges::find(queueVM_.rows(), id, &arch::LocalQueueRowView::id_)};
-    heroKicker_.setText(item == queueVM_.rows().end() ? text("YOUR LOCAL MUSIC") : text("CURRENT QUEUE"));
-    heroTitle_.setText(item == queueVM_.rows().end() ? text("Listen on your terms") : QString::fromUtf8(item->title_));
-    heroDetail_.setText(mode == HomeAction::ContinueSaved  ? text("Your last track is ready to resume.")
-                        : mode == HomeAction::OpenQueue    ? text("Your local queue is ready.")
-                        : mode == HomeAction::RepairSource ? text("Check the signed local source to start playing.")
-                        : mode == HomeAction::EnableSource
-                            ? text("Enable the local source to play files you choose.")
-                            : text("Open a FLAC file or try the bundled sample. No internet required."));
-    refresh_settings_source();
-    homeAction_.setEnabled(mode == HomeAction::RepairSource || !sourceRequest_);
-    homeAction_.setVisible(mode != HomeAction::OpenFile);
-    switch (mode)
-    {
-    case HomeAction::ContinueSaved:
-        homeAction_.setText(text("Continue last playback"));
-        break;
-    case HomeAction::OpenQueue:
-        homeAction_.setText(text("Open queue"));
-        break;
-    case HomeAction::EnableSource:
-        homeAction_.setText(text("Enable local source"));
-        break;
-    case HomeAction::RepairSource:
-        homeAction_.setText(text("Repair local source"));
-        break;
-    case HomeAction::OpenFile:
-        break;
-    }
-}
-
-void LocalPlaybackView::show_primary()
-{
-    const auto action{playback_.state().primary_};
-    const auto previous{pause_.text()};
-    switch (action)
-    {
-    case PlaybackAction::Pause:
-        pause_.setText(text("Pause"));
-        break;
-    case PlaybackAction::Continue:
-        pause_.setText(text("Continue"));
-        break;
-    case PlaybackAction::PlayQueue:
-        pause_.setText(text("Play"));
-        break;
-    case PlaybackAction::PlayFromStart:
-        pause_.setText(text("Play from start"));
-        break;
-    case PlaybackAction::None:
-        break;
-    }
-    pause_.setEnabled(action != PlaybackAction::None);
-    if (pause_.text() != previous)
-        arrange_player_columns();
-}
-
-void LocalPlaybackView::set_enabled(bool enabled)
-{
-    open_.setEnabled(enabled);
-    openShortcut_.setEnabled(enabled);
-    playSample_.setEnabled(enabled && !sample_.empty());
-    resumeSaved_.setEnabled(enabled);
-    if (!enabled)
-    {
-        queueSection_.setEnabled(false);
-        optionsBar_.setEnabled(false);
-    }
-}
-
-void LocalPlaybackView::show_time(int positionMs)
-{
-    time_.setText(text("%1 / %2").arg(playback_time(positionMs), playback_time(progress_.maximum())));
-}
-
-void LocalPlaybackView::park_focus()
-{
-    /* en: Focus the non-interactive status before disabling a control so Space cannot click a fallback button.
-     * The label stays out of the Tab order; restore focus only if the user leaves it here.
-     * zh_CN: 禁用控件前将焦点放到不可操作的状态标签，避免空格触发其他按钮。标签不进入 Tab 顺序；用户未移走焦点时才恢复。
-     */
-    status_.setFocus();
-}
-
-void LocalPlaybackView::show_status(const QString& message)
-{
-    status_.setText(message);
-    QAccessibleAnnouncementEvent announcement{&status_, message};
-    QAccessible::updateAccessibility(&announcement);
-}
-
-void LocalPlaybackView::show_restored(std::uint32_t positionMs)
-{
-    const auto id{playback_.state().snapshot_.queue_.playbackItem_};
-    const auto row{std::ranges::find(queueVM_.rows(), id, &arch::LocalQueueRowView::id_)};
-    set_playback_title(row == queueVM_.rows().end() ? text("Saved queue item") : QString::fromUtf8(row->title_));
-    time_.setText(positionMs ? playback_time(positionMs) : QString{});
-    show_primary();
-    resumeSaved_.setVisible(positionMs != 0);
-    show_status(text("Paused"));
-}
-
-void LocalPlaybackView::begin_restored(bool resumeSaved)
-{
-    const auto result{resumeSaved ? playback_.resume_saved() : playback_.activate()};
-    if (!result)
-    {
-        show_status(playback_error(result.error().code_, result.error().messageKey_));
-        return;
-    }
-
-    show_primary();
-    time_.clear();
-    returnFocus_ = &open_;
-    stop_.setEnabled(true);
-    stop_.setFocus();
-    resumeSaved_.hide();
-    pump_.start(10);
-    show_status(text("Opening audio…"));
-}
-
-void LocalPlaybackView::begin(const std::filesystem::path& path, const QString& title, QPushButton& trigger,
-                              std::optional<std::filesystem::path> lyrics)
-{
-    if (closing_)
-    {
-        return;
-    }
-    const auto lifetime{&trigger == &playSample_ ? arch::LocalFileLifetime::TemporarySample
-                                                 : arch::LocalFileLifetime::UserSelection};
-    auto       accepted{playback_.open_file(path, title.toUtf8().toStdString(), lifetime, std::move(lyrics))};
-    if (!accepted)
-    {
-        show_status(playback_error(accepted.error().code_, accepted.error().messageKey_));
-        return;
-    }
-
-    resumeSaved_.hide();
-    show_primary();
-    {
-        const QSignalBlocker blocker{progress_};
-        progress_.setValue(0);
-        time_.clear();
-    }
-    progress_.setEnabled(false);
-    set_playback_title(title);
-    returnFocus_ = &trigger;
-    stop_.setEnabled(true);
-    stop_.setFocus();
-    pump_.start(10);
-    show_status(text("Opening audio…"));
+    return std::make_unique<WorkspaceView>(std::move(host));
 }
 
 } /* namespace tone_ferry::ui::desktop::view_detail */

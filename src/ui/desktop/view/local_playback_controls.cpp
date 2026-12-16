@@ -1,71 +1,45 @@
+module;
+
 #include <QAccessible>
 #include <QApplication>
-#include <QButtonGroup>
 #include <QCheckBox>
-#include <QClipboard>
-#include <QCloseEvent>
-#include <QComboBox>
 #include <QFile>
-#include <QFileDialog>
-#include <QFileInfo>
-#include <QFont>
-#include <QFontMetrics>
 #include <QFrame>
 #include <QGraphicsOpacityEffect>
-#include <QGridLayout>
-#include <QHBoxLayout>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QKeyEvent>
-#include <QKeySequence>
 #include <QLabel>
-#include <QListWidget>
 #include <QMouseEvent>
 #include <QPointer>
 #include <QPropertyAnimation>
 #include <QPushButton>
-#include <QRadioButton>
-#include <QResizeEvent>
-#include <QScreen>
-#include <QScrollArea>
-#include <QScrollBar>
-#include <QShortcut>
-#include <QSignalBlocker>
-#include <QSlider>
-#include <QStackedWidget>
-#include <QStringListModel>
-#include <QStyle>
-#include <QStyleHints>
 #include <QStyleOptionButton>
-#include <QStyleOptionSlider>
-#include <QTabBar>
-#include <QTabWidget>
 #include <QTimer>
-#include <QVBoxLayout>
-#include <FluentQt/components/collections/ListView.h>
-
 #include <FluentQt/components/basicinput/Button.h>
-#include <FluentQt/components/basicinput/CheckBox.h>
-#include <FluentQt/components/basicinput/ComboBox.h>
-#include <FluentQt/components/basicinput/RadioButton.h>
 #include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/foundation/ThemeRegistry.h>
-#include <FluentQt/components/windowing/TitleBar.h>
-#include <FluentQt/components/windowing/Window.h>
+#include <FluentQt/components/layout/Card.h>
+#include <FluentQt/components/textfields/Label.h>
+
+module ToneFerry.UI.Desktop.ViewSupport;
 
 import std;
-import ToneFerry.Core.Application;
-import ToneFerry.Core.Audio;
 import ToneFerry.Core.Domain;
-import ToneFerry.UI.Desktop.PlaybackViewModel;
-import ToneFerry.UI.Desktop.LocalRoutes;
-import ToneFerry.Platform.Arch.LocalPlaybackSession;
-import ToneFerry.UI.Desktop.LocalLibraryService;
-
-#include "local_playback_view.hpp"
 
 namespace tone_ferry::ui::desktop::view_detail
 {
+namespace domain  = core::domain;
+using ShellButton = fluent::basicinput::Button;
+
+class RouteButton final : public QPushButton
+{
+public:
+    using QPushButton::QPushButton;
+
+private:
+    void initStyleOption(QStyleOptionButton* option) const override;
+};
+
 void RouteButton::initStyleOption(QStyleOptionButton* option) const
 {
     QPushButton::initStyleOption(option);
@@ -308,23 +282,84 @@ QString playback_error(domain::ErrorCode code, std::string_view messageKey, bool
     }
 }
 
-bool ThemeChoice::hitButton(const QPoint& position) const
+QPushButton* make_route_button(const QString& title, QWidget* parent)
 {
-    return rect().contains(position);
+    return new RouteButton{title, parent};
 }
 
-QSize StageEntryButton::sizeHint() const
+QFrame* card(QWidget* parent)
 {
-    return layout() ? layout()->totalSizeHint().expandedTo(QSize{40, 24}) : ShellButton::sizeHint();
+    return new fluent::layout::Card{parent};
 }
 
-QSize StageEntryButton::minimumSizeHint() const
+QLabel* section_title(const QString& title, QWidget* parent, bool large)
 {
-    return layout() ? layout()->totalMinimumSize().expandedTo(QSize{40, 24}) : ShellButton::minimumSizeHint();
+    auto* label{
+        new fluent::textfields::Label{title, parent}
+    };
+    label->setFluentTypography(large ? Typography::FontRole::Title : Typography::FontRole::Subtitle);
+    label->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
+    return label;
 }
 
-StageControls::StageControls(QWidget& owner, QWidget& slot, QWidget& frame, QWidget& stage,
-                             std::array<QWidget*, 3> panels, QCheckBox& reduceMotion)
+void set_frame_state(QWidget& frame, const char* property, bool value)
+{
+    frame.setProperty(property, value);
+    frame.style()->unpolish(&frame);
+    frame.style()->polish(&frame);
+    frame.update();
+}
+
+class StageFade final : public QObject, public StageControls, private QAccessible::ActivationObserver
+{
+public:
+    /** en: On the UI thread, borrow the window and its widgets until destruction; any visible panel blocks fading.
+         * zh_CN: 在界面线程借用窗口及其控件直至析构；任一面板可见时阻止淡出。 */
+    StageFade(QWidget& owner, QWidget& slot, QWidget& frame, QWidget& stage, std::array<QWidget*, 3> panels,
+              QCheckBox& reduceMotion);
+
+    ~StageFade() override;
+
+    void set_active(bool active) override;
+
+    void keep_for_status(bool keep) override;
+
+    /** en: Apply the committed app preference on the UI thread, without changing system accessibility.
+         * zh_CN: 在界面线程应用已提交的应用偏好，不修改系统无障碍状态。 */
+    void set_accessibility_mode(bool enabled) override;
+
+private:
+    void accessibilityActiveChanged(bool active) override;
+
+    bool belongs(const QWidget* child) const;
+
+    bool pinned() const;
+
+    bool eventFilter(QObject* target, QEvent* event) override;
+
+    void reveal();
+
+    void activity();
+
+    void begin_fade();
+
+    QWidget&                owner_;
+    QWidget&                slot_;
+    QWidget&                frame_;
+    QWidget&                stage_;
+    std::array<QWidget*, 3> panels_;
+    const QCheckBox&        reduceMotion_;
+    QGraphicsOpacityEffect* effect_{new QGraphicsOpacityEffect{&frame_}};
+    QPropertyAnimation      fade_{effect_, "opacity"};
+    QTimer                  idle_{this};
+    bool                    active_{};
+    bool                    statusPinned_{};
+    bool                    accessibilityActive_{};
+    bool                    accessibilityMode_{};
+};
+
+StageFade::StageFade(QWidget& owner, QWidget& slot, QWidget& frame, QWidget& stage, std::array<QWidget*, 3> panels,
+                     QCheckBox& reduceMotion)
     : QObject{&owner}, owner_{owner}, slot_{slot}, frame_{frame}, stage_{stage}, panels_{panels},
       reduceMotion_{reduceMotion}
 {
@@ -368,31 +403,31 @@ StageControls::StageControls(QWidget& owner, QWidget& slot, QWidget& frame, QWid
     qApp->installEventFilter(this);
 }
 
-StageControls::~StageControls()
+StageFade::~StageFade()
 {
     qApp->removeEventFilter(this);
     QAccessible::removeActivationObserver(this);
 }
 
-void StageControls::set_active(bool active)
+void StageFade::set_active(bool active)
 {
     active_ = active;
     activity();
 }
 
-void StageControls::keep_for_status(bool keep)
+void StageFade::keep_for_status(bool keep)
 {
     if (std::exchange(statusPinned_, keep) != keep)
         activity();
 }
 
-void StageControls::set_accessibility_mode(bool enabled)
+void StageFade::set_accessibility_mode(bool enabled)
 {
     if (std::exchange(accessibilityMode_, enabled) != enabled)
         activity();
 }
 
-void StageControls::accessibilityActiveChanged(bool active)
+void StageFade::accessibilityActiveChanged(bool active)
 {
     QMetaObject::invokeMethod(this, [this, active] {
         accessibilityActive_ = active;
@@ -400,7 +435,7 @@ void StageControls::accessibilityActiveChanged(bool active)
     });
 }
 
-bool StageControls::belongs(const QWidget* child) const
+bool StageFade::belongs(const QWidget* child) const
 {
     for (auto* widget = child; widget; widget = widget->parentWidget())
         if (widget == &owner_)
@@ -408,7 +443,7 @@ bool StageControls::belongs(const QWidget* child) const
     return false;
 }
 
-bool StageControls::pinned() const
+bool StageFade::pinned() const
 {
     const auto* focus{QApplication::focusWidget()};
     return statusPinned_ || reduceMotion_.isChecked() || !fluent::MotionPolicy::instance().shouldAnimate() ||
@@ -419,7 +454,7 @@ bool StageControls::pinned() const
            belongs(QApplication::activePopupWidget()) || belongs(QApplication::activeModalWidget());
 }
 
-bool StageControls::eventFilter(QObject* target, QEvent* event)
+bool StageFade::eventFilter(QObject* target, QEvent* event)
 {
     if (!active_)
         return false;
@@ -460,7 +495,7 @@ bool StageControls::eventFilter(QObject* target, QEvent* event)
     return false;
 }
 
-void StageControls::reveal()
+void StageFade::reveal()
 {
     fade_.stop();
     effect_->setOpacity(1.0);
@@ -473,7 +508,7 @@ void StageControls::reveal()
     }
 }
 
-void StageControls::activity()
+void StageFade::activity()
 {
     idle_.stop();
     reveal();
@@ -481,7 +516,7 @@ void StageControls::activity()
         idle_.start();
 }
 
-void StageControls::begin_fade()
+void StageFade::begin_fade()
 {
     if (!active_ || pinned())
         return;
@@ -492,30 +527,10 @@ void StageControls::begin_fade()
     fade_.start();
 }
 
-void SeekSlider::mousePressEvent(QMouseEvent* event)
+std::unique_ptr<StageControls> make_stage_controls(QWidget& owner, QWidget& slot, QWidget& frame, QWidget& stage,
+                                                   std::array<QWidget*, 3> panels, QCheckBox& reduceMotion)
 {
-    /* en: Groove presses can change the value before QSlider marks the handle down. Include both
-     * style-defined groove actions in the same press/preview/release gesture as a handle drag.
-     * zh_CN: 轨道按下可能先改值再标记把手按下。把样式定义的跳转和翻页都纳入与拖动把手相同的按下、预览、释放流程。
-     */
-    QStyleOptionSlider option{};
-    initStyleOption(&option);
-    const auto buttons{style()->styleHint(QStyle::SH_Slider_AbsoluteSetButtons, &option, this) |
-                       style()->styleHint(QStyle::SH_Slider_PageSetButtons, &option, this)};
-    if (minimum() != maximum() && event->buttons() == event->button() && (buttons & event->button()))
-    {
-        setSliderDown(true);
-    }
-    QSlider::mousePressEvent(event);
-}
-
-void SeekSlider::mouseReleaseEvent(QMouseEvent* event)
-{
-    QSlider::mouseReleaseEvent(event);
-    if (event->buttons() == Qt::NoButton)
-    {
-        setSliderDown(false);
-    }
+    return std::make_unique<StageFade>(owner, slot, frame, stage, panels, reduceMotion);
 }
 
 } /* namespace tone_ferry::ui::desktop::view_detail */
