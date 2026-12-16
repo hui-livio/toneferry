@@ -4044,6 +4044,9 @@ TEST_CASE("desktop settings scale Fluent text roles and restore the application 
         auto* settings{window->findChild<QWidget*>("localSettingsPage")};
         auto* scale{window->findChild<QComboBox*>("settingsFontScale")};
         auto* toggle{window->findChild<QWidget*>("settingsAccessibilityMode")};
+        auto* animations{window->findChild<fluent::basicinput::ToggleSwitch*>("settingsAnimations")};
+        auto* follow{window->findChild<QCheckBox*>("settingsFollowSystemMotion")};
+        REQUIRE((animations && follow));
         auto* search{window->findChild<QLineEdit*>("desktopSearch")};
         auto* brand{window->findChild<QLabel*>("desktopBrand")};
         REQUIRE(brand);
@@ -4077,6 +4080,8 @@ TEST_CASE("desktop settings scale Fluent text roles and restore the application 
             CHECK(window->size() == QSize(960, 600));
             const auto expected{qRound(Typography::FontSize::Body * percent / 100.0)};
             CHECK(qFuzzyCompare(registry.fontScale(), percent / 100.0));
+            CHECK(animations->font().pixelSize() == expected);
+            CHECK(follow->font().pixelSize() == expected);
             CHECK(search->font().pixelSize() == expected);
             CHECK(brand->font().pixelSize() == expected);
             REQUIRE(QTest::qWaitFor(
