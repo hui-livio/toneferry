@@ -1,0 +1,12 @@
+ToneFerry desktop resources
+
+The ToneFerry contributors provide the original synthesized sample.flac and
+its generator tools/make_sample.py under Apache-2.0 (see LICENSE). The sample
+contains no third-party recordings or samples. It is 1.8 seconds of stereo
+FLAC at 44.1 kHz and has no accompanying cover or lyrics in this inventory.
+
+release_assets.json records repository sources and their SHA-256 digests.
+Its project license entries refer to the repository LICENSE. The source
+inventory includes build inputs and does not certify a signed Provider.
+Third-party terms and attribution are provided separately in the FluentQt,
+iguana and ormpp directories.

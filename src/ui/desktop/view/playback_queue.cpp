@@ -20,7 +20,6 @@
 #include <QKeySequence>
 #include <QLabel>
 #include <QListWidget>
-#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPointer>
 #include <QPropertyAnimation>
@@ -34,6 +33,7 @@
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QStackedWidget>
+#include <QStringListModel>
 #include <QStyle>
 #include <QStyleHints>
 #include <QStyleOptionSlider>
@@ -41,13 +41,15 @@
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <FluentQt/components/collections/ListView.h>
 
-#ifdef TONE_FERRY_USE_FLUENT_QT
 #include <FluentQt/components/basicinput/Button.h>
+#include <FluentQt/components/basicinput/CheckBox.h>
 #include <FluentQt/components/basicinput/ComboBox.h>
 #include <FluentQt/components/basicinput/RadioButton.h>
 #include <FluentQt/components/foundation/ThemeRegistry.h>
-#endif
+#include <FluentQt/components/windowing/TitleBar.h>
+#include <FluentQt/components/windowing/Window.h>
 
 import std;
 import ToneFerry.Core.Application;
@@ -208,6 +210,7 @@ void LocalPlaybackView::refresh_queue(const arch::LocalQueueControls& controls, 
     next_.setEnabled(controls.canNext_);
     if (rowsChanged)
     {
+        refresh_search();
         render_queue_rows(queueList_, workspaceSelection);
         render_queue_rows(stageQueueList_, stageSelection);
         const auto count{stageQueueList_.count()};

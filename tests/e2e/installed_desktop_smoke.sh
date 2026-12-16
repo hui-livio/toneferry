@@ -20,9 +20,22 @@ trap 'rm -rf -- "$root"' EXIT
 DESTDIR="$root/stage" "$cmake" --install "$desktop_build" --config "$config" --prefix /usr --component ToneFerryDesktop
 [[ $bindir == /* ]] || bindir=/usr/$bindir
 bin="$root/stage$bindir"
-for exe in toneferry_desktop toneferry_quickjs_startup_worker; do
+for exe in toneferry toneferry_desktop toneferry_quickjs_startup_worker; do
     [[ -x "$bin/$exe" ]] || { echo "Missing installed executable: $bin/$exe" >&2; exit 1; }
 done
+[[ $(readlink -- "$bin/toneferry") == toneferry_desktop ]] || {
+    echo "Expected a relocatable toneferry link to the installed toneferry_desktop" >&2
+    exit 1
+}
+
+# Check the launcher's direct dependencies separately from Qt Multimedia's runtime closure.
+if [[ $(uname -s) == Linux ]]; then
+    dynamic=$(LC_ALL=C readelf -d "$bin/toneferry")
+    if [[ $dynamic == *"Shared library: [libQt6Network.so"* ]]; then
+        echo "Unexpected direct Qt Network dependency in toneferry" >&2
+        exit 1
+    fi
+fi
 
 mkdir -m 700 "$root/home" "$root/runtime" "$root/tmp"
 cd "$root/home"

@@ -1770,7 +1770,7 @@ TEST_CASE("lyrics rollback command backs up and preserves the legacy audio grant
 TEST_CASE("Appearance settings share the font revision and survive reopening", "[database][settings]")
 {
     DatabaseDirectory                   files;
-    const domain::AppearancePreferences chosen{domain::AppearanceTheme::Dark, domain::ReducedMotion::On};
+    const domain::AppearancePreferences chosen{domain::AppearanceTheme::Dark, domain::ReducedMotion::On, true};
     {
         const auto db{data::DatabaseService::open(files.data_directory())};
         REQUIRE(db);
@@ -1808,6 +1808,15 @@ TEST_CASE("Appearance settings share the font revision and survive reopening", "
     const auto invalid{(*reopened)->load_font_scale()};
     REQUIRE_FALSE(invalid);
     CHECK(invalid.error().messageKey_ == "settings.reduceMotion");
+    sql.execute("DELETE FROM settings WHERE key='appearance.reduceMotion'");
+    sql.execute("UPDATE settings SET value_json='1' WHERE key='appearance.accessibilityMode'");
+    const auto malformed{(*reopened)->load_font_scale()};
+    REQUIRE_FALSE(malformed);
+    CHECK(malformed.error().messageKey_ == "settings.accessibilityMode");
+    sql.execute("DELETE FROM settings WHERE key='appearance.accessibilityMode'");
+    const auto legacy{(*reopened)->load_font_scale()};
+    REQUIRE(legacy);
+    CHECK_FALSE(legacy->appearance_.accessibilityMode_);
 }
 
 TEST_CASE("Local storage health check reports invalid references without repairing them", "[database][diagnostics]")

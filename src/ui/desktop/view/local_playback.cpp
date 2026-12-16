@@ -1,6 +1,9 @@
 module;
 
 #include <QAccessible>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+#include <QAccessibilityHints>
+#endif
 #include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
@@ -22,7 +25,6 @@ module;
 #include <QKeySequence>
 #include <QLabel>
 #include <QListWidget>
-#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPointer>
 #include <QPropertyAnimation>
@@ -36,6 +38,7 @@ module;
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QStackedWidget>
+#include <QStringListModel>
 #include <QStyle>
 #include <QStyleHints>
 #include <QStyleOptionSlider>
@@ -43,13 +46,18 @@ module;
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <FluentQt/FluentQt.h>
+#include <FluentQt/components/collections/ListView.h>
+#include <FluentQt/components/scrolling/ScrollBar.h>
 
-#ifdef TONE_FERRY_USE_FLUENT_QT
 #include <FluentQt/components/basicinput/Button.h>
+#include <FluentQt/components/basicinput/CheckBox.h>
 #include <FluentQt/components/basicinput/ComboBox.h>
 #include <FluentQt/components/basicinput/RadioButton.h>
+#include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/foundation/ThemeRegistry.h>
-#endif
+#include <FluentQt/components/windowing/TitleBar.h>
+#include <FluentQt/components/windowing/Window.h>
 
 module ToneFerry.UI.Desktop.LocalPlayback;
 
@@ -79,7 +87,15 @@ extern "C++"
         if (const auto* screen{QApplication::primaryScreen()})
             initial = initial.boundedTo(screen->availableGeometry().size() - QSize{24, 48});
         resize(initial);
-        auto* shell{new QVBoxLayout{this}};
+        /* en: Painted Mica tints the caption area independently of the app's solid surfaces.
+           zh_CN: 模拟云母材质会单独染色窗口按钮区，与应用的纯色表面不一致。 */
+        setBackdropEffect(fluent::windowing::BackdropEffect::Solid);
+        setCustomWindowChromeEnabled(true);
+        setCaptionButtonAccessibleNames(text("Minimize"), text("Maximize"), text("Close"), text("Restore"));
+        setCaptionButtonToolTips(text("Minimize"), text("Maximize"), text("Close"), text("Restore"));
+        auto* body{new QWidget{contentHost()}};
+        setContentWidget(body);
+        auto* shell{new QVBoxLayout{body}};
         shell->setContentsMargins(0, 0, 0, 0);
         shell->setSpacing(0);
         pages_.setObjectName(QStringLiteral("localRoutes"));
@@ -90,11 +106,18 @@ extern "C++"
         pages_.setTabVisible(pages_.indexOf(&queueSection_), false);
         pages_.setTabVisible(pages_.indexOf(&libraryPage_), false);
         pages_.tabBar()->hide();
+        /* en: Install Fluent bars before wiring lyric drag and focus tracking to their signals.
+           zh_CN: 在绑定歌词拖动及焦点跟踪信号前安装 Fluent 滚动条。 */
+        for (auto* list : {&favorites_, &queueList_, &lyricsList_, &stageQueueList_, &stageSourceList_})
+            list->setVerticalScrollBar(new fluent::scrolling::ScrollBar{Qt::Vertical, list});
+        lyricsSettingsPanel_.setVerticalScrollBar(
+            new fluent::scrolling::ScrollBar{Qt::Vertical, &lyricsSettingsPanel_});
         setup_workspace(*shell);
         auto* pageLayout{new QVBoxLayout{&homePage_}};
         pageLayout->setContentsMargins(0, 0, 0, 0);
         auto* scroll{new QScrollArea{&homePage_}};
         scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setVerticalScrollBar(new fluent::scrolling::ScrollBar{Qt::Vertical, scroll});
         scroll->setWidgetResizable(true);
         auto* homeContent{new QWidget{scroll}};
         homeContent->setObjectName(QStringLiteral("homeContent"));
@@ -103,7 +126,7 @@ extern "C++"
         auto* home{new QVBoxLayout{homeContent}};
         home->setContentsMargins(28, 22, 28, 22);
         home->setSpacing(16);
-        home->addWidget(section_title(text("Home"), homeContent, 1.85));
+        home->addWidget(section_title(text("Home"), homeContent, Typography::FontRole::Title));
         auto* hero{card(homeContent)};
         auto* heroRow{new QHBoxLayout{hero}};
         heroRow->setContentsMargins(24, 22, 24, 22);
@@ -154,6 +177,8 @@ extern "C++"
                 toggle_.click();
         });
         homeRecentLabel_.setProperty("toneferryHeadingScale", 1.3);
+        homeRecent_.setModel(&homeRows_);
+        homeRecent_.setEditTriggers(QAbstractItemView::NoEditTriggers);
         homeRecent_.setObjectName(QStringLiteral("homeRecentPlays"));
         homeRecent_.setAccessibleName(text("Recent plays"));
         homeRecent_.setMaximumHeight(160);
@@ -166,7 +191,7 @@ extern "C++"
         auto* sourceRow{new QHBoxLayout{sourceCard}};
         sourceRow->setContentsMargins(16, 12, 16, 12);
         auto* sourceCopy{new QVBoxLayout{}};
-        sourceCopy->addWidget(section_title(text("Local files"), sourceCard, 1.05));
+        sourceCopy->addWidget(section_title(text("Local files"), sourceCard, Typography::FontRole::BodyStrong));
         sourceState_.setProperty("toneferryMuted", true);
         sourceState_.setWordWrap(true);
         sourceCopy->addWidget(&sourceState_);
@@ -233,6 +258,7 @@ extern "C++"
         playerLayout_ = new QVBoxLayout{playerSlot};
         playerLayout_->setContentsMargins(0, 0, 0, 0);
         auto* player{new QFrame{playerSlot}};
+        player->setObjectName(QStringLiteral("playbackControls"));
         playerLayout_->addWidget(player);
         player->setFrameShape(QFrame::StyledPanel);
         playerColumns_ = new QBoxLayout{QBoxLayout::LeftToRight, player};
@@ -260,17 +286,13 @@ extern "C++"
             entry.setAutoDefault(false);
             entry.setFocusPolicy(Qt::StrongFocus);
             entry.setCursor(Qt::PointingHandCursor);
-#ifdef TONE_FERRY_USE_FLUENT_QT
             entry.setFluentStyle(ShellButton::Subtle);
             entry.setFocusVisual(false);
-#else
-            entry.setFlat(true);
-#endif
             entry.installEventFilter(this);
             connect(&entry, &QPushButton::clicked, this, [this, opener = &entry] { show_fullscreen(true, opener); });
             return frame;
         }};
-        auto* artworkEntryFrame{entryFrame(artworkEntry_)};
+        auto*      artworkEntryFrame{entryFrame(artworkEntry_)};
         artworkEntry_.setObjectName(QStringLiteral("openFullscreenFromArtwork"));
         artworkEntry_.setAccessibleName(text("Open full-screen playback from artwork"));
         artworkEntry_.setMinimumSize(40, 40);
@@ -697,6 +719,21 @@ extern "C++"
             refresh_navigation();
             load_page();
         });
+        /* en: Fluent controls inherit the same Qt classes. Opt only our native fallbacks
+           into the shell's QSS before the first theme polish, leaving Fluent scroll bars untouched.
+           zh_CN: Fluent 控件继承相同的 Qt 基类，首次应用主题前仅让自有原生回退控件
+           显式启用窗口样式，保留 Fluent 滚动条自身配色。 */
+        /* en: Styled parents can leave native status labels with system text on dark surfaces.
+           Mark plain labels in the composed player only, excluding Fluent Label and later popups.
+           zh_CN: 带样式的父控件可能让深色背景的原生状态标签沿用系统文字色。
+           仅标记播放器内容中已有的普通标签，排除 Fluent Label 与后续弹层。 */
+        for (auto* label : body->findChildren<QLabel*>())
+            if (label->metaObject() == &QLabel::staticMetaObject)
+                label->setProperty("toneferryFallback", true);
+        for (auto* list : {&favorites_, &queueList_, &lyricsList_, &stageQueueList_, &stageSourceList_})
+            list->setProperty("toneferryFallback", true);
+        for (auto* control : std::array<QWidget*, 4>{&fontScale_, &repeat_, &progress_, &volume_})
+            control->setProperty("toneferryFallback", true);
         refresh_navigation();
         update_theme();
         update_heading_fonts();
@@ -704,6 +741,54 @@ extern "C++"
         stageControls_ = std::make_unique<StageControls>(
             *this, *playerSlot, *player, fullscreen_,
             std::array<QWidget*, 3>{&stageQueue_, &stageSource_, &lyricsSettingsPanel_}, reduceStageMotion_);
+
+        /* en: The single player owns the global motion and type scales for its lifetime. Restore
+           the host defaults before another session creates a window in this process.
+           zh_CN: 单一播放器在存活期间管理全局动效和字体比例；同进程的下一会话创建窗口前恢复宿主原值。 */
+        connect(
+            this, &QObject::destroyed, qApp,
+            [motion = fluent::MotionPolicy::instance().mode(), scale = fluent::ThemeRegistry::instance().fontScale()] {
+                fluent::MotionPolicy::instance().setMode(motion);
+                auto& registry{fluent::ThemeRegistry::instance()};
+                if (!qFuzzyCompare(registry.fontScale(), scale))
+                {
+                    registry.setFontScale(scale);
+                    fluent::FluentElement::refreshTheme();
+                }
+            });
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+        if (const auto* hints{QApplication::styleHints()->accessibility()})
+            connect(hints, &QAccessibilityHints::motionPreferenceChanged, this, [this] { update_motion(); });
+#endif
+        update_motion();
+    }
+
+    void LocalPlaybackView::changeEvent(QEvent* event)
+    {
+        fluent::windowing::Window::changeEvent(event);
+        if (event->type() == QEvent::StyleChange && stageControls_ && !closing_)
+            update_motion();
+    }
+
+    void LocalPlaybackView::update_motion()
+    {
+        using Mode = fluent::MotionPolicy::Mode;
+        using enum domain::ReducedMotion;
+        bool disable{appearance_.motion_ == On};
+        if (appearance_.motion_ == System)
+        {
+            /* en: Qt 6.11 exposes only the style duration. On 6.12+ the platform can also signal
+               reduced motion without changing styles. Neither input rewrites the stored preference.
+               zh_CN: Qt 6.11 使用样式时长；6.12 起平台也可在样式不变时通知减少动效。两者都不回写偏好。 */
+            disable = style()->styleHint(QStyle::SH_Widget_Animation_Duration, nullptr, this) == 0;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+            if (const auto* hints{QApplication::styleHints()->accessibility()})
+                disable = disable || hints->motionPreference() == Qt::MotionPreference::ReducedMotion;
+#endif
+        }
+        /* en: Fluent Reduced still animates short transitions; the desktop contract requires zero duration.
+           zh_CN: Fluent 的 Reduced 仍有短过渡，桌面契约要求时长为零。 */
+        fluent::MotionPolicy::instance().setMode(disable ? Mode::Disabled : Mode::Full);
     }
 
     LocalPlaybackView::~LocalPlaybackView()
@@ -752,6 +837,7 @@ extern "C++"
         fontScale_.setVisible(canEditScale);
         fontScale_.setEnabled(canEditScale);
         settingsFontScale_.setEnabled(canEditScale);
+        accessibilitySwitch_->setEnabled(canEditScale);
         if (const auto appearance{session_.appearance()})
             apply_appearance(*appearance);
         libraryButton_.setVisible(canEditScale);
@@ -818,6 +904,7 @@ extern "C++"
         libraryRequests_.invalidate();
         fontScale_.setEnabled(false);
         settingsFontScale_.setEnabled(false);
+        accessibilitySwitch_->setEnabled(false);
         toggle_.setEnabled(false);
         refresh_settings_source();
         progress_.setEnabled(false);
@@ -863,8 +950,13 @@ public:
 
 LocalPlayback::LocalPlayback(platform::arch::LocalPlaybackSession& session, view_detail::LocalPlaybackVM& playback,
                              std::filesystem::path sample)
-    : impl_{std::make_unique<Impl>(session, playback, std::move(sample))}
 {
+    /* en: Caption buttons resolve their icon font during Window construction, before the view body runs.
+       zh_CN: 窗口控制按钮在 Window 构造时解析图标字体，早于视图构造函数体。 */
+    static const bool kResourcesReady{fluent::initializeResources()};
+    if (!kResourcesReady)
+        throw FluentResourceError{};
+    impl_ = std::make_unique<Impl>(session, playback, std::move(sample));
 }
 
 LocalPlayback::~LocalPlayback()

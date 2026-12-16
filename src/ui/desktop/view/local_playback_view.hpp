@@ -14,15 +14,18 @@ extern "C++"
     namespace arch        = platform::arch;
     using LocalPlaybackVM = PlaybackViewModel<arch::LocalPlaybackSession>;
 
-#ifdef TONE_FERRY_USE_FLUENT_QT
     using ShellButton      = fluent::basicinput::Button;
     using ShellComboBox    = fluent::basicinput::ComboBox;
     using ShellRadioButton = fluent::basicinput::RadioButton;
-#else
-    using ShellButton      = QPushButton;
-    using ShellComboBox    = QComboBox;
-    using ShellRadioButton = QRadioButton;
-#endif
+
+    class RouteButton final : public QPushButton
+    {
+    public:
+        using QPushButton::QPushButton;
+
+    private:
+        void initStyleOption(QStyleOptionButton* option) const override;
+    };
 
     class ThemeChoice final : public ShellRadioButton
     {
@@ -49,7 +52,7 @@ extern "C++"
     };
 
     void accent_button(ShellButton& button, bool primary = true);
-    QPalette apply_desktop_theme(QWidget& window, const QString& name);
+    QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVisible);
 
     class StageControls final : public QObject, private QAccessible::ActivationObserver
     {
@@ -64,6 +67,10 @@ extern "C++"
         void set_active(bool active);
 
         void keep_for_status(bool keep);
+
+        /** en: Apply the committed app preference on the UI thread, without changing system accessibility.
+         * zh_CN: 在界面线程应用已提交的应用偏好，不修改系统无障碍状态。 */
+        void set_accessibility_mode(bool enabled);
 
     private:
         void accessibilityActiveChanged(bool active) override;
@@ -92,6 +99,7 @@ extern "C++"
         bool                    active_{};
         bool                    statusPinned_{};
         bool                    accessibilityActive_{};
+        bool                    accessibilityMode_{};
     };
 
     class SeekSlider final : public QSlider
@@ -110,7 +118,7 @@ extern "C++"
     bool needs_file_reselection(domain::ErrorCode code, std::string_view messageKey);
     QString playback_error(domain::ErrorCode code, std::string_view messageKey = {}, bool canRestartSaved = false);
 
-    class LocalPlaybackView final : public QWidget
+    class LocalPlaybackView final : public fluent::windowing::Window
     {
     public:
         LocalPlaybackView(arch::LocalPlaybackSession& session, LocalPlaybackVM& playback, std::filesystem::path sample);
@@ -124,11 +132,16 @@ extern "C++"
     private:
         static QFrame* card(QWidget* parent);
 
-        static QLabel* section_title(const QString& title, QWidget* parent, double scale = 1.3);
+        static QLabel* section_title(const QString& title, QWidget* parent,
+                                     Typography::FontRole role = Typography::FontRole::Subtitle);
 
         void update_heading_fonts();
 
         void update_shell_icons(const QPalette& palette);
+
+        void setup_search();
+
+        void refresh_search();
 
         void setup_workspace(QVBoxLayout& shell);
 
@@ -174,7 +187,13 @@ extern "C++"
 
         void save_appearance(domain::AppearancePreferences requested);
 
+        void set_appearance_busy(bool busy);
+
         void update_theme();
+
+        void update_motion();
+
+        void changeEvent(QEvent* event) override;
 
         void setup_stage_content(QGridLayout& body);
 
@@ -289,25 +308,26 @@ extern "C++"
         QFrame                        shellHeader_{this};
         QWidget                       workspace_{this};
         QFrame                        navigation_{&workspace_};
-        QPushButton                   navHome_{text("Home"), &navigation_};
-        QPushButton                   navQueue_{text("Queue"), &navigation_};
-        QPushButton                   navFavorites_{text("Favorites"), &navigation_};
-        QPushButton                   navSettings_{text("Settings"), &navigation_};
-        QPushButton                   navSourceSettings_{text("Manage sources"), &navigation_};
-        ShellComboBox                 theme_{&shellHeader_};
+        RouteButton                   navHome_{text("Home"), &navigation_};
+        RouteButton                   navQueue_{text("Queue"), &navigation_};
+        RouteButton                   navFavorites_{text("Favorites"), &navigation_};
+        RouteButton                   navSettings_{text("Settings"), &navigation_};
+        RouteButton                   navSourceSettings_{text("Manage sources"), &navigation_};
+        ShellButton                   skin_{&shellHeader_};
+        std::array<QAction*, 4>       themeActions_{};
         QTabWidget                    pages_{&workspace_};
         QWidget                       homePage_{this};
         QWidget                       settingsPage_{&pages_};
         QStackedWidget                settingsCategories_{&settingsPage_};
-        QPushButton                   appearanceCategory_{text("Appearance"), &settingsPage_};
-        QPushButton                   sourcesCategory_{text("Sources"), &settingsPage_};
-        QPushButton                   devicesCategory_{text("Devices"), &settingsPage_};
+        RouteButton                   appearanceCategory_{text("Appearance"), &settingsPage_};
+        RouteButton                   sourcesCategory_{text("Sources"), &settingsPage_};
+        RouteButton                   devicesCategory_{text("Devices"), &settingsPage_};
         QLabel                        deviceName_{&settingsPage_};
         QLabel                        deviceDetails_{&settingsPage_};
         ShellButton                   openDevices_{text("Output"), this};
         bool                          deviceStartupFailed_{};
         bool                          startupSucceeded_{};
-        QPushButton                   diagnosticsCategory_{text("Diagnostics"), &settingsPage_};
+        RouteButton                   diagnosticsCategory_{text("Diagnostics"), &settingsPage_};
         QLabel                        diagnosticVersion_{&settingsPage_};
         QLabel                        diagnosticSource_{&settingsPage_};
         QLabel                        diagnosticOutput_{&settingsPage_};
@@ -319,16 +339,23 @@ extern "C++"
         ShellComboBox                 settingsFontScale_{&settingsPage_};
         QLabel                        settingsFontStatus_{&settingsPage_};
         ShellComboBox                 settingsMotion_{&settingsPage_};
+        QWidget*                      accessibilitySwitch_{};
+        QPointer<QWidget>             appearanceFocus_;
         QLabel                        appearanceStatus_{&settingsPage_};
         QButtonGroup*                 themeChoices_{};
         QWidget*                      settingsViewport_{};
         QGridLayout*                  themeTiles_{};
         int                           themeTileColumns_{2};
         domain::AppearancePreferences appearance_{};
+        Qt::ColorScheme               systemScheme_{Qt::ColorScheme::Unknown};
         QLabel                        settingsSourceState_{&settingsPage_};
         ShellButton                   settingsSourceAction_{text("Local source unavailable"), &settingsPage_};
         QShortcut                     settingsShortcut_{QKeySequence{Qt::CTRL | Qt::Key_Comma}, this};
         HomeViewModel                 homeVM_;
+
+        QLineEdit*      searchField_{};
+        SearchViewModel searchVM_;
+
         QueueViewModel<arch::LocalPlaybackSession> queueVM_{session_};
         FavoritesViewModel                         favoritesVM_;
         HomeAction                                 homeMode_{HomeAction::OpenFile};
@@ -338,7 +365,8 @@ extern "C++"
         QLabel                                     heroDetail_{this};
         QLabel                                     sourceState_{this};
         QLabel                                     homeRecentLabel_{text("Recent plays"), this};
-        QListWidget                                homeRecent_{this};
+        QStringListModel                           homeRows_;
+        fluent::collections::ListView              homeRecent_{this};
         LocalLibraryService                        libraryService_{session_};
         LibraryRequests                            libraryRequests_;
         std::optional<domain::TrackId>             reselectTrack_;
@@ -364,88 +392,89 @@ extern "C++"
         QWidget                                    libraryPage_{this};
         QWidget                                    libraryControls_{&libraryPage_};
         QListWidget                                favorites_{&libraryControls_};
-        QListWidget                                recentPlays_{&libraryControls_};
+        QStringListModel                           recentRows_;
+        fluent::collections::ListView              recentPlays_{&libraryControls_};
         QLabel                                     recentLabel_{text("&Recent plays"), &libraryControls_};
-        ShellButton                addFavorite_{text("Add current track to favorites"), &libraryControls_};
-        ShellButton                removeFavorite_{text("Remove selected favorite"), &libraryControls_};
-        QCheckBox                  recordHistory_{text("Record playback history"), &libraryControls_};
-        ShellButton                clearHistory_{text("Clear playback history…"), &libraryControls_};
-        ShellButton                playFavorite_{text("Play selected favorite"), &libraryControls_};
-        ShellButton                enqueueFavorite_{text("Add favorite to queue"), &libraryControls_};
-        ShellButton                reselectFavorite_{text("Choose replacement file…"), &libraryControls_};
-        QLabel                     libraryStatus_{&libraryPage_};
-        QTimer                     libraryPump_;
-        ShellButton                resumeSaved_{text("Resume saved playback"), this};
-        ShellButton                pause_{text("Pause"), this};
-        ShellButton                stop_{text("Stop playback"), this};
-        QPushButton*               returnFocus_{};
-        QLabel                     time_{this};
-        SeekSlider                 progress_{Qt::Horizontal, this};
-        QShortcut                  openShortcut_{QKeySequence::Open, this};
-        QFileDialog                picker_{this, text("Open local FLAC and optional lyrics")};
-        QTimer                     pump_;
-        QWidget                    fullscreen_{this};
-        ShellButton                openFullscreen_{text("Full-screen playback"), this};
-        ShellButton                closeFullscreen_{text("Back to workspace"), &fullscreen_};
-        QWidget                    stageBody_{&fullscreen_};
-        QWidget                    stageContent_{&stageBody_};
-        QWidget                    stageTrack_{&stageContent_};
-        QLabel                     stageArtwork_{&stageTrack_};
-        QWidget                    stageTrackDetails_{&stageTrack_};
-        QLabel                     stageTrackTitle_{&stageTrackDetails_};
-        ShellButton                stageTrackSource_{text("Local source"), &stageTrackDetails_};
-        QBoxLayout*                stageTrackLayout_{};
-        QBoxLayout*                stageContentLayout_{};
-        QWidget                    stageLyrics_{&stageContent_};
-        QLabel                     lyricsStatus_{&stageLyrics_};
-        QListWidget                lyricsList_{&stageLyrics_};
-        ShellButton                retryLyrics_{text("Retry lyrics"), &stageLyrics_};
-        QFrame                     stageSource_{&stageBody_};
-        ShellButton                closeStageSource_{text("Close sources"), &stageSource_};
-        QLabel                     stageSourceState_{&stageSource_};
-        QListWidget                stageSourceList_{&stageSource_};
-        QFrame                     stageQueue_{&stageBody_};
-        QLabel                     stageQueueCount_{text("Queue (0)"), &stageQueue_};
-        QLabel                     stageQueueEmpty_{text("Queue is empty."), &stageQueue_};
-        ShellButton                closeStageQueue_{text("Close queue"), &stageQueue_};
-        QListWidget                stageQueueList_{&stageQueue_};
-        ShellButton                stageQueueAdd_{text("Add to queue…"), &stageQueue_};
-        ShellButton                stageQueueNext_{text("Play next…"), &stageQueue_};
-        ShellButton                stageQueuePlay_{text("Play selected"), &stageQueue_};
-        ShellButton                stageQueueRemove_{text("Remove selected"), &stageQueue_};
-        ShellButton                openQueue_{text("Queue"), this};
-        QShortcut                  queueShortcut_{QKeySequence{Qt::CTRL | Qt::Key_L}, this};
-        ShellButton                lyricsSettings_{text("Lyrics settings…"), &fullscreen_};
-        QCheckBox                  reduceStageMotion_{text("Reduce motion"), &fullscreen_};
-        QScrollArea                lyricsSettingsPanel_{&stageBody_};
-        ShellComboBox              lyricsSize_{&lyricsSettingsPanel_};
-        QWidget                    lyricsOffsetControls_{&lyricsSettingsPanel_};
-        QLabel                     lyricsOffsetValue_{&lyricsOffsetControls_};
-        QLabel                     lyricsOffsetStatus_{&lyricsOffsetControls_};
-        ShellButton                lyricsEarlier_{text("Earlier +100 ms"), &lyricsOffsetControls_};
-        ShellButton                lyricsLater_{text("Later −100 ms"), &lyricsOffsetControls_};
-        ShellButton                resetLyricsOffset_{text("Reset"), &lyricsOffsetControls_};
-        QShortcut                  fullscreenShortcut_{QKeySequence{Qt::CTRL | Qt::SHIFT | Qt::Key_F}, this};
-        QShortcut                  leaveFullscreenShortcut_{QKeySequence{Qt::Key_Escape}, this};
-        QShortcut                  windowFullscreenShortcut_{QKeySequence{Qt::Key_F11}, this};
-        QPointer<QWidget>          workspaceFocus_;
-        QPointer<QWidget>          offsetFocus_;
-        QTimer                     followLyrics_;
-        QBrush                     lyricHighlightText_;
-        QBrush                     lyricHighlightSurface_;
-        std::uint64_t              shownLyricsRevision_{};
-        std::optional<std::size_t> shownLine_;
-        bool                       previewMoved_{};
-        std::optional<bool>        sourceRequest_;
-        bool                       retryDisable_{};
-        bool                       closing_{};
+        ShellButton                  addFavorite_{text("Add current track to favorites"), &libraryControls_};
+        ShellButton                  removeFavorite_{text("Remove selected favorite"), &libraryControls_};
+        fluent::basicinput::CheckBox recordHistory_{text("Record playback history"), &libraryControls_};
+        ShellButton                  clearHistory_{text("Clear playback history…"), &libraryControls_};
+        ShellButton                  playFavorite_{text("Play selected favorite"), &libraryControls_};
+        ShellButton                  enqueueFavorite_{text("Add favorite to queue"), &libraryControls_};
+        ShellButton                  reselectFavorite_{text("Choose replacement file…"), &libraryControls_};
+        QLabel                       libraryStatus_{&libraryPage_};
+        QTimer                       libraryPump_;
+        ShellButton                  resumeSaved_{text("Resume saved playback"), this};
+        ShellButton                  pause_{text("Pause"), this};
+        ShellButton                  stop_{text("Stop playback"), this};
+        QPushButton*                 returnFocus_{};
+        QLabel                       time_{this};
+        SeekSlider                   progress_{Qt::Horizontal, this};
+        QShortcut                    openShortcut_{QKeySequence::Open, this};
+        QFileDialog                  picker_{this, text("Open local FLAC and optional lyrics")};
+        QTimer                       pump_;
+        QWidget                      fullscreen_{this};
+        ShellButton                  openFullscreen_{text("Full-screen playback"), this};
+        ShellButton                  closeFullscreen_{text("Back to workspace"), &fullscreen_};
+        QWidget                      stageBody_{&fullscreen_};
+        QWidget                      stageContent_{&stageBody_};
+        QWidget                      stageTrack_{&stageContent_};
+        QLabel                       stageArtwork_{&stageTrack_};
+        QWidget                      stageTrackDetails_{&stageTrack_};
+        QLabel                       stageTrackTitle_{&stageTrackDetails_};
+        ShellButton                  stageTrackSource_{text("Local source"), &stageTrackDetails_};
+        QBoxLayout*                  stageTrackLayout_{};
+        QBoxLayout*                  stageContentLayout_{};
+        QWidget                      stageLyrics_{&stageContent_};
+        QLabel                       lyricsStatus_{&stageLyrics_};
+        QListWidget                  lyricsList_{&stageLyrics_};
+        ShellButton                  retryLyrics_{text("Retry lyrics"), &stageLyrics_};
+        QFrame                       stageSource_{&stageBody_};
+        ShellButton                  closeStageSource_{text("Close sources"), &stageSource_};
+        QLabel                       stageSourceState_{&stageSource_};
+        QListWidget                  stageSourceList_{&stageSource_};
+        QFrame                       stageQueue_{&stageBody_};
+        QLabel                       stageQueueCount_{text("Queue (0)"), &stageQueue_};
+        QLabel                       stageQueueEmpty_{text("Queue is empty."), &stageQueue_};
+        ShellButton                  closeStageQueue_{text("Close queue"), &stageQueue_};
+        QListWidget                  stageQueueList_{&stageQueue_};
+        ShellButton                  stageQueueAdd_{text("Add to queue…"), &stageQueue_};
+        ShellButton                  stageQueueNext_{text("Play next…"), &stageQueue_};
+        ShellButton                  stageQueuePlay_{text("Play selected"), &stageQueue_};
+        ShellButton                  stageQueueRemove_{text("Remove selected"), &stageQueue_};
+        ShellButton                  openQueue_{text("Queue"), this};
+        QShortcut                    queueShortcut_{QKeySequence{Qt::CTRL | Qt::Key_L}, this};
+        ShellButton                  lyricsSettings_{text("Lyrics settings…"), &fullscreen_};
+        fluent::basicinput::CheckBox reduceStageMotion_{text("Reduce motion"), &fullscreen_};
+        QScrollArea                  lyricsSettingsPanel_{&stageBody_};
+        ShellComboBox                lyricsSize_{&lyricsSettingsPanel_};
+        QWidget                      lyricsOffsetControls_{&lyricsSettingsPanel_};
+        QLabel                       lyricsOffsetValue_{&lyricsOffsetControls_};
+        QLabel                       lyricsOffsetStatus_{&lyricsOffsetControls_};
+        ShellButton                  lyricsEarlier_{text("Earlier +100 ms"), &lyricsOffsetControls_};
+        ShellButton                  lyricsLater_{text("Later −100 ms"), &lyricsOffsetControls_};
+        ShellButton                  resetLyricsOffset_{text("Reset"), &lyricsOffsetControls_};
+        QShortcut                    fullscreenShortcut_{QKeySequence{Qt::CTRL | Qt::SHIFT | Qt::Key_F}, this};
+        QShortcut                    leaveFullscreenShortcut_{QKeySequence{Qt::Key_Escape}, this};
+        QShortcut                    windowFullscreenShortcut_{QKeySequence{Qt::Key_F11}, this};
+        QPointer<QWidget>            workspaceFocus_;
+        QPointer<QWidget>            offsetFocus_;
+        QTimer                       followLyrics_;
+        QBrush                       lyricHighlightText_;
+        QBrush                       lyricHighlightSurface_;
+        std::uint64_t                shownLyricsRevision_{};
+        std::optional<std::size_t>   shownLine_;
+        bool                         previewMoved_{};
+        std::optional<bool>          sourceRequest_;
+        bool                         retryDisable_{};
+        bool                         closing_{};
 
-        QWidget   optionsBar_{this};
-        QComboBox repeat_{&optionsBar_};
-        QCheckBox shuffle_{text("Shuffle"), &optionsBar_};
-        QLabel    volumeIcon_{&optionsBar_};
-        QSlider   volume_{Qt::Horizontal, &optionsBar_};
-        QCheckBox muted_{text("Mute"), &optionsBar_};
+        QWidget                      optionsBar_{this};
+        QComboBox                    repeat_{&optionsBar_};
+        fluent::basicinput::CheckBox shuffle_{text("Shuffle"), &optionsBar_};
+        QLabel                       volumeIcon_{&optionsBar_};
+        QSlider                      volume_{Qt::Horizontal, &optionsBar_};
+        fluent::basicinput::CheckBox muted_{text("Mute"), &optionsBar_};
 
         QWidget                            queueSection_{this};
         QListWidget                        queueList_{&queueSection_};

@@ -203,6 +203,137 @@ private:
     bool                                           editable_{};
 };
 
+/** en: Owner-thread local suggestions. Titles are presentation only; a selection refers to a queue
+ * item or saved track, never to its title or the position occupied before a refresh.
+ * zh_CN: 拥有者线程的本地搜索建议。曲名仅用于展示；选择指向队列项或已存曲目，不依赖曲名或刷新前的位置。 */
+class SearchViewModel
+{
+    using Row     = platform::arch::LocalQueueRowView;
+    using Library = core::domain::LocalLibrarySnapshot;
+    using Item    = core::domain::QueueItemId;
+    using Track   = core::domain::TrackId;
+
+public:
+    /** en: Queue and favorite entries can play; history alone grants no playback access.
+     * zh_CN: 队列和收藏项可以请求播放，仅有历史记录不授予播放权限。 */
+    enum class Source
+    {
+        Queue,
+        Favorite,
+        History
+    };
+
+    /** en: The view localizes source and one-based position. Only key_ is returned on activation.
+     * zh_CN: 视图本地化来源及从 1 开始的序号；激活时仅回传 key_。 */
+    struct Match
+    {
+        std::string               key_;
+        std::string               title_;
+        Source                    source_;
+        std::size_t               position_;
+        std::variant<Item, Track> target_;
+    };
+
+    /** en: Follow the latest library request independently of the page. Privacy writes immediately
+     * invalidate cached results, even if the user leaves before completion.
+     * zh_CN: 独立于页面跟踪最新资料库请求。隐私写入立即使缓存失效，即使用户在完成前切页。 */
+    void begin_library(std::uint64_t ticket, bool privacyChange)
+    {
+        ticket_ = ticket;
+        if (privacyChange)
+        {
+            library_ = {};
+            matches_.clear();
+        }
+    }
+
+    /** en: Accept only the latest receipt. Copy display data but never retain disabled history.
+     * zh_CN: 只接纳最新回执，复制展示数据但不保留已停用的历史。 */
+    [[nodiscard]] bool apply_library(std::uint64_t ticket, const Library& library)
+    {
+        if (ticket != ticket_)
+            return false;
+        library_.favorites_ = library.favorites_;
+        if (library.recordPlayHistory_)
+            library_.recentPlays_ = library.recentPlays_;
+        else
+            library_.recentPlays_.clear();
+        matches_.clear();
+        return true;
+    }
+
+    /** en: Discard previous selection keys without scanning the library when the input is cleared.
+     * zh_CN: 输入清空时直接丢弃之前的选择键，不扫描资料库。 */
+    void clear() noexcept
+    {
+        matches_.clear();
+    }
+
+    /** en: Rebuild from committed rows using the caller's Unicode-aware title predicate. The returned
+     * span is borrowed until the next change. Equal titles never merge different IDs.
+     * zh_CN: 按调用方提供的 Unicode 曲名匹配规则重建已提交行的建议。借用结果到下次变更，不合并同名不同标识。 */
+    template <std::predicate<std::string_view> Matches>
+    [[nodiscard]] std::span<const Match> filter(std::span<const Row> rows, Matches matches)
+    {
+        matches_.clear();
+        std::size_t position{};
+        for (const auto& row : rows)
+        {
+            ++position;
+            if (!row.unavailable_ && matches(row.title_))
+                matches_.push_back({"q:" + row.id_.value().to_string(), row.title_, Source::Queue, position, row.id_});
+        }
+        /* en: A repeated play of the same track should not shadow its playable favorite.
+           zh_CN: 同一曲目的重复播放记录不应遮蔽可播放的收藏项。 */
+        std::unordered_set<std::string> seen;
+        const auto                      append{[&](const auto& tracks, Source source) {
+            std::size_t number{};
+            for (const auto& track : tracks)
+            {
+                ++number;
+                if (!matches(track.title_))
+                    continue;
+                auto key{track.track_.value().to_string()};
+                if (seen.insert(key).second)
+                    matches_.push_back(
+                        {(source == Source::Favorite ? "f:" : "h:") + key, track.title_, source, number, track.track_});
+            }
+        }};
+        append(library_.favorites_, Source::Favorite);
+        append(library_.recentPlays_, Source::History);
+        return matches_;
+    }
+
+    /** en: Resolve only a currently offered key. Recheck availability against the current queue;
+     * return a row, favorite ID, history-only marker, or nullopt for a stale selection.
+     * zh_CN: 仅解析当前建议的键，并按最新队列复查可用性。返回行号、收藏标识或仅历史标记，失效时返回空。 */
+    [[nodiscard]] std::optional<std::variant<int, Track, std::monostate>> resolve(std::string_view     key,
+                                                                                  std::span<const Row> rows) const
+    {
+        const auto match{std::ranges::find(matches_, key, &Match::key_)};
+        if (match == matches_.end())
+            return std::nullopt;
+        if (const auto* id{std::get_if<Item>(&match->target_)})
+        {
+            const auto row{std::ranges::find(rows, *id, &Row::id_)};
+            if (row == rows.end() || row->unavailable_)
+                return std::nullopt;
+            return static_cast<int>(row - rows.begin());
+        }
+        if (match->source_ == Source::History)
+            return std::monostate{};
+        const auto track{std::get<Track>(match->target_)};
+        if (std::ranges::contains(library_.favorites_, track, &core::domain::LocalLibraryTrack::track_))
+            return track;
+        return std::nullopt;
+    }
+
+private:
+    std::uint64_t      ticket_{};
+    Library            library_;
+    std::vector<Match> matches_;
+};
+
 /** en: Favorites-page snapshot. Selection is local; inspecting a row cannot affect playback.
  * zh_CN: 收藏页快照，选中行属于页面本地状态，读取条目不影响播放。 */
 struct FavoritesViewModel

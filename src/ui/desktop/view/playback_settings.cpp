@@ -1,4 +1,5 @@
 #include <QAccessible>
+#include <QAction>
 #include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
@@ -20,7 +21,6 @@
 #include <QKeySequence>
 #include <QLabel>
 #include <QListWidget>
-#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPointer>
 #include <QPropertyAnimation>
@@ -34,6 +34,7 @@
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QStackedWidget>
+#include <QStringListModel>
 #include <QStyle>
 #include <QStyleHints>
 #include <QStyleOptionSlider>
@@ -41,13 +42,23 @@
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <FluentQt/components/collections/ListView.h>
+#include <FluentQt/components/dialogs_flyouts/ContentDialog.h>
+#include <FluentQt/components/layout/Divider.h>
+#include <FluentQt/components/layout/SettingGroup.h>
+#include <FluentQt/components/menus_toolbars/Menu.h>
+#include <FluentQt/components/scrolling/ScrollBar.h>
+#include <FluentQt/components/textfields/Label.h>
 
-#ifdef TONE_FERRY_USE_FLUENT_QT
 #include <FluentQt/components/basicinput/Button.h>
+#include <FluentQt/components/basicinput/CheckBox.h>
 #include <FluentQt/components/basicinput/ComboBox.h>
 #include <FluentQt/components/basicinput/RadioButton.h>
+#include <FluentQt/components/basicinput/ToggleSwitch.h>
 #include <FluentQt/components/foundation/ThemeRegistry.h>
-#endif
+#include <FluentQt/components/textfields/LineEdit.h>
+#include <FluentQt/components/windowing/TitleBar.h>
+#include <FluentQt/components/windowing/Window.h>
 
 import std;
 import ToneFerry.Core.Application;
@@ -86,28 +97,64 @@ void LocalPlaybackView::setup_settings()
     outer->setContentsMargins(0, 0, 0, 0);
     auto* scroll{new QScrollArea{&settingsPage_}};
     scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setVerticalScrollBar(new fluent::scrolling::ScrollBar{Qt::Vertical, scroll});
     scroll->setWidgetResizable(true);
     outer->addWidget(scroll);
     auto* content{new QWidget{scroll}};
     content->setObjectName(QStringLiteral("settingsContent"));
     scroll->setWidget(content);
-    /* en: Resolve the current focus after layout changes, including shortcut jumps back to a category.
-       zh_CN: 布局更新后再定位当前焦点，包括快捷键跳回分类的情况。 */
-    connect(
-        qApp, &QApplication::focusChanged, scroll,
-        [scroll, content] {
-            if (auto* focus{QApplication::focusWidget()}; focus && content->isAncestorOf(focus))
-            {
-                auto* parent{focus->parentWidget()};
-                scroll->ensureWidgetVisible(parent->property("toneferrySettingsFocus").toBool() ? parent : focus, 0, 0);
-            }
-        },
-        Qt::QueuedConnection);
+    /* en: Font changes can reflow the player and shrink the viewport after focus has moved.
+       Resolve the current target again when the scroll range changes, not on manual scrolling.
+       zh_CN: 字号变化可能在焦点移动后才重排播放栏、压缩视口。滚动范围变化时重新定位当前焦点，
+       不干预手动滚动。 */
+    const auto revealFocus{[scroll, content] {
+        if (auto* focus{QApplication::focusWidget()}; focus && content->isAncestorOf(focus))
+        {
+            auto* parent{focus->parentWidget()};
+            /* en: Keep the outer two-pixel ring inside the viewport as the card settles.
+               zh_CN: 卡片重排时为外侧两像素焦点环保留视口余量。 */
+            const bool framed{parent->property("toneferrySettingsFocus").toBool()};
+            scroll->ensureWidgetVisible(framed ? parent : focus, 0, framed ? 2 : 0);
+        }
+    }};
+    connect(qApp, &QApplication::focusChanged, scroll, revealFocus);
+    connect(qApp, &QApplication::focusChanged, scroll, revealFocus, Qt::QueuedConnection);
+    connect(scroll->verticalScrollBar(), &QScrollBar::rangeChanged, scroll, revealFocus, Qt::QueuedConnection);
     settingsViewport_ = scroll->viewport();
     auto* layout{new QVBoxLayout{content}};
     layout->setContentsMargins(28, 22, 28, 22);
     layout->setSpacing(16);
-    layout->addWidget(section_title(text("Settings"), content, 1.85));
+    auto* heading{new QHBoxLayout{}};
+    heading->addWidget(section_title(text("Settings"), content, Typography::FontRole::Title));
+    heading->addStretch();
+    auto* more{
+        new ShellButton{QStringLiteral("…"), content}
+    };
+    more->setObjectName(QStringLiteral("settingsAppMenu"));
+    more->setAccessibleName(text("Application menu"));
+    more->setToolTip(more->accessibleName());
+    auto* menu{
+        new fluent::menus_toolbars::FluentMenu{more->accessibleName(), more}
+    };
+    menu->addAction(open_.text(), &open_, &QPushButton::click);
+    menu->addAction(text("About ToneFerry"), this, [this] {
+        auto* about{new fluent::dialogs_flyouts::ContentDialog{this}};
+        about->setAttribute(Qt::WA_DeleteOnClose);
+        about->setTitle(text("About ToneFerry"));
+        about->setContent(new fluent::textfields::Label{
+            text("ToneFerry %1").arg(QString::fromUtf8(domain::project_version())), about});
+        about->setCloseButtonText(text("Close"));
+        about->setDefaultButton(fluent::dialogs_flyouts::ContentDialog::Close);
+        about->open();
+    });
+    menu->addSeparator();
+    menu->addAction(text("Quit"), this, &QWidget::close);
+    connect(more, &QPushButton::clicked, this, [more, menu, this] {
+        menu->actions().first()->setEnabled(open_.isEnabled());
+        menu->popup(more->mapToGlobal(more->rect().bottomLeft()));
+    });
+    heading->addWidget(more);
+    layout->addLayout(heading);
     auto* columns{new QHBoxLayout{}};
     columns->setSpacing(14);
     layout->addLayout(columns);
@@ -137,7 +184,10 @@ void LocalPlaybackView::setup_settings()
     auto* appearanceLayout{new QVBoxLayout{appearance}};
     appearanceLayout->setContentsMargins(0, 0, 0, 0);
     appearanceLayout->setSpacing(14);
-    auto* themeCard{card(appearance)};
+    auto* group{new fluent::layout::SettingGroup{appearance}};
+    group->setCardSpacing(14);
+    appearanceLayout->addWidget(group);
+    auto* themeCard{card(group)};
     auto* themeCardLayout{new QVBoxLayout{themeCard}};
     themeCardLayout->setContentsMargins(16, 14, 16, 14);
     themeCardLayout->addWidget(section_title(text("Theme"), themeCard));
@@ -145,40 +195,42 @@ void LocalPlaybackView::setup_settings()
     themeTiles_->setSpacing(8);
     themeChoices_ = new QButtonGroup{themeCard};
     themeChoices_->setObjectName(QStringLiteral("settingsThemeChoices"));
-    for (int index{}; index < theme_.count(); ++index)
+    for (int index{}; index < static_cast<int>(themeActions_.size()); ++index)
     {
         auto* tile{new QFrame{themeCard}};
         tile->setProperty("toneferryThemeTile", true);
         auto* tileLayout{new QHBoxLayout{tile}};
         tileLayout->setContentsMargins(2, 2, 2, 2);
         auto* choice{
-            new ThemeChoice{theme_.itemText(index), tile}
+            new ThemeChoice{themeActions_[index]->text(), tile}
         };
         choice->setMinimumHeight(48);
-#ifndef TONE_FERRY_USE_FLUENT_QT
-        choice->setStyleSheet(QStringLiteral("QRadioButton { padding: 0 10px; spacing: 8px; }"));
-#endif
         tileLayout->addWidget(choice);
         themeChoices_->addButton(choice, index);
         themeTiles_->addWidget(tile, index / 2, index % 2);
         choice->installEventFilter(this);
         connect(choice, &QRadioButton::toggled, tile,
                 [tile](bool checked) { set_frame_state(*tile, "toneferrySelected", checked); });
-        if (index == theme_.currentIndex())
+        if (index == static_cast<int>(appearance_.theme_))
             choice->setChecked(true);
     }
     connect(themeChoices_, &QButtonGroup::idClicked, this, [this](int index) { choose_theme(index); });
     themeCardLayout->addLayout(themeTiles_);
-    appearanceLayout->addWidget(themeCard);
+    group->addCard(themeCard, fluent::WidgetOwnership::Owned);
 
-    auto* textCard{card(appearance)};
+    auto* textCard{card(group)};
     auto* textLayout{new QVBoxLayout{textCard}};
     textLayout->setContentsMargins(16, 14, 16, 14);
     textLayout->addWidget(section_title(text("Text and motion"), textCard));
+    /* en: A Field would associate its caption with the focus frame. Keep the mnemonic
+       attached to the editor itself so Alt+F transfers focus directly to the combo.
+       zh_CN: Field 会将标签关联到外层焦点框。将助记键直接关联到编辑器，
+       让 Alt+F 能直接聚焦下拉框。 */
     auto* scaleRow{new QHBoxLayout{}};
     auto* scaleLabel{
-        new QLabel{text("&Font size"), textCard}
+        new fluent::textfields::Label{text("&Font size"), textCard}
     };
+    scaleLabel->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
     scaleLabel->setBuddy(&settingsFontScale_);
     scaleRow->addWidget(scaleLabel, 1);
     settingsFontScale_.setAccessibleName(text("Font size"));
@@ -188,10 +240,7 @@ void LocalPlaybackView::setup_settings()
     settingsFontScale_.setEnabled(false);
     scaleRow->addWidget(settings_focus_frame(settingsFontScale_, textCard));
     textLayout->addLayout(scaleRow);
-    auto* divider{new QFrame{textCard}};
-    divider->setObjectName(QStringLiteral("settingsDivider"));
-    divider->setFixedHeight(1);
-    textLayout->addWidget(divider);
+    textLayout->addWidget(new fluent::layout::Divider{Qt::Horizontal, textCard});
     settingsFontStatus_.setObjectName(QStringLiteral("settingsFontStatus"));
     settingsFontStatus_.setWordWrap(true);
     settingsFontStatus_.setFocusPolicy(Qt::ClickFocus);
@@ -201,8 +250,9 @@ void LocalPlaybackView::setup_settings()
             [this](int index) { save_font_scale(settingsFontScale_.itemData(index).toInt()); });
     auto* motionRow{new QHBoxLayout{}};
     auto* motionLabel{
-        new QLabel{text("&Reduced motion"), textCard}
+        new fluent::textfields::Label{text("&Reduced motion"), textCard}
     };
+    motionLabel->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
     motionLabel->setBuddy(&settingsMotion_);
     motionRow->addWidget(motionLabel, 1);
     settingsMotion_.setObjectName(QStringLiteral("settingsReducedMotion"));
@@ -220,17 +270,46 @@ void LocalPlaybackView::setup_settings()
         requested.motion_ = checked ? domain::ReducedMotion::On : domain::ReducedMotion::Off;
         save_appearance(requested);
     });
+    auto* accessibilityRow{new QHBoxLayout{}};
+    auto* label{
+        new fluent::textfields::Label{text("Accessibility mode"), textCard}
+    };
+    label->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
+    label->setWordWrap(true);
+    auto* toggle{new fluent::basicinput::ToggleSwitch{textCard}};
+    accessibilitySwitch_ = toggle;
+    toggle->setObjectName(QStringLiteral("settingsAccessibilityMode"));
+    toggle->setAccessibleName(label->text());
+    toggle->setFocusPolicy(Qt::StrongFocus);
+    toggle->setOnContent(text("On"));
+    toggle->setOffContent(text("Off"));
+    toggle->setToolTip(text("Show navigation focus outlines and keep full-screen playback controls visible."));
+    toggle->setAccessibleDescription(toggle->toolTip());
+    label->setBuddy(toggle);
+    accessibilityRow->addWidget(label, 1);
+    accessibilityRow->addWidget(toggle);
+    textLayout->addLayout(accessibilityRow);
+    connect(toggle, &fluent::basicinput::ToggleSwitch::toggled, this, [this](bool enabled) {
+        auto requested{appearance_};
+        requested.accessibilityMode_ = enabled;
+        save_appearance(requested);
+    });
     appearanceStatus_.setObjectName(QStringLiteral("settingsAppearanceStatus"));
+    appearanceStatus_.setFocusPolicy(Qt::ClickFocus);
     appearanceStatus_.setWordWrap(true);
     appearanceStatus_.hide();
     textLayout->addWidget(&appearanceStatus_);
-    appearanceLayout->addWidget(textCard);
+    group->addCard(textCard, fluent::WidgetOwnership::Owned);
     appearanceLayout->addStretch(1);
     settingsCategories_.addWidget(appearance);
 
     auto* sources{new QWidget{&settingsCategories_}};
     auto* sourcesLayout{new QVBoxLayout{sources}};
     sourcesLayout->setContentsMargins(0, 0, 0, 0);
+    /* en: Unlike a SettingCard description, the source state must take focus while its action
+       is disabled and restore it on completion. Keep it as a separate control inside a Card.
+       zh_CN: 音源状态在操作禁用时需接收焦点，完成后再归还。SettingCard 的描述不提供此接口，
+       因而在 Card 中保留独立状态控件。 */
     auto* localSource{card(sources)};
     auto* sourceLayout{new QVBoxLayout{localSource}};
     sourceLayout->setContentsMargins(16, 14, 16, 14);
@@ -269,11 +348,14 @@ void LocalPlaybackView::arrange_theme_tiles(int viewportWidth)
     int tileWidth{};
     for (auto* choice : themeChoices_->buttons())
         tileWidth = std::max(tileWidth, choice->parentWidget()->minimumSizeHint().width());
-    const int columns{viewportWidth >= std::max(840, 300 + 4 * tileWidth) ? 4 : 2};
+    /* en: At minimum width the compact rail leaves at most 896 px. Keep two columns
+       there regardless of the platform scrollbar thickness or visibility.
+       zh_CN: 最小窗口扣除紧凑侧栏后最多剩 896 像素，滚动条粗细与显隐不应让此处切回四列。 */
+    const int columns{viewportWidth > minimumWidth() - 64 && viewportWidth >= 300 + 4 * tileWidth ? 4 : 2};
     if (columns == themeTileColumns_)
         return;
     themeTileColumns_ = columns;
-    for (int index{}; index < theme_.count(); ++index)
+    for (int index{}; index < static_cast<int>(themeActions_.size()); ++index)
     {
         auto* tile{themeChoices_->button(index)->parentWidget()};
         themeTiles_->removeWidget(tile);
@@ -314,8 +396,9 @@ void LocalPlaybackView::setup_device_settings()
     details->setContentsMargins(16, 14, 16, 14);
     details->addWidget(section_title(text("Audio output"), output));
     auto* route{
-        new QLabel{text("Output policy: Follow system default"), output}
+        new fluent::textfields::Label{text("Output policy: Follow system default"), output}
     };
+    route->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
     route->setWordWrap(true);
     details->addWidget(route);
     for (auto* label : {&deviceName_, &deviceDetails_})
@@ -328,10 +411,11 @@ void LocalPlaybackView::setup_device_settings()
     deviceDetails_.setObjectName(QStringLiteral("settingsOutputDetails"));
     deviceDetails_.setProperty("toneferryMuted", true);
     auto* guidance{
-        new QLabel{text("To use another device, change the default in your system sound settings, "
-                        "then restart ToneFerry."),
-                   output}
+        new fluent::textfields::Label{text("To use another device, change the default in your system sound settings, "
+                                           "then restart ToneFerry."),
+                                      output}
     };
+    guidance->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
     guidance->setWordWrap(true);
     details->addWidget(guidance);
     layout->addWidget(output);
@@ -370,10 +454,11 @@ void LocalPlaybackView::setup_diagnostics()
     actions->addStretch(1);
     content->addLayout(actions);
     auto* note{
-        new QLabel{text("The summary excludes file paths, track titles, device names and raw logs."), summary}
+        new fluent::textfields::Label{text("The summary excludes file paths, track titles, device names and raw logs."),
+                                      summary}
     };
     note->setWordWrap(true);
-    note->setProperty("toneferryMuted", true);
+    note->setTextColorRole(fluent::textfields::Label::TextColorRole::Secondary);
     content->addWidget(note);
     diagnosticFeedback_.setWordWrap(true);
     diagnosticFeedback_.hide();
@@ -519,14 +604,28 @@ void LocalPlaybackView::refresh_settings_source()
 void LocalPlaybackView::apply_appearance(domain::AppearancePreferences committed)
 {
     const bool themeChanged{committed.theme_ != appearance_.theme_};
+    const bool accessibilityChanged{committed.accessibilityMode_ != appearance_.accessibilityMode_};
     appearance_ = committed;
+    update_motion();
+    /* en: The Fluent switch emits toggled on programmatic changes too. Restore the committed value
+       while saving, and refresh navigation styles only after a successful receipt or reload.
+       zh_CN: Fluent 开关在程序设置时也发出 toggled。保存期间还原已提交值，回执成功或重新加载后才刷新导航样式。 */
+    {
+        const QSignalBlocker blocker{accessibilitySwitch_};
+        static_cast<fluent::basicinput::ToggleSwitch*>(accessibilitySwitch_)->setIsOn(committed.accessibilityMode_);
+    }
+    if (accessibilityChanged)
+    {
+        setProperty("accessibilityMode", committed.accessibilityMode_);
+        stageControls_->set_accessibility_mode(committed.accessibilityMode_);
+    }
     const auto index{static_cast<int>(committed.theme_)};
-    theme_.setCurrentIndex(index);
+    themeActions_[index]->setChecked(true);
     if (auto* choice{themeChoices_->button(index)})
         choice->setChecked(true);
     settingsMotion_.setCurrentIndex(static_cast<int>(committed.motion_));
     reduceStageMotion_.setChecked(committed.motion_ == domain::ReducedMotion::On);
-    if (themeChanged)
+    if (themeChanged || accessibilityChanged)
         update_theme();
 }
 
@@ -535,6 +634,43 @@ void LocalPlaybackView::choose_theme(int index)
     auto requested{appearance_};
     requested.theme_ = static_cast<domain::AppearanceTheme>(index);
     save_appearance(requested);
+}
+
+void LocalPlaybackView::set_appearance_busy(bool busy)
+{
+    /* en: All editors share a single revision. Park focus before disabling the origin, and
+       never reclaim it if the user moved to another page or control while waiting.
+       zh_CN: 所有编辑入口共享同一修订号。禁用前暂存焦点，等待期间若用户切页或移走焦点则不抢回。 */
+    auto*      focus{focusWidget()};
+    const auto buttons{themeChoices_->buttons()};
+    if (busy && (focus == &skin_ || focus == &settingsMotion_ || focus == accessibilitySwitch_ ||
+                 focus == &reduceStageMotion_ || buttons.contains(qobject_cast<QAbstractButton*>(focus))))
+    {
+        appearanceFocus_ = focus;
+        if (appearanceStatus_.isVisible())
+            appearanceStatus_.setFocus();
+        else
+            park_focus();
+    }
+    const bool enabled{!busy && !closing_ && session_.appearance().has_value()};
+    for (auto* action : themeActions_)
+        action->setEnabled(enabled);
+    for (auto* button : buttons)
+        button->setEnabled(enabled);
+    skin_.setEnabled(enabled);
+    settingsMotion_.setEnabled(enabled);
+    reduceStageMotion_.setEnabled(enabled);
+    const bool writable{enabled && startupSucceeded_ && session_.font_scale().has_value()};
+    accessibilitySwitch_->setEnabled(writable);
+    settingsFontScale_.setEnabled(writable);
+    fontScale_.setEnabled(writable);
+    if (!busy)
+    {
+        if (appearanceFocus_ && appearanceFocus_->isVisible() && appearanceFocus_->isEnabled() &&
+            (appearanceStatus_.hasFocus() || status_.hasFocus()))
+            appearanceFocus_->setFocus();
+        appearanceFocus_.clear();
+    }
 }
 
 void LocalPlaybackView::save_appearance(domain::AppearancePreferences requested)
@@ -552,6 +688,7 @@ void LocalPlaybackView::save_appearance(domain::AppearancePreferences requested)
         return;
     appearanceStatus_.setText(text("Saving appearance…"));
     appearanceStatus_.show();
+    set_appearance_busy(true);
     fontPump_.start(10);
     const auto complete{[window = QPointer<LocalPlaybackView>{this}](app::Status result) {
         if (!window || window->closing_)
@@ -564,6 +701,7 @@ void LocalPlaybackView::save_appearance(domain::AppearancePreferences requested)
             window->apply_font_scale(*scale);
         const auto message{result ? text("Appearance saved.") : text("Appearance could not be saved. Try again.")};
         window->appearanceStatus_.setText(message);
+        window->set_appearance_busy(false);
         if (!result && !window->appearanceStatus_.isVisible())
             window->show_status(message);
     }};
@@ -573,11 +711,25 @@ void LocalPlaybackView::save_appearance(domain::AppearancePreferences requested)
 
 void LocalPlaybackView::update_theme()
 {
-    const auto index{theme_.currentIndex()};
-    const bool dark{index == 2 || (index == 0 && QApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark)};
-    const auto palette{apply_desktop_theme(*this, index == 3 ? QStringLiteral("highContrast")
-                                                  : dark     ? QStringLiteral("dark")
-                                                             : QStringLiteral("light"))};
+    using enum domain::AppearanceTheme;
+    const bool        stage{fullscreen_.isVisible()};
+    const bool        dark{stage || appearance_.theme_ == Dark ||
+                           (appearance_.theme_ == System && systemScheme_ == Qt::ColorScheme::Dark)};
+    const auto        palette{apply_desktop_theme(*this,
+                                                  appearance_.theme_ == HighContrast ? QStringLiteral("highContrast")
+                                                  : dark                             ? QStringLiteral("dark")
+                                                                                     : QStringLiteral("light"),
+                                                  stage)};
+    const QJsonObject field{
+        {"controlDefault", palette.alternateBase().color().name()  },
+        {"textTertiary",   palette.placeholderText().color().name()}
+    };
+    static_cast<fluent::textfields::LineEdit*>(searchField_)
+        ->setThemeOverrides({
+            {"light",    field},
+            {"dark",     field},
+            {"contrast", field}
+    });
     update_shell_icons(palette);
     /* en: Item brushes use the semantic colors directly; the native view palette can resolve to system blue.
        zh_CN: 列表项画刷直接取语义色，原生视图的调色板可能解析成系统蓝色。 */
@@ -591,18 +743,31 @@ void LocalPlaybackView::apply_font_scale(int percent)
     /* en: Always scale the original point or pixel size, not the previous selection.
      * zh_CN: 始终按初始点数或像素字号换算，不在上次选择的字号上叠加。
      */
-    auto scaled{originalFont_};
+    const auto ratio{percent / 100.0};
+    auto       scaled{originalFont_};
     if (originalFont_.pixelSize() > 0)
     {
-        scaled.setPixelSize(qRound(originalFont_.pixelSize() * (percent / 100.0)));
+        scaled.setPixelSize(qRound(originalFont_.pixelSize() * ratio));
     }
     else
     {
-        scaled.setPointSizeF(originalFont_.pointSizeF() * percent / 100.0);
+        scaled.setPointSizeF(originalFont_.pointSizeF() * ratio);
     }
     setFont(scaled);
+    /* en: Fluent text roles use pixel tokens, not the inherited Qt point size. Apply the same
+       absolute scale to each baseline once, then refresh the current theme without switching modes.
+       zh_CN: Fluent 文字角色按像素 Token 而非继承的 Qt 点数计算。两个基准分别只缩放一次，
+       刷新当前主题时不切换明暗模式。 */
+    auto& registry{fluent::ThemeRegistry::instance()};
+    if (!qFuzzyCompare(registry.fontScale(), ratio))
+    {
+        registry.setFontScale(ratio);
+        fluent::FluentElement::refreshTheme();
+    }
     status_.setFont(scaled);
     update_heading_fonts();
+    if (recentRows_.rowCount() > 0)
+        recentPlays_.setMinimumHeight(recentPlays_.sizeHintForRow(0) + 2 * recentPlays_.frameWidth());
     fontScale_.setCurrentIndex(fontScale_.findData(percent));
     settingsFontScale_.setCurrentIndex(settingsFontScale_.findData(percent));
     arrange_theme_tiles(settingsViewport_->width());
@@ -628,14 +793,13 @@ void LocalPlaybackView::save_font_scale(int percent)
     settingsFontStatus_.show();
     if (settingsFontScale_.hasFocus())
         settingsFontStatus_.setFocus();
-    settingsFontScale_.setEnabled(false);
     fontScaleStatus_.setText(text("Saving font size…"));
     fontScaleStatus_.show();
     if (fontScale_.hasFocus())
     {
         fontScaleStatus_.setFocus();
     }
-    fontScale_.setEnabled(false);
+    set_appearance_busy(true);
     fontPump_.start(10);
     const auto complete = [window = QPointer<LocalPlaybackView>{this}](app::Status result) {
         if (!window || window->closing_)
@@ -668,9 +832,8 @@ void LocalPlaybackView::save_font_scale(int percent)
                                ? text("Font size changed elsewhere. Choose a size again to change it.")
                                : text("Font size could not be saved. Try again.")};
         window->fontScaleStatus_.setText(message);
-        window->fontScale_.setEnabled(true);
         window->settingsFontStatus_.setText(message);
-        window->settingsFontScale_.setEnabled(true);
+        window->set_appearance_busy(false);
         if (window->settingsFontStatus_.hasFocus())
             window->settingsFontScale_.setFocus();
         if (window->fontScaleStatus_.hasFocus())

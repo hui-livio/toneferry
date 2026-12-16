@@ -15,10 +15,6 @@ if(TONEFERRY_BUILD_DESKTOP)
     set_target_properties(toneferry_desktop_shell PROPERTIES CXX_SCAN_FOR_MODULES ON AUTOMOC OFF AUTOUIC OFF)
 endif()
 
-if(TONEFERRY_ENABLE_FLUENT_QT AND NOT TARGET toneferry_arch_local_playback_session)
-    message(FATAL_ERROR "TONEFERRY_ENABLE_FLUENT_QT requires the complete desktop player (use the fluent-desktop preset).")
-endif()
-
 if(TARGET toneferry_arch_local_playback_session)
     add_library(toneferry_desktop_local_playback STATIC
         view/local_playback.cpp view/local_playback_controls.cpp view/playback_workspace.cpp view/playback_settings.cpp
@@ -29,14 +25,11 @@ if(TARGET toneferry_arch_local_playback_session)
             services/local_library_service.cppm)
     target_link_libraries(toneferry_desktop_local_playback PUBLIC toneferry_arch_local_playback_session
         PRIVATE Qt6::Widgets)
-    if(TONEFERRY_ENABLE_FLUENT_QT)
-        find_package(FluentQt 1.13.1 CONFIG QUIET GLOBAL)
-        if(NOT TARGET FluentQt::FluentQt)
-            message(FATAL_ERROR "Fluent-Qt 1.13.1 SDK required. On Arch Linux run: ./scripts/install_arch_deps.sh --fluent")
-        endif()
-        target_link_libraries(toneferry_desktop_local_playback PRIVATE FluentQt::FluentQt)
-        target_compile_definitions(toneferry_desktop_local_playback PRIVATE TONE_FERRY_USE_FLUENT_QT)
+    find_package(FluentQt 1.13.1 CONFIG QUIET GLOBAL)
+    if(NOT TARGET FluentQt::FluentQt)
+        message(FATAL_ERROR "Fluent-Qt 1.13.1 SDK required. On Arch Linux run: ./scripts/install_arch_deps.sh --fluent")
     endif()
+    target_link_libraries(toneferry_desktop_local_playback PRIVATE FluentQt::FluentQt)
     qt_add_resources(toneferry_desktop_local_playback toneferry_desktop_design
         PREFIX "/toneferry" BASE "${PROJECT_SOURCE_DIR}"
         FILES "${PROJECT_SOURCE_DIR}/design/tokens/toneferry-tokens.json"
@@ -59,10 +52,19 @@ if(TONEFERRY_BUILD_DESKTOP)
         qt_add_executable(toneferry_desktop app/local_playback_main.cpp)
         target_link_libraries(toneferry_desktop PRIVATE
             toneferry_desktop_local_playback toneferry_arch_qt_audio_output toneferry_arch_instance_lock Qt6::Widgets)
+        # en: Keep unused Qt Multimedia interface libraries out of the launcher's direct ELF dependencies.
+        # zh_CN: Qt Multimedia 接口传递的未使用库不应成为启动程序的直接 ELF 依赖。
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            target_link_options(toneferry_desktop PRIVATE "LINKER:--as-needed")
+        endif()
         add_dependencies(toneferry_desktop toneferry_quickjs_startup_worker)
         include(GNUInstallDirs)
         install(TARGETS toneferry_desktop toneferry_quickjs_startup_worker
             RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT ToneFerryDesktop)
+        # A relative link keeps the command, legacy launcher and sibling Worker together under DESTDIR.
+        file(CREATE_LINK toneferry_desktop "${CMAKE_CURRENT_BINARY_DIR}/toneferry" SYMBOLIC)
+        install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/toneferry"
+            DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT ToneFerryDesktop)
         target_compile_definitions(toneferry_desktop PRIVATE
             "TONE_FERRY_PROVIDER_PUBLIC_KEY=\"${TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY}\"")
         set(sample_file "${PROJECT_SOURCE_DIR}/assets/audio/sample.flac")

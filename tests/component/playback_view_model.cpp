@@ -496,3 +496,49 @@ TEST_CASE("font and appearance share one settings write until rejection or compl
     REQUIRE(settings.begin_font_scale(150, 125));
     CHECK(settings.finish({}) == Saved);
 }
+
+TEST_CASE("desktop search keeps stable identities across library receipts and queue reorder", "[desktop-playback-vm]")
+{
+    ui::SearchViewModel                  search;
+    const domain::QueueItemId            first{domain::Uuid::random_v4()}, second{domain::Uuid::random_v4()};
+    const domain::TrackId                favorite{domain::Uuid::random_v4()}, recent{domain::Uuid::random_v4()};
+    std::vector<arch::LocalQueueRowView> rows{
+        {first,  "same"},
+        {second, "same"}
+    };
+    domain::LocalLibrarySnapshot library;
+    library.favorites_.push_back({favorite, "same"});
+    library.recentPlays_ = {
+        {favorite, "same"},
+        {recent,   "same"},
+        {recent,   "same"}
+    };
+    const auto filter{[&] { return search.filter(rows, [](std::string_view title) { return title == "same"; }); }};
+    search.begin_library(1, false);
+    REQUIRE(filter().size() == 2);
+    REQUIRE(search.apply_library(1, library));
+    const auto results{filter()};
+    REQUIRE(results.size() == 4);
+    const auto firstKey{results[0].key_};
+    const auto favoriteKey{results[2].key_};
+    const auto recentKey{results[3].key_};
+    CHECK(firstKey != results[1].key_);
+    std::ranges::reverse(rows);
+    REQUIRE(search.resolve(firstKey, rows));
+    CHECK(std::get<int>(*search.resolve(firstKey, rows)) == 1);
+    rows.back().unavailable_ = true;
+    CHECK_FALSE(search.resolve(firstKey, rows));
+    REQUIRE(search.resolve(favoriteKey, rows));
+    CHECK(std::get<domain::TrackId>(*search.resolve(favoriteKey, rows)) == favorite);
+    REQUIRE(search.resolve(recentKey, rows));
+    CHECK(std::holds_alternative<std::monostate>(*search.resolve(recentKey, rows)));
+    search.begin_library(2, true);
+    CHECK_FALSE(search.apply_library(1, library));
+    CHECK_FALSE(search.resolve(recentKey, rows));
+    library.recordPlayHistory_ = false;
+    library.favorites_.clear();
+    REQUIRE(search.apply_library(2, library));
+    CHECK(filter().size() == 1);
+    CHECK_FALSE(search.resolve(favoriteKey, rows));
+    CHECK_FALSE(search.resolve(recentKey, rows));
+}

@@ -19,8 +19,8 @@
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
-#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPointer>
 #include <QPropertyAnimation>
@@ -34,6 +34,7 @@
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QStackedWidget>
+#include <QStringListModel>
 #include <QStyle>
 #include <QStyleHints>
 #include <QStyleOptionSlider>
@@ -41,13 +42,18 @@
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <FluentQt/components/collections/ListView.h>
+#include <FluentQt/components/dialogs_flyouts/ContentDialog.h>
+#include <FluentQt/components/scrolling/ScrollBar.h>
+#include <FluentQt/components/textfields/Label.h>
 
-#ifdef TONE_FERRY_USE_FLUENT_QT
 #include <FluentQt/components/basicinput/Button.h>
+#include <FluentQt/components/basicinput/CheckBox.h>
 #include <FluentQt/components/basicinput/ComboBox.h>
 #include <FluentQt/components/basicinput/RadioButton.h>
 #include <FluentQt/components/foundation/ThemeRegistry.h>
-#endif
+#include <FluentQt/components/windowing/TitleBar.h>
+#include <FluentQt/components/windowing/Window.h>
 
 import std;
 import ToneFerry.Core.Application;
@@ -68,7 +74,7 @@ void LocalPlaybackView::load_page()
         return;
     libraryRequests_.invalidate();
     homeVM_.recent_.clear();
-    homeRecent_.clear();
+    homeRows_.setStringList({});
     homeRecentLabel_.hide();
     homeRecent_.hide();
     favoritesVM_.snapshot_.reset();
@@ -98,6 +104,8 @@ void LocalPlaybackView::setup_library()
     removeFavorite_.setObjectName(QStringLiteral("removeLocalFavorite"));
     controls->addWidget(&addFavorite_);
     controls->addWidget(&removeFavorite_);
+    recentPlays_.setModel(&recentRows_);
+    recentPlays_.setEditTriggers(QAbstractItemView::NoEditTriggers);
     recentLabel_.setBuddy(&recentPlays_);
     recentPlays_.setAccessibleName(text("Recent plays"));
     recentPlays_.setObjectName(QStringLiteral("localRecentPlays"));
@@ -111,6 +119,7 @@ void LocalPlaybackView::setup_library()
        zh_CN: 操作和列表一起滚动，反馈留在可禁用的控件组之外。 */
     auto* scroll{new QScrollArea{&libraryPage_}};
     scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setVerticalScrollBar(new fluent::scrolling::ScrollBar{Qt::Vertical, scroll});
     scroll->setWidgetResizable(true);
     libraryControls_.setObjectName(QStringLiteral("libraryContent"));
     scroll->setWidget(&libraryControls_);
@@ -156,31 +165,60 @@ void LocalPlaybackView::setup_library()
         request_library(SetLocalHistory{enabled, favoritesVM_.snapshot_->settingsRevision_});
     });
     connect(&clearHistory_, &QPushButton::clicked, this, [this] {
-        auto* confirm{
-            new QMessageBox{QMessageBox::Question, text("Clear playback history"), text("Delete all playback history?"),
-                            QMessageBox::Yes | QMessageBox::No, &libraryPage_}
-        };
+        using Dialog = fluent::dialogs_flyouts::ContentDialog;
+        /* en: A closing dialog remains owned until deferred deletion. Reject repeated activations
+           throughout that interval and submit only an explicit destructive choice.
+           zh_CN: 关闭中的对话框要等延迟删除后才释放。此期间拒绝重复触发，仅显式确认后提交清空。 */
+        if (closing_ || findChild<Dialog*>(QStringLiteral("historyConfirmation")))
+            return;
+        auto* confirm{new Dialog{this}};
+        confirm->setObjectName(QStringLiteral("historyConfirmation"));
         confirm->setAttribute(Qt::WA_DeleteOnClose);
-        confirm->setDefaultButton(QMessageBox::No);
-        connect(confirm, &QMessageBox::finished, this, [this](int answer) {
-            if (answer == QMessageBox::Yes)
+        confirm->setTitle(text("Clear playback history"));
+        confirm->setContent(new fluent::textfields::Label{text("Delete all playback history?"), confirm});
+        confirm->setPrimaryButtonText(text("Clear history"));
+        confirm->setCloseButtonText(text("Cancel"));
+        confirm->setDefaultButton(Dialog::Close);
+        connect(confirm, &QDialog::finished, this, [this](int answer) {
+            if (closing_)
+                return;
+            if (answer == Dialog::ResultPrimary)
                 request_library(ClearLocalHistory{});
+            else if (clearHistory_.isVisible())
+                clearHistory_.setFocus();
         });
         confirm->open();
+        /* en: Fluent highlights the default action but Qt routes Return to the focused button.
+           Keep keyboard activation non-destructive until the user moves focus explicitly.
+           zh_CN: Fluent 高亮默认操作，Qt 则将回车交给焦点按钮。用户主动移焦前应默认取消。 */
+        for (auto* button : confirm->findChildren<QPushButton*>())
+        {
+            const bool cancel{button->text() == confirm->closeButtonText()};
+            button->setAutoDefault(false);
+            button->setDefault(cancel);
+            if (cancel)
+                button->setFocus();
+        }
     });
 }
 
 void LocalPlaybackView::update_library()
 {
     favorites_.clear();
-    recentPlays_.clear();
+    recentRows_.setStringList({});
     libraryControls_.setEnabled(favoritesVM_.snapshot_.has_value());
     if (!favoritesVM_.snapshot_)
         return;
     for (const auto& entry : favoritesVM_.snapshot_->favorites_)
         favorites_.addItem(QString::fromStdString(entry.title_));
+    QStringList titles;
     for (const auto& entry : favoritesVM_.snapshot_->recentPlays_)
-        recentPlays_.addItem(QString::fromStdString(entry.title_));
+        titles.append(QString::fromStdString(entry.title_));
+    recentRows_.setStringList(titles);
+    /* en: Let the outer page scroll before a large font clips the first history row.
+       zh_CN: 大字号下优先滚动外层页面，确保至少完整显示第一条历史。 */
+    if (!titles.isEmpty())
+        recentPlays_.setMinimumHeight(recentPlays_.sizeHintForRow(0) + 2 * recentPlays_.frameWidth());
     const QSignalBlocker blocker{&recordHistory_};
     recordHistory_.setChecked(favoritesVM_.snapshot_->recordPlayHistory_);
     const bool showRecent{favoritesVM_.snapshot_->recordPlayHistory_ && !favoritesVM_.snapshot_->recentPlays_.empty()};
@@ -217,7 +255,12 @@ void LocalPlaybackView::request_library(const LocalLibraryCommand& command)
 {
     if (closing_)
         return;
-    const auto              token{libraryRequests_.begin()};
+    const auto token{libraryRequests_.begin()};
+    const bool privacyChange{std::holds_alternative<SetLocalHistory>(command) ||
+                             std::holds_alternative<ClearLocalHistory>(command)};
+    searchVM_.begin_library(token, privacyChange);
+    if (privacyChange)
+        searchField_->clear();
     const QPointer<QWidget> focus{pages_.currentWidget() == &libraryPage_ ? libraryPage_.focusWidget() : nullptr};
     if (focus && libraryControls_.isAncestorOf(focus))
         libraryStatus_.setFocus();
@@ -231,6 +274,10 @@ void LocalPlaybackView::request_library(const LocalLibraryCommand& command)
         const auto receipt{window->libraryRequests_.finish(token)};
         if (receipt.idle_)
             window->libraryPump_.stop();
+        /* en: Search spans routes. A route change alone must not discard the newest global data.
+           zh_CN: 搜索跨路由共享；仅因切页不能丢弃最新的全局数据。 */
+        if (result && window->searchVM_.apply_library(token, *result))
+            window->refresh_search();
         /* en: Old page receipts may settle writes but cannot update the new page, focus or playback.
          * zh_CN: 旧页面的回执可结清写入，但不能更新新页面、焦点或播放。 */
         if (!receipt.current_)
@@ -240,9 +287,10 @@ void LocalPlaybackView::request_library(const LocalLibraryCommand& command)
             if (result)
             {
                 window->homeVM_.apply(std::move(*result));
-                window->homeRecent_.clear();
+                QStringList titles;
                 for (const auto& row : window->homeVM_.recent_)
-                    window->homeRecent_.addItem(QString::fromStdString(row.title_));
+                    titles.append(QString::fromStdString(row.title_));
+                window->homeRows_.setStringList(titles);
                 window->homeRecentLabel_.setVisible(!window->homeVM_.recent_.empty());
                 window->homeRecent_.setVisible(!window->homeVM_.recent_.empty());
             }

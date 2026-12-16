@@ -87,7 +87,7 @@ if(TARGET toneferry_desktop_local_playback)
     toneferry_require_package(Qt6 qt6-base 6.8 COMPONENTS Test)
     qt_add_executable(toneferry_desktop_local_playback_tests desktop_local_playback.cpp playback_view_model.cpp)
     target_link_libraries(toneferry_desktop_local_playback_tests PRIVATE
-        toneferry_desktop_local_playback toneferry_test_support toneferry_arch_qt_audio_output
+        toneferry_desktop_local_playback FluentQt::FluentQt toneferry_test_support toneferry_arch_qt_audio_output
         Qt6::Widgets Qt6::Test Qt6::MultimediaPrivate SQLite3::SQLite3 toneferry_arch_instance_lock Catch2::Catch2)
     add_dependencies(toneferry_desktop_local_playback_tests toneferry_desktop)
     target_compile_definitions(toneferry_desktop_local_playback_tests PRIVATE
@@ -98,7 +98,11 @@ if(TARGET toneferry_desktop_local_playback)
         "TONE_FERRY_WORKER=\"$<TARGET_FILE:toneferry_quickjs_startup_worker>\"")
     set_target_properties(toneferry_desktop_local_playback_tests PROPERTIES CXX_SCAN_FOR_MODULES ON)
     toneferry_enable_warnings(toneferry_desktop_local_playback_tests)
-    add_test(NAME toneferry.desktop.local_playback COMMAND toneferry_desktop_local_playback_tests "~[desktop-playback-vm]~[desktop-restored-play]~[desktop-queue-restart]~[desktop-queue-navigation]~[desktop-local-library]~[desktop-local-lyrics]~[desktop-fullscreen-queue]~[desktop-fullscreen-controls]")
+    add_test(NAME toneferry.desktop.local_playback COMMAND toneferry_desktop_local_playback_tests "~[desktop-playback-vm]~[desktop-restored-play]~[desktop-queue-restart]~[desktop-queue-navigation]~[desktop-local-library]~[desktop-local-lyrics]~[desktop-fullscreen-queue]~[desktop-fullscreen-controls]~[desktop-settings]")
+    add_test(NAME toneferry.desktop.local_playback.settings COMMAND toneferry_desktop_local_playback_tests "[desktop-settings]")
+    add_test(NAME toneferry.desktop.settings_focus_125 COMMAND toneferry_desktop_local_playback_tests "desktop settings focus rings*")
+    set_tests_properties(toneferry.desktop.settings_focus_125 PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_STYLE_OVERRIDE=Fusion;QT_FONT_DPI=96;QT_SCALE_FACTOR=1.25" TIMEOUT 20)
     add_test(NAME toneferry.desktop.playback_view_model COMMAND toneferry_desktop_local_playback_tests "[desktop-playback-vm]")
     add_test(NAME toneferry.desktop.local_playback.restored COMMAND toneferry_desktop_local_playback_tests "[desktop-restored-play]")
     add_test(NAME toneferry.desktop.local_playback.queue_restart COMMAND toneferry_desktop_local_playback_tests "[desktop-queue-restart]")
@@ -110,7 +114,7 @@ if(TARGET toneferry_desktop_local_playback)
     set_tests_properties(toneferry.desktop.playback_view_model toneferry.desktop.local_playback toneferry.desktop.local_playback.restored
         toneferry.desktop.local_playback.queue_restart toneferry.desktop.local_playback.queue_navigation
         toneferry.desktop.local_playback.library toneferry.desktop.local_playback.lyrics toneferry.desktop.local_playback.fullscreen_queue
-        toneferry.desktop.local_playback.fullscreen_controls PROPERTIES
+        toneferry.desktop.local_playback.fullscreen_controls toneferry.desktop.local_playback.settings PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_STYLE_OVERRIDE=Fusion" TIMEOUT 20)
 endif()
 

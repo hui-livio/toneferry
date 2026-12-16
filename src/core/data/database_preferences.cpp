@@ -56,11 +56,12 @@ Result<FontScaleSnapshot> DatabaseService::set_appearance(domain::AppearancePref
             return failure(ErrorCode::StorageFailure, "settings.revisionOverflow");
         const auto revision{expectedRevision + 1};
         const auto now{wall_time_ms()};
-        /* en: Check the shared revision under the write lock; both keys commit or roll back together.
-           zh_CN: 在写锁内核对共享修订号；两个键一起提交或回滚。 */
+        /* en: Check the shared revision under the write lock; all appearance keys commit or roll back together.
+           zh_CN: 在写锁内核对共享修订号；所有外观键一起提交或回滚。 */
         for (const auto& [key, json] : {
-                 std::pair{kThemeKey,  kThemes[theme] },
-                 std::pair{kMotionKey, kMotion[motion]}
+                 std::pair{kThemeKey,         kThemes[theme]                                                     },
+                 std::pair{kMotionKey,        kMotion[motion]                                                    },
+                 std::pair{kAccessibilityKey, std::string_view{preferences.accessibilityMode_ ? "true" : "false"}}
         })
         {
             auto saved{write_rows(db, "settings.write", "settings.bind",

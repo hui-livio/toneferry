@@ -28,6 +28,7 @@ namespace database_detail
 
 constexpr char                            kFontScaleKey[]{"appearance.fontScale"};
 constexpr char                            kThemeKey[]{"appearance.theme"};
+constexpr char                            kAccessibilityKey[]{"appearance.accessibilityMode"};
 constexpr char                            kMotionKey[]{"appearance.reduceMotion"};
 constexpr std::array<std::string_view, 4> kThemes{R"("system")", R"("light")", R"("dark")", R"("highContrast")"};
 constexpr std::array<std::string_view, 3> kMotion{R"("system")", R"("on")", R"("off")"};
@@ -76,6 +77,12 @@ Result<FontScaleSnapshot> read_font_scale(sqlite3* db)
             return failure(ErrorCode::StorageFailure, "settings.theme");
         if (row.key == kMotionKey && !decode_setting(token, kMotion, snapshot.appearance_.motion_))
             return failure(ErrorCode::StorageFailure, "settings.reduceMotion");
+        if (row.key == kAccessibilityKey)
+        {
+            if (token != "true" && token != "false")
+                return failure(ErrorCode::StorageFailure, "settings.accessibilityMode");
+            snapshot.appearance_.accessibilityMode_ = token == "true";
+        }
         if (row.key != kFontScaleKey)
             continue;
         /* en: Only the supported integer JSON tokens are valid; never coerce strings or fractional values.
