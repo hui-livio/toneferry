@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -64,6 +65,48 @@ def check_qrc(root, build):
         raise ValueError(f"Missing desktop resources: {sorted(remaining)}")
 
 
+def check_provider_stage(build, stage):
+    """Check the Arch distribution tree against the configured input and Core-verified build output."""
+    cache = (build / "CMakeCache.txt").read_text(encoding="utf-8")
+    configured = re.search(r"^TONEFERRY_LOCAL_PROVIDER_ARCHIVE:FILEPATH=(.*)$", cache, re.MULTILINE)
+    if not configured:
+        raise ValueError("Missing desktop provider build configuration")
+    plugins = stage / "usr/share/toneferry/plugins"
+    if not configured[1]:
+        if plugins.is_symlink() or plugins.exists():
+            raise ValueError("Unexpected provider in an unconfigured build")
+        return
+
+    def digest(path):
+        if not path.is_file() or path.is_symlink() or not path.stat().st_size:
+            raise ValueError("Expected a regular nonempty provider archive")
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").digest()
+
+    root = plugins / "local-file"
+    link = root / "distributed"
+    if not link.is_symlink() or not root.resolve().is_relative_to(stage.resolve()):
+        raise ValueError("Missing local provider selector")
+    version = os.readlink(link)
+    if not re.fullmatch(r"[0-9][a-zA-Z0-9.+-]*", version):
+        raise ValueError("Unexpected local provider selector")
+    for folder, names in ((plugins, {"local-file"}), (root, {"distributed", version}),
+                          (root / version, {"local-provider.zip"})):
+        if folder.is_symlink() or not folder.is_dir() or {p.name for p in folder.iterdir()} != names:
+            raise ValueError("Unexpected local provider inventory")
+    expected = digest(Path(configured[1]))
+    if digest(root / version / "local-provider.zip") != expected:
+        raise ValueError("Staged provider differs from the configured input")
+
+    # The selector is derived from the signed Manifest by Core. Never unpack the ZIP here.
+    output = build / "src/ui/desktop/provider-stage"
+    for selector in (output / "distributed", *output.glob("*/distributed")):
+        if selector.is_symlink() and os.readlink(selector) == version:
+            if digest(selector.parent / version / "local-provider.zip") == expected:
+                return
+    raise ValueError("Provider version or archive differs from the verified build")
+
+
 def check_stage(root, stage, fluent, iguana):
     share = stage / "usr/share"
     licenses = share / "licenses/toneferry"
@@ -103,6 +146,8 @@ def main():
             check_qrc(ROOT, args.build)
         if args.stage:
             check_stage(ROOT, args.stage, args.fluent_licenses, args.iguana_license)
+            if args.build:
+                check_provider_stage(args.build, args.stage)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, ET.ParseError) as error:
         sys.exit(f"Asset audit failed: {error}")
     print("Asset audit passed for the requested inputs. Provider signature and runtime checks are separate.")
