@@ -245,7 +245,9 @@ struct Mpris::Listener final : QDBusVirtualObject
     QDBusMessage property_request(const QDBusMessage& call)
     {
         const auto method{call.member()};
-        const auto args{call.arguments()};
+        /* en: List initialization would wrap the argument list as one QVariant.
+         * zh_CN: 列表初始化会把整个参数列表再包装成单个 QVariant。 */
+        const auto args = call.arguments();
         if (!((method == "GetAll" && call.signature() == "s") || (method == "Get" && call.signature() == "ss") ||
               (method == "Set" && call.signature() == "ssv")))
             return reject(call);
@@ -296,7 +298,7 @@ struct Mpris::Listener final : QDBusVirtualObject
             };
             if (auto command{kCommands.constFind(method)}; command != kCommands.cend())
                 return call.signature().isEmpty() ? submit(call, {.action_ = command.value()}) : reject(call);
-            const auto args{call.arguments()};
+            const auto args = call.arguments();
             if (method == "Seek")
                 return call.signature() == "x" ? submit(call, {.action_ = Seek, .microseconds_ = args[0].toLongLong()})
                                                : reject(call);
