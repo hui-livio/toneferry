@@ -104,8 +104,16 @@ def queue_rows(database, count):
     return rows if len(rows) == count else None
 
 
-def exercise_playback(primary, launch, database, first, second):
+def exercise_playback(primary, launch, database, first, second, launch_env):
     wait_for(primary, database.is_file, "profile database")
+    # Direct clients bypass CLI preflight. A bad tail must not commit even the valid head.
+    # The following valid request is a FIFO barrier for the asynchronous import.
+    raw = subprocess.run(
+        ["dbus-send", "--session", "--print-reply", "--dest=" + SERVICE,
+         "/" + SERVICE.replace(".", "/"), SERVICE + ".OpenFiles",
+         "array:string:" + first.as_uri() + "," + (first.parent / "fake.flac").as_uri()],
+        env=launch_env, capture_output=True, timeout=5)
+    check(raw.returncode == 0, "the valid URI batch was not admitted for media verification")
     launch([first.as_uri(), second.as_uri(), str(first)])
     rows = wait_for(primary, lambda: queue_rows(database, 2), "first batch")
     check([(title, current) for _, title, current in rows] == [(first.name, 1), (second.name, 0)],
@@ -142,16 +150,28 @@ def run(args, root):
         check_output(process.stdout + process.stderr)
         check(process.returncode == 0 if success else process.returncode > 0, "unexpected launcher exit status")
 
+    target = root / "different"
+    (target / "sub").mkdir(parents=True)
+    shutil.copyfile(args.sample, target / first.name)
+    link = media / "link"
+    link.symlink_to(target / "sub", target_is_directory=True)
+    ambiguous = link / ".." / first.name
     invalid = [["--unknown"], ["--new-instance"], ["--open"], ["https://private.invalid/file.flac"],
                ["file://private.invalid" + first.as_posix()], [first.as_uri() + "?x=1"],
                [first.as_uri() + "#fragment"], [first.as_uri() + "%00"], [str(wrong)], [str(fake)],
-               [first.as_uri(), fake.as_uri()]]
+               [first.as_uri(), fake.as_uri()], [str(ambiguous)], [ambiguous.as_uri()],
+               [ambiguous.as_uri().replace("/../", "/%2e%2e/")], [str(media / "missing" / ".." / first.name)],
+               [first.as_uri()] * 129]
     for case, argv in enumerate(invalid):
         try:
             invoke(argv, success=False)
         except AssertionError as error:
             raise AssertionError(f"invalid case {case}: {error}") from error
         check(not profile.exists(), f"invalid case {case} created persistent state")
+
+    for flag in ("--version", "--help"):
+        invoke([flag])
+        check(not profile.exists(), "information command created a profile")
 
     with (root / "output").open("w+b") as output:
         primary = subprocess.Popen([args.launcher], cwd=root, env=env, stdout=output, stderr=subprocess.STDOUT)
@@ -179,7 +199,7 @@ def run(args, root):
             launch([])
             launch([], success=False, bus=False)
             if args.playback:
-                exercise_playback(primary, launch, database, first, second)
+                exercise_playback(primary, launch, database, first, second, env)
         finally:
             if primary.poll() is None:
                 primary.terminate()
@@ -193,6 +213,30 @@ def run(args, root):
     check(lock.stat().st_ino == inode, "lock inode replaced on exit")
     with lock.open("rb") as stream:
         check_lock(stream, False)
+
+    if args.playback:
+        # Restart the same profile with a relative filename, without a session bus.
+        with (root / "restart").open("w+b") as output:
+            restarted = subprocess.Popen([args.launcher, first.name], cwd=media,
+                                         env=dict(env, DBUS_SESSION_BUS_ADDRESS=NO_BUS),
+                                         stdout=output, stderr=subprocess.STDOUT)
+            try:
+                rows = wait_for(restarted, lambda: queue_rows(database, 4), "offline restart with a file")
+                check([title for _, title, current in rows if current] == [first.name], "wrong initial selection")
+                with no_new_connections(database):
+                    invoke([], success=False, bus=False)
+                with lock.open("rb") as stream:
+                    check_lock(stream, True)
+            finally:
+                restarted.terminate()
+                try:
+                    restarted.wait(timeout=4)
+                except subprocess.TimeoutExpired:
+                    restarted.kill()
+                    restarted.wait()
+                output.seek(0)
+                check_output(output.read())
+        check(lock.stat().st_ino == inode, "restart replaced the data-directory lock")
 
 
 def main():

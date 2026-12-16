@@ -63,11 +63,14 @@ domain::Result<std::vector<fs::path>> parse_files(const std::vector<std::string>
         {
             if (raw.front() == '-' || (!raw.starts_with('/') && raw.substr(0, raw.find('/')).contains(':')))
                 return invalid_input();
-            path = QDir::current().absoluteFilePath(value);
+            path = value;
         }
         if (!path.endsWith(QStringLiteral(".flac"), Qt::CaseInsensitive))
             return invalid_input();
-        fs::path file{QDir::cleanPath(path).toStdString()};
+        /* en: Keep every parent traversal until openat2 has checked the original components.
+         * Collapsing link/.. here could silently authorize a different file.
+         * zh_CN: 保留每个父目录分量，交由 openat2 核验原始路径。提前折叠 link/.. 可能误授权其他文件。 */
+        fs::path file{fs::absolute(path.toStdString())};
         if (!std::ranges::contains(files, file))
             files.push_back(std::move(file));
     }
@@ -79,8 +82,12 @@ domain::Result<std::vector<fs::path>> command_line(std::span<char*> arguments)
     std::vector<std::string> inputs;
     for (std::size_t i{}; i < arguments.size(); ++i)
     {
-        if (std::string_view{arguments[i]} == "--open" && ++i == arguments.size())
-            return invalid_input();
+        if (std::string_view{arguments[i]} == "--open")
+        {
+            ++i;
+            if (i == arguments.size())
+                return invalid_input();
+        }
         if (inputs.size() == Bus::kMaxFiles)
             return invalid_input();
         inputs.emplace_back(arguments[i]);
@@ -108,8 +115,8 @@ int forward(const fs::path& directory, const std::vector<fs::path>& files)
         uris.push_back(QUrl::fromLocalFile(QString::fromStdString(file.native())).toEncoded().toStdString());
     if (const auto status{Bus::forward(directory, uris)}; !status)
     {
-        std::cerr << "ToneFerry: could not confirm forwarding to the running instance (" << status.error().messageKey_
-                  << ")\n";
+        std::cerr << "ToneFerry: instanceLock.busy - could not confirm forwarding to the running instance ("
+                  << status.error().messageKey_ << ")\n";
         return EXIT_FAILURE;
     }
     return EXIT_SUCCESS;

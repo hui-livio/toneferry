@@ -719,7 +719,7 @@ void SettingsView::refresh_device_settings()
         break;
     case Interrupted:
         title   = text("Last output: %1").arg(name);
-        details = text("Audio interrupted. Reconnect and retry.");
+        details = text("Audio interrupted. Check the default output.");
         summary = text("Audio output: Interrupted");
         break;
     case Closed:
@@ -738,7 +738,7 @@ void SettingsView::refresh_device_settings()
         host_.openDevices_.setAccessibleDescription(summary);
         host_.openDevices_.setToolTip(summary);
         deviceGuidance_.setVisible(output != nullptr);
-        deviceGuidance_.setText(error ? text("If this persists, restart ToneFerry.")
+        deviceGuidance_.setText(error ? text("Restart ToneFerry to reopen the device.")
                                       : text("To switch devices, change the system default and restart ToneFerry."));
         /* en: A long error caption would squeeze the adjacent volume and full-screen controls at 200%.
            zh_CN: 200% 字号下，过长的错误文案会挤压相邻的音量和全屏控件。 */

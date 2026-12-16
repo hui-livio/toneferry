@@ -806,25 +806,56 @@ TEST_CASE("desktop serializes explicit open batches across first-frame commits",
     desktop::PlaybackViewModel playback{session};
     desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
     REQUIRE(shell.start());
-    REQUIRE(shell.open_files({}));
-    REQUIRE(shell.open_files({first, second}));
-    REQUIRE(shell.open_files({first}));
-    REQUIRE(wait_for([&] { return session.queue().size() == 3; }));
-    const auto rows{session.queue()};
-    CHECK(rows[0].title_ == "first.flac");
-    CHECK(rows[1].title_ == "first.flac");
-    CHECK(rows[0].id_ != rows[1].id_);
-    CHECK(rows[1].current_);
-    CHECK(rows[2].title_ == "second.flac");
-    CHECK(device.starts_ == 2);
-    REQUIRE(shell.open_files({second, directory / "removed.flac"}));
-    REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == arch::LocalPlaybackState::Failed; }));
-    CHECK(session.queue() == rows);
-    CHECK(device.starts_ == 2);
-    REQUIRE(shell.shutdown());
-    const auto late{shell.open_files({first})};
-    REQUIRE_FALSE(late);
-    CHECK(late.error().code_ == domain::ErrorCode::Busy);
+    SECTION("stop, disable and close discard batches waiting for the first frame")
+    {
+        device.blockFromFrame_ = 0;
+        device.block_          = true;
+        REQUIRE(shell.open_files({first}));
+        REQUIRE(shell.open_files({second}));
+        REQUIRE(wait_for([&] { return device.writes_ > 0; }));
+        const auto action{GENERATE("stopPlayback", "toggleLocalProvider", "close")};
+        CAPTURE(action);
+        if (std::string_view{action} != "close")
+        {
+            auto* button{playback_window()->findChild<QPushButton*>(QString::fromLatin1(action))};
+            REQUIRE(button);
+            REQUIRE(button->isEnabled());
+            button->click();
+            REQUIRE(wait_for([&] { return device.stops_ > 0; }));
+            device.block_ = false;
+            QTest::qWait(100);
+            CHECK(device.frames_ == 0);
+            CHECK(session.queue().empty());
+        }
+        REQUIRE(shell.shutdown());
+        CHECK(device.frames_ == 0);
+        return;
+    }
+    SECTION("consecutive batches preserve their entries and failed imports leave them intact")
+    {
+        REQUIRE(shell.open_files({}));
+        REQUIRE(shell.open_files({first, second}));
+        REQUIRE(shell.open_files({first}));
+        REQUIRE(wait_for([&] { return session.queue().size() == 3; }));
+        const auto rows{session.queue()};
+        CHECK(rows[0].title_ == "first.flac");
+        CHECK(rows[1].title_ == "first.flac");
+        CHECK(rows[0].id_ != rows[1].id_);
+        CHECK(rows[1].current_);
+        CHECK(rows[2].title_ == "second.flac");
+        CHECK(device.starts_ == 2);
+        const auto invalid{directory / "removed.flac"};
+        if (GENERATE(false, true))
+            std::ofstream{invalid} << "not a FLAC";
+        REQUIRE(shell.open_files({second, invalid}));
+        REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == arch::LocalPlaybackState::Failed; }));
+        CHECK(session.queue() == rows);
+        CHECK(device.starts_ == 2);
+        REQUIRE(shell.shutdown());
+        const auto late{shell.open_files({first})};
+        REQUIRE_FALSE(late);
+        CHECK(late.error().code_ == domain::ErrorCode::Busy);
+    }
 }
 
 TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting playback", "[desktop-local-lyrics]")
@@ -2936,6 +2967,7 @@ TEST_CASE("second desktop exits before creating a database")
     QProcess second;
     auto     environment{QProcessEnvironment::systemEnvironment()};
     environment.insert(QStringLiteral("XDG_DATA_HOME"), home.path());
+    environment.insert(QStringLiteral("DBUS_SESSION_BUS_ADDRESS"), QStringLiteral("unix:path=/dev/null"));
     second.setProcessEnvironment(environment);
     second.start(QStringLiteral(TONE_FERRY_DESKTOP_BINARY), {});
     REQUIRE(second.waitForFinished(5000));
@@ -4903,6 +4935,7 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
     devices->click();
     CHECK(name->text() == QStringLiteral("Last output: <Private headphones>"));
     CHECK(details->text().contains(QStringLiteral("interrupted")));
+    CHECK(guidance->text().contains(QStringLiteral("Restart ToneFerry")));
     CHECK_FALSE(details->text().contains(QStringLiteral("Hz")));
 
     REQUIRE(guidance->isVisible());

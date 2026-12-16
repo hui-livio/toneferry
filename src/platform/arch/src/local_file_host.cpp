@@ -332,6 +332,13 @@ private:
     off_t                                    position_{};
 };
 
+bool has_flac_marker(const OpenFile& file)
+{
+    std::array<char, 4> header{};
+    return ::pread(file.fd_.get(), header.data(), header.size(), 0) == 4 &&
+           std::string_view{header.data(), header.size()} == "fLaC";
+}
+
 class LocalFileHost final : public plugin::LocalMediaHost
 {
     struct Media
@@ -357,12 +364,14 @@ class LocalFileHost final : public plugin::LocalMediaHost
     };
 
 public:
-    explicit LocalFileHost(LocalAssetStore store = {}) : store_{std::move(store)}
+    explicit LocalFileHost(LocalAssetStore store = {}, bool requireFlac = false)
+        : store_{std::move(store)}, requireFlac_{requireFlac}
     {
     }
 
 private:
     LocalAssetStore                       store_;
+    bool                                  requireFlac_{};
     std::map<domain::Uuid::Bytes, Record> records_;
     std::mutex                            mutex_;
 
@@ -419,6 +428,11 @@ private:
         {
             return std::unexpected(std::move(file.error()));
         }
+        /* en: Only the first selection is decoded before commit. Validate each remaining file
+         * on the pinned descriptor before granting it, even when another bus client skipped CLI checks.
+         * zh_CN: 提交前只解码首曲。即使其他总线客户端跳过命令行预检，仍在授权前用已固定的描述符核验后续文件。 */
+        if (requireFlac_ && !has_flac_marker(*file))
+            return fail(Unsupported, "local_media.expected_flac", context);
         const domain::LocalAssetId    asset{domain::Uuid::random_v4()};
         plugin::LocalMediaDescription description{
             .asset_       = asset,
@@ -615,9 +629,7 @@ core::domain::Result<void> check_local_flac(const std::filesystem::path&        
     auto file{open_file(path, context)};
     if (!file)
         return std::unexpected{std::move(file.error())};
-    std::array<char, 4> header{};
-    if (::pread(file->fd_.get(), header.data(), header.size(), 0) != 4 ||
-        std::string_view{header.data(), header.size()} != "fLaC")
+    if (!has_flac_marker(*file))
         return fail(Unsupported, "local_media.expected_flac", context);
     return {};
 }
@@ -627,11 +639,11 @@ std::unique_ptr<core::plugin::LocalMediaHost> make_local_file_host()
     return std::make_unique<LocalFileHost>();
 }
 
-std::unique_ptr<core::plugin::LocalMediaHost> make_local_file_host(LocalAssetStore store)
+std::unique_ptr<core::plugin::LocalMediaHost> make_local_file_host(LocalAssetStore store, bool requireFlac)
 {
     if (!store.stage_ || !store.load_ || !store.revoked_ || !store.change_)
         throw std::invalid_argument("LocalFileHost requires a complete persistent store");
-    return std::make_unique<LocalFileHost>(std::move(store));
+    return std::make_unique<LocalFileHost>(std::move(store), requireFlac);
 }
 
 domain::Result<VersionedLocalMedia> snapshot_local_media(plugin::LocalMediaHost::ByteStream source,

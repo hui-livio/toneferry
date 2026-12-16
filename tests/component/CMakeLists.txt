@@ -131,6 +131,7 @@ if(TARGET toneferry_arch_instance_bus)
     toneferry_require_package(Qt6 qt6-base 6.8 COMPONENTS DBus)
     find_program(TONEFERRY_DBUS_RUN_SESSION dbus-run-session REQUIRED)
     add_executable(toneferry_instance_bus_tests instance_bus.cpp)
+    add_dependencies(toneferry_tests toneferry_instance_bus_tests)
     target_link_libraries(toneferry_instance_bus_tests PRIVATE toneferry_arch_instance_bus
         toneferry_arch_instance_lock Qt6::DBus Catch2::Catch2)
     toneferry_enable_warnings(toneferry_instance_bus_tests)

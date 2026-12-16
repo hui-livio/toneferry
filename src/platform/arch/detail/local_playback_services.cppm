@@ -132,9 +132,9 @@ public:
         };
     }
 
-    std::unique_ptr<plugin::LocalMediaHost> make_track_host(LocalFileLifetime lifetime) const
+    std::unique_ptr<plugin::LocalMediaHost> make_track_host(LocalFileLifetime lifetime, bool requireFlac = false) const
     {
-        return persists_selection(lifetime) ? make_local_file_host(assetStore_) : make_local_file_host();
+        return persists_selection(lifetime) ? make_local_file_host(assetStore_, requireFlac) : make_local_file_host();
     }
 
     bool persists_selection(LocalFileLifetime lifetime) const noexcept

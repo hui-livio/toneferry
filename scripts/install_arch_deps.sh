@@ -23,7 +23,7 @@ if (( EUID != 0 )); then
 fi
 "${pacman_cmd[@]}" -Syu --needed "${confirm[@]}" base-devel git cmake ninja clang llvm compiler-rt python \
     pkgconf util-linux util-linux-libs sqlite catch2 libsodium libzip libarchive \
-    qt6-base qt6-multimedia qt6-multimedia-ffmpeg ffmpeg libpipewire quickjs-ng curl \
+    dbus qt6-base qt6-multimedia qt6-multimedia-ffmpeg ffmpeg libpipewire quickjs-ng curl \
     noto-fonts noto-fonts-cjk
 
 git submodule update --init third_party/iguana third_party/ormpp

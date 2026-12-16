@@ -86,7 +86,7 @@ class AssetTest(unittest.TestCase):
             (folder / version / "local-provider.zip").write_bytes(source.read_bytes())
         with self.assertRaisesRegex(ValueError, "Unexpected"):
             audit.check_provider_stage(build, stage)
-        cache.write_text(key + str(source), encoding="utf-8")
+        cache.write_text(key + str(source) + "\nCMAKE_BUILD_TYPE:STRING=Release\n", encoding="utf-8")
         audit.check_provider_stage(build, stage)
         (installed / "2.0.0").mkdir()
         with self.assertRaisesRegex(ValueError, "inventory"):
@@ -108,6 +108,10 @@ class AssetTest(unittest.TestCase):
             audit.check_provider_stage(build, stage)
         (installed / "distributed").unlink()
         (installed / "distributed").symlink_to(version)
+        stale = built.parent / "Debug"
+        (stale / version).mkdir(parents=True)
+        (stale / "distributed").symlink_to(version)
+        (stale / version / "local-provider.zip").write_bytes(source.read_bytes())
         (built / "distributed").unlink()
         (built / "distributed").symlink_to("2.0.0")
         with self.assertRaisesRegex(ValueError, "build"):

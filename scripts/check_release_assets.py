@@ -65,7 +65,7 @@ def check_qrc(root, build):
         raise ValueError(f"Missing desktop resources: {sorted(remaining)}")
 
 
-def check_provider_stage(build, stage):
+def check_provider_stage(build, stage, config=None):
     """Check the Arch distribution tree against the configured input and Core-verified build output."""
     cache = (build / "CMakeCache.txt").read_text(encoding="utf-8")
     configured = re.search(r"^TONEFERRY_LOCAL_PROVIDER_ARCHIVE:FILEPATH=(.*)$", cache, re.MULTILINE)
@@ -100,10 +100,17 @@ def check_provider_stage(build, stage):
 
     # The selector is derived from the signed Manifest by Core. Never unpack the ZIP here.
     output = build / "src/ui/desktop/provider-stage"
-    for selector in (output / "distributed", *output.glob("*/distributed")):
-        if selector.is_symlink() and os.readlink(selector) == version:
-            if digest(selector.parent / version / "local-provider.zip") == expected:
-                return
+    if config is None:
+        configured_type = re.search(r"^CMAKE_BUILD_TYPE:STRING=(.*)$", cache, re.MULTILINE)
+        if not configured_type:
+            raise ValueError("Supply --config for a multi-configuration build")
+        config = configured_type[1]
+    if config and (Path(config).name != config or config == ".."):
+        raise ValueError("Unexpected build configuration")
+    selector = output / config / "distributed"
+    if selector.is_symlink() and os.readlink(selector) == version:
+        if digest(selector.parent / version / "local-provider.zip") == expected:
+            return
     raise ValueError("Provider version or archive differs from the verified build")
 
 
@@ -136,6 +143,7 @@ def check_stage(root, stage, fluent, iguana):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, help="full desktop build directory (generated Qt inputs)")
+    parser.add_argument("--config", help="configuration used for a multi-configuration build")
     parser.add_argument("--stage", type=Path, help="staged Arch DESTDIR with prefix /usr")
     parser.add_argument("--fluent-licenses", type=Path, default=Path("/usr/share/licenses/FluentQt"))
     parser.add_argument("--iguana-license", type=Path, default=ROOT / "third_party/iguana/LICENSE")
@@ -147,7 +155,7 @@ def main():
         if args.stage:
             check_stage(ROOT, args.stage, args.fluent_licenses, args.iguana_license)
             if args.build:
-                check_provider_stage(args.build, args.stage)
+                check_provider_stage(args.build, args.stage, args.config)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, ET.ParseError) as error:
         sys.exit(f"Asset audit failed: {error}")
     print("Asset audit passed for the requested inputs. Provider signature and runtime checks are separate.")

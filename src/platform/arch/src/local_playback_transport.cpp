@@ -468,7 +468,7 @@ app::Status LocalPlaybackSession::Impl::submit(std::shared_ptr<Track>           
              * 首帧回执在同一事务中提交有序的资产标识。 */
             for (auto& path : std::exchange(track->followingFiles_, {}))
             {
-                auto       host{services_.make_track_host(LocalFileLifetime::UserSelection)};
+                auto       host{services_.make_track_host(LocalFileLifetime::UserSelection, true)};
                 const auto name{path.filename().string()};
                 auto       grant{host->authorize({std::move(path), name, std::nullopt}, current)};
                 if (!grant)
