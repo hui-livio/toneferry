@@ -102,6 +102,11 @@ public:
     {
         if (startup || snapshot.queue_.playbackItem_ != state_.snapshot_.queue_.playbackItem_)
             saved_ = startup && snapshot.state_ == Phase::Paused ? Saved::Ready : Saved::None;
+        /* en: A media key can resume the restored item directly through the session. Consume
+         * the same opening transition as the UI so a second click cannot start it again.
+         * zh_CN: 媒体键可直接通过会话续播恢复项。按界面同样的打开状态收起重播入口，避免重复启动。 */
+        if (saved_ == Saved::Ready && snapshot.state_ == Phase::Opening)
+            saved_ = Saved::Resuming;
         /* en: Only a failed checkpoint open offers a retry from zero. A later failure after PCM is a new error.
          * zh_CN: 只有从检查点打开失败才提供从头重试；接受 PCM 后的失败是另一次错误。 */
         if (saved_ == Saved::Resuming && snapshot.state_ == Phase::Failed)

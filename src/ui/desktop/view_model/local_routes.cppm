@@ -85,7 +85,8 @@ enum class HomeAction
     ContinueSaved,
     OpenQueue,
     EnableSource,
-    RepairSource
+    RepairSource,
+    RetryDisable
 };
 
 /** en: One owner-thread Home projection; recent rows are present only while history is enabled.
@@ -94,16 +95,16 @@ struct HomeViewModel
 {
     std::vector<core::domain::LocalLibraryTrack> recent_;
 
-    /** en: Saved playback wins over a nonempty queue; a disabled/unavailable provider takes precedence over either.
-     * zh_CN: 可恢复的播放优先于已有队列，停用或不可用的音源优先于两者。 */
+    /** en: Saved playback wins over a nonempty queue; provider recovery takes precedence over both. Retry disable only after a rejected disable operation.
+     * zh_CN: 可恢复的播放优先于已有队列，音源恢复优先于两者。只有停用失败时才提示重试停用。 */
     [[nodiscard]] HomeAction action(core::application::PluginViewState source, const PlaybackViewState& state,
-                                    bool hasRows) const noexcept
+                                    bool hasRows, bool retryDisable = false) const noexcept
     {
         using enum core::application::PluginViewState;
         if (source == Disabled || source == Enabling || source == Disabling)
             return HomeAction::EnableSource;
         if (source != Enabled)
-            return HomeAction::RepairSource;
+            return retryDisable ? HomeAction::RetryDisable : HomeAction::RepairSource;
         if (state.primary_ == PlaybackAction::PlayFromStart)
             return HomeAction::ContinueSaved;
         if (hasRows && !state.snapshot_.queue_.playbackItem_)
