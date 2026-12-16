@@ -87,6 +87,11 @@ public:
         return mock_.default_device();
     }
 
+    std::string opened_device_name() const override
+    {
+        return deviceName_;
+    }
+
     domain::Result<audio::PcmFormat> open(audio::DeviceSelection route, audio::PcmFormat format) override
     {
         return mock_.open(std::move(route), format);
@@ -180,6 +185,7 @@ public:
         return write;
     }
 
+    std::string                      deviceName_;
     bool                             manualDrain_{};
     bool                             estimatedTiming_{};
     mutable std::atomic<std::size_t> consume_{};
@@ -4803,6 +4809,162 @@ TEST_CASE("desktop settings categories expose keyboard focus and accessible sele
     QTest::keyClick(devices, Qt::Key_Comma, Qt::ControlModifier);
     checkFocus(diagnostics);
     REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("desktop output settings distinguish startup failure, interrupted playback and closed output",
+          "[desktop-settings]")
+{
+    const bool noDevice{GENERATE(false, true)};
+    CAPTURE(noDevice);
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    output->deviceName_ = "<Private headphones>";
+    auto*                                recording{output.get()};
+    std::unique_ptr<audio::IAudioOutput> device;
+    if (noDevice)
+        device =
+            std::make_unique<audio::test::MockAudioOutput>(200'000, std::vector<std::size_t>{}, audio::DeviceList{});
+    else
+        device = std::move(output);
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(device),
+                                       directory.path().toStdString()};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    const auto                 started{shell.start()};
+    REQUIRE(started.has_value() == !noDevice);
+    auto* window{playback_window()};
+    REQUIRE(window);
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    auto* devices{window->findChild<QPushButton*>(QStringLiteral("openOutputSettings"))};
+    auto* diagnostics{window->findChild<QPushButton*>(QStringLiteral("diagnosticsCategory"))};
+    auto* copy{window->findChild<QPushButton*>(QStringLiteral("diagnosticsCopy"))};
+    auto* name{window->findChild<QLabel*>(QStringLiteral("settingsOpenedOutput"))};
+    auto* details{window->findChild<QLabel*>(QStringLiteral("settingsOutputDetails"))};
+    auto* summaryStatus{window->findChild<QLabel*>(QStringLiteral("diagnosticsOutputStatus"))};
+    auto* guidance{window->findChild<QLabel*>(QStringLiteral("settingsOutputGuidance"))};
+    REQUIRE((summaryStatus && guidance));
+    auto* sample{window->findChild<QPushButton*>(QStringLiteral("playSample"))};
+    auto* stop{window->findChild<QPushButton*>(QStringLiteral("stopPlayback"))};
+    REQUIRE((devices && diagnostics && copy && name && details && sample && stop));
+    const auto checkSummary{[&](const QString& expected) {
+        CAPTURE(expected.toStdString());
+        auto* accessible{QAccessible::queryAccessibleInterface(devices)};
+        REQUIRE(accessible);
+        CHECK(accessible->text(QAccessible::Description).toStdString() == expected.toStdString());
+        CHECK(summaryStatus->text().toStdString() == expected.toStdString());
+        CHECK(devices->toolTip().toStdString() == expected.toStdString());
+        diagnostics->click();
+        REQUIRE(copy->isVisible());
+        if (QApplication::platformName() == QStringLiteral("offscreen"))
+        {
+            copy->click();
+            const auto summary{QApplication::clipboard()->text()};
+            CHECK(summary.section(QLatin1Char{'\n'}, 2, 2).toStdString() == expected.toStdString());
+            CHECK_FALSE(summary.contains(QStringLiteral("Private headphones")));
+            CHECK_FALSE(summary.contains(QStringLiteral("test.")));
+        }
+    }};
+    window->resize(960, 600);
+    if (!noDevice)
+    {
+        auto* scale{window->findChild<QComboBox*>(QStringLiteral("fontScale"))};
+        REQUIRE(scale);
+        scale->setFocus();
+        QTest::keyClick(scale, Qt::Key_End);
+        REQUIRE(wait_for([&] { return session.font_scale() == 200 && scale->isEnabled(); }));
+    }
+    devices->click();
+    REQUIRE(name->isVisible());
+    if (noDevice)
+    {
+        REQUIRE(started.error().code_ == domain::ErrorCode::AudioDeviceUnavailable);
+        CHECK_FALSE(sample->isEnabled());
+        CHECK(name->text() == QStringLiteral("Could not open the default output"));
+        CHECK(details->text().contains(QStringLiteral("restart ToneFerry")));
+        CHECK_FALSE(guidance->isVisible());
+        checkSummary(QStringLiteral("Audio output: Unavailable at startup"));
+        return;
+    }
+
+    REQUIRE(name->textFormat() == Qt::PlainText);
+    CHECK(name->text() == QStringLiteral("Opened output: <Private headphones>"));
+    CHECK(details->text().contains(QStringLiteral("Hz")));
+    checkSummary(QStringLiteral("Audio output: Opened"));
+    const int deviceWidth{devices->minimumSizeHint().width()};
+    recording->block_ = true;
+    sample->click();
+    REQUIRE(wait_for([&] { return recording->frames_ > 0; }));
+    recording->failWrites_ = true;
+    REQUIRE(wait_for([&] { return sample->isEnabled() && devices->minimumSizeHint().width() > deviceWidth; }));
+    checkSummary(QStringLiteral("Audio output: Interrupted"));
+    devices->click();
+    CHECK(name->text() == QStringLiteral("Last output: <Private headphones>"));
+    CHECK(details->text().contains(QStringLiteral("interrupted")));
+    CHECK_FALSE(details->text().contains(QStringLiteral("Hz")));
+
+    REQUIRE(guidance->isVisible());
+    auto* choices{window->findChild<QButtonGroup*>(QStringLiteral("settingsThemeChoices"))};
+    auto* volume{window->findChild<QSlider*>(QStringLiteral("playbackVolume"))};
+    auto* expand{window->findChild<QPushButton*>(QStringLiteral("openFullscreenPlayback"))};
+    REQUIRE((choices && volume && expand));
+    using Theme = domain::AppearanceTheme;
+    for (const auto theme : {Theme::Light, Theme::Dark, Theme::HighContrast})
+    {
+        auto* tile{choices->button(static_cast<int>(theme))};
+        REQUIRE(tile);
+        tile->click();
+        REQUIRE(wait_for(
+            [&] { return tile->isEnabled() && session.appearance() && session.appearance()->theme_ == theme; }));
+        QApplication::processEvents();
+        REQUIRE(window->size() == QSize(960, 600));
+        for (auto* control : std::array<QWidget*, 3>{devices, expand, volume})
+        {
+            CAPTURE(control->objectName().toStdString());
+            CHECK(control->width() >= control->minimumSizeHint().width());
+            CHECK(control->visibleRegion().boundingRect() == control->rect());
+        }
+        for (auto* line : {name, details, guidance})
+        {
+            CAPTURE(line->objectName().toStdString(), line->width(), line->height(),
+                    line->heightForWidth(line->width()));
+            CHECK(QTest::qWaitFor([&] { return line->height() >= line->heightForWidth(line->width()); }, 500));
+        }
+        const auto capture{qEnvironmentVariable("TONEFERRY_TEST_DEVICE_CAPTURE")};
+        if (!capture.isEmpty())
+            REQUIRE(window->grab().save(QStringLiteral("%1-%2.png").arg(capture).arg(static_cast<int>(theme))));
+        const auto visible{QTest::qWaitFor(
+            [&] {
+                return details->visibleRegion().boundingRect() == details->rect() &&
+                       guidance->visibleRegion().boundingRect() == guidance->rect();
+            },
+            500)};
+        for (const auto* label : {details, guidance})
+        {
+            CAPTURE(label->objectName().toStdString(), label->height(), label->visibleRegion().boundingRect().height(),
+                    label->width(), label->visibleRegion().boundingRect().width());
+            CHECK(visible);
+        }
+    }
+
+    recording->frames_     = 0;
+    recording->failWrites_ = false;
+    sample->click();
+    REQUIRE(wait_for([&] { return recording->frames_ > 0 && devices->minimumSizeHint().width() == deviceWidth; }));
+    CHECK(name->text() == QStringLiteral("Opened output: <Private headphones>"));
+    CHECK(details->text().contains(QStringLiteral("Hz")));
+    checkSummary(QStringLiteral("Audio output: Opened"));
+    recording->failStop_ = true;
+    stop->click();
+    REQUIRE(wait_for([&] { return recording->closed_ && devices->minimumSizeHint().width() > deviceWidth; }));
+    devices->click();
+    CHECK_FALSE(sample->isEnabled());
+    CHECK(name->text() == QStringLiteral("Audio output closed"));
+    CHECK(details->text().contains(QStringLiteral("restart ToneFerry")));
+    CHECK_FALSE(guidance->isVisible());
+    checkSummary(QStringLiteral("Audio output: Closed"));
 }
 
 TEST_CASE("desktop diagnostics checks storage and copies only summary fields", "[desktop-settings]")
