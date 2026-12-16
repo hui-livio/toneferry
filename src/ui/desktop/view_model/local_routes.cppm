@@ -8,8 +8,9 @@ import ToneFerry.UI.Desktop.PlaybackViewModel;
 
 export namespace tone_ferry::ui::desktop
 {
-/** en: Owner-thread write gate for font and appearance changes. The session owns committed values.
- * zh_CN: 字体与外观变更共用的拥有者线程写入入口。已提交值由会话持有。 */
+/** en: Owner-thread projection for device status and shared write gate for appearance preferences.
+ * The session owns the output route and committed values.
+ * zh_CN: 在拥有者线程投影设备状态并协调外观偏好写入。输出路由和已提交值由会话持有。 */
 class SettingsViewModel
 {
 public:
@@ -21,6 +22,32 @@ public:
         Conflict,
         Failed
     };
+
+    /** en: Name-free status shared by device settings, accessibility and diagnostic exports.
+     * zh_CN: 设备设置、无障碍反馈和导出诊断共用的状态，不含设备名。 */
+    enum class OutputState
+    {
+        NotOpened,
+        Opened,
+        StartupFailed,
+        Interrupted,
+        Closed
+    };
+
+    /** en: Use one delivered snapshot. After a failure the bound route is historical, even if
+     * the session still exposes its name. A closed output cannot be retried in this session.
+     * zh_CN: 使用同一次交付的快照。故障后即使会话仍提供名称，也只代表此前的路由。
+     * 已关闭的输出不能在本会话中重试。 */
+    [[nodiscard]] static OutputState output_state(bool started, bool unavailable,
+                                                  const core::application::OpenAudioOutput* route) noexcept
+    {
+        using enum OutputState;
+        if (!unavailable)
+            return route ? Opened : NotOpened;
+        if (!started)
+            return StartupFailed;
+        return route ? Interrupted : Closed;
+    }
 
     /** en: Reserve the shared write slot only for a changed, loaded scale. Pair acceptance with finish().
      * zh_CN: 仅在已加载的比例发生变化时占用共享写入槽。受理后须调用 finish()。 */
