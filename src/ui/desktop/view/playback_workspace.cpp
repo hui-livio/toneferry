@@ -597,7 +597,11 @@ void LocalPlaybackView::arrange_player_columns()
     }};
     const int  columnWidth{title_.minimumWidth() + extra * weights.front() / 10};
     const bool stacked{extra < 0 || !fits(columnWidth)};
-    const int  available{stacked ? innerWidth - widths.front() + title_.minimumWidth() : columnWidth};
+    /* en: Before Fluent lays out its content host, the provisional width may leave no title
+       space. The label cannot shrink below its minimum, even during this first measurement.
+       zh_CN: Fluent 内容区首次布局前，临时宽度可能没有给标题留出空间。
+       即使在这次预测量中，标题也不会缩到标签的最小宽度以下。 */
+    const int  available{stacked ? title_.minimumWidth() + std::max(0, innerWidth - widths.front()) : columnWidth};
     const auto shown{stacked && !fits(available) ? metrics.elidedText(trackTitle_, Qt::ElideRight, available)
                                                  : trackTitle_};
     if (shown != title_.text())

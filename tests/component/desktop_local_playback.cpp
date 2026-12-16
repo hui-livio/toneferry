@@ -382,6 +382,7 @@ bool run(bool realDevice, bool failStop = false)
     {
         return false;
     }
+    CHECK(title->text() == QStringLiteral("No track playing"));
     if (failStop)
     {
         recording->block_ = true;
