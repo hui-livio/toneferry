@@ -20,7 +20,6 @@
 #include <QKeySequence>
 #include <QLabel>
 #include <QListWidget>
-#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPointer>
 #include <QPropertyAnimation>
@@ -34,6 +33,7 @@
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QStackedWidget>
+#include <QStringListModel>
 #include <QStyle>
 #include <QStyleHints>
 #include <QStyleOptionSlider>
@@ -41,8 +41,10 @@
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <FluentQt/components/collections/ListView.h>
 
 #include <FluentQt/components/basicinput/Button.h>
+#include <FluentQt/components/basicinput/CheckBox.h>
 #include <FluentQt/components/basicinput/ComboBox.h>
 #include <FluentQt/components/basicinput/RadioButton.h>
 #include <FluentQt/components/foundation/ThemeRegistry.h>

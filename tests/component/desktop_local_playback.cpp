@@ -23,7 +23,6 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
-#include <QMessageBox>
 #include <QProcess>
 #include <QProxyStyle>
 #include <QPushButton>
@@ -40,6 +39,8 @@
 #include <catch2/catch_session.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <FluentQt/components/collections/ListView.h>
+#include <FluentQt/components/dialogs_flyouts/ContentDialog.h>
 #include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/foundation/ThemeRegistry.h>
 #include <FluentQt/components/layout/Card.h>
@@ -1315,7 +1316,7 @@ TEST_CASE("UI-14 keeps navigation and inline volume usable across desktop breakp
     auto* pause{frame->findChild<QPushButton*>(QStringLiteral("pausePlayback"))};
     auto* title{frame->findChild<QLabel*>(QStringLiteral("playbackTitle"))};
     auto* library{window->findChild<QPushButton*>(QStringLiteral("openLocalLibrary"))};
-    auto* recent{window->findChild<QListWidget*>(QStringLiteral("localRecentPlays"))};
+    auto* recent{window->findChild<fluent::collections::ListView*>(QStringLiteral("localRecentPlays"))};
     auto* add{window->findChild<QPushButton*>(QStringLiteral("addLocalFavorite"))};
     auto* clear{window->findChild<QPushButton*>(QStringLiteral("clearPlayHistory"))};
     REQUIRE((open && pause && title && library && recent && add && clear));
@@ -1351,7 +1352,7 @@ TEST_CASE("UI-14 keeps navigation and inline volume usable across desktop breakp
             CHECK(title->height() >= title->heightForWidth(title->width()));
         }
         library->click();
-        REQUIRE(wait_for([&] { return recent->count() == 1 && add->isEnabled() && clear->isEnabled(); }));
+        REQUIRE(wait_for([&] { return recent->model()->rowCount() == 1 && add->isEnabled() && clear->isEnabled(); }));
         QApplication::processEvents();
         CHECK(recent->viewport()->height() >= recent->sizeHintForRow(0));
         for (auto* action : {add, clear})
@@ -3148,7 +3149,7 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
     auto*      play{button("playLocalFavorite")};
     auto*      replace{button("reselectLocalFavorite")};
     auto*      history{widget(std::type_identity<QCheckBox>{}, "recordPlayHistory")};
-    auto*      recent{widget(std::type_identity<QListWidget>{}, "homeRecentPlays")};
+    auto*      recent{widget(std::type_identity<fluent::collections::ListView>{}, "homeRecentPlays")};
     pages->setCurrentIndex(2);
     REQUIRE(wait_for([&] { return favorite->isEnabled(); }));
     auto* search{widget(std::type_identity<QLineEdit>{}, "desktopSearch")};
@@ -3167,7 +3168,7 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
     REQUIRE(wait_for([&] { return list->count() == 1 && history->isEnabled(); }));
     CHECK(hasFavorite());
     pages->setCurrentIndex(0);
-    REQUIRE(wait_for([&] { return recent->isVisible() && recent->count() == 1; }));
+    REQUIRE(wait_for([&] { return recent->isVisible() && recent->model()->rowCount() == 1; }));
     pages->setCurrentIndex(2);
     REQUIRE(wait_for([&] { return list->count() == 1 && history->isEnabled(); }));
     history->click();
@@ -3314,7 +3315,7 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
     auto* addFavorite{library->findChild<QPushButton*>(QStringLiteral("addLocalFavorite"))};
     auto* removeFavorite{library->findChild<QPushButton*>(QStringLiteral("removeLocalFavorite"))};
     auto* favorites{library->findChild<QListWidget*>(QStringLiteral("localFavorites"))};
-    auto* recent{library->findChild<QListWidget*>(QStringLiteral("localRecentPlays"))};
+    auto* recent{library->findChild<fluent::collections::ListView*>(QStringLiteral("localRecentPlays"))};
     auto* record{library->findChild<QCheckBox*>(QStringLiteral("recordPlayHistory"))};
     auto* clear{library->findChild<QPushButton*>(QStringLiteral("clearPlayHistory"))};
     REQUIRE((openLibrary && openFile && playSample && addFavorite && removeFavorite && favorites && recent && record &&
@@ -3326,7 +3327,7 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
         REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
         QTest::mouseClick(openLibrary, Qt::LeftButton);
         REQUIRE(wait_for([&] { return library->isVisible() && record->isEnabled(); }));
-        CHECK(recent->count() == 0);
+        CHECK(recent->model()->rowCount() == 0);
         CHECK_FALSE(addFavorite->isEnabled());
         pages->setCurrentIndex(0);
 
@@ -3334,10 +3335,10 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
         REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
         QTest::mouseClick(openLibrary, Qt::LeftButton);
         REQUIRE(wait_for([&] { return library->isVisible() && addFavorite->isEnabled(); }));
-        REQUIRE(recent->count() == 1);
+        REQUIRE(recent->model()->rowCount() == 1);
         QTest::mouseClick(addFavorite, Qt::LeftButton);
         REQUIRE(wait_for([&] { return favorites->count() == 1 && record->isEnabled(); }));
-        CHECK(favorites->item(0)->text() == recent->item(0)->text());
+        CHECK(favorites->item(0)->text() == recent->model()->index(0, 0).data().toString());
         CHECK_FALSE(addFavorite->isEnabled());
         REQUIRE(record->isChecked());
         QTest::keyClick(record, Qt::Key_Space);
@@ -3357,21 +3358,40 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
         REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
         QTest::mouseClick(openLibrary, Qt::LeftButton);
         REQUIRE(wait_for([&] { return library->isVisible() && record->isEnabled(); }));
-        CHECK(recent->count() == 1);
+        CHECK(recent->model()->rowCount() == 1);
 
         QTest::mouseClick(clear, Qt::LeftButton);
-        auto* confirmation{library->findChild<QMessageBox*>()};
+        using Dialog = fluent::dialogs_flyouts::ContentDialog;
+        auto* confirmation{window->findChild<Dialog*>("historyConfirmation")};
         REQUIRE(confirmation);
-        REQUIRE(confirmation->defaultButton() == confirmation->button(QMessageBox::No));
-        QTest::keyClick(confirmation, Qt::Key_Escape);
-        REQUIRE(wait_for([&] { return !library->findChild<QMessageBox*>(); }));
-        CHECK(recent->count() == 1);
+        REQUIRE(confirmation->defaultButton() == Dialog::Close);
+        REQUIRE(wait_for([&] { return confirmation->isVisible() && confirmation->focusWidget(); }));
+        auto* cancel{qobject_cast<QPushButton*>(confirmation->focusWidget())};
+        REQUIRE(cancel);
+        REQUIRE(cancel->text() == confirmation->closeButtonText());
+        QTest::keyClick(cancel, Qt::Key_Return);
+        REQUIRE(wait_for([&] { return !window->findChild<Dialog*>("historyConfirmation"); }));
+        CHECK(recent->model()->rowCount() == 1);
         QTest::mouseClick(clear, Qt::LeftButton);
-        confirmation = library->findChild<QMessageBox*>();
+        confirmation = window->findChild<Dialog*>("historyConfirmation");
         REQUIRE(confirmation);
-        QTest::mouseClick(confirmation->button(QMessageBox::Yes), Qt::LeftButton);
+        QTest::keyClick(confirmation, Qt::Key_Escape);
+        REQUIRE(wait_for([&] { return !window->findChild<Dialog*>("historyConfirmation"); }));
+        CHECK(recent->model()->rowCount() == 1);
+        QTest::mouseClick(clear, Qt::LeftButton);
+        confirmation = window->findChild<Dialog*>("historyConfirmation");
+        REQUIRE(confirmation);
+        clear->click();
+        REQUIRE(window->findChildren<Dialog*>("historyConfirmation").size() == 1);
+        QPushButton* accept{};
+        for (auto* button : confirmation->findChildren<QPushButton*>())
+            if (button->text() == confirmation->primaryButtonText())
+                accept = button;
+        REQUIRE(accept);
+        REQUIRE(wait_for([&] { return accept->isVisible() && accept->isEnabled(); }));
+        QTest::mouseClick(accept, Qt::LeftButton);
         REQUIRE(wait_for([&] { return !clear->isEnabled() && record->isEnabled(); }));
-        CHECK(recent->count() == 0);
+        CHECK(recent->model()->rowCount() == 0);
         REQUIRE(favorites->count() == 1);
         favorites->setCurrentRow(0);
         REQUIRE(removeFavorite->isEnabled());
@@ -3760,7 +3780,8 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
         /* en: Fluent widgets share base classes with native controls. Only explicit fallbacks
            should receive the window's type-specific style rules.
            zh_CN: Fluent 控件与原生控件共享基类，窗口中的类型样式只能命中明确保留的回退控件。 */
-        for (const auto* id : {"desktopBrand", "settingsFontScale", "settingsReducedMotion", "fullscreenLyricsSize"})
+        for (const auto* id :
+             {"desktopBrand", "settingsFontScale", "settingsReducedMotion", "fullscreenLyricsSize", "playbackShuffle"})
         {
             CAPTURE(id);
             auto* control{window->findChild<QWidget*>(QString::fromLatin1(id))};
@@ -3768,7 +3789,7 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
             control->ensurePolished();
             CHECK_FALSE(control->testAttribute(Qt::WA_StyleSheetTarget));
         }
-        for (const auto* id : {"localPlaybackQueue", "playbackRepeat", "playbackShuffle"})
+        for (const auto* id : {"localPlaybackQueue", "playbackRepeat"})
         {
             CAPTURE(id);
             auto* control{window->findChild<QWidget*>(QString::fromLatin1(id))};
@@ -3827,6 +3848,14 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
     REQUIRE(appMenu->isVisible());
     CHECK(appMenu->actions().last()->text() == QStringLiteral("Quit"));
     appMenu->close();
+    REQUIRE(appMenu->actions().size() == 4);
+    appMenu->actions().at(1)->trigger();
+    using Dialog = fluent::dialogs_flyouts::ContentDialog;
+    auto* about{window->findChild<Dialog*>()};
+    REQUIRE(about);
+    CHECK(about->title() == QStringLiteral("About ToneFerry"));
+    QTest::keyClick(about, Qt::Key_Escape);
+    REQUIRE(wait_for([&] { return !window->findChild<Dialog*>(); }));
     auto* add{window->findChild<QPushButton*>(QStringLiteral("addLocalToQueue"))};
     auto* list{window->findChild<QListWidget*>(QStringLiteral("localPlaybackQueue"))};
     REQUIRE((add && list));

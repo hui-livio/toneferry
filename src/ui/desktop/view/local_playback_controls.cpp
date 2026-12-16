@@ -20,7 +20,6 @@
 #include <QKeySequence>
 #include <QLabel>
 #include <QListWidget>
-#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPointer>
 #include <QPropertyAnimation>
@@ -34,6 +33,7 @@
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QStackedWidget>
+#include <QStringListModel>
 #include <QStyle>
 #include <QStyleHints>
 #include <QStyleOptionButton>
@@ -42,8 +42,10 @@
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <FluentQt/components/collections/ListView.h>
 
 #include <FluentQt/components/basicinput/Button.h>
+#include <FluentQt/components/basicinput/CheckBox.h>
 #include <FluentQt/components/basicinput/ComboBox.h>
 #include <FluentQt/components/basicinput/RadioButton.h>
 #include <FluentQt/components/foundation/MotionPolicy.h>
@@ -169,12 +171,10 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVis
             "QFrame#shellHeader { background:%1; border:0; border-bottom:1px solid %2; }"
             "QFrame#workspaceNavigation { background:%1; border:0; border-right:1px solid %2; }"
             "QFrame#playbackControls { background:%1; border:0; border-top:1px solid %2; }"
-            "QFrame[toneferryCard=\"true\"] { background:%1; border:1px solid %2; border-radius:16px; }"
             "QTabWidget#localRoutes::pane { border:0; }"
             "QListWidget[toneferryFallback=\"true\"] { background:%1; border:1px solid %2; border-radius:8px; }"
             "QListWidget[toneferryFallback=\"true\"]::item { padding:5px 8px; }"
             "QLabel[toneferryHeroArtwork=\"true\"] { background:%3; border-radius:16px; }"
-            "QFrame#settingsDivider { background:%2; }"
             "QFrame[toneferryThemeTile=\"true\"] { background:%3; border:2px solid %6; border-radius:10px; }"
             "QFrame[toneferryThemeTile=\"true\"]:hover { background:%1; }"
             "QFrame[toneferryThemeTile=\"true\"][toneferrySelected=\"true\"] { border-color:%4; }"
@@ -207,7 +207,7 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVis
             "QWidget#settingsContent { "
             "background:%1; }"
             "QLabel[toneferryFallback=\"true\"], "
-            "QCheckBox[toneferryFallback=\"true\"], QListWidget[toneferryFallback=\"true\"], "
+            "QListWidget[toneferryFallback=\"true\"], "
             "QPushButton[toneferryRoute=\"true\"] { color:%2; }"
             "QLabel[toneferryMuted=\"true\"] { color:%3; }"
             "QPushButton[toneferryRoute=\"true\"]:checked { color:%4; }"
@@ -217,12 +217,9 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVis
             "selection-background-color:%4; selection-color:%7; "
             "}"
             "QComboBox[toneferryFallback=\"true\"]:focus { border:1px solid %8; }"
-            "QCheckBox[toneferryFallback=\"true\"]::indicator:unchecked { border:1px solid %3; border-radius:3px; "
-            "background:%5; }"
-            "QCheckBox[toneferryFallback=\"true\"]::indicator:unchecked:focus { border-color:%8; }"
             "QListWidget#fullscreenQueueList::item:selected { background:%4; color:%7; }"
             "QListWidget#fullscreenQueueList:focus { border-color:%8; }"
-            "QComboBox[toneferryFallback=\"true\"]:disabled, QCheckBox[toneferryFallback=\"true\"]:disabled { "
+            "QComboBox[toneferryFallback=\"true\"]:disabled { "
             "color:%3; }")
             .arg(background.name(), foreground.name(), secondary.name(), accent.name(), surface.name(), border.name(),
                  onAccent.name(), focus.name());
@@ -233,13 +230,6 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVis
             "solid %3; color:%4; }"
             "QWidget#localPlaybackWindow[accessibilityMode=\"true\"] QPushButton[toneferryRoute=\"true\"]:focus { "
             "border:2px solid %5; }"
-            "QScrollBar[toneferryFallback=\"true\"]:vertical { background:transparent; margin:0; }"
-            "QScrollBar[toneferryFallback=\"true\"]::handle:vertical { background:%1; min-height:20px; margin:2px 4px; "
-            "border-radius:3px; }"
-            "QScrollBar[toneferryFallback=\"true\"]::add-line:vertical, "
-            "QScrollBar[toneferryFallback=\"true\"]::sub-line:vertical { height:0; }"
-            "QScrollBar[toneferryFallback=\"true\"]::add-page:vertical, "
-            "QScrollBar[toneferryFallback=\"true\"]::sub-page:vertical { background:transparent; }"
             "QSlider[toneferryFallback=\"true\"]::groove:horizontal { height:4px; background:%6; border-radius:2px; }"
             "QSlider[toneferryFallback=\"true\"]::sub-page:horizontal { background:%3; border-radius:2px; }"
             "QSlider[toneferryFallback=\"true\"]::handle:horizontal { width:12px; margin:-5px 0; border-radius:7px; "
