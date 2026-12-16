@@ -17,6 +17,18 @@ struct FontScaleSnapshot
     domain::AppearancePreferences appearance_{};
 };
 
+/** en: Host-owned lifecycle intent and the original public key. This snapshot never authenticates a package.
+ * zh_CN: 宿主管理的启停意图和最初绑定的公钥。此快照本身不认证任何包。 */
+struct PluginActivation
+{
+    std::array<unsigned char, 32> pinnedKey_{};
+    bool                          enabled_{};
+
+    /** en: Compare both the key pin and the committed intent.
+     * zh_CN: 同时比较绑定公钥与已提交的意图。 */
+    bool operator==(const PluginActivation&) const = default;
+};
+
 /**
  * en: Supplied only by the trusted Host from the verified package and its signed storage permission, never by JS.
  * The repository additionally checks the current enabled installation and trusted active version on each call.
@@ -258,6 +270,21 @@ public:
     /** en: On Database, clears only play history and returns the committed view.
      * zh_CN: 在 Database 执行域仅清空播放历史，返回已提交视图。 */
     [[nodiscard]] domain::Result<domain::LocalLibrarySnapshot> clear_play_history();
+
+    /** en: Read the host's committed intent on Database. No row means the caller's default applies.
+     * Empty IDs, malformed rows and read failures return errors. No worker or slot is created.
+     * zh_CN: 在 Database 域读取已提交的宿主意图。没有记录时由调用方采用默认值。
+     * 空标识、损坏的记录和读取失败均返回错误。不创建 Worker 或版本槽。 */
+    [[nodiscard]] domain::Result<std::optional<PluginActivation>>
+    load_plugin_activation(const domain::PluginId& id) const;
+
+    /** en: On Database under the instance lock, persist intent for an already authenticated plugin.
+     * Bind the supplied key on first write, reject replacement and preserve version slots and private storage.
+     * Return success only after commit. The host must verify the package again before enabling it.
+     * zh_CN: 持有实例锁时在 Database 域保存已经认证的插件的启停意图。
+     * 首次写入绑定所给公钥，拒绝换钥，保留版本槽与私有存储。只在提交后返回成功，启用前宿主须重新验签。 */
+    [[nodiscard]] domain::Result<void> set_plugin_activation(const domain::PluginId& id,
+                                                             const PluginActivation& activation);
 
     /** en: On Database, records a first accepted frame once per session when history is enabled and the public
      * source matches the saved track. Otherwise succeeds without inserting. Keeps the newest 10,000 plays.

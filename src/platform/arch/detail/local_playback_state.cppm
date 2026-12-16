@@ -133,15 +133,11 @@ public:
             operation(enabled ? domain::SteadyTimePoint::clock::now() + 5s : domain::SteadyTimePoint::max()),
             [this, enabled](const domain::OperationContext& current, std::stop_token stop) {
                 const std::stop_callback cancel{stop, [&current] { current.cancellation_.cancel(); }};
-                if (enabled)
-                {
-                    return services_.ensure_provider(current);
-                }
-                auto disposal{current};
-                disposal.deadline_ = domain::SteadyTimePoint::clock::now() + 5s;
-                return services_.dispose_provider(disposal);
+                return services_.change_provider(enabled, current);
             },
             [this, enabled](domain::OperationId, app::Status result) noexcept {
+                if (!enabled && !closing_)
+                    services_.set_disable_pending(false);
                 workerState_ = !result ? Unavailable : enabled ? Enabled : Disabled;
                 if (closing_ && !enabled && !result)
                 {
@@ -162,7 +158,10 @@ public:
         {
             workerState_ = enabled ? Enabling : Disabling;
             if (!enabled)
+            {
+                services_.set_disable_pending(true);
                 ++sourceEpoch_;
+            }
         }
         return posted;
     }
