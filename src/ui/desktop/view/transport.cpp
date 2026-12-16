@@ -1,0 +1,243 @@
+module;
+
+#include <QFileDialog>
+#include <QLabel>
+#include <QPushButton>
+#include <QSignalBlocker>
+#include <QSlider>
+#include <QTimer>
+
+module ToneFerry.UI.Desktop.Transport;
+
+import std;
+import ToneFerry.Core.Application;
+import ToneFerry.Core.Domain;
+import ToneFerry.Platform.Arch.LocalPlaybackSession;
+import ToneFerry.UI.Desktop.PlaybackViewModel;
+import ToneFerry.UI.Desktop.ViewSupport;
+
+namespace tone_ferry::ui::desktop::view_detail
+{
+namespace arch   = platform::arch;
+namespace app    = core::application;
+namespace domain = core::domain;
+
+void Transport::bind()
+{
+    QObject::connect(&toggle_, &QPushButton::clicked, &window_, [this] {
+        const bool enable{!retryDisable_ && session_.plugins().local_source_state() != app::PluginViewState::Enabled};
+        if (!session_.plugins().set_local_source_enabled(enable))
+        {
+            show_status(text("The local source could not change state. Try again."));
+            return;
+        }
+        sourceRequest_ = enable;
+        set_enabled(false);
+        toggle_.setEnabled(false);
+        refresh_settings_source();
+        picker_.reject();
+        pause_.setEnabled(false);
+        stop_.setEnabled(false);
+        progress_.setEnabled(false);
+        show_status(enable ? text("Verifying and enabling the local source…") : text("Disabling the local source…"));
+        pump_.start(10);
+    });
+
+    QObject::connect(&pause_, &QPushButton::clicked, &window_, [this] {
+        if (playback_.state().primary_ == PlaybackAction::PlayFromStart)
+        {
+            begin_restored(false);
+            return;
+        }
+        if (playback_.state().primary_ == PlaybackAction::PlayQueue)
+        {
+            submit_queue(playback_.activate());
+            return;
+        }
+        const bool continuing{playback_.state().primary_ == PlaybackAction::Continue};
+        const auto result{playback_.activate()};
+        if (result)
+        {
+            pause_.setEnabled(false);
+            pump_.start(10);
+            show_status(continuing ? text("Resuming…") : text("Pausing…"));
+        }
+        else
+            show_status(playback_error(result.error().code_, result.error().messageKey_));
+    });
+    QObject::connect(&stop_, &QPushButton::clicked, &window_, [this] {
+        if (const auto stopped{playback_.stop()}; stopped)
+        {
+            const auto* focus{window_.focusWidget()};
+            if (focus == &stop_ || focus == &pause_ || focus == &open_ || focus == &playSample_ || focus == &progress_)
+            {
+                park_focus();
+            }
+            stop_.setEnabled(false);
+            pause_.setEnabled(false);
+            set_enabled(false);
+            pump_.start(10);
+            show_status(text("Stopping playback…"));
+        }
+    });
+}
+
+void Transport::on_tick()
+{
+    const auto  previousPhase{playback_.state().snapshot_.state_};
+    const auto  previousAction{playback_.state().primary_};
+    const auto& snapshot{poll_snapshot()};
+    const bool  changed{previousPhase != snapshot.state_ || previousAction != playback_.state().primary_};
+    if (sourceRequest_.has_value())
+    {
+        using enum app::PluginViewState;
+        const auto source{session_.plugins().local_source_state()};
+        if (source == Disabling || source == Enabling)
+            return;
+        retryDisable_ = source == Unavailable && !*sourceRequest_;
+        sourceRequest_.reset();
+        /* en: A source transition can settle before the independent database edit; keep delivering its receipt.
+         * zh_CN: 音源切换可能早于独立的数据库编辑完成；须继续轮询以交付编辑回执。 */
+        if (!snapshot.queue_.pending_ && playback_.state().lyrics_.phase_ != LyricsPhase::Loading &&
+            !playback_.lyrics_offset_pending())
+            pump_.stop();
+        clear_title();
+        progress_.setValue(0);
+        time_.clear();
+        toggle_.setText(retryDisable_       ? text("Retry disable")
+                        : source == Enabled ? text("Disable local source")
+                                            : text("Enable local source"));
+        toggle_.setEnabled(true);
+        refresh_settings_source();
+        if (toggle_.isVisible())
+            toggle_.setFocus();
+        const bool outputClosed{snapshot.state_ == arch::LocalPlaybackState::OutputClosed};
+        set_enabled(source == Enabled && !outputClosed);
+        QString message;
+        if (retryDisable_)
+        {
+            message = text("Disabling the local source failed. Retry disabling it.");
+        }
+        else if (source == Disabled)
+        {
+            message = outputClosed ? text("Local source disabled.")
+                                   : text("Local source disabled. Enable it to read files you choose or play "
+                                          "the bundled sample.");
+        }
+        else if (source != Enabled)
+        {
+            message = text("Local source unavailable. Check the signed provider package, then enable it to "
+                           "read selected files.");
+        }
+        else if (!outputClosed)
+        {
+            message = sample_.empty() ? text("Local source enabled. Open a FLAC file.")
+                                      : text("Local source enabled. Choose a file or play the bundled sample.");
+        }
+        if (outputClosed)
+        {
+            if (!message.isEmpty())
+            {
+                message += QLatin1Char{' '};
+            }
+            message += playback_error(domain::ErrorCode::AudioDeviceUnavailable);
+        }
+        if (playback_.state().primary_ == PlaybackAction::PlayFromStart && source == Enabled &&
+            snapshot.state_ == arch::LocalPlaybackState::Paused)
+            show_restored(snapshot.positionMs_);
+        else
+        {
+            show_primary();
+            show_status(message);
+        }
+        return;
+    }
+    const auto* focusBeforeUpdate{window_.focusWidget()};
+    if (snapshot.state_ == arch::LocalPlaybackState::Idle)
+    {
+        progress_.setEnabled(false);
+        show_primary();
+        stop_.setEnabled(false);
+        if (!snapshot.queue_.pending_ && playback_.state().lyrics_.phase_ != LyricsPhase::Loading &&
+            !playback_.lyrics_offset_pending())
+            pump_.stop();
+        return;
+    }
+    if (snapshot.state_ == arch::LocalPlaybackState::Paused)
+        stop_.setEnabled(snapshot.queue_.canStop_);
+    show_primary();
+    const bool canSeek{playback_.state().canSeek_};
+    /* en: Change availability on poll, outside input handlers, so Qt can finish the gesture before focus moves.
+     * zh_CN: 在轮询中而非输入回调内改变可用状态，让 Qt 在焦点移动前完成手势处理。
+     */
+    if (!canSeek && focusBeforeUpdate == &progress_)
+    {
+        park_focus();
+    }
+    progress_.setEnabled(canSeek);
+    if (canSeek && window_.focusWidget() == &status_)
+    {
+        progress_.setFocus();
+    }
+    if (canSeek && !progress_.isSliderDown())
+    {
+        const QSignalBlocker blocker{progress_};
+        progress_.setRange(
+            0, static_cast<int>(std::min<std::uint32_t>(snapshot.durationMs_, std::numeric_limits<int>::max())));
+        progress_.setValue(static_cast<int>(std::min<std::uint32_t>(snapshot.positionMs_, progress_.maximum())));
+        show_time(progress_.value());
+    }
+    /* en: Resume can return to preparation before PCM is accepted; offer Pause without announcing Playing.
+     * zh_CN: 继续后可能仍在等待首帧；此时恢复暂停按钮，不提前报告正在播放。
+     */
+    const bool playing{snapshot.state_ == arch::LocalPlaybackState::Playing};
+    if (playing ||
+        (snapshot.state_ == arch::LocalPlaybackState::Opening && playback_.state().primary_ == PlaybackAction::Pause))
+    {
+        stop_.setEnabled(true);
+        /* en: A replacement can reach Playing between polls without an observed Opening phase.
+         * zh_CN: 换曲可能在两次轮询之间已起播，未必能观察到 Opening 阶段。 */
+        if (changed || (playing && status_.text() == text("Opening audio…")))
+            show_status(playing ? text("Playing") : text("Opening audio…"));
+    }
+    else if (snapshot.state_ == arch::LocalPlaybackState::Paused &&
+             playback_.state().primary_ == PlaybackAction::Continue)
+    {
+        if (changed)
+            show_status(text("Paused"));
+    }
+    else if (snapshot.state_ == arch::LocalPlaybackState::Finished ||
+             snapshot.state_ == arch::LocalPlaybackState::Failed ||
+             snapshot.state_ == arch::LocalPlaybackState::Stopped ||
+             snapshot.state_ == arch::LocalPlaybackState::OutputClosed)
+    {
+        if (snapshot.state_ == arch::LocalPlaybackState::Finished && !time_.text().isEmpty())
+        {
+            const QSignalBlocker blocker{progress_};
+            progress_.setValue(progress_.maximum());
+            show_time(progress_.maximum());
+        }
+        if (!snapshot.queue_.pending_ && playback_.state().lyrics_.phase_ != LyricsPhase::Loading &&
+            !playback_.lyrics_offset_pending())
+            pump_.stop();
+        stop_.setEnabled(false);
+        const bool canOpen{snapshot.state_ != arch::LocalPlaybackState::OutputClosed &&
+                           session_.plugins().local_source_state() == app::PluginViewState::Enabled};
+        const bool retryFromStart{playback_.state().primary_ == PlaybackAction::PlayFromStart};
+        /* en: Preserve a usable keyboard target; only restore the launch button if focus was lost.
+         * zh_CN: 保留仍可操作的键盘焦点；仅在原焦点失效时恢复到启动按钮。
+         */
+        const bool restoreFocus{!focusBeforeUpdate || !focusBeforeUpdate->isEnabled() || focusBeforeUpdate == &status_};
+        set_enabled(canOpen);
+        if (canOpen && restoreFocus)
+        {
+            const bool reselect{snapshot.error_ && needs_file_reselection(*snapshot.error_, snapshot.messageKey_)};
+            (reselect || !returnFocus_ ? &open_ : retryFromStart ? &pause_ : returnFocus_)->setFocus();
+        }
+        show_status(snapshot.error_ ? playback_error(*snapshot.error_, snapshot.messageKey_, retryFromStart)
+                    : snapshot.state_ == arch::LocalPlaybackState::Stopped ? text("Playback stopped.")
+                                                                           : text("Playback finished."));
+    }
+}
+
+} /* namespace tone_ferry::ui::desktop::view_detail */

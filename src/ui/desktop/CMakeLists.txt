@@ -18,13 +18,18 @@ endif()
 if(TARGET toneferry_arch_local_playback_session)
     add_library(toneferry_desktop_local_playback STATIC
         view/local_playback.cpp view/local_playback_controls.cpp view/playback_workspace.cpp view/playback_settings.cpp
-        view/playback_stage.cpp view/playback_queue.cpp view/playback_library.cpp)
+        view/playback_stage.cpp view/playback_queue.cpp view/playback_library.cpp
+        view/home_page.cpp view/playback_bar.cpp view/transport.cpp)
     target_sources(toneferry_desktop_local_playback
         PUBLIC FILE_SET CXX_MODULES FILES view/local_playback.cppm
             view_model/playback_view_model.cppm view_model/local_routes.cppm services/playback_service.cppm
             services/local_library_service.cppm)
     target_link_libraries(toneferry_desktop_local_playback PUBLIC toneferry_arch_local_playback_session
         PRIVATE Qt6::Widgets)
+    target_sources(toneferry_desktop_local_playback PRIVATE FILE_SET view_components TYPE CXX_MODULES FILES
+        view/view_support.cppm view/playback_workspace.cppm view/home_page.cppm view/playback_bar.cppm
+        view/playback_stage.cppm view/playback_settings.cppm view/playback_library.cppm view/playback_queue.cppm
+        view/transport.cppm)
     find_package(FluentQt 1.13.3 CONFIG QUIET GLOBAL)
     if(NOT TARGET FluentQt::FluentQt)
         message(FATAL_ERROR "Fluent-Qt 1.13.3 SDK required. On Arch Linux run: ./scripts/install_arch_deps.sh --fluent")

@@ -1,0 +1,202 @@
+module;
+
+#include <QComboBox>
+#include <QFrame>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QStringListModel>
+#include <QVBoxLayout>
+#include <FluentQt/components/basicinput/Button.h>
+#include <FluentQt/components/collections/ListView.h>
+#include <FluentQt/components/scrolling/ScrollBar.h>
+#include <FluentQt/components/textfields/Label.h>
+
+module ToneFerry.UI.Desktop.HomePage;
+
+import std;
+import ToneFerry.UI.Desktop.LocalRoutes;
+import ToneFerry.UI.Desktop.ViewSupport;
+
+namespace tone_ferry::ui::desktop::view_detail
+{
+namespace
+{
+class HomeView final : public QObject, public HomePage, private HomeHost
+{
+public:
+    explicit HomeView(HomeHost host) : HomeHost{std::move(host)}
+    {
+        auto* pageLayout{new QVBoxLayout{&page_}};
+        pageLayout->setContentsMargins(0, 0, 0, 0);
+        auto* scroll{new QScrollArea{&page_}};
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setVerticalScrollBar(new fluent::scrolling::ScrollBar{Qt::Vertical, scroll});
+        scroll->setWidgetResizable(true);
+        auto* homeContent{new QWidget{scroll}};
+        homeContent->setObjectName(QStringLiteral("homeContent"));
+        scroll->setWidget(homeContent);
+        pageLayout->addWidget(scroll);
+        auto* home{new QVBoxLayout{homeContent}};
+        home->setContentsMargins(28, 22, 28, 22);
+        home->setSpacing(16);
+        home->addWidget(section_title(text("Home"), homeContent, true));
+        auto* hero{card(homeContent)};
+        auto* heroRow{new QHBoxLayout{hero}};
+        heroRow->setContentsMargins(24, 22, 24, 22);
+        auto* intro{new QVBoxLayout{}};
+        intro->setSpacing(10);
+        heroRow->addLayout(intro, 1);
+        heroKicker_.setProperty("toneferryMuted", true);
+        heroTitle_.setProperty("toneferryHeadingScale", 2.15);
+        heroTitle_.setWordWrap(true);
+        heroDetail_.setWordWrap(true);
+        heroDetail_.setProperty("toneferryMuted", true);
+        for (auto* label : {&heroKicker_, &heroTitle_, &heroDetail_})
+        {
+            label->setTextFormat(Qt::PlainText);
+            intro->addWidget(label);
+        }
+        auto* heroActions{new QHBoxLayout{}};
+        heroActions->addWidget(&homeAction_);
+        heroActions->addWidget(&playSample_);
+        heroActions->addWidget(&open_);
+        heroActions->addStretch(1);
+        intro->addLayout(heroActions);
+        accent_button(homeAction_);
+
+        auto* heroArtwork{new QLabel{hero}};
+        heroArtwork->setPixmap(QPixmap{QStringLiteral(":/toneferry/assets/branding/toneferry-icon-preview.png")}.scaled(
+            96, 96, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        heroArtwork->setAlignment(Qt::AlignCenter);
+        heroArtwork->setProperty("toneferryHeroArtwork", true);
+        heroArtwork->setFixedSize(144, 144);
+        heroRow->addWidget(heroArtwork);
+        home->addWidget(hero);
+        homeAction_.setObjectName(QStringLiteral("homePrimaryAction"));
+        homeAction_.hide();
+        connect(&homeAction_, &QPushButton::clicked, this, [this] { activate_(homeMode_); });
+        homeRecentLabel_.setProperty("toneferryHeadingScale", 1.3);
+        homeRecent_.setModel(&homeRows_);
+        homeRecent_.setEditTriggers(QAbstractItemView::NoEditTriggers);
+        homeRecent_.setObjectName(QStringLiteral("homeRecentPlays"));
+        homeRecent_.setAccessibleName(text("Recent plays"));
+        homeRecent_.setMaximumHeight(160);
+        home->addWidget(&homeRecentLabel_);
+        home->addWidget(&homeRecent_);
+        homeRecentLabel_.hide();
+        homeRecent_.hide();
+        home->addWidget(section_title(text("Sources"), homeContent));
+        auto* sourceCard{card(homeContent)};
+        auto* sourceRow{new QHBoxLayout{sourceCard}};
+        sourceRow->setContentsMargins(16, 12, 16, 12);
+        auto* sourceCopy{new QVBoxLayout{}};
+        auto* sourceTitle{
+            new fluent::textfields::Label{text("Local files"), sourceCard}
+        };
+        sourceTitle->setFluentTypography(Typography::FontRole::BodyStrong);
+        sourceTitle->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
+        sourceCopy->addWidget(sourceTitle);
+        sourceState_.setProperty("toneferryMuted", true);
+        sourceState_.setWordWrap(true);
+        sourceCopy->addWidget(&sourceState_);
+        sourceRow->addLayout(sourceCopy, 1);
+        sourceRow->addWidget(&toggle_);
+        home->addWidget(sourceCard);
+        toggle_.setObjectName(QStringLiteral("toggleLocalProvider"));
+        toggle_.setEnabled(false);
+        fontScaleLabel_.setBuddy(&fontScale_);
+        fontScale_.setObjectName(QStringLiteral("fontScale"));
+        fontScale_.setAccessibleName(text("Font size"));
+        fontScale_.setFocusPolicy(Qt::StrongFocus);
+        for (int percent{100}; percent <= 200; percent += 25)
+        {
+            fontScale_.addItem(text("%1%").arg(percent), percent);
+        }
+        auto* appearance{new QHBoxLayout{}};
+        appearance->addWidget(&fontScaleLabel_);
+        appearance->addWidget(&fontScale_);
+        appearance->addStretch(1);
+        appearance->addWidget(&libraryButton_);
+        home->addLayout(appearance);
+        home->addWidget(&fontScaleStatus_);
+        fontScaleStatus_.setObjectName(QStringLiteral("fontScaleStatus"));
+        fontScaleStatus_.setWordWrap(true);
+        fontScaleStatus_.setFocusPolicy(Qt::ClickFocus);
+        fontScaleStatus_.hide();
+        home->addStretch();
+    }
+
+    QWidget& recent_label() override
+    {
+        return homeRecentLabel_;
+    }
+
+    QWidget& recent_list() override
+    {
+        return homeRecent_;
+    }
+
+    QStringListModel& recent_rows() override
+    {
+        return homeRows_;
+    }
+
+    void set_source(const QString& summary) override
+    {
+        sourceState_.setText(summary);
+    }
+
+    void render(HomeAction mode, const QString& title, bool pending) override
+    {
+        homeMode_ = mode;
+        heroKicker_.setText(title.isNull() ? text("YOUR LOCAL MUSIC") : text("CURRENT QUEUE"));
+        heroTitle_.setText(title.isNull() ? text("Listen on your terms") : title);
+        heroDetail_.setText(mode == HomeAction::ContinueSaved  ? text("Your last track is ready to resume.")
+                            : mode == HomeAction::OpenQueue    ? text("Your local queue is ready.")
+                            : mode == HomeAction::RepairSource ? text("Check the signed local source to start playing.")
+                            : mode == HomeAction::EnableSource
+                                ? text("Enable the local source to play files you choose.")
+                                : text("Open a FLAC file or try the bundled sample. No internet required."));
+
+        homeAction_.setEnabled(mode == HomeAction::RepairSource || !pending);
+        homeAction_.setVisible(mode != HomeAction::OpenFile);
+        switch (mode)
+        {
+        case HomeAction::ContinueSaved:
+            homeAction_.setText(text("Continue last playback"));
+            break;
+        case HomeAction::OpenQueue:
+            homeAction_.setText(text("Open queue"));
+            break;
+        case HomeAction::EnableSource:
+            homeAction_.setText(text("Enable local source"));
+            break;
+        case HomeAction::RepairSource:
+            homeAction_.setText(text("Repair local source"));
+            break;
+        case HomeAction::OpenFile:
+            break;
+        }
+    }
+
+private:
+    HomeAction                    homeMode_{HomeAction::OpenFile};
+    fluent::basicinput::Button    homeAction_{&page_};
+    QLabel                        heroKicker_{&page_};
+    QLabel                        heroTitle_{&page_};
+    QLabel                        heroDetail_{&page_};
+    QLabel                        sourceState_{&page_};
+    QLabel                        homeRecentLabel_{text("Recent plays"), &page_};
+    QStringListModel              homeRows_;
+    fluent::collections::ListView homeRecent_{&page_};
+};
+} /* namespace */
+
+std::unique_ptr<HomePage> make_home_page(HomeHost host)
+{
+    return std::make_unique<HomeView>(std::move(host));
+}
+
+} /* namespace tone_ferry::ui::desktop::view_detail */
