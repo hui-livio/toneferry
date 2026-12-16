@@ -34,15 +34,9 @@ public:
     /** en: Set the source description shared with settings.
     zh_CN: 设置与设置页共享的音源说明。 */
     virtual void set_source(const QString& summary) = 0;
-    /** en: Borrow the history caption until the home page is destroyed.
-    zh_CN: 借用历史标题直至首页销毁。 */
-    virtual QWidget& recent_label() = 0;
-    /** en: Borrow the history list until the home page is destroyed.
-    zh_CN: 借用历史列表直至首页销毁。 */
-    virtual QWidget& recent_list() = 0;
-    /** en: Borrow the UI-thread model used for committed history reads.
-    zh_CN: 借用展示已提交历史记录的 UI 线程模型。 */
-    virtual QStringListModel& recent_rows() = 0;
+    /** en: Copy the committed history projection. An empty snapshot hides both caption and list.
+     * zh_CN: 复制已提交的历史投影，空快照同时隐藏标题与列表。 */
+    virtual void show_recent(const HomeViewModel& model) = 0;
 };
 
 /** en: Mount once into the borrowed page. Release before destroying the shell.

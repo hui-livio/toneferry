@@ -225,14 +225,19 @@ void SettingsView::setup_settings()
         if (auto* focus{QApplication::focusWidget()}; focus && content->isAncestorOf(focus))
         {
             auto* parent{focus->parentWidget()};
-            /* en: Keep the outer two-pixel ring inside the viewport as the card settles.
-               zh_CN: 卡片重排时为外侧两像素焦点环保留视口余量。 */
+            /* en: Allow a gap beyond the two-pixel ring while the card settles.
+               zh_CN: 卡片重排时在两像素焦点环之外留出空隙。 */
             const bool framed{parent->property("toneferrySettingsFocus").toBool()};
-            scroll->ensureWidgetVisible(framed ? parent : focus, 0, framed ? 2 : 0);
+            scroll->ensureWidgetVisible(framed ? parent : focus, 0, framed ? 8 : 0);
         }
     }};
     connect(qApp, &QApplication::focusChanged, scroll, revealFocus);
     connect(qApp, &QApplication::focusChanged, scroll, revealFocus, Qt::QueuedConnection);
+    /* en: A second layout pass can shrink the viewport after Tab focus has already settled.
+       Reveal the complete ring in the same pass as the new range, before the next paint.
+       zh_CN: Tab 聚焦后第二轮布局仍可能压缩视口。滚动范围变化时立即露出完整焦点环，
+       避免下一次绘制时边框被遮挡。 */
+    connect(scroll->verticalScrollBar(), &QScrollBar::rangeChanged, scroll, revealFocus);
     connect(scroll->verticalScrollBar(), &QScrollBar::rangeChanged, scroll, revealFocus, Qt::QueuedConnection);
     settingsViewport_ = scroll->viewport();
     auto* layout{new QVBoxLayout{content}};

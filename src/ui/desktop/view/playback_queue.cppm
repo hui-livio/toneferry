@@ -5,7 +5,6 @@ import ToneFerry.Core.Application;
 import ToneFerry.Core.Domain;
 import ToneFerry.Platform.Arch.LocalPlaybackSession;
 import ToneFerry.UI.Desktop.LocalRoutes;
-import ToneFerry.UI.Desktop.PlaybackStage;
 import ToneFerry.UI.Desktop.PlaybackViewModel;
 
 import ToneFerry.UI.Desktop.ViewTypes;
@@ -20,7 +19,9 @@ struct QueueHost
 {
     QWidget&                                                 owner_;
     QTabWidget&                                              pages_;
-    PlaybackStage&                                           stage_;
+    QWidget&                                                 stage_;
+    std::function<void(bool, const QString&)>                setSource_;
+    std::function<void(bool)>                                queueOverlay_;
     QTimer&                                                  pump_;
     const bool&                                              closing_;
     PlaybackViewModel<platform::arch::LocalPlaybackSession>& playback_;

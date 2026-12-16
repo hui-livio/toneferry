@@ -67,11 +67,6 @@ public:
         return fullscreen_;
     }
 
-    QWidget& content() override
-    {
-        return stageContent_;
-    }
-
     QWidget& source_panel() override
     {
         return stageSource_;
@@ -82,16 +77,6 @@ public:
         return lyricsSettingsPanel_;
     }
 
-    QPushButton& open_button() override
-    {
-        return openFullscreen_;
-    }
-
-    QPushButton& close_button() override
-    {
-        return closeFullscreen_;
-    }
-
     QCheckBox& reduce_motion() override
     {
         return reduceStageMotion_;
@@ -99,8 +84,17 @@ public:
 
     void setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player) override;
     void show_fullscreen(bool visible, QWidget* opener = nullptr) override;
-    void show_stage_source(bool visible, bool restoreFocus = true) override;
-    void close_lyrics_settings() override;
+
+    void set_queue_overlay(bool visible) override
+    {
+        if (visible)
+        {
+            if (lyricsSettingsPanel_.isVisible())
+                close_lyrics_settings();
+            show_stage_source(false, false);
+        }
+        stageContent_.setEnabled(!visible);
+    }
 
     void set_source_state(const QString& summary) override
     {
@@ -116,6 +110,8 @@ public:
     void shutdown() override;
 
 private:
+    void show_stage_source(bool visible, bool restoreFocus = true);
+    void close_lyrics_settings();
     void setup_stage_content(QGridLayout& body);
     void arrange_stage();
     bool eventFilter(QObject* target, QEvent* event) override;

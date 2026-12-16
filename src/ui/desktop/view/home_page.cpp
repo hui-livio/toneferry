@@ -128,19 +128,14 @@ public:
         home->addStretch();
     }
 
-    QWidget& recent_label() override
+    void show_recent(const HomeViewModel& model) override
     {
-        return homeRecentLabel_;
-    }
-
-    QWidget& recent_list() override
-    {
-        return homeRecent_;
-    }
-
-    QStringListModel& recent_rows() override
-    {
-        return homeRows_;
+        QStringList titles;
+        for (const auto& row : model.recent_)
+            titles.append(QString::fromStdString(row.title_));
+        homeRows_.setStringList(titles);
+        homeRecentLabel_.setVisible(!titles.isEmpty());
+        homeRecent_.setVisible(!titles.isEmpty());
     }
 
     void set_source(const QString& summary) override

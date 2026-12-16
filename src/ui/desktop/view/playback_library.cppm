@@ -12,17 +12,15 @@ import ToneFerry.UI.Desktop.ViewTypes;
 export namespace tone_ferry::ui::desktop::view_detail
 {
 /** en: UI-thread dependencies borrowed until page destruction. The shell owns the shared projections,
- * picker, command pump and home widgets. Callback targets must outlive the page.
- * zh_CN: 在 UI 线程借用依赖直至页面销毁。窗口拥有共享投影、选择器、命令泵与首页控件，
+ * picker, command pump and home route. Callback targets must outlive the page.
+ * zh_CN: 在 UI 线程借用依赖直至页面销毁。窗口拥有共享投影、选择器、命令泵与首页路由，
  * 回调目标的生命周期必须覆盖页面。 */
 struct LibraryHost
 {
     QWidget&                                                 owner_;
     QTabWidget&                                              pages_;
     QWidget&                                                 homePage_;
-    QWidget&                                                 homeRecentLabel_;
-    QWidget&                                                 homeRecent_;
-    QStringListModel&                                        homeRows_;
+    std::function<void()>                                    refreshHomeRows_;
     QPushButton&                                             libraryButton_;
     QTimer&                                                  pump_;
     const bool&                                              closing_;
