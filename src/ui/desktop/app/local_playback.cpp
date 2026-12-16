@@ -8,6 +8,7 @@ module;
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFont>
@@ -27,7 +28,6 @@ module;
 #include <FluentQt/components/basicinput/CheckBox.h>
 #include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/foundation/ThemeRegistry.h>
-#include <FluentQt/components/menus_toolbars/Menu.h>
 #include <FluentQt/components/windowing/TitleBar.h>
 #include <FluentQt/components/windowing/Window.h>
 
@@ -84,13 +84,9 @@ private:
     void closeEvent(QCloseEvent* event) override;
 
     void set_enabled(bool enabled);
-
     void show_time(int positionMs);
-
     void park_focus();
-
     void show_status(const QString& message);
-
     void show_restored(std::uint32_t positionMs);
 
     void begin_restored(bool resumeSaved);
@@ -224,7 +220,7 @@ LocalPlaybackView::LocalPlaybackView(arch::LocalPlaybackSession& session, LocalP
             });
 #if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
     if (const auto* hints{QApplication::styleHints()->accessibility()})
-        connect(hints, &QAccessibilityHints::motionPreferenceChanged, this, [this] { update_motion(); });
+        connect(hints, &QAccessibilityHints::motionPreferenceChanged, &bindings_, [this] { update_motion(); });
 #endif
     update_motion();
 }
@@ -280,164 +276,222 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
     auto arrange{[this] { bar_->arrange_player_columns(); }};
     auto poll{[this] { static_cast<void>(poll_snapshot()); }};
     auto refreshSearch{[this] { routes_->refresh_search(); }};
-    routes_ = make_workspace({*this, workspace_, pages_, homePage_, volumeIcon_, appearance_, searchVM_, queueVM_,
-                              submit, status, [this](int index) { settings_->choose_theme(index); },
-                              [this](int index) { settings_->open_settings(index); }, [this] { update_theme(); }});
-    bar_    = make_playback_bar({*this,
-                                 content,
-                                 playback_,
-                                 closing_,
-                                 time_,
-                                 status_,
-                                 volumeIcon_,
-                                 resumeSaved_,
-                                 previous_,
-                                 pause_,
-                                 next_,
-                                 stop_,
-                                 openDevices_,
-                                 openQueue_,
-                                 optionsBar_,
-                                 repeat_,
-                                 shuffle_,
-                                 muted_,
-                                 volume_,
-                                 [this](domain::PlaybackOptionsPatch patch) { queue_->change_options(patch); },
-                                 submit,
-                                 status,
-                                 [this](int value) { show_time(value); },
-                                 [this](bool stacked) { routes_->compact_navigation(stacked); },
-                                 [this](QWidget* opener) { stage_->show_fullscreen(true, opener); }});
-    stage_  = make_playback_stage({*this, playback_, bar_->progress(), pause_, pump_, closing_,
-                                   [this]() -> QWidget& { return queue_->stage_queue(); },
-                                   [this](bool show, bool restore) { queue_->show_stage_queue(show, restore); },
-                                   [this](bool active) {
-                                      workspace_.setVisible(!active);
-                                      titleBar()->setVisible(!active);
-                                      update_theme();
-                                      stageControls_->set_active(active);
-                                      bar_->set_stage_active(active);
-                                   },
-                                   poll, status});
-    queue_  = make_queue_page({*this,
-                               pages_,
-                               stage_->widget(),
-                               [this](bool saved, const QString& title) { stage_->set_queue_source(saved, title); },
-                               [this](bool visible) { stage_->set_queue_overlay(visible); },
-                               pump_,
-                               closing_,
-                               playback_,
-                               queueVM_,
-                               optionsBar_,
-                               shuffle_,
-                               muted_,
-                               repeat_,
-                               volume_,
-                               previous_,
-                               next_,
-                               openQueue_,
-                               resumeSaved_,
-                               time_,
-                               [this] { routes_->refresh_navigation(); },
-                               arrange,
-                               [this] { library_->update_favorite_actions(); },
-                               refreshSearch,
-                               [this](app::QueueInsertion insertion) {
-                                  queueInsertion_ = insertion;
-                                  picker_.open();
-                               },
-                               [this](const QString& title) { set_playback_title(title); },
-                               status});
-    home_   = make_home_page(
-        {homePage_, open_, playSample_, toggle_, libraryButton_, fontScaleLabel_, fontScale_, fontScaleStatus_,
-         [this](HomeAction mode) {
-             if (mode == HomeAction::ContinueSaved)
-                 begin_restored(playback_.state().snapshot_.positionMs_ != 0);
-             else if (mode == HomeAction::OpenQueue)
-                 queue_->open_queue_page();
-             else if (mode == HomeAction::RepairSource && !toggle_.isEnabled())
-                 show_status(text("Repair the installed signed local provider package and restart ToneFerry."));
-             else
-                 toggle_.click();
-         }});
-    library_  = make_library_page({*this, pages_, homePage_, [this] { home_->show_recent(homeVM_); }, libraryButton_,
-                                   pump_, closing_, session_, playback_, queueVM_, homeVM_, searchVM_, poll,
-                                   [this] { routes_->clear_search(); }, refreshSearch,
-                                   [this](domain::TrackId track) {
-                                      reselectTrack_ = track;
-                                      queueInsertion_.reset();
-                                      picker_.open();
-                                   },
-                                   submit});
-    settings_ = make_settings_page({session_,
-                                    *this,
-                                    open_,
-                                    toggle_,
-                                    openDevices_,
-                                    routes_->skin(),
-                                    fontScale_,
-                                    fontScaleStatus_,
-                                    status_,
-                                    stage_->reduce_motion(),
-                                    routes_->actions(),
-                                    [this] {
-                                        if (stage_->widget().isVisible())
-                                            stage_->show_fullscreen(false);
-                                        pages_.setCurrentWidget(&settings_->widget());
-                                    },
-                                    [this, poll] {
-                                        if (!pump_.isActive())
-                                            poll();
-                                    },
-                                    [this, poll] {
-                                        if (!pump_.isActive() && !library_->pump_active())
-                                            poll();
-                                    },
-                                    arrange,
-                                    [this] { park_focus(); },
-                                    status,
-                                    [this](const QString& summary) {
-                                        home_->set_source(summary);
-                                        stage_->set_source_state(summary);
-                                    },
-                                    [this](domain::AppearancePreferences value) { apply_appearance(value); },
-                                    [this](int percent) { apply_font_scale(percent); },
-                                    [this] {
-                                        const auto& snapshot{playback_.state().snapshot_};
-                                        return deviceStartupFailed_ ||
-                                               snapshot.state_ == arch::LocalPlaybackState::OutputClosed ||
-                                               snapshot.error_ == domain::ErrorCode::AudioDeviceUnavailable ||
-                                               snapshot.messageKey_.starts_with("audio.output_");
-                                    },
-                                    [this] { return sourceRequest_.has_value(); }});
-    transport_.emplace(Transport{*this,
-                                 session_,
-                                 playback_,
-                                 pump_,
-                                 bar_->progress(),
-                                 open_,
-                                 playSample_,
-                                 toggle_,
-                                 pause_,
-                                 stop_,
-                                 status_,
-                                 time_,
-                                 picker_,
-                                 returnFocus_,
-                                 sourceRequest_,
-                                 retryDisable_,
-                                 sample_,
-                                 [this]() -> const arch::LocalPlaybackSnapshot& { return poll_snapshot(); },
-                                 [this](bool enabled) { set_enabled(enabled); },
-                                 [this] { settings_->refresh_settings_source(); },
-                                 [this] { set_playback_title(); },
-                                 [this] { show_primary(); },
-                                 [this] { park_focus(); },
-                                 [this](std::uint32_t pos) { show_restored(pos); },
-                                 status,
-                                 [this](int pos) { show_time(pos); },
-                                 [this](bool resume) { begin_restored(resume); },
-                                 submit});
+    routes_   = make_workspace({
+        .window_       = *this,
+        .workspace_    = workspace_,
+        .pages_        = pages_,
+        .homePage_     = homePage_,
+        .volumeIcon_   = volumeIcon_,
+        .appearance_   = appearance_,
+        .searchVM_     = searchVM_,
+        .queueVM_      = queueVM_,
+        .submitQueue_  = submit,
+        .showStatus_   = status,
+        .chooseTheme_  = [this](int index) { settings_->choose_theme(index); },
+        .openSettings_ = [this](int index) { settings_->open_settings(index); },
+        .updateTheme_  = [this] { update_theme(); },
+    });
+    bar_      = make_playback_bar({
+        .window_            = *this,
+        .content_           = content,
+        .playback_          = playback_,
+        .closing_           = closing_,
+        .time_              = time_,
+        .status_            = status_,
+        .volumeIcon_        = volumeIcon_,
+        .resumeSaved_       = resumeSaved_,
+        .previous_          = previous_,
+        .pause_             = pause_,
+        .next_              = next_,
+        .stop_              = stop_,
+        .openDevices_       = openDevices_,
+        .openQueue_         = openQueue_,
+        .optionsBar_        = optionsBar_,
+        .repeat_            = repeat_,
+        .shuffle_           = shuffle_,
+        .muted_             = muted_,
+        .volume_            = volume_,
+        .changeOptions_     = [this](domain::PlaybackOptionsPatch patch) { queue_->change_options(patch); },
+        .submitQueue_       = submit,
+        .showStatus_        = status,
+        .showTime_          = [this](int value) { show_time(value); },
+        .compactNavigation_ = [this](bool stacked) { routes_->compact_navigation(stacked); },
+        .openStage_         = [this](QWidget* opener) { stage_->show_fullscreen(true, opener); },
+    });
+    stage_    = make_playback_stage({
+        .window_         = *this,
+        .playback_       = playback_,
+        .progress_       = bar_->progress(),
+        .pause_          = pause_,
+        .pump_           = pump_,
+        .closing_        = closing_,
+        .queuePanel_     = [this]() -> QWidget& { return queue_->stage_queue(); },
+        .showStageQueue_ = [this](bool show, bool restore) { queue_->show_stage_queue(show, restore); },
+        .setStageActive_ =
+            [this](bool active) {
+                workspace_.setVisible(!active);
+                titleBar()->setVisible(!active);
+                update_theme();
+                stageControls_->set_active(active);
+                bar_->set_stage_active(active);
+            },
+        .pollSnapshot_ = poll,
+        .showStatus_   = status,
+    });
+    queue_    = make_queue_page({
+        .owner_                 = *this,
+        .pages_                 = pages_,
+        .stage_                 = stage_->widget(),
+        .setSource_             = [this](bool saved, const QString& title) { stage_->set_queue_source(saved, title); },
+        .queueOverlay_          = [this](bool visible) { stage_->set_queue_overlay(visible); },
+        .pump_                  = pump_,
+        .closing_               = closing_,
+        .playback_              = playback_,
+        .queueVM_               = queueVM_,
+        .optionsBar_            = optionsBar_,
+        .shuffle_               = shuffle_,
+        .muted_                 = muted_,
+        .repeat_                = repeat_,
+        .volume_                = volume_,
+        .previous_              = previous_,
+        .next_                  = next_,
+        .openQueue_             = openQueue_,
+        .resumeSaved_           = resumeSaved_,
+        .time_                  = time_,
+        .refreshNavigation_     = [this] { routes_->refresh_navigation(); },
+        .arrangePlayerColumns_  = arrange,
+        .updateFavoriteActions_ = [this] { library_->update_favorite_actions(); },
+        .refreshSearch_         = refreshSearch,
+        .chooseFile_ =
+            [this](app::QueueInsertion insertion) {
+                queueInsertion_ = insertion;
+                picker_.open();
+            },
+        .setPlaybackTitle_ = [this](const QString& title) { set_playback_title(title); },
+        .showStatus_       = status,
+    });
+    home_     = make_home_page({
+        .page_            = homePage_,
+        .open_            = open_,
+        .playSample_      = playSample_,
+        .toggle_          = toggle_,
+        .libraryButton_   = libraryButton_,
+        .fontScaleLabel_  = fontScaleLabel_,
+        .fontScale_       = fontScale_,
+        .fontScaleStatus_ = fontScaleStatus_,
+        .activate_ =
+            [this](HomeAction mode) {
+                if (mode == HomeAction::ContinueSaved)
+                    begin_restored(playback_.state().snapshot_.positionMs_ != 0);
+                else if (mode == HomeAction::OpenQueue)
+                    queue_->open_queue_page();
+                else if (mode == HomeAction::RepairSource && !toggle_.isEnabled())
+                    show_status(text("Repair the installed signed local provider package and restart ToneFerry."));
+                else
+                    toggle_.click();
+            },
+    });
+    library_  = make_library_page({
+        .owner_           = *this,
+        .pages_           = pages_,
+        .homePage_        = homePage_,
+        .refreshHomeRows_ = [this] { home_->show_recent(homeVM_); },
+        .libraryButton_   = libraryButton_,
+        .pump_            = pump_,
+        .closing_         = closing_,
+        .session_         = session_,
+        .playback_        = playback_,
+        .queueVM_         = queueVM_,
+        .homeVM_          = homeVM_,
+        .searchVM_        = searchVM_,
+        .pollSnapshot_    = poll,
+        .clearSearch_     = [this] { routes_->clear_search(); },
+        .refreshSearch_   = refreshSearch,
+        .chooseReplacement_ =
+            [this](domain::TrackId track) {
+                reselectTrack_ = track;
+                queueInsertion_.reset();
+                picker_.open();
+            },
+        .submitQueue_ = submit,
+    });
+    settings_ = make_settings_page({
+        .session_           = session_,
+        .window_            = *this,
+        .open_              = open_,
+        .toggle_            = toggle_,
+        .openDevices_       = openDevices_,
+        .skin_              = routes_->skin(),
+        .fontScale_         = fontScale_,
+        .fontScaleStatus_   = fontScaleStatus_,
+        .status_            = status_,
+        .reduceStageMotion_ = stage_->reduce_motion(),
+        .themeActions_      = routes_->actions(),
+        .showSettings_ =
+            [this] {
+                if (stage_->widget().isVisible())
+                    stage_->show_fullscreen(false);
+                pages_.setCurrentWidget(&settings_->widget());
+            },
+        .pollIfIdle_ =
+            [this, poll] {
+                if (!pump_.isActive())
+                    poll();
+            },
+        .pollDiagnosticsIfIdle_ =
+            [this, poll] {
+                if (!pump_.isActive() && !library_->pump_active())
+                    poll();
+            },
+        .arrangePlayer_ = arrange,
+        .parkFocus_     = [this] { park_focus(); },
+        .showStatus_    = status,
+        .setSourceSummary_ =
+            [this](const QString& summary) {
+                home_->set_source(summary);
+                stage_->set_source_state(summary);
+            },
+        .applyAppearance_ = [this](domain::AppearancePreferences value) { apply_appearance(value); },
+        .applyScale_      = [this](int percent) { apply_font_scale(percent); },
+        .outputUnavailable_ =
+            [this] {
+                const auto& snapshot{playback_.state().snapshot_};
+                return deviceStartupFailed_ || snapshot.state_ == arch::LocalPlaybackState::OutputClosed ||
+                       snapshot.error_ == domain::ErrorCode::AudioDeviceUnavailable ||
+                       snapshot.messageKey_.starts_with("audio.output_");
+            },
+        .sourcePending_ = [this] { return sourceRequest_.has_value(); },
+    });
+    transport_.emplace(Transport{
+        .window_                = *this,
+        .session_               = session_,
+        .playback_              = playback_,
+        .pump_                  = pump_,
+        .progress_              = bar_->progress(),
+        .open_                  = open_,
+        .playSample_            = playSample_,
+        .toggle_                = toggle_,
+        .pause_                 = pause_,
+        .stop_                  = stop_,
+        .status_                = status_,
+        .time_                  = time_,
+        .picker_                = picker_,
+        .returnFocus_           = returnFocus_,
+        .sourceRequest_         = sourceRequest_,
+        .retryDisable_          = retryDisable_,
+        .sample_                = sample_,
+        .pollSnapshot_          = [this]() -> const arch::LocalPlaybackSnapshot& { return poll_snapshot(); },
+        .setEnabled_            = [this](bool enabled) { set_enabled(enabled); },
+        .refreshSettingsSource_ = [this] { settings_->refresh_settings_source(); },
+        .clearTitle_            = [this] { set_playback_title(); },
+        .showPrimary_           = [this] { show_primary(); },
+        .parkFocus_             = [this] { park_focus(); },
+        .showRestored_          = [this](std::uint32_t pos) { show_restored(pos); },
+        .showStatus_            = status,
+        .showTime_              = [this](int pos) { show_time(pos); },
+        .beginRestored_         = [this](bool resume) { begin_restored(resume); },
+        .submitQueue_           = submit,
+    });
     transport_->bind(bindings_);
     pages_.setObjectName(QStringLiteral("localRoutes"));
     pages_.addTab(&homePage_, text("Home"));
@@ -827,67 +881,19 @@ void LocalPlaybackView::update_theme()
 
 void LocalPlaybackView::apply_font_scale(int percent)
 {
-    /* en: Always scale the original point or pixel size, not the previous selection.
-     * zh_CN: 始终按初始点数或像素字号换算，不在上次选择的字号上叠加。
-     */
-    const auto ratio{percent / 100.0};
-    auto       scaled{originalFont_};
-    if (originalFont_.pixelSize() > 0)
-    {
-        scaled.setPixelSize(qRound(originalFont_.pixelSize() * ratio));
-    }
-    else
-    {
-        scaled.setPointSizeF(originalFont_.pointSizeF() * ratio);
-    }
-    setFont(scaled);
-    /* en: Fluent text roles use pixel tokens, not the inherited Qt point size. Apply the same
-       absolute scale to each baseline once, then refresh the current theme without switching modes.
-       zh_CN: Fluent 文字角色按像素 Token 而非继承的 Qt 点数计算。两个基准分别只缩放一次，
-       刷新当前主题时不切换明暗模式。 */
-    auto& registry{fluent::ThemeRegistry::instance()};
-    if (!qFuzzyCompare(registry.fontScale(), ratio))
-    {
-        registry.setFontScale(ratio);
-        fluent::FluentElement::refreshTheme();
-    }
-    status_.setFont(scaled);
+    scale_window_font(*this, originalFont_, percent);
+    status_.setFont(font());
     update_heading_fonts();
     library_->refresh_row_height();
-    QMetaObject::invokeMethod(this, [this] { bar_->arrange_player_columns(); }, Qt::QueuedConnection);
+    QMetaObject::invokeMethod(&bindings_, [this] { bar_->arrange_player_columns(); }, Qt::QueuedConnection);
     stage_->update_lyrics_font();
 }
 
 void LocalPlaybackView::update_heading_fonts()
 {
-    /* en: Apply the user's scale explicitly to controls that resolve their own fonts from the active style.
-       zh_CN: 对由当前样式自行解析字体的控件显式应用用户字号。 */
-    for (auto* button : findChildren<ShellButton*>())
-        button->setFont(font());
-    for (auto* label : stage_->widget().findChildren<QLabel*>())
-        if (label->metaObject() == &QLabel::staticMetaObject && !label->property("toneferryHeadingScale").isValid())
-            label->setFont(font());
+    refresh_control_fonts(*this, stage_->widget());
     settings_->update_settings_fonts();
     routes_->update_fonts();
-    for (auto* label : findChildren<QLabel*>())
-    {
-        const auto scale{label->property("toneferryHeadingScale").toDouble()};
-        if (scale <= 0)
-            continue;
-        auto heading{font()};
-        heading.setBold(true);
-        if (font().pixelSize() > 0)
-            heading.setPixelSize(qRound(font().pixelSize() * scale));
-        else if (font().pointSizeF() > 0)
-            heading.setPointSizeF(font().pointSizeF() * scale);
-        label->setFont(heading);
-    }
-    /* en: Hidden menus can receive Fluent's batched refresh too late for popup positioning.
-       Resolve their roles before the very first sizeHint() and action layout at this scale.
-       zh_CN: 隐藏菜单可能在弹出定位后才收到 Fluent 的批量刷新；在首次测量和排布菜单项前更新字体角色。 */
-    for (auto* menu : findChildren<fluent::menus_toolbars::FluentMenu*>())
-        menu->onThemeUpdated();
-
     stage_->update_stage_title();
 }
 

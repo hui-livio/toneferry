@@ -31,17 +31,17 @@ struct Transport
     std::optional<bool>&                                          sourceRequest_;
     bool&                                                         retryDisable_;
     const std::filesystem::path&                                  sample_;
-    std::function<const platform::arch::LocalPlaybackSnapshot&()> poll_snapshot;
-    std::function<void(bool)>                                     set_enabled;
-    std::function<void()>                                         refresh_settings_source;
-    std::function<void()>                                         clear_title;
-    std::function<void()>                                         show_primary;
-    std::function<void()>                                         park_focus;
-    std::function<void(std::uint32_t)>                            show_restored;
-    std::function<void(const QString&)>                           show_status;
-    std::function<void(int)>                                      show_time;
-    std::function<void(bool)>                                     begin_restored;
-    std::function<void(core::application::Status)>                submit_queue;
+    std::function<const platform::arch::LocalPlaybackSnapshot&()> pollSnapshot_;
+    std::function<void(bool)>                                     setEnabled_;
+    std::function<void()>                                         refreshSettingsSource_;
+    std::function<void()>                                         clearTitle_;
+    std::function<void()>                                         showPrimary_;
+    std::function<void()>                                         parkFocus_;
+    std::function<void(std::uint32_t)>                            showRestored_;
+    std::function<void(const QString&)>                           showStatus_;
+    std::function<void(int)>                                      showTime_;
+    std::function<void(bool)>                                     beginRestored_;
+    std::function<void(core::application::Status)>                submitQueue_;
     /** en: Wire the controls once, using a context destroyed before this object.
     zh_CN: 一次性连接播放控件，信号上下文必须先于此对象销毁。 */
     void bind(QObject& context);

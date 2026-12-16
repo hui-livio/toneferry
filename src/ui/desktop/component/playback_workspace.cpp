@@ -351,18 +351,18 @@ void WorkspaceView::setup_search()
         const auto target{searchVM_.resolve(chosen.toString().toStdString(), queueVM_.rows())};
         if (!target || !queueVM_.editable())
         {
-            show_status(text("Select an available local track to play."));
+            showStatus_(text("Select an available local track to play."));
             return;
         }
         if (const auto* row{std::get_if<int>(&*target)})
         {
             if (auto result{queueVM_.play_selected(*row)})
-                submit_queue(std::move(*result));
+                submitQueue_(std::move(*result));
         }
         else if (const auto* track{std::get_if<domain::TrackId>(&*target)})
-            submit_queue(queueVM_.use_favorite(*track, true));
+            submitQueue_(queueVM_.use_favorite(*track, true));
         else
-            show_status(text("This history entry is not in the queue or favorites. Open its local file to play."));
+            showStatus_(text("This history entry is not in the queue or favorites. Open its local file to play."));
     });
 }
 
@@ -453,7 +453,7 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
         action->setCheckable(true);
         action->setChecked(i == 0);
         themeActions_[i] = action;
-        connect(action, &QAction::triggered, this, [this, i] { choose_theme(static_cast<int>(i)); });
+        connect(action, &QAction::triggered, this, [this, i] { chooseTheme_(static_cast<int>(i)); });
     }
     connect(&skin_, &QPushButton::clicked, this, [this, menu] {
         menu->popup(skin_.mapToGlobal(QPoint{skin_.width() - menu->sizeHint().width(), skin_.height()}));
@@ -466,7 +466,7 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
     connect(QApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, [this](Qt::ColorScheme scheme) {
         systemScheme_ = scheme;
         if (appearance_.theme_ == domain::AppearanceTheme::System)
-            update_theme();
+            updateTheme_();
     });
     window_.titleBar()->refreshChromeExclusions();
 
@@ -508,7 +508,7 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
         button->setIconSize({20, 20});
     }
     QWidget::setTabOrder({&navHome_, &navQueue_, &navFavorites_, &navSettings_, &navSourceSettings_});
-    connect(&navSourceSettings_, &QPushButton::clicked, this, [this] { open_settings(1); });
+    connect(&navSourceSettings_, &QPushButton::clicked, this, [this] { openSettings_(1); });
     auto* body{new QHBoxLayout{&workspace_}};
     body->setContentsMargins(0, 0, 0, 0);
     body->setSpacing(0);

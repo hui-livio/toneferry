@@ -22,11 +22,11 @@ struct WorkspaceHost
     const core::domain::AppearancePreferences&            appearance_;
     SearchViewModel&                                      searchVM_;
     QueueViewModel<platform::arch::LocalPlaybackSession>& queueVM_;
-    std::function<void(core::application::Status)>        submit_queue;
-    std::function<void(const QString&)>                   show_status;
-    std::function<void(int)>                              choose_theme;
-    std::function<void(int)>                              open_settings;
-    std::function<void()>                                 update_theme;
+    std::function<void(core::application::Status)>        submitQueue_;
+    std::function<void(const QString&)>                   showStatus_;
+    std::function<void(int)>                              chooseTheme_;
+    std::function<void(int)>                              openSettings_;
+    std::function<void()>                                 updateTheme_;
 };
 
 /** en: Title bar, navigation and search. Mount once before the first refresh.
