@@ -95,18 +95,19 @@ void LocalPlaybackView::setup_settings()
     auto* content{new QWidget{scroll}};
     content->setObjectName(QStringLiteral("settingsContent"));
     scroll->setWidget(content);
-    /* en: Resolve the current focus after layout changes, including shortcut jumps back to a category.
-       zh_CN: 布局更新后再定位当前焦点，包括快捷键跳回分类的情况。 */
-    connect(
-        qApp, &QApplication::focusChanged, scroll,
-        [scroll, content] {
-            if (auto* focus{QApplication::focusWidget()}; focus && content->isAncestorOf(focus))
-            {
-                auto* parent{focus->parentWidget()};
-                scroll->ensureWidgetVisible(parent->property("toneferrySettingsFocus").toBool() ? parent : focus, 0, 0);
-            }
-        },
-        Qt::QueuedConnection);
+    /* en: Font changes can reflow the player and shrink the viewport after focus has moved.
+       Resolve the current target again when the scroll range changes, not on manual scrolling.
+       zh_CN: 字号变化可能在焦点移动后才重排播放栏、压缩视口。滚动范围变化时重新定位当前焦点，
+       不干预手动滚动。 */
+    const auto revealFocus{[scroll, content] {
+        if (auto* focus{QApplication::focusWidget()}; focus && content->isAncestorOf(focus))
+        {
+            auto* parent{focus->parentWidget()};
+            scroll->ensureWidgetVisible(parent->property("toneferrySettingsFocus").toBool() ? parent : focus, 0, 0);
+        }
+    }};
+    connect(qApp, &QApplication::focusChanged, scroll, revealFocus, Qt::QueuedConnection);
+    connect(scroll->verticalScrollBar(), &QScrollBar::rangeChanged, scroll, revealFocus, Qt::QueuedConnection);
     settingsViewport_ = scroll->viewport();
     auto* layout{new QVBoxLayout{content}};
     layout->setContentsMargins(28, 22, 28, 22);
@@ -708,16 +709,27 @@ void LocalPlaybackView::apply_font_scale(int percent)
     /* en: Always scale the original point or pixel size, not the previous selection.
      * zh_CN: 始终按初始点数或像素字号换算，不在上次选择的字号上叠加。
      */
-    auto scaled{originalFont_};
+    const auto ratio{percent / 100.0};
+    auto       scaled{originalFont_};
     if (originalFont_.pixelSize() > 0)
     {
-        scaled.setPixelSize(qRound(originalFont_.pixelSize() * (percent / 100.0)));
+        scaled.setPixelSize(qRound(originalFont_.pixelSize() * ratio));
     }
     else
     {
-        scaled.setPointSizeF(originalFont_.pointSizeF() * percent / 100.0);
+        scaled.setPointSizeF(originalFont_.pointSizeF() * ratio);
     }
     setFont(scaled);
+    /* en: Fluent text roles use pixel tokens, not the inherited Qt point size. Apply the same
+       absolute scale to each baseline once, then refresh the current theme without switching modes.
+       zh_CN: Fluent 文字角色按像素 Token 而非继承的 Qt 点数计算。两个基准分别只缩放一次，
+       刷新当前主题时不切换明暗模式。 */
+    auto& registry{fluent::ThemeRegistry::instance()};
+    if (!qFuzzyCompare(registry.fontScale(), ratio))
+    {
+        registry.setFontScale(ratio);
+        fluent::FluentElement::refreshTheme();
+    }
     status_.setFont(scaled);
     update_heading_fonts();
     fontScale_.setCurrentIndex(fontScale_.findData(percent));

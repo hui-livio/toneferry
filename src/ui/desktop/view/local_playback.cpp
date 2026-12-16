@@ -715,12 +715,20 @@ extern "C++"
             *this, *playerSlot, *player, fullscreen_,
             std::array<QWidget*, 3>{&stageQueue_, &stageSource_, &lyricsSettingsPanel_}, reduceStageMotion_);
 
-        /* en: The single player owns the application-wide policy while alive. Do not leak it into
-           the next window when the same application instance hosts another session.
-           zh_CN: 单一播放器在存活期间管理全局动效策略；同一应用实例换会话时不能把偏好带入下一个窗口。 */
-        connect(this, &QObject::destroyed, qApp, [previous = fluent::MotionPolicy::instance().mode()] {
-            fluent::MotionPolicy::instance().setMode(previous);
-        });
+        /* en: The single player owns the global motion and type scales for its lifetime. Restore
+           the host defaults before another session creates a window in this process.
+           zh_CN: 单一播放器在存活期间管理全局动效和字体比例；同进程的下一会话创建窗口前恢复宿主原值。 */
+        connect(
+            this, &QObject::destroyed, qApp,
+            [motion = fluent::MotionPolicy::instance().mode(), scale = fluent::ThemeRegistry::instance().fontScale()] {
+                fluent::MotionPolicy::instance().setMode(motion);
+                auto& registry{fluent::ThemeRegistry::instance()};
+                if (!qFuzzyCompare(registry.fontScale(), scale))
+                {
+                    registry.setFontScale(scale);
+                    fluent::FluentElement::refreshTheme();
+                }
+            });
 #if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
         if (const auto* hints{QApplication::styleHints()->accessibility()})
             connect(hints, &QAccessibilityHints::motionPreferenceChanged, this, [this] { update_motion(); });

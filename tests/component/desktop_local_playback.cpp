@@ -1,5 +1,6 @@
 #include <QAbstractAnimation>
 #include <QAbstractItemModel>
+#include <QAbstractItemView>
 #include <QAccessible>
 #include <QApplication>
 #include <QButtonGroup>
@@ -39,6 +40,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <FluentQt/components/foundation/MotionPolicy.h>
+#include <FluentQt/components/foundation/ThemeRegistry.h>
 #include <cerrno>
 #include <csignal>
 #include <sqlite3.h>
@@ -3456,6 +3458,7 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
         }
         const auto check_size = [&](int percent) {
             REQUIRE(combo->currentData().toInt() == percent);
+            CHECK(qFuzzyCompare(fluent::ThemeRegistry::instance().fontScale(), percent / 100.0));
             if (original.pixelSize() > 0)
             {
                 CHECK(sample->font().pixelSize() == qRound(original.pixelSize() * percent / 100.0));
@@ -3892,6 +3895,162 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
         CHECK(suggestions().filter(QStringLiteral("Queue")).size() == 1);
     }
     REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("desktop settings scale Fluent text roles and restore the application font", "[desktop-settings]")
+{
+    auto&               registry{fluent::ThemeRegistry::instance()};
+    const auto          previous{registry.fontScale()};
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    const fixture::FixtureKey  key{1};
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
+                                       std::make_unique<RecordingOutput>(), directory.path().toStdString()};
+    desktop::PlaybackViewModel playback{session};
+    {
+        desktop::LocalPlayback shell{session, playback, TONE_FERRY_SAMPLE};
+        REQUIRE(shell.start());
+        auto* window{playback_window()};
+        REQUIRE(window);
+        window->resize(960, 600);
+        window->activateWindow();
+        REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+        auto* pages{window->findChild<QTabWidget*>("localRoutes")};
+        auto* settings{window->findChild<QWidget*>("localSettingsPage")};
+        auto* scale{window->findChild<QComboBox*>("settingsFontScale")};
+        auto* toggle{window->findChild<QWidget*>("settingsAccessibilityMode")};
+        auto* search{window->findChild<QLineEdit*>("desktopSearch")};
+        auto* brand{window->findChild<QLabel*>("desktopBrand")};
+        REQUIRE(brand);
+        auto* skin{window->findChild<QPushButton*>("desktopTheme")};
+        auto* menu{window->findChild<QMenu*>("themeMenu")};
+        auto* more{window->findChild<QPushButton*>("settingsAppMenu")};
+        auto* add{window->findChild<QPushButton*>("addLocalToQueue")};
+        REQUIRE((pages && settings && scale && toggle && search && skin && menu && more && add));
+        auto* appMenu{more->findChild<QMenu*>()};
+        auto* model{search->property("suggestionModel").value<QAbstractItemModel*>()};
+        REQUIRE((appMenu && model));
+        const auto path{directory.filePath(QStringLiteral("Été-音乐.flac"))};
+        REQUIRE(QFile::copy(QString::fromUtf8(TONE_FERRY_SAMPLE), path));
+        REQUIRE(select_file(*add, path));
+        REQUIRE(wait_for([&] { return session.queue().size() == 1 && add->isEnabled(); }));
+        pages->setCurrentWidget(settings);
+        const auto capture{qEnvironmentVariable("TONEFERRY_TEST_FLUENT_FONT_CAPTURE")};
+        for (int percent : {100, 125, 150, 175, 200, 100, 200})
+        {
+            CAPTURE(percent);
+            window->activateWindow();
+            scale->setFocus();
+            REQUIRE(wait_for([&] { return scale->hasFocus(); }));
+            if (session.font_scale() != percent)
+            {
+                const auto keyCode{percent == 100 ? Qt::Key_Home : percent == 200 ? Qt::Key_End : Qt::Key_Down};
+                QTest::keyClick(scale, keyCode);
+                REQUIRE(wait_for([&] { return session.font_scale() == percent && scale->isEnabled(); }));
+            }
+            REQUIRE(scale->hasFocus());
+            CHECK(window->size() == QSize(960, 600));
+            const auto expected{qRound(Typography::FontSize::Body * percent / 100.0)};
+            CHECK(qFuzzyCompare(registry.fontScale(), percent / 100.0));
+            CHECK(search->font().pixelSize() == expected);
+            CHECK(brand->font().pixelSize() == expected);
+            REQUIRE(QTest::qWaitFor(
+                [&] {
+                    return brand->width() >= brand->fontMetrics().horizontalAdvance(QStringLiteral("ToneFerry")) &&
+                           brand->height() >= brand->fontMetrics().height();
+                },
+                500));
+            if (percent == 100)
+                CHECK(search->placeholderText() == QStringLiteral("Search songs, artists or albums"));
+            if (percent == 200)
+                CHECK(search->placeholderText() == QStringLiteral("Search music"));
+            REQUIRE(QTest::qWaitFor(
+                [&] {
+                    return search->height() >= search->fontMetrics().height() &&
+                           search->visibleRegion().boundingRect() == search->rect();
+                },
+                500));
+            CHECK(std::abs(search->mapTo(window, search->rect().center()).x() - window->width() / 2) <= 2);
+            toggle->setFocus();
+            const bool toggleReady{QTest::qWaitFor(
+                [&] {
+                    return toggle->hasFocus() && toggle->visibleRegion().boundingRect() == toggle->rect() &&
+                           toggle->height() >= toggle->fontMetrics().height() &&
+                           toggle->width() >= toggle->sizeHint().width();
+                },
+                500)};
+            CAPTURE(toggle->hasFocus(), toggle->visibleRegion().boundingRect().height(), toggle->height(),
+                    toggle->fontMetrics().height(), toggle->width(), toggle->sizeHint().width());
+            REQUIRE(toggleReady);
+            CHECK(toggle->font().pixelSize() == expected);
+            if (!capture.isEmpty())
+                REQUIRE(window->grab().save(QStringLiteral("%1-%2.png").arg(capture).arg(percent)));
+            for (auto* popup : {menu, appMenu})
+            {
+                (popup == menu ? skin : more)->click();
+                REQUIRE(wait_for([&] { return popup->isVisible(); }));
+                CHECK(popup->font().pixelSize() == expected);
+                for (auto* action : popup->actions())
+                {
+                    if (action->isSeparator())
+                        continue;
+                    const auto rect{popup->actionGeometry(action)};
+                    CHECK(rect.height() >= popup->fontMetrics().height());
+                    CHECK(rect.width() >= popup->fontMetrics().horizontalAdvance(action->text()));
+                }
+                if (!capture.isEmpty() && popup == menu)
+                {
+                    QTest::qWait(220);
+                    REQUIRE(menu->grab().save(QStringLiteral("%1-menu-%2.png").arg(capture).arg(percent)));
+                }
+                popup->close();
+            }
+            window->activateWindow();
+            search->setFocus();
+            REQUIRE(wait_for([&] { return search->hasFocus(); }));
+            QTest::keyClicks(search, "flac");
+            REQUIRE(wait_for([&] { return search->property("isSuggestionListOpen").toBool(); }));
+            QAbstractItemView* suggestions{};
+            for (auto* list : window->findChildren<QAbstractItemView*>())
+                if (list->model() == model && list->isVisible())
+                    suggestions = list;
+            REQUIRE(suggestions);
+            CHECK(suggestions->font().pixelSize() == expected);
+            const auto row{suggestions->visualRect(model->index(0, 0))};
+            CHECK(row.width() >= suggestions->fontMetrics().horizontalAdvance(model->index(0, 0).data().toString()));
+            CHECK(row.height() >= suggestions->fontMetrics().boundingRect(QStringLiteral("Été-音乐.flac")).height());
+            CHECK(suggestions->viewport()->rect().contains(row));
+            if (!capture.isEmpty())
+            {
+                QTest::qWait(220);
+                REQUIRE(window->grab().save(QStringLiteral("%1-search-%2.png").arg(capture).arg(percent)));
+            }
+            QTest::keyClick(search, Qt::Key_Escape);
+            QTest::keyClick(search, Qt::Key_Escape);
+            if (percent == 175)
+            {
+                constexpr auto dark{domain::AppearanceTheme::Dark};
+                menu->actions().at(static_cast<int>(dark))->trigger();
+                REQUIRE(wait_for([&] {
+                    return session.appearance() && session.appearance()->theme_ == dark && scale->isEnabled();
+                }));
+                CHECK(search->font().pixelSize() == expected);
+                CHECK(brand->font().pixelSize() == expected);
+                CHECK(toggle->font().pixelSize() == expected);
+            }
+        }
+        /* en: Reproduce a late viewport contraction without moving focus a second time.
+           zh_CN: 模拟视口延后收缩，期间不再次移动焦点。 */
+        window->resize(960, 780);
+        toggle->setFocus();
+        const auto visible{
+            [&] { return toggle->hasFocus() && toggle->visibleRegion().boundingRect() == toggle->rect(); }};
+        REQUIRE(QTest::qWaitFor(visible, 500));
+        window->resize(960, 600);
+        REQUIRE(QTest::qWaitFor(visible, 500));
+        REQUIRE(shell.shutdown());
+    }
+    CHECK(qFuzzyCompare(registry.fontScale(), previous));
 }
 
 TEST_CASE("desktop settings apply committed Fluent motion to menus switches and stage", "[desktop-settings]")
@@ -4540,6 +4699,7 @@ TEST_CASE("desktop font size keeps the committed value when storage rejects the 
         CHECK_FALSE(combo->isEnabled());
         CHECK_FALSE(settings->isEnabled());
         CHECK(combo->currentData().toInt() == committed);
+        CHECK(qFuzzyCompare(fluent::ThemeRegistry::instance().fontScale(), committed / 100.0));
         CHECK(settings->currentData().toInt() == committed);
         CHECK(window->focusWidget() == message);
         REQUIRE(wait_for([&] { return combo->isEnabled() && settings->isEnabled(); }));
@@ -4578,6 +4738,7 @@ TEST_CASE("desktop font size keeps the committed value when storage rejects the 
     CHECK(feedback->text().contains(QStringLiteral("could not")));
     CHECK(combo->currentText() == QStringLiteral("150%"));
     CHECK(window->font() == savedFont);
+    CHECK(qFuzzyCompare(fluent::ThemeRegistry::instance().fontScale(), 1.5));
     CHECK(session.font_scale() == 150);
     REQUIRE(shell.shutdown());
 }

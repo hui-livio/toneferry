@@ -47,6 +47,7 @@
 #include <QVBoxLayout>
 #include <FluentQt/components/menus_toolbars/Menu.h>
 #include <FluentQt/components/textfields/AutoSuggestBox.h>
+#include <FluentQt/components/textfields/Label.h>
 
 #include <FluentQt/components/basicinput/Button.h>
 #include <FluentQt/components/basicinput/ComboBox.h>
@@ -122,6 +123,21 @@ void LocalPlaybackView::update_heading_fonts()
             heading.setPointSizeF(font().pointSizeF() * scale);
         label->setFont(heading);
     }
+    /* en: Hidden menus can receive Fluent's batched refresh too late for popup positioning.
+       Resolve their roles before the very first sizeHint() and action layout at this scale.
+       zh_CN: 隐藏菜单可能在弹出定位后才收到 Fluent 的批量刷新；在首次测量和排布菜单项前更新字体角色。 */
+    for (auto* menu : findChildren<fluent::menus_toolbars::FluentMenu*>())
+        menu->onThemeUpdated();
+
+    /* en: Fluent scales text but keeps the default field and row heights fixed. Allow space for
+       the resolved line height plus insets without reducing the normal pointer targets.
+       zh_CN: Fluent 缩放文字但默认输入框和行高固定。按解析后的行高加内边距留空间，不缩小常规点击区域。 */
+    auto*     search{static_cast<fluent::textfields::AutoSuggestBox*>(searchField_)};
+    const int inputHeight{std::max(36, search->themeFont(search->fontRole()).lineHeight + 8)};
+    search->setInputHeight(inputHeight);
+    search->setMinimumWidth(std::clamp(search->minimumSizeHint().width(), 280, search->maximumWidth()));
+    search->setSuggestionItemHeight(std::max(40, search->themeFont(search->suggestionFontRole()).lineHeight + 12));
+    titleBar()->setTitleBarHeight(std::max(56, inputHeight + 14));
     update_stage_title();
 }
 
@@ -331,6 +347,30 @@ public:
     }
 
 private:
+    void resizeEvent(QResizeEvent* event) override
+    {
+        AutoSuggestBox::resizeEvent(event);
+        update_placeholder();
+    }
+
+    void changeEvent(QEvent* event) override
+    {
+        AutoSuggestBox::changeEvent(event);
+        if (event->type() == QEvent::FontChange)
+            update_placeholder();
+    }
+
+    void update_placeholder()
+    {
+        /* en: Reserve the shortcut and query icon before choosing the hint. Never shrink the
+           user's font to fit the long version in a narrow title bar.
+           zh_CN: 预留快捷键与搜索图标空间后再选择提示语，窄标题栏不通过缩小用户字号来放下长文案。 */
+        const auto full{view_detail::text("Search songs, artists or albums")};
+        const int  available{width() - contentMargins().left() - contentMargins().right() - trailingContentWidth()};
+        setPlaceholderText(fontMetrics().horizontalAdvance(full) <= available ? full
+                                                                              : view_detail::text("Search music"));
+    }
+
     void keyPressEvent(QKeyEvent* event) override
     {
         if (event->key() == Qt::Key_Escape && event->modifiers() == Qt::NoModifier && !isInputMethodComposing() &&
@@ -349,20 +389,17 @@ private:
 };
 } /* namespace */
 
-void LocalPlaybackView::setup_search(QHBoxLayout& header)
+void LocalPlaybackView::setup_search()
 {
     using Search = fluent::textfields::AutoSuggestBox;
     auto* search{new LocalSearch{&shellHeader_}};
     searchField_ = search;
     search->setObjectName(QStringLiteral("desktopSearch"));
-    search->setPlaceholderText(text("Search songs, artists or albums"));
+    search->setToolTip(text("Search songs, artists or albums"));
     search->setAccessibleName(text("Search local music"));
     search->setTrailingText(QStringLiteral("Ctrl+K"));
     search->setQueryButtonPlacement(Search::QueryButtonPlacement::Left);
-    search->setInputHeight(36);
-    search->setMinimumWidth(280);
     search->setMaximumWidth(440);
-    header.addWidget(search, 2);
     auto* shortcut{
         new QShortcut{QKeySequence{Qt::CTRL | Qt::Key_K}, search}
     };
@@ -412,21 +449,19 @@ void LocalPlaybackView::refresh_search()
 void LocalPlaybackView::setup_workspace(QVBoxLayout& shell)
 {
     shellHeader_.setObjectName(QStringLiteral("shellHeader"));
-    titleBar()->setTitleBarHeight(56);
     titleBar()->setContentWidget(&shellHeader_);
-    auto* header{new QHBoxLayout{&shellHeader_}};
+    auto* header{new QGridLayout{&shellHeader_}};
     header->setContentsMargins(16, 6, 16, 6);
-    header->setSpacing(10);
+    header->setSpacing(0);
     const QPixmap mark{QStringLiteral(":/toneferry/assets/branding/toneferry-icon-preview.png")};
     setWindowIcon(QIcon{mark});
     auto* logo{new QLabel{&shellHeader_}};
     logo->setPixmap(mark.scaled(28, 28, Qt::KeepAspectRatio, Qt::SmoothTransformation));
     auto* brand{
-        new QLabel{QStringLiteral("ToneFerry"), &shellHeader_}
+        new fluent::textfields::Label{QStringLiteral("ToneFerry"), &shellHeader_}
     };
-    auto brandFont{font()};
-    brandFont.setBold(true);
-    brand->setFont(brandFont);
+    brand->setObjectName(QStringLiteral("desktopBrand"));
+    brand->setFluentTypography(Typography::FontRole::BodyStrong);
     auto* leading{new QWidget{&shellHeader_}};
     leading->setAttribute(Qt::WA_TransparentForMouseEvents);
     auto* left{new QHBoxLayout{leading}};
@@ -434,27 +469,27 @@ void LocalPlaybackView::setup_workspace(QVBoxLayout& shell)
     left->addWidget(logo);
     left->addWidget(brand);
     left->addStretch();
-    header->addWidget(leading, 1);
-    /* en: Balance the caption area excluded by Fluent so the field stays centered on the window.
-       zh_CN: 补偿 Fluent 排除的窗口按钮区域，让搜索框相对整个窗口居中。 */
-    auto* balance{
-        new QSpacerItem{0, 0, QSizePolicy::Fixed, QSizePolicy::Minimum}
-    };
-    header->addSpacerItem(balance);
-    const auto alignSearch{[this, header, balance] {
+    /* en: Span the brand across the caption counterweight, so a larger title can use the
+       otherwise blank space without pushing search off center.
+       zh_CN: 品牌区跨过窗口按钮的平衡列，大字号标题可占用原本的留白而不挤偏搜索框。 */
+    header->addWidget(leading, 0, 0, 1, 2);
+    header->setColumnStretch(0, 1);
+    header->setColumnStretch(2, 2);
+    header->setColumnStretch(3, 1);
+    const auto alignSearch{[this, header] {
         const auto inset{titleBar()->systemReservedTrailingWidth() - titleBar()->systemReservedLeadingWidth()};
-        balance->changeSize(std::max(0, inset - 8), 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
-        header->invalidate();
+        header->setColumnMinimumWidth(1, std::max(0, inset - 8));
     }};
     connect(titleBar(), &fluent::windowing::TitleBar::systemReservedTrailingWidthChanged, &shellHeader_, alignSearch);
     connect(titleBar(), &fluent::windowing::TitleBar::systemReservedLeadingWidthChanged, &shellHeader_, alignSearch);
     alignSearch();
-    setup_search(*header);
+    setup_search();
+    header->addWidget(searchField_, 0, 2);
     auto* trailing{new QWidget{&shellHeader_}};
     auto* right{new QHBoxLayout{trailing}};
     right->setContentsMargins(0, 0, 0, 0);
     right->addStretch();
-    header->addWidget(trailing, 1);
+    header->addWidget(trailing, 0, 3);
     skin_.setObjectName(QStringLiteral("desktopTheme"));
     skin_.setAccessibleName(text("Appearance theme"));
     skin_.setToolTip(skin_.accessibleName());

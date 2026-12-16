@@ -138,7 +138,7 @@ extern "C++"
 
         void update_shell_icons(const QPalette& palette);
 
-        void setup_search(QHBoxLayout& header);
+        void setup_search();
 
         void refresh_search();
 
