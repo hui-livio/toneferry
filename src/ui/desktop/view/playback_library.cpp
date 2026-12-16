@@ -1,96 +1,142 @@
+module;
+
 #include <QAccessible>
-#include <QApplication>
-#include <QButtonGroup>
 #include <QCheckBox>
-#include <QClipboard>
-#include <QCloseEvent>
-#include <QComboBox>
-#include <QFile>
-#include <QFileDialog>
-#include <QFileInfo>
-#include <QFont>
-#include <QFontMetrics>
-#include <QFrame>
-#include <QGraphicsOpacityEffect>
-#include <QGridLayout>
 #include <QHBoxLayout>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QKeyEvent>
-#include <QKeySequence>
 #include <QLabel>
-#include <QLineEdit>
 #include <QListWidget>
-#include <QMouseEvent>
 #include <QPointer>
-#include <QPropertyAnimation>
 #include <QPushButton>
-#include <QRadioButton>
-#include <QResizeEvent>
-#include <QScreen>
 #include <QScrollArea>
-#include <QScrollBar>
-#include <QShortcut>
 #include <QSignalBlocker>
-#include <QSlider>
-#include <QStackedWidget>
 #include <QStringListModel>
-#include <QStyle>
-#include <QStyleHints>
-#include <QStyleOptionSlider>
-#include <QTabBar>
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <FluentQt/components/basicinput/Button.h>
+#include <FluentQt/components/basicinput/CheckBox.h>
 #include <FluentQt/components/collections/ListView.h>
 #include <FluentQt/components/dialogs_flyouts/ContentDialog.h>
 #include <FluentQt/components/scrolling/ScrollBar.h>
 #include <FluentQt/components/textfields/Label.h>
 
-#include <FluentQt/components/basicinput/Button.h>
-#include <FluentQt/components/basicinput/CheckBox.h>
-#include <FluentQt/components/basicinput/ComboBox.h>
-#include <FluentQt/components/basicinput/RadioButton.h>
-#include <FluentQt/components/foundation/ThemeRegistry.h>
-#include <FluentQt/components/windowing/TitleBar.h>
-#include <FluentQt/components/windowing/Window.h>
+module ToneFerry.UI.Desktop.LibraryPage;
 
 import std;
 import ToneFerry.Core.Application;
-import ToneFerry.Core.Audio;
 import ToneFerry.Core.Domain;
-import ToneFerry.UI.Desktop.PlaybackViewModel;
-import ToneFerry.UI.Desktop.LocalRoutes;
-import ToneFerry.UI.Desktop.LocalLibraryService;
 import ToneFerry.Platform.Arch.LocalPlaybackSession;
-
-#include "local_playback_view.hpp"
+import ToneFerry.UI.Desktop.LocalRoutes;
+import ToneFerry.UI.Desktop.PlaybackViewModel;
+import ToneFerry.UI.Desktop.ViewSupport;
+import ToneFerry.UI.Desktop.LocalLibraryService;
 
 namespace tone_ferry::ui::desktop::view_detail
 {
-void LocalPlaybackView::load_page()
+namespace
 {
-    if (closing_)
+namespace domain  = core::domain;
+using ShellButton = fluent::basicinput::Button;
+
+class LibraryView final : public QWidget, public LibraryPage
+{
+public:
+    explicit LibraryView(LibraryHost host) : QWidget{&host.owner_}, host_{std::move(host)}
+    {
+        favorites_.setVerticalScrollBar(new fluent::scrolling::ScrollBar{Qt::Vertical, &favorites_});
+        favorites_.setProperty("toneferryFallback", true);
+    }
+
+    ~LibraryView() override
+    {
+        /* en: Selection changes during teardown must not target partially destroyed actions.
+           zh_CN: 销毁期间的选中项变化不能访问已部分销毁的操作控件。 */
+        disconnect(&favorites_, nullptr, this, nullptr);
+    }
+
+    QWidget& widget() override
+    {
+        return *this;
+    }
+
+    bool pump_active() const override
+    {
+        return libraryPump_.isActive();
+    }
+
+    void shutdown() override
+    {
+        libraryPump_.stop();
+        libraryRequests_.invalidate();
+    }
+
+    void setup_library() override;
+    void load_page() override;
+    void refresh_home() override;
+    void update_favorite_actions() override;
+    void refresh_row_height() override;
+
+private:
+    void update_library();
+    void use_favorite(bool play);
+    void change_favorite(domain::TrackId track, bool favorite);
+    void request_library(const LocalLibraryCommand& command);
+
+    LibraryHost                   host_;
+    LocalLibraryService           libraryService_{host_.session_};
+    LibraryRequests               libraryRequests_;
+    FavoritesViewModel            favoritesVM_;
+    QWidget                       libraryControls_{this};
+    QListWidget                   favorites_{&libraryControls_};
+    QStringListModel              recentRows_;
+    fluent::collections::ListView recentPlays_{&libraryControls_};
+    QLabel                        recentLabel_{text("&Recent plays"), &libraryControls_};
+    ShellButton                   addFavorite_{text("Add current track to favorites"), &libraryControls_};
+    ShellButton                   removeFavorite_{text("Remove selected favorite"), &libraryControls_};
+    fluent::basicinput::CheckBox  recordHistory_{text("Record playback history"), &libraryControls_};
+    ShellButton                   clearHistory_{text("Clear playback history…"), &libraryControls_};
+    ShellButton                   playFavorite_{text("Play selected favorite"), &libraryControls_};
+    ShellButton                   enqueueFavorite_{text("Add favorite to queue"), &libraryControls_};
+    ShellButton                   reselectFavorite_{text("Choose replacement file…"), &libraryControls_};
+    QLabel                        libraryStatus_{this};
+    QTimer                        libraryPump_;
+};
+
+void LibraryView::refresh_row_height()
+{
+    /* en: Let the outer page scroll before a large font clips the first history row.
+       zh_CN: 大字号下优先滚动外层页面，确保至少完整显示第一条历史。 */
+    if (recentRows_.rowCount() > 0)
+        recentPlays_.setMinimumHeight(recentPlays_.sizeHintForRow(0) + 2 * recentPlays_.frameWidth());
+}
+
+void LibraryView::load_page()
+{
+    if (host_.closing_)
         return;
     libraryRequests_.invalidate();
-    homeVM_.recent_.clear();
-    homeRows_.setStringList({});
-    homeRecentLabel_.hide();
-    homeRecent_.hide();
+    host_.homeVM_.recent_.clear();
+    host_.refreshHomeRows_();
     favoritesVM_.snapshot_.reset();
     update_library();
-    if (!playback_.state().snapshot_.queue_.revision_ || pages_.currentWidget() == &queueSection_ ||
-        pages_.currentWidget() == &settingsPage_)
+    if (!host_.playback_.state().snapshot_.queue_.revision_ ||
+        (host_.pages_.currentWidget() != &host_.homePage_ && host_.pages_.currentWidget() != this))
         return;
     request_library(LoadLocalLibrary{});
 }
 
-void LocalPlaybackView::setup_library()
+void LibraryView::refresh_home()
 {
-    libraryButton_.setObjectName(QStringLiteral("openLocalLibrary"));
-    libraryButton_.hide();
-    libraryPage_.setObjectName(QStringLiteral("localFavoritesPage"));
-    auto* layout{new QVBoxLayout{&libraryPage_}};
+    if (host_.pages_.currentWidget() == &host_.homePage_)
+        request_library(LoadLocalLibrary{});
+}
+
+void LibraryView::setup_library()
+{
+    host_.libraryButton_.setObjectName(QStringLiteral("openLocalLibrary"));
+    host_.libraryButton_.hide();
+    setObjectName(QStringLiteral("localFavoritesPage"));
+    auto* layout{new QVBoxLayout{this}};
     auto* controls{new QVBoxLayout{&libraryControls_}};
     auto* favoritesLabel{
         new QLabel{text("&Favorites"), &libraryControls_}
@@ -117,7 +163,7 @@ void LocalPlaybackView::setup_library()
     controls->addWidget(&clearHistory_);
     /* en: Scroll the actions and lists together, leaving feedback outside the disabled controls.
        zh_CN: 操作和列表一起滚动，反馈留在可禁用的控件组之外。 */
-    auto* scroll{new QScrollArea{&libraryPage_}};
+    auto* scroll{new QScrollArea{this}};
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setVerticalScrollBar(new fluent::scrolling::ScrollBar{Qt::Vertical, scroll});
     scroll->setWidgetResizable(true);
@@ -138,19 +184,17 @@ void LocalPlaybackView::setup_library()
     connect(&reselectFavorite_, &QPushButton::clicked, this, [this] {
         if (auto track = favoritesVM_.selected(favorites_.currentRow()))
         {
-            reselectTrack_ = track;
-            queueInsertion_.reset();
-            picker_.open();
+            host_.chooseReplacement_(*track);
         }
     });
     connect(&libraryPump_, &QTimer::timeout, this, [this] {
-        if (!pump_.isActive())
-            static_cast<void>(poll_snapshot());
+        if (!host_.pump_.isActive())
+            host_.pollSnapshot_();
     });
-    connect(&libraryButton_, &QPushButton::clicked, this, [this] { pages_.setCurrentWidget(&libraryPage_); });
+    connect(&host_.libraryButton_, &QPushButton::clicked, this, [this] { host_.pages_.setCurrentWidget(this); });
     connect(&favorites_, &QListWidget::currentRowChanged, this, [this] { update_favorite_actions(); });
     connect(&addFavorite_, &QPushButton::clicked, this, [this] {
-        if (const auto track{session_.saved_track()})
+        if (const auto track{host_.session_.saved_track()})
             change_favorite(*track, true);
     });
     connect(&removeFavorite_, &QPushButton::clicked, this, [this] {
@@ -169,9 +213,9 @@ void LocalPlaybackView::setup_library()
         /* en: A closing dialog remains owned until deferred deletion. Reject repeated activations
            throughout that interval and submit only an explicit destructive choice.
            zh_CN: 关闭中的对话框要等延迟删除后才释放。此期间拒绝重复触发，仅显式确认后提交清空。 */
-        if (closing_ || findChild<Dialog*>(QStringLiteral("historyConfirmation")))
+        if (host_.closing_ || host_.owner_.findChild<Dialog*>(QStringLiteral("historyConfirmation")))
             return;
-        auto* confirm{new Dialog{this}};
+        auto* confirm{new Dialog{&host_.owner_}};
         confirm->setObjectName(QStringLiteral("historyConfirmation"));
         confirm->setAttribute(Qt::WA_DeleteOnClose);
         confirm->setTitle(text("Clear playback history"));
@@ -180,7 +224,7 @@ void LocalPlaybackView::setup_library()
         confirm->setCloseButtonText(text("Cancel"));
         confirm->setDefaultButton(Dialog::Close);
         connect(confirm, &QDialog::finished, this, [this](int answer) {
-            if (closing_)
+            if (host_.closing_)
                 return;
             if (answer == Dialog::ResultPrimary)
                 request_library(ClearLocalHistory{});
@@ -202,7 +246,7 @@ void LocalPlaybackView::setup_library()
     });
 }
 
-void LocalPlaybackView::update_library()
+void LibraryView::update_library()
 {
     favorites_.clear();
     recentRows_.setStringList({});
@@ -215,10 +259,7 @@ void LocalPlaybackView::update_library()
     for (const auto& entry : favoritesVM_.snapshot_->recentPlays_)
         titles.append(QString::fromStdString(entry.title_));
     recentRows_.setStringList(titles);
-    /* en: Let the outer page scroll before a large font clips the first history row.
-       zh_CN: 大字号下优先滚动外层页面，确保至少完整显示第一条历史。 */
-    if (!titles.isEmpty())
-        recentPlays_.setMinimumHeight(recentPlays_.sizeHintForRow(0) + 2 * recentPlays_.frameWidth());
+    refresh_row_height();
     const QSignalBlocker blocker{&recordHistory_};
     recordHistory_.setChecked(favoritesVM_.snapshot_->recordPlayHistory_);
     const bool showRecent{favoritesVM_.snapshot_->recordPlayHistory_ && !favoritesVM_.snapshot_->recentPlays_.empty()};
@@ -226,97 +267,99 @@ void LocalPlaybackView::update_library()
     recentPlays_.setVisible(showRecent);
     clearHistory_.setEnabled(!favoritesVM_.snapshot_->recentPlays_.empty());
     update_favorite_actions();
-    const auto track{session_.saved_track()};
+    const auto track{host_.session_.saved_track()};
     addFavorite_.setEnabled(
         track && std::ranges::find(favoritesVM_.snapshot_->favorites_, *track, &domain::LocalLibraryTrack::track_) ==
                      favoritesVM_.snapshot_->favorites_.end());
 }
 
-void LocalPlaybackView::use_favorite(bool play)
+void LibraryView::use_favorite(bool play)
 {
     if (auto track = favoritesVM_.selected(favorites_.currentRow()))
-        submit_queue(queueVM_.use_favorite(*track, play));
+        host_.submitQueue_(host_.queueVM_.use_favorite(*track, play));
 }
 
-void LocalPlaybackView::update_favorite_actions()
+void LibraryView::update_favorite_actions()
 {
     const bool selected = favoritesVM_.selected(favorites_.currentRow()).has_value();
     removeFavorite_.setEnabled(selected);
     for (auto* action : {&playFavorite_, &enqueueFavorite_, &reselectFavorite_})
-        action->setEnabled(selected && queueVM_.editable());
+        action->setEnabled(selected && host_.queueVM_.editable());
 }
 
-void LocalPlaybackView::change_favorite(domain::TrackId track, bool favorite)
+void LibraryView::change_favorite(domain::TrackId track, bool favorite)
 {
     request_library(SetLocalFavorite{track, favorite});
 }
 
-void LocalPlaybackView::request_library(const LocalLibraryCommand& command)
+void LibraryView::request_library(const LocalLibraryCommand& command)
 {
-    if (closing_)
+    if (host_.closing_)
         return;
     const auto token{libraryRequests_.begin()};
     const bool privacyChange{std::holds_alternative<SetLocalHistory>(command) ||
                              std::holds_alternative<ClearLocalHistory>(command)};
-    searchVM_.begin_library(token, privacyChange);
+    host_.searchVM_.begin_library(token, privacyChange);
     if (privacyChange)
-        searchField_->clear();
-    const QPointer<QWidget> focus{pages_.currentWidget() == &libraryPage_ ? libraryPage_.focusWidget() : nullptr};
+        host_.clearSearch_();
+    const QPointer<QWidget> focus{host_.pages_.currentWidget() == this ? focusWidget() : nullptr};
     if (focus && libraryControls_.isAncestorOf(focus))
         libraryStatus_.setFocus();
     libraryControls_.setEnabled(false);
     libraryStatus_.setText(text("Reading local library…"));
     libraryPump_.start(10);
-    const auto complete{[window = QPointer<LocalPlaybackView>{this}, token,
+    const auto complete{[page = QPointer<LibraryView>{this}, token,
                          focus](domain::Result<domain::LocalLibrarySnapshot>&& result) noexcept {
-        if (!window || window->closing_)
+        if (!page || page->host_.closing_)
             return;
-        const auto receipt{window->libraryRequests_.finish(token)};
+        const auto receipt{page->libraryRequests_.finish(token)};
         if (receipt.idle_)
-            window->libraryPump_.stop();
+            page->libraryPump_.stop();
         /* en: Search spans routes. A route change alone must not discard the newest global data.
            zh_CN: 搜索跨路由共享；仅因切页不能丢弃最新的全局数据。 */
-        if (result && window->searchVM_.apply_library(token, *result))
-            window->refresh_search();
+        if (result && page->host_.searchVM_.apply_library(token, *result))
+            page->host_.refreshSearch_();
         /* en: Old page receipts may settle writes but cannot update the new page, focus or playback.
          * zh_CN: 旧页面的回执可结清写入，但不能更新新页面、焦点或播放。 */
         if (!receipt.current_)
             return;
-        if (window->pages_.currentWidget() == &window->homePage_)
+        if (page->host_.pages_.currentWidget() == &page->host_.homePage_)
         {
             if (result)
             {
-                window->homeVM_.apply(std::move(*result));
-                QStringList titles;
-                for (const auto& row : window->homeVM_.recent_)
-                    titles.append(QString::fromStdString(row.title_));
-                window->homeRows_.setStringList(titles);
-                window->homeRecentLabel_.setVisible(!window->homeVM_.recent_.empty());
-                window->homeRecent_.setVisible(!window->homeVM_.recent_.empty());
+                page->host_.homeVM_.apply(std::move(*result));
+                page->host_.refreshHomeRows_();
             }
             return;
         }
         if (result)
-            window->favoritesVM_.snapshot_ = std::move(*result);
-        window->update_library();
-        window->libraryStatus_.clear();
+            page->favoritesVM_.snapshot_ = std::move(*result);
+        page->update_library();
+        page->libraryStatus_.clear();
         if (!result)
         {
             const auto message{result.error().code_ == domain::ErrorCode::Conflict
                                    ? text("Settings changed. Reopen this window and try again.")
                                    : text("Favorites and recent plays could not be updated.")};
-            window->libraryStatus_.setText(message);
-            QAccessibleAnnouncementEvent announcement{&window->libraryStatus_, message};
+            page->libraryStatus_.setText(message);
+            QAccessibleAnnouncementEvent announcement{&page->libraryStatus_, message};
             QAccessible::updateAccessibility(&announcement);
         }
-        if (window->libraryStatus_.hasFocus() && window->favoritesVM_.snapshot_)
+        if (page->libraryStatus_.hasFocus() && page->favoritesVM_.snapshot_)
         {
-            auto* next{focus && focus->isEnabled() && focus->isVisible() ? focus.data() : &window->recordHistory_};
+            auto* next{focus && focus->isEnabled() && focus->isVisible() ? focus.data() : &page->recordHistory_};
             next->setFocus();
         }
     }};
     if (auto submitted{libraryService_.submit(command, complete)}; !submitted)
         complete(std::unexpected{std::move(submitted.error())});
+}
+
+} /* namespace */
+
+std::unique_ptr<LibraryPage> make_library_page(LibraryHost host)
+{
+    return std::make_unique<LibraryView>(std::move(host));
 }
 
 } /* namespace tone_ferry::ui::desktop::view_detail */

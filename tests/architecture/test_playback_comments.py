@@ -17,7 +17,7 @@ INTERFACES = {
     ),
     "platform/arch/qt_audio_output.cppm": ("make_qt_audio_output();",),
     "platform/ffmpeg/local_flac_decoder.cppm": ("using PcmSink", "struct FlacPosition", "decode_local_flac(", "submit_local_flac("),
-    "ui/desktop/view/local_playback.cppm": (
+    "ui/desktop/app/local_playback.cppm": (
         "class LocalPlayback", "LocalPlayback(platform::arch", "~LocalPlayback();", "Status start();",
         "Status shutdown();",
     ),
@@ -67,8 +67,9 @@ class PlaybackComments(unittest.TestCase):
     def test_explanatory_blocks_are_bilingual(self):
         desktop_view = {
             unit.relative_to(ROOT).as_posix()
-            for unit in (ROOT / "ui/desktop/view").glob("*.*")
-            if unit.suffix in {".cpp", ".cppm", ".hpp"} and not unit.name.startswith("desktop_shell")
+            for layer in ("view", "component", "app")
+            for unit in (ROOT / "ui/desktop" / layer).rglob("*.*")
+            if unit.suffix in {".cpp", ".cppm"} and (layer != "app" or unit.stem == "local_playback")
         }
         for path in INTERFACES.keys() | CORE_STEPS.keys() | desktop_view:
             source = (ROOT / path).read_text(encoding="utf-8")

@@ -7,8 +7,8 @@ endif()
 
 if(TONEFERRY_BUILD_DESKTOP)
     qt_standard_project_setup(REQUIRES 6.8)
-    qt_add_library(toneferry_desktop_shell STATIC view/desktop_shell.cpp)
-    target_sources(toneferry_desktop_shell PUBLIC FILE_SET CXX_MODULES FILES view/desktop_shell.cppm)
+    qt_add_library(toneferry_desktop_shell STATIC app/desktop_shell.cpp)
+    target_sources(toneferry_desktop_shell PUBLIC FILE_SET CXX_MODULES FILES app/desktop_shell.cppm)
     target_link_libraries(toneferry_desktop_shell PUBLIC toneferry::core_application PRIVATE Qt6::Widgets)
     toneferry_enable_warnings(toneferry_desktop_shell)
 
@@ -16,20 +16,24 @@ if(TONEFERRY_BUILD_DESKTOP)
 endif()
 
 if(TARGET toneferry_arch_local_playback_session)
-    add_library(toneferry_desktop_local_playback STATIC
-        view/local_playback.cpp view/local_playback_controls.cpp view/playback_workspace.cpp view/playback_settings.cpp
-        view/playback_stage.cpp view/playback_queue.cpp view/playback_library.cpp)
-    target_sources(toneferry_desktop_local_playback
-        PUBLIC FILE_SET CXX_MODULES FILES view/local_playback.cppm
-            view_model/playback_view_model.cppm view_model/local_routes.cppm services/playback_service.cppm
-            services/local_library_service.cppm)
-    target_link_libraries(toneferry_desktop_local_playback PUBLIC toneferry_arch_local_playback_session
-        PRIVATE Qt6::Widgets)
     find_package(FluentQt 1.13.3 CONFIG QUIET GLOBAL)
     if(NOT TARGET FluentQt::FluentQt)
         message(FATAL_ERROR "Fluent-Qt 1.13.3 SDK required. On Arch Linux run: ./scripts/install_arch_deps.sh --fluent")
     endif()
-    target_link_libraries(toneferry_desktop_local_playback PRIVATE FluentQt::FluentQt)
+    add_library(toneferry_desktop_models STATIC)
+    target_sources(toneferry_desktop_models PUBLIC FILE_SET CXX_MODULES FILES
+        view_model/playback_view_model.cppm view_model/local_routes.cppm
+        services/playback_service.cppm services/local_library_service.cppm)
+    target_link_libraries(toneferry_desktop_models PUBLIC toneferry_arch_local_playback_session)
+    toneferry_enable_warnings(toneferry_desktop_models)
+    set_target_properties(toneferry_desktop_models PROPERTIES AUTOMOC OFF AUTOUIC OFF)
+
+    add_subdirectory(component)
+    add_subdirectory(view)
+    add_library(toneferry_desktop_local_playback STATIC app/local_playback.cpp)
+    target_sources(toneferry_desktop_local_playback PUBLIC FILE_SET CXX_MODULES FILES app/local_playback.cppm)
+    target_link_libraries(toneferry_desktop_local_playback PUBLIC toneferry_desktop_models
+        PRIVATE toneferry_desktop_pages Qt6::Widgets FluentQt::FluentQt)
     qt_add_resources(toneferry_desktop_local_playback toneferry_desktop_design
         PREFIX "/toneferry" BASE "${PROJECT_SOURCE_DIR}"
         FILES "${PROJECT_SOURCE_DIR}/design/tokens/toneferry-tokens.json"

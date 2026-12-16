@@ -1,74 +1,118 @@
+module;
+
 #include <QAccessible>
-#include <QApplication>
-#include <QButtonGroup>
 #include <QCheckBox>
-#include <QClipboard>
-#include <QCloseEvent>
 #include <QComboBox>
-#include <QFile>
-#include <QFileDialog>
-#include <QFileInfo>
-#include <QFont>
-#include <QFontMetrics>
 #include <QFrame>
-#include <QGraphicsOpacityEffect>
-#include <QGridLayout>
 #include <QHBoxLayout>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QKeyEvent>
-#include <QKeySequence>
 #include <QLabel>
 #include <QListWidget>
-#include <QMouseEvent>
-#include <QPointer>
-#include <QPropertyAnimation>
 #include <QPushButton>
-#include <QRadioButton>
-#include <QResizeEvent>
-#include <QScreen>
-#include <QScrollArea>
-#include <QScrollBar>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSlider>
-#include <QStackedWidget>
-#include <QStringListModel>
-#include <QStyle>
-#include <QStyleHints>
-#include <QStyleOptionSlider>
-#include <QTabBar>
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
-#include <FluentQt/components/collections/ListView.h>
-
 #include <FluentQt/components/basicinput/Button.h>
-#include <FluentQt/components/basicinput/CheckBox.h>
-#include <FluentQt/components/basicinput/ComboBox.h>
-#include <FluentQt/components/basicinput/RadioButton.h>
-#include <FluentQt/components/foundation/ThemeRegistry.h>
-#include <FluentQt/components/windowing/TitleBar.h>
-#include <FluentQt/components/windowing/Window.h>
+#include <FluentQt/components/scrolling/ScrollBar.h>
+
+module ToneFerry.UI.Desktop.QueuePage;
 
 import std;
 import ToneFerry.Core.Application;
-import ToneFerry.Core.Audio;
 import ToneFerry.Core.Domain;
-import ToneFerry.UI.Desktop.PlaybackViewModel;
-import ToneFerry.UI.Desktop.LocalRoutes;
 import ToneFerry.Platform.Arch.LocalPlaybackSession;
-import ToneFerry.UI.Desktop.LocalLibraryService;
-
-#include "local_playback_view.hpp"
+import ToneFerry.UI.Desktop.LocalRoutes;
+import ToneFerry.UI.Desktop.PlaybackViewModel;
+import ToneFerry.UI.Desktop.ViewSupport;
 
 namespace tone_ferry::ui::desktop::view_detail
 {
-void LocalPlaybackView::setup_queue()
+namespace
 {
-    auto* layout{new QVBoxLayout{&queueSection_}};
+namespace app     = core::application;
+namespace domain  = core::domain;
+namespace arch    = platform::arch;
+using ShellButton = fluent::basicinput::Button;
+
+class QueueView final : public QWidget, public QueuePage
+{
+public:
+    explicit QueueView(QueueHost host) : QWidget{&host.owner_}, host_{std::move(host)}
+    {
+        for (auto* list : {&queueList_, &stageQueueList_})
+        {
+            list->setVerticalScrollBar(new fluent::scrolling::ScrollBar{Qt::Vertical, list});
+            list->setProperty("toneferryFallback", true);
+        }
+    }
+
+    ~QueueView() override
+    {
+        /* en: Both lists emit selection signals on row removal, including during destruction.
+           zh_CN: 两个列表在行被移除时都会发出选中项信号，包括析构期间。 */
+        disconnect(&queueList_, nullptr, this, nullptr);
+        disconnect(&stageQueueList_, nullptr, this, nullptr);
+    }
+
+    QWidget& widget() override
+    {
+        return *this;
+    }
+
+    QWidget& stage_queue() override
+    {
+        return stageQueue_;
+    }
+
+    QWidget& status_widget() override
+    {
+        return queueStatus_;
+    }
+
+    void setup_queue() override;
+    void open_queue_page() override;
+    void submit_queue(app::Status result) override;
+    void refresh_queue(const arch::LocalQueueControls& controls, bool itemChanged) override;
+    void change_options(domain::PlaybackOptionsPatch patch) override;
+    void show_stage_queue(bool visible, bool restoreFocus = true) override;
+
+private:
+    void setup_stage_queue();
+    void show_queue_error(const domain::ServiceError& error);
+    void show_options();
+    void render_queue_rows(QListWidget& list, std::optional<domain::QueueItemId> selected);
+    void focus_queue_list(QListWidget& list);
+    void focus_stage_queue();
+    void update_stage_queue_actions();
+    void play_stage_queue_row();
+    void remove_stage_queue_row();
+
+    QueueHost   host_;
+    QListWidget queueList_{this};
+    ShellButton addToQueue_{text("Add to queue…"), this};
+    ShellButton playNext_{text("Play next…"), this};
+    ShellButton playQueued_{text("Play selected"), this};
+    ShellButton removeQueued_{text("Remove selected"), this};
+    QLabel      queueStatus_{&host_.owner_};
+    QShortcut   queueShortcut_{QKeySequence{Qt::CTRL | Qt::Key_L}, &host_.owner_};
+    QFrame      stageQueue_{&host_.stage_};
+    QLabel      stageQueueCount_{text("Queue (0)"), &stageQueue_};
+    QLabel      stageQueueEmpty_{text("Queue is empty."), &stageQueue_};
+    ShellButton closeStageQueue_{text("Close queue"), &stageQueue_};
+    QListWidget stageQueueList_{&stageQueue_};
+    ShellButton stageQueueAdd_{text("Add to queue…"), &stageQueue_};
+    ShellButton stageQueueNext_{text("Play next…"), &stageQueue_};
+    ShellButton stageQueuePlay_{text("Play selected"), &stageQueue_};
+    ShellButton stageQueueRemove_{text("Remove selected"), &stageQueue_};
+};
+
+void QueueView::setup_queue()
+{
+    auto* layout{new QVBoxLayout{this}};
     auto* label{
-        new QLabel{text("Playback &queue"), &queueSection_}
+        new QLabel{text("Playback &queue"), this}
     };
     label->setBuddy(&queueList_);
     layout->addWidget(label);
@@ -87,37 +131,38 @@ void LocalPlaybackView::setup_queue()
     queueStatus_.setObjectName(QStringLiteral("queueStatus"));
     queueStatus_.setTextFormat(Qt::PlainText);
     queueStatus_.setWordWrap(true);
-    connect(&addToQueue_, &QPushButton::clicked, this, [this] { choose_queue_file(app::QueueInsertion::Append); });
-    connect(&playNext_, &QPushButton::clicked, this, [this] { choose_queue_file(app::QueueInsertion::Next); });
+    connect(&addToQueue_, &QPushButton::clicked, this, [this] { host_.chooseFile_(app::QueueInsertion::Append); });
+    connect(&playNext_, &QPushButton::clicked, this, [this] { host_.chooseFile_(app::QueueInsertion::Next); });
     connect(&queueList_, &QListWidget::currentRowChanged, this, [this](int row) {
-        playQueued_.setEnabled(queueVM_.editable() && row >= 0);
-        removeQueued_.setEnabled(queueVM_.editable() && row >= 0);
+        playQueued_.setEnabled(host_.queueVM_.editable() && row >= 0);
+        removeQueued_.setEnabled(host_.queueVM_.editable() && row >= 0);
     });
     connect(&playQueued_, &QPushButton::clicked, this, [this] {
-        if (auto result{queueVM_.play_selected(queueList_.currentRow())})
+        if (auto result{host_.queueVM_.play_selected(queueList_.currentRow())})
             submit_queue(std::move(*result));
     });
     connect(&removeQueued_, &QPushButton::clicked, this, [this] {
-        if (auto result{queueVM_.remove_selected(queueList_.currentRow())})
+        if (auto result{host_.queueVM_.remove_selected(queueList_.currentRow())})
             submit_queue(std::move(*result));
     });
 
-    previous_.hide();
-    next_.hide();
+    host_.previous_.hide();
+    host_.next_.hide();
+    setup_stage_queue();
 }
 
-void LocalPlaybackView::submit_queue(app::Status result)
+void QueueView::submit_queue(app::Status result)
 {
     if (result)
     {
         queueStatus_.clear();
-        pump_.start(10);
+        host_.pump_.start(10);
     }
     else
         show_queue_error(result.error());
 }
 
-void LocalPlaybackView::show_queue_error(const domain::ServiceError& error)
+void QueueView::show_queue_error(const domain::ServiceError& error)
 {
     const auto message{error.messageKey_ == "library.favoriteSourceMissing"
                            ? text("The favorite’s local file is unavailable. Choose a replacement file.")
@@ -136,35 +181,35 @@ void LocalPlaybackView::show_queue_error(const domain::ServiceError& error)
     QAccessible::updateAccessibility(&announcement);
 }
 
-void LocalPlaybackView::show_options()
+void QueueView::show_options()
 {
-    const auto&          snapshot = playback_.state().snapshot_;
-    const QSignalBlocker blocker{volume_};
-    if (!volume_.isSliderDown())
-        volume_.setValue(static_cast<int>(std::lround(snapshot.options_.volume_ * 100)));
-    shuffle_.setChecked(snapshot.options_.shuffle_);
-    muted_.setChecked(snapshot.options_.muted_);
-    repeat_.setCurrentIndex(static_cast<int>(snapshot.options_.repeat_));
+    const auto&          snapshot = host_.playback_.state().snapshot_;
+    const QSignalBlocker blocker{host_.volume_};
+    if (!host_.volume_.isSliderDown())
+        host_.volume_.setValue(static_cast<int>(std::lround(snapshot.options_.volume_ * 100)));
+    host_.shuffle_.setChecked(snapshot.options_.shuffle_);
+    host_.muted_.setChecked(snapshot.options_.muted_);
+    host_.repeat_.setCurrentIndex(static_cast<int>(snapshot.options_.repeat_));
 }
 
-void LocalPlaybackView::change_options(domain::PlaybackOptionsPatch patch)
+void QueueView::change_options(domain::PlaybackOptionsPatch patch)
 {
-    auto result = playback_.update_options(patch);
+    auto result = host_.playback_.update_options(patch);
     /* en: Do not present a requested setting as saved before the database receipt, even on synchronous rejection.
      * zh_CN: 在数据库回执前不把请求值呈现为已保存，同步拒绝时亦然。 */
     show_options();
     if (result)
-        optionsBar_.setEnabled(false);
+        host_.optionsBar_.setEnabled(false);
     submit_queue(std::move(result));
 }
 
-void LocalPlaybackView::render_queue_rows(QListWidget& list, std::optional<domain::QueueItemId> selected)
+void QueueView::render_queue_rows(QListWidget& list, std::optional<domain::QueueItemId> selected)
 {
     const QSignalBlocker blocker{list};
     list.clear();
     int currentRow{-1};
     int selectedRow{-1};
-    for (const auto& row : queueVM_.rows())
+    for (const auto& row : host_.queueVM_.rows())
     {
         auto label{QString::fromUtf8(row.title_)};
         if (row.current_)
@@ -181,36 +226,36 @@ void LocalPlaybackView::render_queue_rows(QListWidget& list, std::optional<domai
     list.setCurrentRow(selectedRow >= 0 ? selectedRow : currentRow >= 0 ? currentRow : list.count() ? 0 : -1);
 }
 
-void LocalPlaybackView::refresh_queue(const arch::LocalQueueControls& controls, bool itemChanged)
+void QueueView::refresh_queue(const arch::LocalQueueControls& controls, bool itemChanged)
 {
     const bool visible{controls.revision_.has_value()};
-    const bool playerVisibilityChanged{optionsBar_.isHidden() == visible};
-    optionsBar_.setVisible(visible);
-    optionsBar_.setEnabled(controls.editable_ && !closing_);
+    const bool playerVisibilityChanged{host_.optionsBar_.isHidden() == visible};
+    host_.optionsBar_.setVisible(visible);
+    host_.optionsBar_.setEnabled(controls.editable_ && !host_.closing_);
     show_options();
-    pages_.setTabVisible(pages_.indexOf(&queueSection_), visible);
-    refresh_navigation();
-    previous_.setVisible(visible);
-    next_.setVisible(visible);
-    queueSection_.setEnabled(visible && !closing_);
-    openQueue_.setVisible(visible);
-    openQueue_.setEnabled(visible && !closing_);
+    host_.pages_.setTabVisible(host_.pages_.indexOf(this), visible);
+    host_.refreshNavigation_();
+    host_.previous_.setVisible(visible);
+    host_.next_.setVisible(visible);
+    setEnabled(visible && !host_.closing_);
+    host_.openQueue_.setVisible(visible);
+    host_.openQueue_.setEnabled(visible && !host_.closing_);
     if (playerVisibilityChanged)
-        arrange_player_columns();
-    queueShortcut_.setEnabled(visible && !closing_);
+        host_.arrangePlayerColumns_();
+    queueShortcut_.setEnabled(visible && !host_.closing_);
     if (!visible)
         show_stage_queue(false, false);
-    const auto workspaceSelection{queueVM_.selected(queueList_.currentRow())};
-    const auto stageSelection{queueVM_.selected(stageQueueList_.currentRow())};
-    const bool rowsChanged{queueVM_.apply(controls)};
-    update_favorite_actions();
-    addToQueue_.setEnabled(queueVM_.editable());
-    playNext_.setEnabled(queueVM_.editable());
-    previous_.setEnabled(controls.canPrevious_);
-    next_.setEnabled(controls.canNext_);
+    const auto workspaceSelection{host_.queueVM_.selected(queueList_.currentRow())};
+    const auto stageSelection{host_.queueVM_.selected(stageQueueList_.currentRow())};
+    const bool rowsChanged{host_.queueVM_.apply(controls)};
+    host_.updateFavoriteActions_();
+    addToQueue_.setEnabled(host_.queueVM_.editable());
+    playNext_.setEnabled(host_.queueVM_.editable());
+    host_.previous_.setEnabled(controls.canPrevious_);
+    host_.next_.setEnabled(controls.canNext_);
     if (rowsChanged)
     {
-        refresh_search();
+        host_.refreshSearch_();
         render_queue_rows(queueList_, workspaceSelection);
         render_queue_rows(stageQueueList_, stageSelection);
         const auto count{stageQueueList_.count()};
@@ -221,48 +266,39 @@ void LocalPlaybackView::refresh_queue(const arch::LocalQueueControls& controls, 
         stageQueueEmpty_.setVisible(count == 0);
     }
     update_stage_queue_actions();
-    playQueued_.setEnabled(queueVM_.editable() && queueList_.currentRow() >= 0);
-    removeQueued_.setEnabled(queueVM_.editable() && queueList_.currentRow() >= 0);
+    playQueued_.setEnabled(host_.queueVM_.editable() && queueList_.currentRow() >= 0);
+    removeQueued_.setEnabled(host_.queueVM_.editable() && queueList_.currentRow() >= 0);
     if (itemChanged || rowsChanged)
     {
-        const auto item{std::ranges::find(queueVM_.rows(), controls.playbackItem_, &arch::LocalQueueRowView::id_)};
+        const auto item{
+            std::ranges::find(host_.queueVM_.rows(), controls.playbackItem_, &arch::LocalQueueRowView::id_)};
         /* en: A sample or an uncommitted open must not inherit the previous saved file.
            zh_CN: 样例或尚未提交的打开请求不能沿用上一个已保存文件。 */
-        const bool saved{item != queueVM_.rows().end() && item->current_};
-        if (!saved && !stageSource_.isHidden())
+        const bool saved{item != host_.queueVM_.rows().end() && item->current_};
+        const auto name{saved ? QString::fromUtf8(item->title_) : QString{}};
+        host_.setSource_(saved, saved && item->unavailable_ ? text("%1 (unavailable)").arg(name) : name);
+        if (itemChanged && item != host_.queueVM_.rows().end())
         {
-            show_stage_source(false, false);
-            closeFullscreen_.setFocus();
-        }
-        stageTrackSource_.setEnabled(saved);
-        stageSourceList_.clear();
-        if (saved)
-        {
-            const auto name{QString::fromUtf8(item->title_)};
-            stageSourceList_.addItem(item->unavailable_ ? text("%1 (unavailable)").arg(name) : name);
-        }
-        if (itemChanged && item != queueVM_.rows().end())
-        {
-            set_playback_title(QString::fromUtf8(item->title_));
-            resumeSaved_.hide();
-            time_.clear();
+            host_.setPlaybackTitle_(QString::fromUtf8(item->title_));
+            host_.resumeSaved_.hide();
+            host_.time_.clear();
         }
         else if (itemChanged && !controls.playbackItem_)
         {
-            set_playback_title();
-            time_.clear();
-            show_status(text("No queue item selected."));
+            host_.setPlaybackTitle_({});
+            host_.time_.clear();
+            host_.showStatus_(text("No queue item selected."));
         }
     }
     if (controls.error_)
         show_queue_error(*controls.error_);
 }
 
-void LocalPlaybackView::setup_stage_queue()
+void QueueView::setup_stage_queue()
 {
-    openQueue_.setObjectName(QStringLiteral("openPlaybackQueue"));
-    openQueue_.setAccessibleName(text("Open playback queue"));
-    openQueue_.hide();
+    host_.openQueue_.setObjectName(QStringLiteral("openPlaybackQueue"));
+    host_.openQueue_.setAccessibleName(text("Open playback queue"));
+    host_.openQueue_.hide();
     queueShortcut_.setEnabled(false);
     stageQueue_.setObjectName(QStringLiteral("fullscreenQueuePanel"));
     stageQueue_.setAccessibleName(text("Playback queue panel"));
@@ -293,14 +329,14 @@ void LocalPlaybackView::setup_stage_queue()
     actions->addWidget(&stageQueueRemove_);
     drawer->addLayout(actions);
     stageQueue_.hide();
-    connect(&openQueue_, &QPushButton::clicked, this, [this] {
-        if (fullscreen_.isVisible())
+    connect(&host_.openQueue_, &QPushButton::clicked, this, [this] {
+        if (host_.stage_.isVisible())
             show_stage_queue(!stageQueue_.isVisible());
         else
             open_queue_page();
     });
     connect(&queueShortcut_, &QShortcut::activated, this, [this] {
-        if (fullscreen_.isVisible())
+        if (host_.stage_.isVisible())
         {
             if (stageQueue_.isVisible())
                 focus_stage_queue();
@@ -311,8 +347,8 @@ void LocalPlaybackView::setup_stage_queue()
             open_queue_page();
     });
     connect(&closeStageQueue_, &QPushButton::clicked, this, [this] { show_stage_queue(false); });
-    connect(&stageQueueAdd_, &QPushButton::clicked, this, [this] { choose_queue_file(app::QueueInsertion::Append); });
-    connect(&stageQueueNext_, &QPushButton::clicked, this, [this] { choose_queue_file(app::QueueInsertion::Next); });
+    connect(&stageQueueAdd_, &QPushButton::clicked, this, [this] { host_.chooseFile_(app::QueueInsertion::Append); });
+    connect(&stageQueueNext_, &QPushButton::clicked, this, [this] { host_.chooseFile_(app::QueueInsertion::Next); });
     connect(&stageQueueList_, &QListWidget::currentRowChanged, this, [this] { update_stage_queue_actions(); });
     connect(&stageQueuePlay_, &QPushButton::clicked, this, [this] { play_stage_queue_row(); });
     connect(&stageQueueRemove_, &QPushButton::clicked, this, [this] { remove_stage_queue_row(); });
@@ -331,23 +367,23 @@ void LocalPlaybackView::setup_stage_queue()
     listShortcut(Qt::Key_Delete, [this] { remove_stage_queue_row(); });
 }
 
-void LocalPlaybackView::open_queue_page()
+void QueueView::open_queue_page()
 {
-    if (closing_ || !queueVM_.revision())
+    if (host_.closing_ || !host_.queueVM_.revision())
         return;
-    pages_.setCurrentWidget(&queueSection_);
+    host_.pages_.setCurrentWidget(this);
     focus_queue_list(queueList_);
 }
 
-void LocalPlaybackView::focus_queue_list(QListWidget& list)
+void QueueView::focus_queue_list(QListWidget& list)
 {
-    if (const auto current{std::ranges::find(queueVM_.rows(), true, &arch::LocalQueueRowView::current_)};
-        current != queueVM_.rows().end())
-        list.setCurrentRow(static_cast<int>(current - queueVM_.rows().begin()));
+    if (const auto current{std::ranges::find(host_.queueVM_.rows(), true, &arch::LocalQueueRowView::current_)};
+        current != host_.queueVM_.rows().end())
+        list.setCurrentRow(static_cast<int>(current - host_.queueVM_.rows().begin()));
     list.setFocus();
 }
 
-void LocalPlaybackView::focus_stage_queue()
+void QueueView::focus_stage_queue()
 {
     if (stageQueueList_.count())
         focus_queue_list(stageQueueList_);
@@ -357,56 +393,53 @@ void LocalPlaybackView::focus_stage_queue()
         closeStageQueue_.setFocus();
 }
 
-void LocalPlaybackView::show_stage_queue(bool visible, bool restoreFocus)
+void QueueView::show_stage_queue(bool visible, bool restoreFocus)
 {
-    if (closing_ || stageQueue_.isHidden() != visible ||
-        (visible && (!fullscreen_.isVisible() || !openQueue_.isEnabled())))
+    if (host_.closing_ || stageQueue_.isHidden() != visible ||
+        (visible && (!host_.stage_.isVisible() || !host_.openQueue_.isEnabled())))
         return;
     /* en: Only one auxiliary panel is open. Showing the drawer changes focus, never the queue or playback.
        zh_CN: 同时只打开一个辅助面板；显示队列浮层只改焦点，不改队列或播放。 */
-    if (visible && lyricsSettingsPanel_.isVisible())
-        close_lyrics_settings();
-    if (visible)
-        show_stage_source(false, false);
+    host_.queueOverlay_(visible);
     stageQueue_.setVisible(visible);
-    stageContent_.setEnabled(!visible);
     if (visible)
     {
         stageQueue_.raise();
         focus_stage_queue();
     }
     else if (restoreFocus)
-        openQueue_.setFocus();
+        host_.openQueue_.setFocus();
 }
 
-void LocalPlaybackView::choose_queue_file(app::QueueInsertion insertion)
-{
-    queueInsertion_ = insertion;
-    picker_.open();
-}
-
-void LocalPlaybackView::update_stage_queue_actions()
+void QueueView::update_stage_queue_actions()
 {
     const auto selected{stageQueueList_.currentRow()};
-    const bool valid{queueVM_.editable() && queueVM_.selected(selected).has_value()};
-    stageQueuePlay_.setEnabled(queueVM_.can_play_in_stage(selected));
+    const bool valid{host_.queueVM_.editable() && host_.queueVM_.selected(selected).has_value()};
+    stageQueuePlay_.setEnabled(host_.queueVM_.can_play_in_stage(selected));
     stageQueueRemove_.setEnabled(valid);
-    stageQueueAdd_.setEnabled(queueVM_.editable());
-    stageQueueNext_.setEnabled(queueVM_.editable());
+    stageQueueAdd_.setEnabled(host_.queueVM_.editable());
+    stageQueueNext_.setEnabled(host_.queueVM_.editable());
 }
 
-void LocalPlaybackView::play_stage_queue_row()
+void QueueView::play_stage_queue_row()
 {
     if (stageQueue_.isVisible() && stageQueuePlay_.isEnabled())
-        if (auto result{queueVM_.play_selected(stageQueueList_.currentRow())})
+        if (auto result{host_.queueVM_.play_selected(stageQueueList_.currentRow())})
             submit_queue(std::move(*result));
 }
 
-void LocalPlaybackView::remove_stage_queue_row()
+void QueueView::remove_stage_queue_row()
 {
     if (stageQueue_.isVisible() && stageQueueRemove_.isEnabled())
-        if (auto result{queueVM_.remove_selected(stageQueueList_.currentRow())})
+        if (auto result{host_.queueVM_.remove_selected(stageQueueList_.currentRow())})
             submit_queue(std::move(*result));
+}
+
+} /* namespace */
+
+std::unique_ptr<QueuePage> make_queue_page(QueueHost host)
+{
+    return std::make_unique<QueueView>(std::move(host));
 }
 
 } /* namespace tone_ferry::ui::desktop::view_detail */

@@ -1,0 +1,567 @@
+module;
+
+#include <QActionGroup>
+#include <QApplication>
+#include <QFrame>
+#include <QGridLayout>
+#include <QHBoxLayout>
+#include <QJsonObject>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QPainter>
+#include <QPainterPath>
+#include <QShortcut>
+#include <QStandardItemModel>
+#include <QStyleHints>
+#include <QTabWidget>
+#include <QVBoxLayout>
+#include <FluentQt/components/basicinput/Button.h>
+#include <FluentQt/components/layout/Divider.h>
+#include <FluentQt/components/menus_toolbars/Menu.h>
+#include <FluentQt/components/textfields/AutoSuggestBox.h>
+#include <FluentQt/components/textfields/Label.h>
+#include <FluentQt/components/windowing/TitleBar.h>
+#include <FluentQt/components/windowing/Window.h>
+#include <FluentQt/design/IconCatalog.h>
+
+module ToneFerry.UI.Desktop.Workspace;
+
+import std;
+import ToneFerry.Core.Domain;
+import ToneFerry.Core.Application;
+import ToneFerry.UI.Desktop.LocalRoutes;
+import ToneFerry.Platform.Arch.LocalPlaybackSession;
+import ToneFerry.UI.Desktop.ViewSupport;
+
+namespace tone_ferry::ui::desktop::view_detail
+{
+namespace
+{
+namespace domain  = core::domain;
+using ShellButton = fluent::basicinput::Button;
+
+class WorkspaceView final : public QObject, public Workspace, private WorkspaceHost
+{
+public:
+    explicit WorkspaceView(WorkspaceHost host) : WorkspaceHost{std::move(host)}
+    {
+    }
+
+    void setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget& library, QWidget& settings) override;
+
+    QPushButton& skin() override
+    {
+        return skin_;
+    }
+
+    std::array<QAction*, 4>& actions() override
+    {
+        return themeActions_;
+    }
+
+    void refresh_navigation() override;
+    void refresh_search() override;
+
+    void clear_search() override
+    {
+        searchField_->clear();
+    }
+
+    void resize_navigation(int width) override;
+
+    void compact_navigation(bool stacked) override
+    {
+        navigation_.layout()->setContentsMargins(12, stacked ? 10 : 18, 12, stacked ? 8 : 16);
+        navigation_.layout()->setSpacing(stacked ? 4 : 6);
+    }
+
+    void update_fonts() override;
+    void apply_palette(const QPalette& palette) override;
+
+    bool dark_system() const override
+    {
+        return systemScheme_ == Qt::ColorScheme::Dark;
+    }
+
+private:
+    void setup_search();
+    QFrame                  shellHeader_{&window_};
+    QFrame                  navigation_{&workspace_};
+    QPushButton&            navHome_{*make_route_button(text("Home"), &navigation_)};
+    QPushButton&            navQueue_{*make_route_button(text("Queue"), &navigation_)};
+    QPushButton&            navFavorites_{*make_route_button(text("Favorites"), &navigation_)};
+    QPushButton&            navSettings_{*make_route_button(text("Settings"), &navigation_)};
+    QPushButton&            navSourceSettings_{*make_route_button(text("Manage sources"), &navigation_)};
+    ShellButton             skin_{&shellHeader_};
+    std::array<QAction*, 4> themeActions_{};
+    Qt::ColorScheme         systemScheme_{Qt::ColorScheme::Unknown};
+    QLineEdit*              searchField_{};
+    QWidget*                queueSection_{};
+    QWidget*                libraryPage_{};
+    QWidget*                settingsPage_{};
+};
+
+void WorkspaceView::update_fonts()
+{
+    for (auto* button : navigation_.findChildren<QPushButton*>())
+        button->setFont(window_.font());
+    /* en: Fluent scales text but keeps the default field and row heights fixed. Allow space for
+       the resolved line height plus insets without reducing the normal pointer targets.
+       zh_CN: Fluent 缩放文字但默认输入框和行高固定。按解析后的行高加内边距留空间，不缩小常规点击区域。 */
+    auto*     search{static_cast<fluent::textfields::AutoSuggestBox*>(searchField_)};
+    const int inputHeight{std::max(36, search->themeFont(search->fontRole()).lineHeight + 8)};
+    search->setInputHeight(inputHeight);
+    search->setMinimumWidth(std::clamp(search->minimumSizeHint().width(), 280, search->maximumWidth()));
+    search->setSuggestionItemHeight(std::max(40, search->themeFont(search->suggestionFontRole()).lineHeight + 12));
+    window_.titleBar()->setTitleBarHeight(std::max(56, inputHeight + 14));
+}
+
+void WorkspaceView::apply_palette(const QPalette& palette)
+{
+    const QJsonObject field{
+        {"controlDefault", palette.alternateBase().color().name()  },
+        {"textTertiary",   palette.placeholderText().color().name()}
+    };
+    static_cast<fluent::textfields::LineEdit*>(searchField_)
+        ->setThemeOverrides({
+            {"light",    field},
+            {"dark",     field},
+            {"contrast", field}
+    });
+    /* en: The SDK paints catalog glyphs. Only the custom shirt outline has no matching icon.
+       zh_CN: 目录图标由 SDK 绘制，仅保留没有匹配字形的衣服轮廓。 */
+    const auto icon{[&](auto draw, QBrush ink) {
+        QPixmap image{48, 48};
+        image.fill(Qt::transparent);
+        image.setDevicePixelRatio(2);
+        QPainter pen{&image};
+        pen.setRenderHint(QPainter::Antialiasing);
+        pen.setPen(QPen{ink, 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin});
+        draw(pen);
+        pen.end();
+        return image;
+    }};
+    const auto secondary{palette.placeholderText()};
+    const auto routeIcon{[&](const QString& glyph) {
+        const auto draw{
+            [&](QPainter& painter) { Typography::Icons::paintGlyph(painter, QRectF{0, 0, 24, 24}, glyph, 20); }};
+        QIcon result{icon(draw, secondary)};
+        result.addPixmap(icon(draw, palette.highlight()), QIcon::Normal, QIcon::On);
+        return result;
+    }};
+    skin_.setIcon(icon(
+        [](QPainter& p) {
+            QPainterPath shirt;
+            shirt.moveTo(8, 3);
+            shirt.cubicTo(9, 8, 15, 8, 16, 3);
+            for (auto point : {
+                     QPoint{22, 6 },
+                     {20, 11},
+                     {17, 10},
+                     {17, 21},
+                     {7,  21},
+                     {7,  10},
+                     {4,  11},
+                     {2,  6 }
+            })
+                shirt.lineTo(point);
+            shirt.closeSubpath();
+            p.drawPath(shirt);
+        },
+        secondary));
+    navHome_.setIcon(routeIcon(Typography::Icons::Home));
+    navQueue_.setIcon(routeIcon(Typography::Icons::List));
+    navFavorites_.setIcon(routeIcon(Typography::Icons::Heart));
+    navSettings_.setIcon(routeIcon(Typography::Icons::Settings));
+    navSourceSettings_.setIcon(routeIcon(Typography::Icons::Folder));
+    volumeIcon_.setPixmap(icon(
+        [](QPainter& painter) {
+            Typography::Icons::paintGlyph(painter, QRectF{0, 0, 24, 24}, Typography::Icons::Speaker, 20);
+        },
+        secondary));
+}
+
+class LocalSearch final : public fluent::textfields::AutoSuggestBox
+{
+public:
+    /** en: The parent owns this field and its model on the UI thread. Only edits change the query;
+       Fluent's arrow-key preview replaces the displayed text, not the search term.
+       zh_CN: 父控件在 UI 线程拥有输入框和模型。只有编辑改变查询词，Fluent 方向键预览只改变显示文字。 */
+    explicit LocalSearch(QWidget* parent) : AutoSuggestBox{parent}
+    {
+        setSuggestionModel(model_);
+        connect(this, &QLineEdit::textEdited, this, [this](const QString& value) {
+            query_ = value;
+            preview_.clear();
+        });
+        connect(this, &QLineEdit::textChanged, this, [this](const QString& value) {
+            if (value.isEmpty())
+            {
+                query_.clear();
+                preview_.clear();
+            }
+        });
+        connect(this, &AutoSuggestBox::suggestionChosen, this, [this](const QVariant& key) { preview_ = key; });
+        connect(this, &AutoSuggestBox::suggestionListOpenChanged, this, [this](bool open) {
+            /* en: Fluent consumes the first Escape in its popup filter, before keyPressEvent.
+               Restore the actual input on dismissal; submission carries its own stable key.
+               zh_CN: Fluent 弹层在 keyPressEvent 前消费首次 Esc。关闭时恢复用户输入，提交另带稳定键。 */
+            if (!open && preview_.isValid())
+            {
+                preview_.clear();
+                setText(query_);
+            }
+        });
+    }
+
+    /** en: Return the unmodified user input, including whitespace and case.
+       zh_CN: 返回用户原始输入，保留空白和大小写。 */
+    [[nodiscard]] const QString& query() const
+    {
+        return query_;
+    }
+
+    /** en: Refresh the borrowed matches synchronously. Keep the highlighted model index only
+       when its stable identity still exists; otherwise Enter must not activate a neighbor.
+       zh_CN: 同步刷新借用的匹配项。仅当稳定标识仍存在时保留高亮索引，否则 Enter 不能激活相邻项。 */
+    void present(std::span<const SearchViewModel::Match> matches)
+    {
+        QStandardItem* retained{};
+        if (preview_.isValid() && isSuggestionListOpen())
+        {
+            const auto found{
+                std::ranges::find(matches, preview_.toString().toStdString(), &SearchViewModel::Match::key_)};
+            if (found != matches.end())
+            {
+                const auto rows{model_->match(model_->index(0, 0), Qt::UserRole, preview_, 1, Qt::MatchExactly)};
+                if (!rows.isEmpty())
+                    retained = model_->itemFromIndex(rows.first());
+            }
+        }
+        /* en: Fluent tracks its current row with a persistent index. Keep that row alive while
+           replacing the rest; removing it alone would silently select its successor.
+           zh_CN: Fluent 用持久索引跟踪当前行。刷新其余行时保留该行；单独删除高亮行会静默选中后继项。 */
+        if (retained)
+        {
+            const int row{retained->row()};
+            model_->removeRows(row + 1, model_->rowCount() - row - 1);
+            model_->removeRows(0, row);
+        }
+        else
+        {
+            model_->clear();
+            if (preview_.isValid())
+            {
+                preview_.clear();
+                setText(query_);
+            }
+        }
+        int row{};
+        for (const auto& match : matches)
+        {
+            using enum SearchViewModel::Source;
+            const auto source{match.source_ == Queue      ? view_detail::text("Queue")
+                              : match.source_ == Favorite ? view_detail::text("Favorites")
+                                                          : view_detail::text("Recent plays")};
+            const auto label{view_detail::text("%1 — %2 %3")
+                                 .arg(QString::fromStdString(match.title_), source, QString::number(match.position_))};
+            const auto key{QString::fromStdString(match.key_)};
+            if (retained && key == preview_)
+            {
+                retained->setText(label);
+                if (text() != label)
+                    setText(label);
+            }
+            else
+            {
+                auto* item{new QStandardItem{label}};
+                item->setData(key, Qt::UserRole);
+                model_->insertRow(row, item);
+            }
+            ++row;
+        }
+    }
+
+private:
+    void resizeEvent(QResizeEvent* event) override
+    {
+        AutoSuggestBox::resizeEvent(event);
+        update_placeholder();
+    }
+
+    void changeEvent(QEvent* event) override
+    {
+        AutoSuggestBox::changeEvent(event);
+        if (event->type() == QEvent::FontChange)
+            update_placeholder();
+    }
+
+    void update_placeholder()
+    {
+        /* en: Reserve the shortcut and query icon before choosing the hint. Never shrink the
+           user's font to fit the long version in a narrow title bar.
+           zh_CN: 预留快捷键与搜索图标空间后再选择提示语，窄标题栏不通过缩小用户字号来放下长文案。 */
+        const auto full{view_detail::text("Search songs, artists or albums")};
+        const int  available{width() - contentMargins().left() - contentMargins().right() - trailingContentWidth()};
+        setPlaceholderText(fontMetrics().horizontalAdvance(full) <= available ? full
+                                                                              : view_detail::text("Search music"));
+    }
+
+    void keyPressEvent(QKeyEvent* event) override
+    {
+        if (event->key() == Qt::Key_Escape && event->modifiers() == Qt::NoModifier && !isInputMethodComposing() &&
+            !isSuggestionListOpen())
+        {
+            clear();
+            event->accept();
+            return;
+        }
+        AutoSuggestBox::keyPressEvent(event);
+    }
+
+    QStandardItemModel* const model_{new QStandardItemModel{this}};
+    QString                   query_;
+    QVariant                  preview_;
+};
+
+void WorkspaceView::setup_search()
+{
+    using Search = fluent::textfields::AutoSuggestBox;
+    auto* search{new LocalSearch{&shellHeader_}};
+    searchField_ = search;
+    search->setObjectName(QStringLiteral("desktopSearch"));
+    search->setToolTip(text("Search songs, artists or albums"));
+    search->setAccessibleName(text("Search local music"));
+    search->setTrailingText(QStringLiteral("Ctrl+K"));
+    search->setQueryButtonPlacement(Search::QueryButtonPlacement::Left);
+    search->setMaximumWidth(440);
+    auto* shortcut{
+        new QShortcut{QKeySequence{Qt::CTRL | Qt::Key_K}, search}
+    };
+    connect(shortcut, &QShortcut::activated, search, [search] {
+        search->setFocus(Qt::ShortcutFocusReason);
+        search->selectAll();
+    });
+    connect(search, &QLineEdit::textEdited, this, [this] { refresh_search(); });
+    connect(search, &QLineEdit::textChanged, this, [this](const QString& value) {
+        if (value.isEmpty())
+            refresh_search();
+    });
+    connect(search, &Search::querySubmitted, this, [this](const QString&, const QVariant& chosen) {
+        const auto target{searchVM_.resolve(chosen.toString().toStdString(), queueVM_.rows())};
+        if (!target || !queueVM_.editable())
+        {
+            showStatus_(text("Select an available local track to play."));
+            return;
+        }
+        if (const auto* row{std::get_if<int>(&*target)})
+        {
+            if (auto result{queueVM_.play_selected(*row)})
+                submitQueue_(std::move(*result));
+        }
+        else if (const auto* track{std::get_if<domain::TrackId>(&*target)})
+            submitQueue_(queueVM_.use_favorite(*track, true));
+        else
+            showStatus_(text("This history entry is not in the queue or favorites. Open its local file to play."));
+    });
+}
+
+void WorkspaceView::refresh_search()
+{
+    auto*      search{static_cast<LocalSearch*>(searchField_)};
+    const auto query{search->query().trimmed()};
+    if (query.isEmpty())
+    {
+        searchVM_.clear();
+        search->present({});
+        return;
+    }
+    search->present(searchVM_.filter(queueVM_.rows(), [&](std::string_view title) {
+        return QString::fromUtf8(title).contains(query, Qt::CaseInsensitive);
+    }));
+}
+
+void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget& library, QWidget& settings)
+{
+    queueSection_ = &queue;
+    libraryPage_  = &library;
+    settingsPage_ = &settings;
+    shellHeader_.setObjectName(QStringLiteral("shellHeader"));
+    window_.titleBar()->setContentWidget(&shellHeader_);
+    auto* header{new QGridLayout{&shellHeader_}};
+    header->setContentsMargins(16, 6, 16, 6);
+    header->setSpacing(0);
+    const QPixmap mark{QStringLiteral(":/toneferry/assets/branding/toneferry-icon-preview.png")};
+    window_.setWindowIcon(QIcon{mark});
+    auto* logo{new QLabel{&shellHeader_}};
+    logo->setPixmap(mark.scaled(28, 28, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    auto* brand{
+        new fluent::textfields::Label{QStringLiteral("ToneFerry"), &shellHeader_}
+    };
+    brand->setObjectName(QStringLiteral("desktopBrand"));
+    brand->setFluentTypography(Typography::FontRole::BodyStrong);
+    auto* leading{new QWidget{&shellHeader_}};
+    leading->setAttribute(Qt::WA_TransparentForMouseEvents);
+    auto* left{new QHBoxLayout{leading}};
+    left->setContentsMargins(0, 0, 0, 0);
+    left->addWidget(logo);
+    left->addWidget(brand);
+    left->addStretch();
+    /* en: Span the brand across the caption counterweight, so a larger title can use the
+       otherwise blank space without pushing search off center.
+       zh_CN: 品牌区跨过窗口按钮的平衡列，大字号标题可占用原本的留白而不挤偏搜索框。 */
+    header->addWidget(leading, 0, 0, 1, 2);
+    header->setColumnStretch(0, 1);
+    header->setColumnStretch(2, 2);
+    header->setColumnStretch(3, 1);
+    const auto alignSearch{[this, header] {
+        const auto inset{window_.titleBar()->systemReservedTrailingWidth() -
+                         window_.titleBar()->systemReservedLeadingWidth()};
+        header->setColumnMinimumWidth(1, std::max(0, inset - 8));
+    }};
+    connect(window_.titleBar(), &fluent::windowing::TitleBar::systemReservedTrailingWidthChanged, &shellHeader_,
+            alignSearch);
+    connect(window_.titleBar(), &fluent::windowing::TitleBar::systemReservedLeadingWidthChanged, &shellHeader_,
+            alignSearch);
+    alignSearch();
+    setup_search();
+    header->addWidget(searchField_, 0, 2);
+    auto* trailing{new QWidget{&shellHeader_}};
+    auto* right{new QHBoxLayout{trailing}};
+    right->setContentsMargins(0, 0, 0, 0);
+    right->addStretch();
+    header->addWidget(trailing, 0, 3);
+    skin_.setObjectName(QStringLiteral("desktopTheme"));
+    skin_.setAccessibleName(text("Appearance theme"));
+    skin_.setToolTip(skin_.accessibleName());
+    skin_.setFluentStyle(ShellButton::Subtle);
+    skin_.setFluentLayout(ShellButton::IconOnly);
+    skin_.setIconSize({22, 22});
+    skin_.setFixedSize(40, 40);
+    skin_.setFocusPolicy(Qt::StrongFocus);
+    right->addWidget(&skin_);
+    auto* menu{
+        new fluent::menus_toolbars::FluentMenu{skin_.accessibleName(), &skin_}
+    };
+    menu->setObjectName(QStringLiteral("themeMenu"));
+    auto*            group{new QActionGroup{menu}};
+    const std::array names{text("System theme"), text("Light"), text("Dark"), text("High contrast")};
+    for (std::size_t i{}; i < names.size(); ++i)
+    {
+        auto* action{menu->addAction(names[i])};
+        group->addAction(action);
+        action->setCheckable(true);
+        action->setChecked(i == 0);
+        themeActions_[i] = action;
+        connect(action, &QAction::triggered, this, [this, i] { chooseTheme_(static_cast<int>(i)); });
+    }
+    connect(&skin_, &QPushButton::clicked, this, [this, menu] {
+        menu->popup(skin_.mapToGlobal(QPoint{skin_.width() - menu->sizeHint().width(), skin_.height()}));
+        menu->setActiveAction(themeActions_[static_cast<int>(appearance_.theme_)]);
+    });
+    /* en: Keep the last system signal even while an explicit theme or stage is active,
+       so following the system again restores the most recently reported scheme.
+       zh_CN: 固定主题或舞台期间也记录系统信号，以便恢复跟随系统时使用最新报告的配色。 */
+    systemScheme_ = QApplication::styleHints()->colorScheme();
+    connect(QApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, [this](Qt::ColorScheme scheme) {
+        systemScheme_ = scheme;
+        if (appearance_.theme_ == domain::AppearanceTheme::System)
+            updateTheme_();
+    });
+    window_.titleBar()->refreshChromeExclusions();
+
+    workspace_.setObjectName(QStringLiteral("workspaceCanvas"));
+    navigation_.setObjectName(QStringLiteral("workspaceNavigation"));
+    auto* nav{new QVBoxLayout{&navigation_}};
+    nav->setContentsMargins(12, 18, 12, 16);
+    nav->setSpacing(6);
+    const std::array links{
+        std::pair{&navHome_,      &homePage_   },
+        std::pair{&navQueue_,     queueSection_},
+        std::pair{&navFavorites_, libraryPage_ },
+        std::pair{&navSettings_,  settingsPage_}
+    };
+    for (const auto& [button, page] : links)
+    {
+        button->setProperty("toneferryRoute", true);
+        button->setCheckable(true);
+        /* en: Auto-exclusive buttons share one Tab stop. Let the current route own selection
+           so each visible destination remains independently reachable by keyboard.
+           zh_CN: 自动互斥按钮共用一个 Tab 停靠点。由当前路由决定选中状态，让每个可见入口都能独立聚焦。 */
+        button->setMinimumWidth(136);
+        nav->addWidget(button);
+        connect(button, &QPushButton::clicked, this, [this, button, page] {
+            if (pages_.currentWidget() == page)
+                button->setChecked(true);
+            else
+                pages_.setCurrentWidget(page);
+        });
+    }
+    nav->addStretch(1);
+    nav->addWidget(new fluent::layout::Divider{Qt::Horizontal, &navigation_});
+    navSourceSettings_.setProperty("toneferryRoute", true);
+    nav->addWidget(&navSourceSettings_);
+    for (auto* button : navigation_.findChildren<QPushButton*>())
+    {
+        button->setAccessibleName(button->text());
+        button->setToolTip(button->text());
+        button->setIconSize({20, 20});
+    }
+    QWidget::setTabOrder({&navHome_, &navQueue_, &navFavorites_, &navSettings_, &navSourceSettings_});
+    connect(&navSourceSettings_, &QPushButton::clicked, this, [this] { openSettings_(1); });
+    auto* body{new QHBoxLayout{&workspace_}};
+    body->setContentsMargins(0, 0, 0, 0);
+    body->setSpacing(0);
+    body->addWidget(&navigation_);
+    body->addWidget(&pages_, 1);
+    shell.addWidget(&workspace_, 1);
+    /* en: Reparenting the pages can leave the focus chain starting at a hidden control.
+       Make the home route the initial keyboard target regardless of component construction order.
+       zh_CN: 重新挂载页面后焦点链可能从隐藏控件开始。明确以首页路由作为初始键盘焦点，
+       避免依赖组件构造顺序。 */
+    navHome_.setFocus(Qt::OtherFocusReason);
+}
+
+void WorkspaceView::resize_navigation(int width)
+{
+
+    /* en: Preserve the route buttons and keyboard focus when crossing the rail breakpoint.
+       zh_CN: 跨越侧栏断点时保留原路由按钮和键盘焦点。 */
+    const bool compact{width < 1200};
+    if (compact != navHome_.text().isEmpty())
+    {
+        navigation_.setMinimumWidth(compact ? 64 : 0);
+        navigation_.setMaximumWidth(compact ? 64 : QWIDGETSIZE_MAX);
+        for (auto* button : navigation_.findChildren<QPushButton*>())
+        {
+            button->setMinimumWidth(compact ? 0 : 136);
+            button->setText(compact ? QString{} : button->accessibleName());
+        }
+    }
+}
+
+void WorkspaceView::refresh_navigation()
+{
+    const auto* active{pages_.currentWidget()};
+    /* en: The scrollable routes can shrink vertically without being held to an inactive page's minimum.
+       zh_CN: 可滚动页面可以纵向缩小，不受未激活页面的最小高度约束。 */
+    auto pagePolicy{pages_.sizePolicy()};
+    pagePolicy.setVerticalPolicy(active == queueSection_ ? QSizePolicy::Preferred : QSizePolicy::Ignored);
+    if (pagePolicy != pages_.sizePolicy())
+        pages_.setSizePolicy(pagePolicy);
+    navHome_.setChecked(active == &homePage_);
+    navQueue_.setChecked(active == queueSection_);
+    navFavorites_.setChecked(active == libraryPage_);
+    navSettings_.setChecked(active == settingsPage_);
+    navQueue_.setVisible(pages_.isTabVisible(pages_.indexOf(queueSection_)));
+    navFavorites_.setVisible(pages_.isTabVisible(pages_.indexOf(libraryPage_)));
+}
+
+} /* namespace */
+
+std::unique_ptr<Workspace> make_workspace(WorkspaceHost host)
+{
+    return std::make_unique<WorkspaceView>(std::move(host));
+}
+
+} /* namespace tone_ferry::ui::desktop::view_detail */

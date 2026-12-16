@@ -1,0 +1,81 @@
+export module ToneFerry.UI.Desktop.ViewSupport;
+
+import std;
+import ToneFerry.Core.Domain;
+
+import ToneFerry.UI.Desktop.ViewTypes;
+
+export namespace tone_ferry::ui::desktop::view_detail
+{
+/** en: Translate a non-null literal in the local player's context on the UI thread.
+    zh_CN: 在 UI 线程按本地播放器上下文翻译非空字符串常量。 */
+[[nodiscard]] QString text(const char* message);
+
+/** en: Format elapsed milliseconds as minutes and seconds.
+    zh_CN: 将已播放毫秒数格式化为分秒。 */
+[[nodiscard]] QString playback_time(std::uint32_t milliseconds);
+
+/** en: Only a missing or changed local file should redirect focus to reselection.
+    zh_CN: 仅本地文件缺失或变化时将焦点转向重新选择。 */
+[[nodiscard]] bool needs_file_reselection(core::domain::ErrorCode code, std::string_view messageKey);
+
+/** en: Map a service failure to a UI message without exposing the original path.
+    zh_CN: 将服务失败映射到界面提示，不暴露原文件路径。 */
+[[nodiscard]] QString playback_error(core::domain::ErrorCode code, std::string_view messageKey = {},
+                                     bool canRestartSaved = false);
+
+/** en: Set the borrowed Fluent button's role on the UI thread.
+    zh_CN: 在 UI 线程设置借用的 Fluent 按钮角色。 */
+void accent_button(fluent::basicinput::Button& button, bool primary = true);
+
+/** en: Return a parent-owned route button with separate keyboard and accessibility focus visuals.
+    zh_CN: 返回由父控件拥有、区分键盘和无障碍焦点样式的路由按钮。 */
+[[nodiscard]] QPushButton* make_route_button(const QString& title, QWidget* parent);
+
+/** en: Create a Fluent card owned by its UI parent.
+    zh_CN: 创建由界面父控件拥有的 Fluent 卡片。 */
+[[nodiscard]] QFrame* card(QWidget* parent);
+
+/** en: Create a parent-owned subtitle or page title using the current Fluent font scale.
+    zh_CN: 按当前 Fluent 字号创建由父控件拥有的副标题或页面标题。 */
+[[nodiscard]] QLabel* section_title(const QString& title, QWidget* parent, bool large = false);
+
+/** en: Refresh a borrowed frame after changing its boolean style property on the UI thread.
+    zh_CN: 在 UI 线程修改借用控件的布尔样式属性后刷新。 */
+void set_frame_state(QWidget& frame, const char* property, bool value);
+
+/** en: On the UI thread scale the window and Fluent roles from the original font at 100–200 percent.
+    zh_CN: 在 UI 线程按 100% 至 200% 比例从原始字体缩放窗口和 Fluent 字体角色。 */
+void scale_window_font(QWidget& window, const QFont& baseline, int percent);
+
+/** en: Resolve labels, buttons and menu metrics after the window font changes. Both widgets are borrowed.
+    zh_CN: 窗口字体变化后刷新标签、按钮和菜单度量。两个控件均为借用。 */
+void refresh_control_fonts(QWidget& window, QWidget& stage);
+
+/** en: Apply the active UI theme and return the matching palette for child components.
+    zh_CN: 应用当前界面主题，并返回供子组件使用的调色板。 */
+[[nodiscard]] QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVisible);
+
+/** en: UI-thread lifetime of the stage's event filter and fade animation.
+    zh_CN: 在 UI 线程管理舞台事件过滤器和淡出动画的生命周期。 */
+class StageControls
+{
+public:
+    virtual ~StageControls() = default;
+    /** en: Leaving the stage immediately restores the controls.
+        zh_CN: 退出舞台时立即恢复控制栏。 */
+    virtual void set_active(bool active) = 0;
+    /** en: Pin the strip while a pending action or an error needs attention.
+        zh_CN: 待完成操作或错误需要关注时保持控制栏可见。 */
+    virtual void keep_for_status(bool keep) = 0;
+    /** en: Apply the saved accessibility preference independently of OS tools.
+        zh_CN: 应用已保存的无障碍偏好，与系统辅助工具独立。 */
+    virtual void set_accessibility_mode(bool enabled) = 0;
+};
+
+/** en: Build after mounting the stage. Destroy before any borrowed panel or control.
+    zh_CN: 挂载舞台后创建，在任何借用面板和控件之前销毁。 */
+[[nodiscard]] std::unique_ptr<StageControls> make_stage_controls(QWidget& owner, QWidget& slot, QWidget& frame,
+                                                                 QWidget& stage, std::array<QWidget*, 3> panels,
+                                                                 QCheckBox& reduceMotion);
+} /* namespace tone_ferry::ui::desktop::view_detail */
