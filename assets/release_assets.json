@@ -1,0 +1,106 @@
+[
+  {
+    "path": "LICENSE",
+    "source": "ToneFerry",
+    "revision": "c9509c1",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+  },
+  {
+    "path": "assets/audio/sample.flac",
+    "source": "tools/make_sample.py",
+    "revision": "b8b52cb",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "0d682163fdbf9a93283dbd3b7f741d029e7d19f9439773bd866ae681e5aa4737"
+  },
+  {
+    "path": "tools/make_sample.py",
+    "source": "ToneFerry",
+    "revision": "b8b52cb",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "61550f7972dad4af67d8cedc45da9780babec92f271de18d874f8ced74ae328b"
+  },
+  {
+    "path": "design/tokens/toneferry-tokens.json",
+    "source": "ToneFerry",
+    "revision": "0215d08",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "f2de3b4e97483f67399470eb22398968bcdff57a756eabbaf0949ab6e4ccc41e"
+  },
+  {
+    "path": "plugins/local_file/index.js",
+    "source": "ToneFerry",
+    "revision": "711191a",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "552764dc701a55a21ccc31859a45518bf3ca12e9cdc80ddb37c850817a30d6a9"
+  },
+  {
+    "path": "assets/branding/toneferry-icon.svg",
+    "source": "ToneFerry branding",
+    "revision": "3ee7b44",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "77472686178dd4311d9df45ac3906c90e5695531b2165c7e2d61c767551c08e7"
+  },
+  {
+    "path": "assets/branding/toneferry-icon-preview.png",
+    "source": "ToneFerry branding",
+    "revision": "3ee7b44",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "8a18a254d7b23ab1f13bf3efa7b1f710b9360eab8c3cb327fd732834b498d708"
+  },
+  {
+    "path": "assets/branding/icon-sizes/toneferry-16.png",
+    "source": "ToneFerry branding",
+    "revision": "3ee7b44",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "c71372a5d7a49b860143a2f94c910023e896462305f1db1c3905771cf44846fa"
+  },
+  {
+    "path": "assets/branding/icon-sizes/toneferry-32.png",
+    "source": "ToneFerry branding",
+    "revision": "3ee7b44",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "aa1dc52fec2c972478b47fd6c56dfd0a15732162a6fafa7006dec96ca5460e12"
+  },
+  {
+    "path": "assets/branding/icon-sizes/toneferry-48.png",
+    "source": "ToneFerry branding",
+    "revision": "3ee7b44",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "4b2993f6d424076479efae06314728268f3d6e88baec61a235708143a00b673b"
+  },
+  {
+    "path": "assets/branding/icon-sizes/toneferry-64.png",
+    "source": "ToneFerry branding",
+    "revision": "3ee7b44",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "56fb29cd33f73e510b71c53d248fc0b00fa279b4ce8aa3683a3a5a3a40d5a840"
+  },
+  {
+    "path": "assets/branding/icon-sizes/toneferry-128.png",
+    "source": "ToneFerry branding",
+    "revision": "3ee7b44",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "3a220e461ba1aa6b90108b4270ae82f5e8c91dbcdd12e63b8d7b430c7c36c14c"
+  },
+  {
+    "path": "assets/branding/icon-sizes/toneferry-256.png",
+    "source": "ToneFerry branding",
+    "revision": "3ee7b44",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "3c06f5712cd23985e38ccfa99ecfabd3b9cee6228803f96c35bf8ea1b4299755"
+  }
+]
