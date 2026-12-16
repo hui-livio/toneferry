@@ -119,12 +119,21 @@ struct LocalMediaSnapshot
 class LocalPlaybackSession
 {
 public:
-    /** en: Takes a trusted worker path, signed archive, pinned public key, and owned output. An empty data directory disables persistence; otherwise the caller must hold its instance lock until shutdown.
- * zh_CN: 接收可信 Worker 路径、签名包和固定公钥，并接管音频输出。数据目录为空时禁用持久化，否则调用者必须持有该目录的实例锁直至关停。
- */
+    /** en: On the Plugin lane, return owned archive bytes or a path-free failure. Called once per Worker
+     * creation, including explicit re-enable. The callback must not depend on the UI thread.
+     * zh_CN: 在 Plugin 域返回自有归档字节或不含路径的错误。每次创建 Worker 时调用一次，包括显式重新启用。
+     * 回调不能依赖 UI 线程。 */
+    using ArchiveLoader = std::function<core::domain::Result<std::vector<std::byte>>()>;
+
+    /** en: Takes the trusted worker path, pinned key, output and optional loader. When supplied, the loader is
+     * the only archive source. Otherwise the session owns the fixed signed archive. An empty directory disables
+     * persistence; otherwise the caller must hold its instance lock until shutdown.
+     * zh_CN: 接管可信 Worker 路径、固定公钥、输出与可选加载器。提供加载器时只从加载器读取归档，
+     * 否则会话持有固定签名归档。目录为空时禁用持久化，否则调用者必须持有实例锁直至关停。 */
     LocalPlaybackSession(std::filesystem::path worker, std::vector<std::byte> archive,
                          std::optional<core::plugin::Ed25519PublicKey> key,
-                         std::unique_ptr<core::audio::IAudioOutput> output, std::filesystem::path dataDirectory = {});
+                         std::unique_ptr<core::audio::IAudioOutput> output, std::filesystem::path dataDirectory = {},
+                         ArchiveLoader archiveLoader = {});
     /** en: Releases the session if explicit shutdown was omitted.
  * zh_CN: 未显式关停时兜底释放会话。
  */
@@ -132,10 +141,12 @@ public:
     LocalPlaybackSession(const LocalPlaybackSession&)            = delete;
     LocalPlaybackSession& operator=(const LocalPlaybackSession&) = delete;
 
-    /** en: Starts the verified provider and opens the default output before accepting work. A saved current item
+    /** en: Restores provider intent and opens the default output before accepting work. A disabled source
+     * skips loading and Worker startup until explicitly enabled. A saved current item
      * restores as Paused with a valid checkpoint position or zero, without opening media or starting the output.
      * No current item leaves playback Idle.
-     * zh_CN: 启动已验签的音源并打开默认输出，然后才接受工作。已保存的当前项恢复为 Paused，位置来自有效检查点
+     * zh_CN: 恢复音源意图并打开默认输出，然后才接受工作。停用的音源须显式启用才加载包并启动 Worker。
+     * 已保存的当前项恢复为 Paused，位置来自有效检查点
      * 或归零，不打开媒体或启动输出。没有当前项则保持 Idle。
      */
     [[nodiscard]] core::application::Status start();

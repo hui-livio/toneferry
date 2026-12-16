@@ -46,7 +46,7 @@ app::Status LocalPlaybackSession::Impl::start()
             }
         }
     }
-    workerState_ = app::PluginViewState::Enabled;
+    workerState_ = services_.starts_disabled() ? app::PluginViewState::Disabled : app::PluginViewState::Enabled;
     scale_       = services_.startup_scale();
     return {};
 }
@@ -197,10 +197,10 @@ LocalPlaybackSnapshot LocalPlaybackSession::Impl::playback_view()
 LocalPlaybackSession::LocalPlaybackSession(std::filesystem::path worker, std::vector<std::byte> archive,
                                            std::optional<plugin::Ed25519PublicKey> key,
                                            std::unique_ptr<audio::IAudioOutput>    output,
-                                           std::filesystem::path                   dataDirectory)
-    : impl_{std::make_unique<Impl>(
-          std::make_unique<LocalServices>(std::move(worker), std::move(archive), key, std::move(dataDirectory)),
-          std::move(output))}
+                                           std::filesystem::path dataDirectory, ArchiveLoader archiveLoader)
+    : impl_{std::make_unique<Impl>(std::make_unique<LocalServices>(std::move(worker), std::move(archive), key,
+                                                                   std::move(dataDirectory), std::move(archiveLoader)),
+                                   std::move(output))}
 {
 }
 

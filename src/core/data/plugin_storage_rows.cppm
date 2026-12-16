@@ -3,6 +3,7 @@ module;
 #include <coroutine>
 #include <memory>
 #include <ormpp/dbng.hpp>
+#include <ormpp/query.hpp>
 #include <sqlite3.h>
 
 module ToneFerry.Core.Data:PluginStorageRows;
@@ -18,8 +19,56 @@ using StorageValue = std::optional<StorageBytes>;
    zh_CN: NULL 键是 LEFT JOIN 对已授权空空间的标记。仅复制指定键的值。 */
 using StorageProjection = std::tuple<std::optional<std::string>, std::int64_t, StorageValue>;
 
+/* en: Reflect only the two columns needed before the worker starts. Slot metadata stays on Database.
+ * zh_CN: 仅映射启动 Worker 前所需的两列，版本槽元数据留在 Database 域。 */
+struct plugins
+{
+    std::string                   state;
+    std::array<unsigned char, 32> pinned_signer_public_key;
+};
+
 namespace
 {
+struct ActivationReader
+{
+    static constexpr auto db_type_v{ormpp::DBType::sqlite};
+    sqlite3*              db_;
+
+    template <std::same_as<plugins> Row>
+    std::expected<std::optional<Row>, int> query_s(const std::string& condition, const std::string& id) const
+    {
+        const auto    sql{ormpp::generate_query_sql<Row>(db_type_v, condition)};
+        sqlite3_stmt* raw{};
+        const auto    prepared{sqlite3_prepare_v2(db_, sql.c_str(), -1, &raw, nullptr)};
+        const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> statement{raw, sqlite3_finalize};
+        if (prepared != SQLITE_OK)
+            return std::unexpected{prepared};
+        const auto bound{sqlite3_bind_text64(raw, 1, id.data(), id.size(), SQLITE_TRANSIENT, SQLITE_UTF8)};
+        if (bound != SQLITE_OK)
+            return std::unexpected{bound};
+        const auto step{sqlite3_step(raw)};
+        if (step == SQLITE_DONE)
+            return std::nullopt;
+        if (step != SQLITE_ROW)
+            return std::unexpected{step};
+        Row row;
+        if (sqlite3_column_count(raw) != 2 || sqlite3_column_type(raw, 0) != SQLITE_TEXT ||
+            sqlite3_column_type(raw, 1) != SQLITE_BLOB ||
+            std::cmp_not_equal(sqlite3_column_bytes(raw, 1), row.pinned_signer_public_key.size()))
+            return std::unexpected{SQLITE_MISMATCH};
+        const auto* state{sqlite3_column_text(raw, 0)};
+        const auto* key{static_cast<const unsigned char*>(sqlite3_column_blob(raw, 1))};
+        if (!state || !key)
+            return std::unexpected{SQLITE_NOMEM};
+        row.state.assign(reinterpret_cast<const char*>(state), sqlite3_column_bytes(raw, 0));
+        std::ranges::copy_n(key, row.pinned_signer_public_key.size(), row.pinned_signer_public_key.begin());
+        const auto end{sqlite3_step(raw)};
+        if (end != SQLITE_DONE)
+            return std::unexpected{end == SQLITE_ROW ? SQLITE_MISMATCH : end};
+        return row;
+    }
+};
+
 struct BoundStorageQuery
 {
     sqlite3* db_;
@@ -87,6 +136,15 @@ struct BoundStorageQuery
     }
 };
 } /* namespace */
+
+std::expected<std::optional<plugins>, int> read_plugin_activation(sqlite3* db, const std::string& id)
+{
+    ActivationReader reader{db};
+    return ormpp::select_all(&reader)
+        .from<plugins>()
+        .where(ormpp::col_info<std::string>{"plugin_id", "plugins", {}}.param())
+        .collect(id);
+}
 
 /* en: This projection joins the installed slot, its trust record and only its storage. A malformed size becomes
    NULL, never zero. Fetch one extra key to detect quota overflow without collecting an unbounded result.
