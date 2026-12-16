@@ -258,6 +258,44 @@
       .stage-body { padding: 16px; grid-template-columns: 1fr; }
       .stage-album .cover { max-width: 140px; }
     }
+    .source-manager, .auth-flow { display:grid; gap:16px; min-width:0; }
+    .source-manager .actions, .auth-flow .actions { flex-wrap:wrap; }
+    .source-manager .actions { justify-content:space-between; }
+    .source-manager h2 { margin:0; }
+    .source-manager .surface { padding:20px; }
+    .source-manager .actions + .actions { margin-top:16px; border-top:1px solid var(--line); padding-top:14px; }
+    .source-manager .source-id, .auth-flow .source-id { display:flex; align-items:center; gap:14px; }
+    .source-id strong { font-size:1.08rem; }
+    .source-id small, .method small { display:block; color:var(--muted); margin-top:3px; font-size:.9rem; }
+    .source-mark { display:grid; place-items:center; width:46px; height:46px; flex:none; border-radius:14px; background:var(--raised); color:var(--accent-ink); }
+    .source-mark.online { background:linear-gradient(145deg,#16ad9c,#075b61); color:white; }
+    .source-mark .icon { width:25px; height:25px; }
+    .source-manager .button, .auth-flow button { transition:transform var(--motion) ease-out; }
+    .source-manager .button:active, .auth-flow button:active { transform:scale(.976); transition:none; }
+    .source-manager .danger, .auth-flow .danger { color:var(--error-ink); }
+    [data-reduce="true"] .auth-flow button:active, [data-reduce="true"] .source-manager .button:active { transform:none; }
+    .auth-flow { padding:6px; }
+    .auth-flow, .source-manager { overflow-wrap:anywhere; }
+    .auth-flow .method:focus-visible { outline-offset:1px; border-radius:8px; }
+    .preferences { grid-template-columns:minmax(0,1fr); }
+    .auth-flow .actions { justify-content:flex-end; }
+    .auth-flow .actions > :first-child:not(:only-child) { margin-right:auto; }
+    .auth-box { background:var(--raised); border-radius:14px; padding:4px 14px; border:1px solid var(--line); }
+    .auth-box > * + * { border-top:1px solid var(--line); }
+    .auth-box > div, .method { width:100%; display:flex; gap:12px; align-items:center; padding:12px 0; text-align:left; flex-wrap:wrap; }
+    .auth-box > div { justify-content:space-between; }
+    .method > span { flex:1; }
+    .method .icon, .method:hover strong { color:var(--accent-ink); }
+    .auth-note { color:var(--muted); font-size:.9rem; line-height:1.6; }
+    .auth-field { display:grid; gap:6px; font-weight:600; }
+    .auth-field output { background:var(--raised); border:1px solid var(--line); border-radius:10px; padding:11px 14px; font-weight:450; letter-spacing:.04em; }
+    .auth-scan { display:grid; justify-items:center; gap:10px; text-align:center; }
+    .auth-scan .icon { width:40px; height:40px; color:var(--muted); }
+    .auth-scan svg:not(.icon) { width:148px; background:white; border-radius:12px; border:1px solid var(--line); }
+    .auth-flow [role=alert] { color:var(--error-ink); }
+    @media (prefers-reduced-motion:reduce) {
+      .source-manager .button:active, .auth-flow button:active { transform:none; }
+    }
   </style>
 </head>
 <body>
@@ -315,6 +353,12 @@
   <script>
     const $ = (id) => document.getElementById(id);
     const icons = {
+      wave: '<path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/>',
+      scan: '<path d="M3 8V3h5m8 0h5v5M3 16v5h5m8 0h5v-5M4 12h16"/>',
+      message: '<path d="M4 4h16v13H9l-5 4zM8 9h8m-8 4h5"/>',
+      lock: '<rect x="4" y="10" width="16" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/>',
+      mail: '<rect x="2" y="5" width="20" height="14" rx="3"/><path d="m3 7 9 6 9-6"/>',
+      web: '<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>',
       home: '<path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 21v-7h6v7"/>',
       search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
       roaming: '<circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5z"/>',
@@ -361,6 +405,7 @@
       ['dawn', { id: 'dawn', title: '晨光漫游', artist: '岛屿来信', album: '日出之前', art: 'dawn', duration: 217 }],
       ['forest', { id: 'forest', title: '专注工作流', artist: '林间声景', album: '安静时刻', art: 'forest', duration: 328 }],
       ['bay', { id: 'bay', title: '海边的晚风', artist: '岛屿来信', album: '潮汐', art: 'dawn', duration: 224, sources: ['online'] }],
+      ['island', { id: 'island', title: '晚风过岛', artist: '潮声电台', album: '海面', art: 'dawn', duration: 208, sources: ['custom'] }],
       ['sample', { id: 'sample', title: 'ToneFerry 样例', artist: 'ToneFerry', duration: 1.8, url: '../assets/audio/sample.flac' }],
     ]);
     const modes = [
@@ -380,10 +425,10 @@
       page: 'home', category: 'playback', query: '', didSearch: false, stage: false, mode: '', roamingEmpty: false,
       current: 'city', currentSource: 'local', time: 95, playing: false, muted: false, volume: 72, shuffle: false, repeat: 0,
       queue: ['city', 'dawn', 'forest'], recent: ['city', 'dawn', 'forest'], favorites: new Set(['forest']), searches: ['晚风', 'ToneFerry'],
-      theme: 'system', accent: 'teal', size: '100', reduce: 'system', local: 'ready', online: 'absent', restore: true, fallback: true, device: 'default',
+      theme: 'system', accent: 'teal', size: '100', reduce: 'system', local: 'ready', online: 'absent', custom: 'absent', restore: true, fallback: true, device: 'default',
       lyricSize: 'mid', lyricOffsets: new Map(), panel: '', panelTrack: null,
     };
-    const providers = { local: '本地音源', online: '参考在线音源' };
+    const providers = { local: '本地音源', online: '参考在线音源', custom: '潮声电台' };
     const scenarios = {
       none: { label: '无可用音源', local: 'disabled', online: 'absent' },
       local: { label: '仅本地 · 恢复队列', local: 'ready', online: 'absent', resume: true },
@@ -391,7 +436,10 @@
       online: { label: '仅在线音源', local: 'disabled', online: 'ready' },
       mixed: { label: '本地 + 在线', local: 'ready', online: 'ready', resume: true },
       partial: { label: '在线失败 · 本地可用', local: 'ready', online: 'failed', resume: true },
-      login: { label: '在线音源待登录', local: 'disabled', online: 'login' },
+      login: { label: '在线音源待登录', local: 'disabled', online: 'login', service: true },
+      guest: { label: '在线音源 · 可选登录', local: 'ready', online: 'ready', guest: true },
+      custom: { label: '自定义音源 · 免登录', local: 'disabled', online: 'absent', custom: 'ready' },
+      direct: { label: 'JS 插件待登录', local: 'ready', online: 'login' },
       offline: { label: '在线不可用 · 无本地', local: 'disabled', online: 'failed' },
     };
     const themes = { system: '跟随系统', light: '浅色', dark: '深色', contrast: '高对比' };
@@ -445,8 +493,14 @@
         + `<button type="button" class="nav-button sidebar-source" data-act="settings" data-value="sources" title="管理音源">${icon('device')}<span class="nav-label">管理音源</span></button>`;
     }
 
+    const loginLabel = () => state.service ? '登录到音源服务' : '登录参考在线音源';
+
     function providerAction(id) {
-      if (state[id] === 'login') return button('登录', 'panel', 'login');
+      if (id === 'custom') {
+        if (state.custom === 'absent') return panelButton('添加自定义音源', 'add-custom');
+        return state.custom === 'disabled' ? button('启用', 'toggle-custom') : '';
+      }
+      if (state[id] === 'login') return button(state.service ? loginLabel() : '登录', 'panel', 'login');
       if (state[id] === 'failed') return button('重试', 'retry-online');
       if (state[id] === 'disabled') return button('启用', 'enable-local');
       if (state[id] === 'absent') return button('添加音源', 'add-online');
@@ -454,7 +508,7 @@
     }
 
     function providerRows(results = null) {
-      return `<div class="rows">${Object.entries(providers).map(([id, name]) => {
+      return `<div class="rows">${Object.entries(providers).filter(([id]) => id !== 'custom' || state.custom !== 'absent').map(([id, name]) => {
         const count = results?.filter((track) => readySources(track).includes(id)).length;
         const note = count === undefined || state[id] !== 'ready' ? providerStatus(id) : `${count} 首匹配`;
         const statusClass = { ready: '', failed: 'off', login: 'attention' }[state[id]];
@@ -466,7 +520,7 @@
       const track = current();
       const visits = state.recent.map((id) => songs.get(id));
       const localReady = state.local === 'ready';
-      const onlineReady = state.online === 'ready';
+      const onlineReady = state.online === 'ready' || state.custom === 'ready';
       const localFile = button('打开文件', 'open-file', '', 'secondary', 'folder');
       const searchSongs = button('搜索歌曲', 'focus-search', '', 'primary', 'search');
       const manageSources = button('管理音源', 'settings', 'sources', 'secondary');
@@ -496,7 +550,7 @@
         secondary = manageSources;
         if (state.online === 'login') {
           [title, message] = ['在线音源需要登录', '登录后可以搜索和播放。也可以启用本地音源。'];
-          primary = button('登录到音源服务', 'panel', 'login', 'primary');
+          primary = button(loginLabel(), 'panel', 'login', 'primary');
         } else if (state.online === 'failed') {
           [title, message] = ['在线音源暂不可用', '连接未成功。可以重试，或启用本地音源。'];
           primary = button('重试在线音源', 'retry-online', '', 'primary');
@@ -551,11 +605,11 @@
       const count = resultTracks.length;
       const limited = state.online === 'failed' || state.online === 'login';
       if (!ready.length) {
-        if (state.online === 'login') result = empty('登录后可搜索在线歌曲', '当前没有可搜索的音源。', button('登录到音源服务', 'panel', 'login'));
+        if (state.online === 'login') result = empty('登录后可搜索在线歌曲', '当前没有可搜索的音源。', button(loginLabel(), 'panel', 'login'));
         else if (state.online === 'failed') result = empty('当前无法完成搜索', '在线音源连接失败。重试后将继续本次查询。', button('重试在线音源', 'retry-online'));
         else result = empty('没有可搜索的音源', '启用本地音源后，就可以按歌曲、歌手或专辑名查找。', button('启用本地音源', 'enable-local'));
       } else if (!state.didSearch) {
-        const scope = ready.length === 2 ? '本地与在线音源' : providers[ready[0]];
+        const scope = ready.length > 1 ? '多个音源' : providers[ready[0]];
         result = empty('找一首歌', `按歌曲、歌手或专辑名搜索${scope}。`, button('搜索歌曲', 'focus-search', '', 'primary', 'search'));
       } else if (!count) {
         result = empty(limited ? '可用音源暂时没有匹配' : '没有匹配的歌曲', '试试更短的关键词，或检查歌曲名称。', button('修改搜索', 'focus-search'));
@@ -578,11 +632,132 @@
 
     function queueView() {
       return heading('队列', `${state.queue.length} 首歌曲`, state.queue.length ? button('清空队列', 'panel', 'clear', 'secondary') : '')
-        + (state.queue.length ? trackRows(state.queue, 'queue') : empty('队列为空', '打开音频文件或从搜索结果添加歌曲。', state.online === 'ready' && state.local !== 'ready' ? button('搜索歌曲', 'focus-search', '', 'primary', 'search') : importAction()));
+        + (state.queue.length ? trackRows(state.queue, 'queue') : empty('队列为空', '打开音频文件或从搜索结果添加歌曲。', (state.online === 'ready' || state.custom === 'ready') && state.local !== 'ready' ? button('搜索歌曲', 'focus-search', '', 'primary', 'search') : importAction()));
     }
 
     function favoritesView() {
       return heading('收藏', `${state.favorites.size} 首歌曲`) + (state.favorites.size ? trackRows([...state.favorites]) : empty('还没有收藏', '在播放栏或搜索结果中收藏歌曲。', button('搜索歌曲', 'focus-search')));
+    }
+
+    const loginChoices = {
+      scan: ['扫码登录', '使用已登录的手机确认', 'scan'],
+      sms: ['短信验证码', '向绑定手机号发送验证码', 'message'],
+      phone: ['手机号与密码', '使用账号密码登录', 'lock'],
+      email: ['邮箱与密码', '使用注册邮箱登录', 'mail'],
+      web: ['浏览器授权', '在官方页面确认，再返回此处', 'web'],
+    };
+    const pluginExamples = {
+      online: { auth: { mode: 'required', methods: ['qr_code', 'sms_code', 'password', 'oauth_browser'] } },
+      optional: { auth: { mode: 'optional', methods: ['qr_code', 'sms_code'] } },
+      custom: { auth: { mode: 'none', methods: [] } },
+    };
+    const methodViews = { qr_code: ['scan'], sms_code: ['sms'], password: ['phone', 'email'], oauth_browser: ['web'] };
+
+    const onlineExample = () => state.optional ? 'optional' : 'online';
+
+    function loginViews(id) {
+      const { mode, methods } = pluginExamples[id].auth;
+      return mode === 'none' ? [] : methods.flatMap(method => methodViews[method] ?? []);
+    }
+    const sourceIdentity = (id, note) => `<div class="source-id"><span class="source-mark ${id}">${icon(id === 'local' ? 'folder' : 'wave')}</span><div><strong>${providers[id]}</strong><small>${note}</small></div></div>`;
+    const panelButton = (label, target, style = 'secondary') => button(label, 'panel', target, style);
+    const actionLine = (...items) => `<div class="actions">${items.join('')}</div>`;
+
+    function sourceManager() {
+      const status = state.online;
+      const local = state.local === 'ready';
+      const installed = status !== 'absent';
+      const signedIn = status === 'ready' && !state.guest;
+      const account = signedIn ? '已登录 · 海风' : state.guest ? '游客可用 · 登录可选' : providerStatus('online');
+      const primary = signedIn
+        ? (state.service ? '<span class="muted">账号由服务管理</span>' : panelButton('退出登录', 'logout'))
+        : state.guest ? panelButton('登录', 'login') : providerAction('online');
+      const online = installed
+        ? actionLine(sourceIdentity('online', account), primary)
+          + actionLine(`<span class="muted small">${state.service ? '服务型插件' : 'JS 插件'} · 1.0.0</span>`, panelButton('删除音源', 'remove', 'quiet danger'))
+        : actionLine(sourceIdentity('online', '添加后可登录，搜索在线歌曲'), panelButton('添加音源', 'add-online', 'primary'));
+      const customReady = state.custom === 'ready';
+      const custom = state.custom === 'absent'
+        ? actionLine(sourceIdentity('custom', '自定义 JS 插件 · 无需登录'), panelButton('添加自定义音源', 'add-custom'))
+        : actionLine(sourceIdentity('custom', providerStatus('custom') + ' · 无需登录'),
+            button(customReady ? '停用' : '启用', 'toggle-custom', '', 'secondary'))
+          + actionLine('<span class="muted small">自定义 JS 插件 · 1.0.0</span>', panelButton('删除自定义音源', 'remove-custom', 'quiet danger'));
+      return `<div class="source-manager"><h2>音源管理</h2>
+        <section class="surface">${actionLine(sourceIdentity('local', '随应用安装 · ' + providerStatus('local')),
+          button(local ? '停用本地音源' : '启用本地音源', local ? 'disable-local' : 'enable-local', '', 'secondary'))}</section>
+        <section class="surface">${online}</section>
+        <section class="surface">${custom}</section>
+        <p class="muted small">音源独立管理。停用或删除当前播放音源会暂停播放，队列中的歌曲仍会保留。</p></div>`;
+    }
+
+    function sourcePanel(name) {
+      const identity = note => sourceIdentity('online', note);
+      const cancel = button('取消', 'close-panel', '', 'secondary');
+      const back = panelButton('其他方式', 'login', 'quiet');
+      const finish = button('模拟登录成功', 'finish-login', '', 'primary');
+      const box = body => `<div class="auth-box">${body}</div>`;
+      const note = text => `<p class="auth-note">${text}</p>`;
+      const page = (title, ...parts) => [title, `<div class="auth-flow">${parts.join('')}</div>`];
+      if (name === 'add-custom') return page('添加自定义音源', sourceIdentity('custom', '已选择示例包 · tide.zip'),
+        box('<div>签名状态<strong>已验证（模拟）</strong></div><div>插件声明<strong>无需登录</strong></div><div>访问范围<strong>搜索与播放</strong></div>'),
+        note('添加后即可搜索「晚风过岛」。此处使用内置样例，不读取或运行外部代码。'),
+        actionLine(cancel, button('添加并启用', 'add-provider', 'custom', 'primary')));
+      if (name === 'remove-custom') return page('删除自定义音源？', sourceIdentity('custom', '无需登录'),
+        note('将移除潮声电台。如果正在使用该音源，播放将暂停。已有队列和收藏会保留。'),
+        actionLine(cancel, button('确认删除', 'delete-custom', '', 'secondary danger')));
+      if (name === 'invalid-package') return page('无法添加音源', identity('签名校验失败'),
+        note('已阻止加载。请从可信来源重新获取插件包，已安装的音源不受影响。'),
+        actionLine(cancel, panelButton('重新选择', 'add-online', 'primary')));
+      if (name === 'add-online') return page('添加音源', identity('演示插件 · 1.0.0'),
+        box('<div>发布者<strong>ToneFerry 示例</strong></div><div>签名状态<strong>已验证（模拟）</strong></div><div>访问范围<strong>在线搜索、歌词与播放</strong></div>'),
+        note('仅添加到当前演示会话。添加后可选择登录方式，也可以稍后登录。'),
+        actionLine(cancel, button('添加参考音源', 'add-provider', '', 'primary')),
+        panelButton('模拟签名失败', 'invalid-package', 'quiet'));
+      if (name === 'remove' || name === 'logout') {
+        const remove = name === 'remove';
+        const impact = (remove || !state.optional) && state.currentSource === 'online' && state.playing ? '当前歌曲将暂停。' : '';
+        return page(remove ? '删除音源？' : '退出登录？', identity(providerStatus('online')),
+          `<p>${impact}${remove ? (state.service ? '仅移除此插件，服务端账号仍保留。' : '将移除此插件及本机登录状态。再次使用时需重新添加。') : state.optional ? '退出后仍可使用游客功能。' : '保留音源插件，再次使用在线功能时需要登录。'}队列、收藏和本地文件都会保留。</p>`,
+          actionLine(cancel, button(remove ? '确认删除' : '确认退出', 'disconnect', name, 'secondary danger')));
+      }
+      if (name === 'login' && state.service) return page('登录到音源服务', identity('服务管理账号'),
+        note('请在音源服务中完成授权，返回后检查登录状态。此演示不会打开外部页面。'),
+        actionLine(cancel, button('模拟服务确认', 'finish-login', '', 'primary')));
+      if (name === 'login') return page('选择登录方式', identity('仅演示流程，不接收真实账号信息'),
+        box(loginViews(onlineExample()).map(key => {
+          const [label, detail, glyph] = loginChoices[key];
+          return `<button type="button" class="method" data-act="panel" data-value="auth-${key}">${icon(glyph)}<span><strong>${label}</strong><small>${detail}</small></span>${icon('right')}</button>`;
+        }).join('')));
+      if (!name.startsWith('auth-')) return;
+      const [, method, step] = name.split('-');
+      const title = loginChoices[method][0];
+      const header = identity('演示账号 · 仅使用样例数据');
+      const next = (text, phase, style = 'primary') => panelButton(text, 'auth-' + method + (phase ? '-' + phase : ''), style);
+      if (method === 'scan') {
+        const expired = step === 'expired';
+        const scanned = step === 'scanned';
+        const message = expired ? '二维码已过期，请刷新' : scanned ? '已扫码，等待手机确认' : '请使用手机扫码（示意图不可扫描）';
+        const dots = Array.from({length:441}, (_, i) => {
+          const x = i % 21, y = Math.floor(i / 21);
+          if ((x < 8 && y < 8) || (x > 12 && y < 8) || (x < 8 && y > 12)) return '';
+          return Math.sin(i * 37) > 0 ? `<rect x="${x}" y="${y}" width="1" height="1"/>` : '';
+        }).join('');
+        const code = `<svg aria-hidden="true" viewBox="-2 -2 25 25" fill="#10233d">${dots}${['0 0','14 0','0 14'].map(p => `<g transform="translate(${p})"><rect width="7" height="7"/><rect x="1" y="1" width="5" height="5" fill="white"/><rect x="2" y="2" width="3" height="3"/></g>`).join('')}</svg>`;
+        return page(title, header, `<div class="auth-scan">${expired ? icon('clock') : code}<strong role="status">${message}</strong></div>`,
+          actionLine(back, expired ? next('刷新二维码') : scanned ? finish : next('模拟扫码', 'scanned')),
+          !expired && !scanned ? next('模拟过期', 'expired', 'quiet') : '');
+      }
+      if (method === 'web') return page(title, header,
+        note(step ? '等待平台确认。关闭浏览器不会自动登录，可取消或选择其他方式。' : '正式授权需在音源官方网站完成。此处仅预览等待与返回状态，不会打开浏览器。'),
+        actionLine(back, step ? finish : next('模拟发起授权', 'waiting')));
+      const field = (label, value) => `<label class="auth-field">${label}<output>${value}</output></label>`;
+      const sms = method === 'sms';
+      const email = method === 'email';
+      return page(title, header, field(email ? '邮箱' : '手机号', email ? 'sea@example.com' : '+86　138 **** 1024'),
+        sms ? field('短信验证码', step ? '1  2  3  4  5  6' : '等待发送') : field('密码', '••••••••••'),
+        step === 'failed' ? '<p role="alert">登录未成功，请重试或更换登录方式。</p>' : sms && step ? note('演示验证码已填入，未发送真实短信。') : '',
+        actionLine(back, sms && !step ? next('获取验证码', 'sent') : finish),
+        step !== 'failed' && (!sms || step) ? next('模拟登录失败', 'failed', 'quiet') : '');
     }
 
     function settingsView() {
@@ -592,7 +767,7 @@
       const sections = {
         playback: () => `<div class="surface"><h2>播放行为</h2>${check('restore', '启动时恢复上次队列')}${check('fallback', '来源失败时自动回退')}</div>`,
         device: () => `<div class="surface"><h2>输出设备</h2>${select('device', '设备偏好', { default: '系统默认输出', headphones: '耳机（示例）' })}<p class="muted small">实际设备由桌面应用管理。</p></div>`,
-        sources: () => `<section class="surface"><h2>已配置音源</h2>${providerRows()}${state.local === 'ready' ? `<div class="setting-row"><strong>本地文件</strong>${button('停用本地音源', 'disable-local', '', 'secondary')}</div>` : ''}</section>`,
+        sources: sourceManager,
         appearance: () => `<section class="surface"><h2>主题</h2><div class="theme-choices">${Object.entries(themes).map(([id, label]) => `<button class="theme-choice" type="button" data-act="theme" data-value="${id}" aria-pressed="${state.theme === id}">${state.theme === id ? `${icon('check')} ` : ''}${label}</button>`).join('')}</div></section>
           <section class="surface"><h2>颜色、文字与动效</h2>${select('accent', '强调色', { teal: '青绿', blue: '蓝色', coral: '珊瑚色' })}${select('size', '字体缩放', { 100: '100%', 125: '125%', 150: '150%', 175: '175%', 200: '200%' })}${select('reduce', '减少动态效果', { system: '跟随系统', on: '开启', off: '关闭' })}</section>`,
         diagnostics: () => `<section class="surface"><h2>原型会话</h2><p class="muted">内置曲目使用演示数据。本地文件由浏览器读取和播放。</p></section>`,
@@ -877,7 +1052,7 @@
         const action = state[id] === 'ready' ? button(selected && !state.playing ? '继续播放' : '用此来源播放', 'play-source', `${track.id}|${id}`) : providerAction(id);
         return `<div class="source-row"><div class="provider-copy"><strong>${providers[id]}</strong><p class="muted small">${providerStatus(id)}${selected ? ' · 当前来源' : ''}</p></div><span class="source-action">${action}</span></div>`;
       }).join('')}</div>` : '';
-      const content = {
+      const content = sourcePanel(name) ?? {
         queue: ['播放队列', state.queue.length ? trackRows(state.queue, 'queue') : empty('队列为空', '可以从工作区添加曲目。', importAction())],
         'search-sources': ['来源状态', providerRows(state.didSearch ? searchMatches() : null)],
         'track-source': ['曲目来源', trackSources()],
@@ -886,8 +1061,6 @@
           <div class="setting-row"><strong>歌词偏移</strong><output id="lyric-offset">${state.lyricOffsets.get(state.current) ?? 0} ms</output></div><div class="actions">${button('−100 ms', 'offset', '-100', 'secondary')}${button('+100 ms', 'offset', '100', 'secondary')}${button('重置', 'offset', '0')}</div>`],
         clear: ['清空队列？', `<p>会移除队列中的全部歌曲并停止播放。</p><div class="actions">${button('取消', 'close-panel', '', 'secondary')}${button('清空队列', 'clear', '', 'primary')}</div>`],
         menu: ['应用菜单', `<div class="actions">${importAction('secondary')}${button('设置', 'nav', 'settings', 'secondary', 'settings')}${button('原型说明', 'settings', 'diagnostics')}</div>`],
-        login: ['登录到音源服务', `<p>参考在线音源使用演示账号。可模拟授权完成并返回当前页面。</p><div class="actions">${button('取消', 'close-panel', '', 'secondary')}${button('模拟登录成功', 'finish-login', '', 'primary')}</div>`],
-        'add-online': ['添加参考在线音源', `<p>添加后可在本原型演示在线搜索、换源与漫游。</p><div class="actions">${button('取消', 'close-panel', '', 'secondary')}${button('添加参考音源', 'add-provider', '', 'primary')}</div>`],
       }[name];
       if (!dialog.open) dialogOrigin = document.activeElement;
       state.panel = name;
@@ -901,7 +1074,9 @@
         if (drawer) dialog.show();
         else dialog.showModal();
       }
-      $('dialog-close').querySelector('button').focus();
+      if (dialog.querySelector('.auth-flow')) dialog.scrollTop = 0;
+      const first = $('dialog-body').querySelector('.auth-flow button');
+      (first || $('dialog-close').querySelector('button')).focus({ preventScroll: true });
     }
 
     function refreshQueuePanel() {
@@ -914,6 +1089,23 @@
       }
     }
 
+    function completeAccount(status, message) {
+      dialog.close();
+      if (status === 'absent') {
+        state.service = false;
+        state.optional = false;
+      }
+      state.guest = state.optional && status === 'login';
+      if (state.guest) status = 'ready';
+      setProvider('online', status, message);
+      const target = state.guest ? 'login' : { ready: 'logout', absent: 'add-online', login: 'login' }[status];
+      const focus = state.page === 'search' && status === 'ready'
+        ? $('content').querySelector('.track-main[data-act="play-track"]')
+        : findAction($('content'), 'panel', target) || findAction($('content'), 'panel', 'remove');
+      if (focus) focus.focus();
+      else if (!state.stage) $('workspace').focus({ preventScroll: true });
+    }
+
     function setProvider(id, status, message) {
       const origin = document.activeElement;
       state[id] = status;
@@ -922,7 +1114,7 @@
       renderPlayer();
       if (state.stage) renderStage();
       if (dialog.open) {
-        if (state.panel === 'login' || state.panel === 'menu') dialog.close();
+        if (state.panel === 'menu' || state.panel === 'login') dialog.close();
         else showPanel(state.panel, state.panelTrack);
       }
       if (!dialog.open && !origin.isConnected && !state.stage && document.activeElement === document.body) $('workspace').focus({ preventScroll: true });
@@ -944,7 +1136,8 @@
         }
       }
       Object.assign(state, {
-        local: scene.local, online: scene.online, current: scene.resume ? 'city' : null, currentSource: 'local',
+        optional: !!scene.guest, guest: scene.guest && pluginExamples.optional.auth.mode === 'optional',
+        local: scene.local, custom: scene.custom ?? 'absent', online: scene.online, service: !!scene.service, current: scene.resume ? 'city' : null, currentSource: 'local',
         queue: scene.resume ? ['city', 'dawn', 'forest'] : [], recent: scene.resume ? ['city', 'dawn', 'forest'] : [],
         favorites: new Set(scene.resume ? ['forest'] : []), searches: scene.resume ? ['晚风', 'ToneFerry'] : [],
         time: scene.resume ? 95 : 0, playing: false, shuffle: false, repeat: 0, query: '', didSearch: false, mode: '',
@@ -1038,8 +1231,32 @@
       'enable-local': () => setProvider('local', 'ready', '本地音源已启用'),
       'disable-local': () => setProvider('local', 'disabled', '本地音源已停用，队列已保留'),
       'add-online': () => showPanel('add-online'),
-      'add-provider': () => { setProvider('online', 'login', '已添加参考在线音源'); showPanel('login'); },
-      'finish-login': () => setProvider('online', 'ready', '在线音源已登录'),
+      'toggle-custom': () => {
+        const disable = state.custom === 'ready';
+        setProvider('custom', disable ? 'disabled' : 'ready', disable ? '潮声电台已停用' : '潮声电台已启用');
+        if (!dialog.open) findAction($('content'), 'toggle-custom', '')?.focus();
+      },
+      'delete-custom': () => {
+        dialog.close();
+        setProvider('custom', 'absent', '已删除潮声电台');
+        findAction($('content'), 'panel', 'add-custom')?.focus();
+      },
+      'add-provider': (value) => {
+        dialog.close();
+        const id = value || 'online';
+        if (pluginExamples[id].auth.mode === 'none') {
+          setProvider(id, 'ready', '潮声电台已启用，可搜索「晚风过岛」');
+          findAction($('content'), 'toggle-custom', '')?.focus();
+          return;
+        }
+        setProvider('online', 'login', '已添加参考在线音源');
+        showPanel('login');
+        dialogOrigin = findAction($('content'), 'panel', 'login') || $('workspace');
+      },
+      'finish-login': () => completeAccount('ready', '在线音源已登录'),
+      disconnect: (kind) => kind === 'remove'
+        ? completeAccount('absent', '已删除音源，队列已保留')
+        : completeAccount('login', '已退出登录，音源已保留'),
       'retry-online': () => setProvider('online', 'ready', '在线音源已恢复'),
       theme: (value) => { state.theme = value; applyAppearance(); renderWorkspace(); },
       offset: (value) => {
