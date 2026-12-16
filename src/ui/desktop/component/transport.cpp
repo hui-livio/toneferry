@@ -33,8 +33,10 @@ void Transport::bind(QObject& context)
         }
         sourceRequest_ = enable;
         setEnabled_(false);
+        if (toggle_.hasFocus())
+            parkFocus_();
         toggle_.setEnabled(false);
-        refreshSettingsSource_();
+        refreshSource_();
         picker_.reject();
         pause_.setEnabled(false);
         stop_.setEnabled(false);
@@ -46,7 +48,7 @@ void Transport::bind(QObject& context)
     QObject::connect(&pause_, &QPushButton::clicked, &context, [this] {
         if (playback_.state().primary_ == PlaybackAction::PlayFromStart)
         {
-            beginRestored_(false);
+            begin_restored(false);
             return;
         }
         if (playback_.state().primary_ == PlaybackAction::PlayQueue)
@@ -82,12 +84,92 @@ void Transport::bind(QObject& context)
     });
 }
 
+void Transport::show_primary()
+{
+    const auto action{playback_.state().primary_};
+    const auto previous{pause_.text()};
+    switch (action)
+    {
+    case PlaybackAction::Pause:
+        pause_.setText(text("Pause"));
+        break;
+    case PlaybackAction::Continue:
+        pause_.setText(text("Continue"));
+        break;
+    case PlaybackAction::PlayQueue:
+        pause_.setText(text("Play"));
+        break;
+    case PlaybackAction::PlayFromStart:
+        pause_.setText(text("Play from start"));
+        break;
+    case PlaybackAction::None:
+        break;
+    }
+    pause_.setEnabled(action != PlaybackAction::None);
+    if (pause_.text() != previous)
+        arrangePlayer_();
+}
+
+void Transport::begin_restored(bool resumeSaved)
+{
+    const auto result{resumeSaved ? playback_.resume_saved() : playback_.activate()};
+    if (!result)
+    {
+        showStatus_(playback_error(result.error().code_, result.error().messageKey_));
+        return;
+    }
+
+    show_primary();
+    time_.clear();
+    returnFocus_ = &open_;
+    stop_.setEnabled(true);
+    stop_.setFocus();
+    resumeSaved_.hide();
+    pump_.start(10);
+    showStatus_(text("Opening audio…"));
+}
+
+void Transport::begin(const std::filesystem::path& path, const QString& title, QPushButton& trigger,
+                      std::optional<std::filesystem::path> lyrics, std::vector<std::filesystem::path> following)
+{
+    if (closing_)
+    {
+        return;
+    }
+    const auto lifetime{&trigger == &playSample_ ? arch::LocalFileLifetime::TemporarySample
+                                                 : arch::LocalFileLifetime::UserSelection};
+    auto       accepted{
+        playback_.open_file(path, title.toUtf8().toStdString(), lifetime, std::move(lyrics), std::move(following))};
+    if (!accepted)
+    {
+        showStatus_(playback_error(accepted.error().code_, accepted.error().messageKey_));
+        return;
+    }
+
+    resumeSaved_.hide();
+    show_primary();
+    {
+        const QSignalBlocker blocker{progress_};
+        progress_.setValue(0);
+        time_.clear();
+    }
+    progress_.setEnabled(false);
+    setTitle_(title);
+    returnFocus_ = &trigger;
+    stop_.setEnabled(true);
+    stop_.setFocus();
+    pump_.start(10);
+    showStatus_(text("Opening audio…"));
+}
+
 void Transport::on_tick()
 {
     const auto  previousPhase{playback_.state().snapshot_.state_};
     const auto  previousAction{playback_.state().primary_};
     const auto& snapshot{pollSnapshot_()};
-    const bool  changed{previousPhase != snapshot.state_ || previousAction != playback_.state().primary_};
+    if (playback_.state().primary_ != PlaybackAction::PlayFromStart)
+        resumeSaved_.hide();
+    const bool changed{previousPhase != snapshot.state_ || previousAction != playback_.state().primary_};
     if (sourceRequest_.has_value())
     {
         using enum app::PluginViewState;
@@ -101,15 +183,15 @@ void Transport::on_tick()
         if (!snapshot.queue_.pending_ && playback_.state().lyrics_.phase_ != LyricsPhase::Loading &&
             !playback_.lyrics_offset_pending())
             pump_.stop();
-        clearTitle_();
+        setTitle_({});
         progress_.setValue(0);
         time_.clear();
         toggle_.setText(retryDisable_       ? text("Retry disable")
                         : source == Enabled ? text("Disable local source")
                                             : text("Enable local source"));
         toggle_.setEnabled(true);
-        refreshSettingsSource_();
-        if (toggle_.isVisible())
+        refreshSource_();
+        if (toggle_.isVisible() && status_.hasFocus())
             toggle_.setFocus();
         const bool outputClosed{snapshot.state_ == arch::LocalPlaybackState::OutputClosed};
         setEnabled_(source == Enabled && !outputClosed);
@@ -147,7 +229,7 @@ void Transport::on_tick()
             showRestored_(snapshot.positionMs_);
         else
         {
-            showPrimary_();
+            show_primary();
             showStatus_(message);
         }
         return;
@@ -156,7 +238,7 @@ void Transport::on_tick()
     if (snapshot.state_ == arch::LocalPlaybackState::Idle)
     {
         progress_.setEnabled(false);
-        showPrimary_();
+        show_primary();
         stop_.setEnabled(false);
         if (!snapshot.queue_.pending_ && playback_.state().lyrics_.phase_ != LyricsPhase::Loading &&
             !playback_.lyrics_offset_pending())
@@ -165,7 +247,9 @@ void Transport::on_tick()
     }
     if (snapshot.state_ == arch::LocalPlaybackState::Paused)
         stop_.setEnabled(snapshot.queue_.canStop_);
-    showPrimary_();
+    if (snapshot.state_ == arch::LocalPlaybackState::Seeking && changed && status_.text() != text("Seeking…"))
+        showStatus_(text("Seeking…"));
+    show_primary();
     const bool canSeek{playback_.state().canSeek_};
     /* en: Change availability on poll, outside input handlers, so Qt can finish the gesture before focus moves.
      * zh_CN: 在轮询中而非输入回调内改变可用状态，让 Qt 在焦点移动前完成手势处理。
@@ -191,8 +275,7 @@ void Transport::on_tick()
      * zh_CN: 继续后可能仍在等待首帧；此时恢复暂停按钮，不提前报告正在播放。
      */
     const bool playing{snapshot.state_ == arch::LocalPlaybackState::Playing};
-    if (playing ||
-        (snapshot.state_ == arch::LocalPlaybackState::Opening && playback_.state().primary_ == PlaybackAction::Pause))
+    if (playing || snapshot.state_ == arch::LocalPlaybackState::Opening)
     {
         stop_.setEnabled(true);
         /* en: A replacement can reach Playing between polls without an observed Opening phase.

@@ -718,6 +718,74 @@ void seed_installed_versions(Probe& db)
 }
 } /* namespace */
 
+TEST_CASE("T12.2 persists plugin activation without granting storage or rotating the signer", "[database][activation]")
+{
+    const DatabaseDirectory files;
+    auto                    service{data::DatabaseService::open(files.data_directory())};
+    REQUIRE(service);
+    Probe                        db{files.database_path()};
+    const domain::PluginId       id{"toneferry.local-file"};
+    const data::PluginActivation disabled{
+        {1, 2, 3},
+        false
+    };
+    const data::PluginActivation enabled{disabled.pinnedKey_, true};
+    REQUIRE_FALSE((*service)->load_plugin_activation(domain::PluginId{""}));
+    CHECK_FALSE((*service)->load_plugin_activation(id).value());
+    CHECK(db.scalar("SELECT count(*) FROM plugins") == "0");
+    REQUIRE((*service)->set_plugin_activation(id, disabled));
+    REQUIRE((*service)->set_plugin_activation(id, disabled));
+    CHECK(db.scalar("SELECT state FROM plugins WHERE active_version IS NULL AND previous_version IS NULL") ==
+          "disabled");
+    CHECK(db.scalar("SELECT count(*) FROM plugin_versions") == "0");
+    service->reset();
+    service = data::DatabaseService::open(files.data_directory());
+    REQUIRE(service);
+    CHECK((*service)->load_plugin_activation(id).value() == disabled);
+    const auto substituted{(*service)->set_plugin_activation(id, {{42}, true})};
+    REQUIRE_FALSE(substituted);
+    CHECK(substituted.error().code_ == domain::ErrorCode::Forbidden);
+    CHECK((*service)->load_plugin_activation(id).value() == disabled);
+    SECTION("activation preserves version slots, private values and all other plugins")
+    {
+        db.execute("DELETE FROM plugins");
+        seed_installed_versions(db);
+        const domain::PluginId         local{"local"};
+        const data::PluginStorageScope scope{local, "v2", 100, 10};
+        REQUIRE((*service)->apply_plugin_storage(scope, Changes{
+                                                            {"value", Bytes{std::byte{41}}}
+        }));
+        REQUIRE((*service)->set_plugin_activation(local, {{}, false}));
+        CHECK_FALSE((*service)->get_plugin_storage(scope, "value"));
+        REQUIRE((*service)->set_plugin_activation(local, {{}, true}));
+        CHECK((*service)->get_plugin_storage(scope, "value").value() == Bytes{std::byte{41}});
+        CHECK(db.scalar("SELECT active_version||previous_version FROM plugins WHERE plugin_id='local'") == "v2v1");
+        CHECK(db.scalar("SELECT state FROM plugins WHERE plugin_id='other'") == "enabled");
+        REQUIRE((*service)->set_plugin_activation(id, enabled));
+        CHECK((*service)->load_plugin_activation(id).value() == enabled);
+        CHECK_FALSE((*service)->get_plugin_storage({id, "v2", 100, 10}, "key"));
+    }
+    SECTION("an ignored or aborted write does not turn into a successful receipt")
+    {
+        db.execute("CREATE TRIGGER ignore_enable BEFORE UPDATE ON plugins BEGIN SELECT RAISE(IGNORE); END");
+        CHECK_FALSE((*service)->set_plugin_activation(id, enabled));
+        db.execute("DROP TRIGGER ignore_enable; CREATE TRIGGER reject_enable AFTER UPDATE ON plugins BEGIN SELECT "
+                   "RAISE(ABORT,'reject'); END");
+        CHECK_FALSE((*service)->set_plugin_activation(id, enabled));
+        CHECK((*service)->load_plugin_activation(id).value() == disabled);
+        db.execute("DROP TRIGGER reject_enable");
+        CHECK((*service)->set_plugin_activation(id, enabled));
+    }
+    SECTION("malformed intent or failed reads never fall back to enabled")
+    {
+        db.execute("UPDATE plugins SET state='other'");
+        CHECK_FALSE((*service)->load_plugin_activation(id));
+        CHECK_FALSE((*service)->set_plugin_activation(id, enabled));
+        db.execute("ALTER TABLE plugins RENAME TO unavailable");
+        CHECK_FALSE((*service)->load_plugin_activation(id));
+    }
+}
+
 TEST_CASE("DB-06 storage requires a trusted active installation for reads and writes", "[database][plugin-storage]")
 {
     const DatabaseDirectory files;

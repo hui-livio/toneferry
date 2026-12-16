@@ -29,7 +29,12 @@ if(TARGET toneferry_desktop_local_playback_tests)
             add_test(NAME toneferry.desktop.installed_open_playback
                 COMMAND unshare --user --map-root-user --net -- ${stage_desktop}
                 "${Python3_EXECUTABLE}" "${signed_desktop}" --open-files ${open_test} --playback)
-            set_tests_properties(toneferry.desktop.installed_open_playback PROPERTIES TIMEOUT 40 RESOURCE_LOCK desktop_install)
+            add_test(NAME toneferry.desktop.installed_media_control
+                COMMAND unshare --user --map-root-user --net -- ${TONEFERRY_DBUS_RUN_SESSION} -- ${stage_desktop}
+                "${Python3_EXECUTABLE}" "${signed_desktop}" --open-files
+                "${CMAKE_CURRENT_SOURCE_DIR}/desktop_media.py" "${PROJECT_SOURCE_DIR}/tests/fixtures/keyboard_seek.flac")
+            set_tests_properties(toneferry.desktop.installed_open_playback toneferry.desktop.installed_media_control
+                PROPERTIES TIMEOUT 40 RESOURCE_LOCK desktop_install)
         endif()
     endif()
     set(local_runner ${stage_desktop} "$<TARGET_FILE:toneferry_tests>" "${signed_desktop}")

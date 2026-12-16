@@ -46,7 +46,7 @@ app::Status LocalPlaybackSession::Impl::start()
             }
         }
     }
-    workerState_ = app::PluginViewState::Enabled;
+    workerState_ = services_.starts_disabled() ? app::PluginViewState::Disabled : app::PluginViewState::Enabled;
     scale_       = services_.startup_scale();
     return {};
 }
@@ -107,6 +107,8 @@ LocalPlaybackSnapshot LocalPlaybackSession::Impl::poll()
                                               snapshot.state_ != app::PlaybackState::Stopped,
                              .error_        = std::exchange(queueError_, std::nullopt)};
     view.lyricsSelection_ = lyrics_selection(snapshot.currentItem_);
+    if (track_ && (view.state_ == LocalPlaybackState::Playing || view.state_ == LocalPlaybackState::Paused))
+        observe_seek(*track_);
     return view;
 }
 
@@ -195,10 +197,10 @@ LocalPlaybackSnapshot LocalPlaybackSession::Impl::playback_view()
 LocalPlaybackSession::LocalPlaybackSession(std::filesystem::path worker, std::vector<std::byte> archive,
                                            std::optional<plugin::Ed25519PublicKey> key,
                                            std::unique_ptr<audio::IAudioOutput>    output,
-                                           std::filesystem::path                   dataDirectory)
-    : impl_{std::make_unique<Impl>(
-          std::make_unique<LocalServices>(std::move(worker), std::move(archive), key, std::move(dataDirectory)),
-          std::move(output))}
+                                           std::filesystem::path dataDirectory, ArchiveLoader archiveLoader)
+    : impl_{std::make_unique<Impl>(std::make_unique<LocalServices>(std::move(worker), std::move(archive), key,
+                                                                   std::move(dataDirectory), std::move(archiveLoader)),
+                                   std::move(output))}
 {
 }
 
@@ -384,6 +386,66 @@ app::Status LocalPlaybackSession::resume()
 app::Status LocalPlaybackSession::stop()
 {
     return impl_->stop();
+}
+
+void LocalPlaybackSession::Impl::observe_seek(const Track& track)
+{
+    /* en: Count a retained paused landing only once, even when the first PCM frame arrives on resume.
+     * An abandoned generation never advances this serial. Ordinary clock samples are not seeks.
+     * zh_CN: 暂停时已到达的位置只计一次，即使恢复后才收到首帧。已放弃的代次和普通时钟采样不推进序号。 */
+    if (track.targetMs_ && lastSeekGeneration_ != track.attempt_.generation_ &&
+        !track.attempt_.cancellation_.is_cancelled())
+    {
+        lastSeekGeneration_ = track.attempt_.generation_;
+        ++seekSerial_;
+    }
+}
+
+LocalMediaSnapshot LocalPlaybackSession::Impl::media_snapshot() const
+{
+    LocalMediaSnapshot result{.playback_ = player_.snapshot(), .title_ = {}, .seekSerial_ = seekSerial_};
+    auto&              state{result.playback_};
+    using enum app::PlaybackState;
+    result.canControl_ =
+        !closing_ && !stopError_ && root_.accepts_commands() && local_source_state() == app::PluginViewState::Enabled;
+    const auto* item{find_queue_item(state.currentItem_)};
+    if (item)
+        result.title_ = item->title_;
+
+    /* en: During a handoff the old output can still be draining. Read only the clock of this item
+     * and generation. While seeking, Core owns the displayed target until Audio confirms the landing.
+     * zh_CN: 交接时旧输出可能仍在排空。只读取当前项、当前代次的时钟。定位期间先显示 Core 的目标，
+     * 直到 Audio 确认到达。 */
+    const auto& track{track_ ? track_ : releasedTrack_};
+    const bool  bound{track && state.currentItem_ == track->item_ && state.generation_ == track->attempt_.generation_};
+    const bool  ready{bound && !pendingSeek_ && !pendingQueued_ && !pendingFile_};
+    if (ready)
+    {
+        if (const auto duration{track->durationMs_.load()})
+            state.durationMs_ = duration;
+        if (track_ && (state.state_ == Playing || state.state_ == Paused))
+            state.positionMs_ = track->positionMs_.load();
+    }
+    if (!result.canControl_)
+        state.state_ = Stopped;
+    const bool editable{result.canControl_ && queue_ && !queue_busy()};
+    state.canGoNext_     &= editable;
+    state.canGoPrevious_ &= editable;
+    state.canPlay_       &= result.canControl_ && (state.session_.has_value() || item || state.canGoNext_);
+    result.canPause_ =
+        result.canControl_ && ready && track_ &&
+        (state.state_ == Playing || state.state_ == Paused ||
+         ((state.state_ == Resolving || state.state_ == Buffering) && (!track->targetMs_ || state.pipelineRetained_)));
+    state.canSeek_ &= result.canControl_ && ready && !queueEditPending_ && !track->savingItem_ &&
+                      !track->itemSaveError_ && track->durationMs_ &&
+                      (state.state_ == Playing || state.state_ == Paused) &&
+                      (!track_ || track->control_ == Control::Running || track->control_ == Control::Paused);
+    return result;
+}
+
+LocalMediaSnapshot LocalPlaybackSession::media_snapshot() const
+{
+    return impl_->media_snapshot();
 }
 
 LocalPlaybackSnapshot LocalPlaybackSession::poll()

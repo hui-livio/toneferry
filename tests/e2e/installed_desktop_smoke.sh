@@ -44,7 +44,7 @@ if [[ $signed == 1 ]]; then
 fi
 if [[ ${1-} == --open-files ]]; then
     shift
-    exec_test=("$runner" "$1" "$bin/toneferry" "$2")
+    exec_test=("$runner" -B "$1" "$bin/toneferry" "$2")
     if [[ ${3-} == --playback ]]; then exec_test+=(--playback); fi
     "${exec_test[@]}"
     exit 0

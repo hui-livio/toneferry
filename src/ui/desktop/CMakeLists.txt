@@ -68,7 +68,7 @@ if(TONEFERRY_BUILD_DESKTOP)
         qt_add_executable(toneferry_desktop app/local_playback_main.cpp)
         target_link_libraries(toneferry_desktop PRIVATE
             toneferry_desktop_local_playback toneferry_desktop_provider toneferry_arch_qt_audio_output toneferry_arch_instance_lock
-            toneferry_arch_instance_bus toneferry_arch_local_file_host Qt6::Widgets)
+            toneferry_arch_instance_bus toneferry_arch_local_file_host toneferry_arch_media_control Qt6::Widgets)
         target_compile_definitions(toneferry_desktop PRIVATE TONE_FERRY_VERSION="${PROJECT_VERSION}")
         configure_file(app/toneferry.desktop.in "${CMAKE_CURRENT_BINARY_DIR}/${TONEFERRY_APPLICATION_ID}.desktop" @ONLY)
         install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${TONEFERRY_APPLICATION_ID}.desktop"

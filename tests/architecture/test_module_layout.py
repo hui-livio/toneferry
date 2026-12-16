@@ -28,14 +28,25 @@ def desktop_widget_dependencies(unit: Path, source: str, desktop: Path) -> list[
     ui_layer = unit.is_relative_to(desktop / "component") or page
     layers = ("app", "view") if ui_layer else ("app", "view", "component")
     roots = [(desktop / layer).resolve() for layer in layers]
+    # A private partition declares the same module in a different file. Exempt only the
+    # page's own declaration, never an import or a component declaring the route module.
     forbidden_modules = set()
+    own_modules = set()
     for root in roots:
         for interface in root.rglob("*.cppm"):
-            if interface == unit.with_suffix(".cppm"):
-                continue
             declarations = re.findall(r"^\s*(?:export\s+)?module\s+([\w.]+)", interface.read_text(encoding="utf-8"), re.M)
             forbidden_modules.update(declarations)
-    forbidden = [name for name in MODULE_REFERENCE.findall(source) if name.split(":", 1)[0] in forbidden_modules]
+            if page and interface == unit.with_suffix(".cppm").resolve():
+                own_modules.update(declarations)
+    forbidden = []
+    for reference in MODULE_REFERENCE.finditer(source):
+        name = reference.group(1)
+        module = name.split(":", 1)[0]
+        if module not in forbidden_modules:
+            continue
+        if module in own_modules and re.match(r"\s*(?:export\s+)?module\s+", reference.group()):
+            continue
+        forbidden.append(name)
     for ref in TEXT_REFERENCE.findall(source):
         header = Path(ref)
         if not ui_layer and any(QT_PATH_COMPONENT.match(part) for part in header.parts):
@@ -113,6 +124,36 @@ class ModuleLayout(unittest.TestCase):
             ), ["ToneFerry.UI.Desktop.Results"])
             self.assertFalse(desktop_widget_dependencies(
                 page.with_suffix(".cpp"), "module ToneFerry.UI.Desktop.Results;", desktop,
+            ))
+
+    def test_page_partition_shares_its_page_but_cannot_import_another_route(self):
+        with TemporaryDirectory() as directory:
+            desktop = Path(directory)
+            view = desktop / "view"
+            view.mkdir()
+            primary = view / "settings.cppm"
+            partition = view / "settings_menu.cppm"
+            primary.write_text("export module ToneFerry.UI.Desktop.Settings;", encoding="utf-8")
+            partition.write_text("module ToneFerry.UI.Desktop.Settings:Menu;", encoding="utf-8")
+            (view / "queue.cppm").write_text("export module ToneFerry.UI.Desktop.Queue;", encoding="utf-8")
+            for unit, source in (
+                (primary, primary.read_text()),
+                (partition, partition.read_text()),
+                (partition.with_suffix(".cpp"), "module ToneFerry.UI.Desktop.Settings;\nimport :Menu;"),
+                (primary.with_suffix(".cpp"), "module ToneFerry.UI.Desktop.Settings;\nimport :Menu;"),
+            ):
+                self.assertEqual(desktop_widget_dependencies(unit, source, desktop), [])
+                self.assertEqual(desktop_widget_dependencies(
+                    unit, source + "\nimport ToneFerry.UI.Desktop.Queue;", desktop,
+                ), ["ToneFerry.UI.Desktop.Queue"])
+            self.assertTrue(desktop_widget_dependencies(
+                desktop / "component/menu.cppm", partition.read_text(), desktop,
+            ))
+            self.assertTrue(desktop_widget_dependencies(
+                view / "queue.cpp", "module ToneFerry.UI.Desktop.Settings;", desktop,
+            ))
+            self.assertTrue(desktop_widget_dependencies(
+                view / "queue.cpp", "import ToneFerry.UI.Desktop.Settings:Menu;", desktop,
             ))
 
     def test_desktop_view_dependency_guard_resolves_textual_paths(self):
