@@ -4,20 +4,146 @@
 #include <QDir>
 #include <QStandardPaths>
 #include <QTemporaryFile>
+#include <QUrl>
 
 import std;
 import ToneFerry.Core.Application;
 import ToneFerry.Core.Plugin;
+import ToneFerry.Core.Domain;
+import ToneFerry.Platform.Arch.InstanceBus;
+import ToneFerry.Platform.Arch.LocalFileHost;
+import ToneFerry.UI.Desktop.LocalProviderPackage;
 import ToneFerry.Platform.Arch.QtAudioOutput;
 import ToneFerry.Platform.Arch.InstanceLock;
 import ToneFerry.Platform.Arch.LocalPlaybackSession;
 import ToneFerry.UI.Desktop.LocalPlayback;
 
+namespace
+{
+namespace arch    = tone_ferry::platform::arch;
+namespace domain  = tone_ferry::core::domain;
+namespace desktop = tone_ferry::ui::desktop;
+namespace fs      = std::filesystem;
+using Bus         = arch::InstanceBus;
+
+std::unexpected<domain::ServiceError> invalid_input()
+{
+    return std::unexpected(domain::ServiceError{
+        .code_ = domain::ErrorCode::InvalidArgument, .messageKey_ = "desktop.invalid_file", .safeDetails_ = {}});
+}
+
+/* en: Resolve CLI paths in the sender's working directory. The receiver accepts only local file URIs,
+ * never relative paths, authorities, queries or network schemes. Decode exactly once before deduplication.
+ * zh_CN: 命令行路径在发送方工作目录解析。接收方只接受本地文件 URI，拒绝相对路径、主机、
+ * 查询参数和网络协议。仅解码一次，按解码后的路径去重。 */
+domain::Result<std::vector<fs::path>> parse_files(const std::vector<std::string>& inputs, bool fromBus)
+{
+    std::vector<fs::path> files;
+    std::size_t           total{};
+    for (const auto& raw : inputs)
+    {
+        if (raw.empty() || raw.size() > Bus::kMaxUriBytes || raw.size() > Bus::kMaxBatchBytes - total ||
+            !QByteArrayView{raw}.isValidUtf8() || raw.contains('\0'))
+            return invalid_input();
+        total += raw.size();
+        const auto value{QString::fromStdString(raw)};
+        QString    path;
+        if (fromBus || value.startsWith(QStringLiteral("file:"), Qt::CaseInsensitive))
+        {
+            const QUrl url{value, QUrl::StrictMode};
+            if (!url.isValid() || !url.isLocalFile() || !url.authority().isEmpty() || url.hasQuery() ||
+                url.hasFragment())
+                return invalid_input();
+            const auto bytes{QByteArray::fromPercentEncoding(url.path(QUrl::FullyEncoded).toUtf8())};
+            if (!bytes.isValidUtf8() || bytes.contains('\0') || !bytes.startsWith('/') || bytes.startsWith("//"))
+                return invalid_input();
+            path = QString::fromUtf8(bytes);
+        }
+        else
+        {
+            if (raw.front() == '-' || (!raw.starts_with('/') && raw.substr(0, raw.find('/')).contains(':')))
+                return invalid_input();
+            path = QDir::current().absoluteFilePath(value);
+        }
+        if (!path.endsWith(QStringLiteral(".flac"), Qt::CaseInsensitive))
+            return invalid_input();
+        fs::path file{QDir::cleanPath(path).toStdString()};
+        if (!std::ranges::contains(files, file))
+            files.push_back(std::move(file));
+    }
+    return files;
+}
+
+domain::Result<std::vector<fs::path>> command_line(std::span<char*> arguments)
+{
+    std::vector<std::string> inputs;
+    for (std::size_t i{}; i < arguments.size(); ++i)
+    {
+        if (std::string_view{arguments[i]} == "--open" && ++i == arguments.size())
+            return invalid_input();
+        if (inputs.size() == Bus::kMaxFiles)
+            return invalid_input();
+        inputs.emplace_back(arguments[i]);
+    }
+    auto files{parse_files(inputs, false)};
+    if (!files || files->empty())
+        return files;
+    /* en: Refuse a mislabeled file before creating a profile. Playback must independently authorize
+     * the current file on Plugin, since this short header check grants no lasting access.
+     * zh_CN: 建立用户目录前拒绝伪装文件。短文件头检查不保留授权，播放时仍由 Plugin 独立授权当前文件。 */
+    const domain::OperationContext context{.operationId_ = domain::OperationId{domain::Uuid::random_v4()},
+                                           .deadline_ = domain::SteadyTimePoint::clock::now() + std::chrono::seconds{5},
+                                           .cancellation_ = {},
+                                           .retryBudget_  = {}};
+    for (const auto& file : *files)
+        if (auto valid{arch::check_local_flac(file, context)}; !valid)
+            return std::unexpected{std::move(valid.error())};
+    return files;
+}
+
+int forward(const fs::path& directory, const std::vector<fs::path>& files)
+{
+    std::vector<std::string> uris;
+    for (const auto& file : files)
+        uris.push_back(QUrl::fromLocalFile(QString::fromStdString(file.native())).toEncoded().toStdString());
+    if (const auto status{Bus::forward(directory, uris)}; !status)
+    {
+        std::cerr << "ToneFerry: could not confirm forwarding to the running instance (" << status.error().messageKey_
+                  << ")\n";
+        return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
+}
+} /* namespace */
+
 int main(int argc, char** argv)
 try
 {
-    const QApplication app{argc, argv};
+    if (argc == 2 && std::string_view{argv[1]} == "--help")
+    {
+        std::cout << "Usage: toneferry [--help | --version] [[--open] FILE ...]\n"
+                     "Open local FLAC paths or file:/// URIs in the same window.\n";
+        return EXIT_SUCCESS;
+    }
+    if (argc == 2 && std::string_view{argv[1]} == "--version")
+    {
+        std::cout << "ToneFerry " TONE_FERRY_VERSION "\n";
+        return EXIT_SUCCESS;
+    }
+    auto files{command_line(std::span{argv, static_cast<std::size_t>(argc)}.subspan(1))};
+    if (!files)
+    {
+        std::cerr << "ToneFerry: expected readable local FLAC files. See --help (" << files.error().messageKey_
+                  << ")\n";
+        return EXIT_FAILURE;
+    }
+    /* en: Only hand Qt the executable name. A selected path must never become a toolkit option.
+       zh_CN: 只向 Qt 传递可执行文件名，避免将选件路径解释为工具包选项。 */
+    int                qtCount{1};
+    char*              qtArgs[]{argv[0], nullptr};
+    const QApplication app{qtCount, qtArgs};
     QApplication::setApplicationName(QStringLiteral("ToneFerry"));
+    QApplication::setDesktopFileName(QString::fromUtf8(Bus::kApplicationId.data()));
     namespace plugin = tone_ferry::core::plugin;
     using tone_ferry::core::application::HostOperation;
     using tone_ferry::core::application::run_logged_host_operation;
@@ -35,6 +161,8 @@ try
     const auto lock{tone_ferry::platform::arch::InstanceLock::acquire(dataDirectory)};
     if (!lock)
     {
+        if (lock.error().code_ == domain::ErrorCode::Busy)
+            return forward(dataDirectory, *files);
         std::cerr << "ToneFerry: " << lock.error().messageKey_ << '\n';
         return EXIT_FAILURE;
     }
@@ -44,15 +172,11 @@ try
     {
         std::ranges::copy(publicKeyBytes, publicKey.emplace().begin());
     }
-    QFile                  package{QStringLiteral(":/toneferry/local-provider.zip")};
-    std::vector<std::byte> archive;
-    if (publicKey && package.open(QIODevice::ReadOnly) &&
-        std::cmp_less_equal(package.size(), plugin::kOfficialPluginArchiveMaxBytes))
-    {
-        const auto bytes{package.readAll()};
-        const auto view{std::as_bytes(std::span{bytes.constData(), static_cast<std::size_t>(bytes.size())})};
-        archive.assign(view.begin(), view.end());
-    }
+    auto package{desktop::read_local_provider_package(QFile::encodeName(QApplication::applicationDirPath()).constData(),
+                                                      publicKey)};
+    if (!package)
+        std::cerr << "ToneFerry: " << package.error().messageKey_ << '\n';
+    auto                                  archive{std::move(package).value_or(std::vector<std::byte>{})};
     const std::unique_ptr<QTemporaryFile> sample{
         QTemporaryFile::createNativeFile(QStringLiteral(":/toneferry/sample.flac"))};
     /* en: Resolve the worker next to the executable, never from the selected file or search path.
@@ -68,7 +192,22 @@ try
         session, playback,
         sample ? std::filesystem::path{QFile::encodeName(sample->fileName()).constData()} : std::filesystem::path{}};
     const bool started{run_logged_host_operation(std::clog, HostOperation::Start, [&] { return shell.start(); })};
+    if (started && !files->empty())
+        if (auto accepted{shell.open_files(std::move(*files))}; !accepted)
+            std::cerr << "ToneFerry: " << accepted.error().messageKey_ << '\n';
+    /* en: The listener borrows the running shell and dies before it. A missing bus never disables local playback.
+     * zh_CN: 监听器借用已启动的窗口并先于窗口销毁。缺失总线不影响本地播放。 */
+    auto bus{Bus::listen(dataDirectory, [&shell](std::vector<std::string> uris) -> domain::Result<void> {
+        auto batch{parse_files(uris, true)};
+        if (!batch)
+            return std::unexpected{std::move(batch.error())};
+        return shell.open_files(std::move(*batch));
+    })};
+    if (!bus)
+        std::cerr << "ToneFerry: " << bus.error().messageKey_ << '\n';
     const auto result{QApplication::exec()};
+    if (bus)
+        (*bus)->stop_accepting();
     const bool stopped{run_logged_host_operation(std::clog, HostOperation::Shutdown, [&] { return shell.shutdown(); })};
     return started && stopped ? result : EXIT_FAILURE;
 }

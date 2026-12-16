@@ -42,6 +42,13 @@ if [[ $signed == 1 ]]; then
         signed=0
     fi
 fi
+if [[ ${1-} == --open-files ]]; then
+    shift
+    exec_test=("$runner" "$1" "$bin/toneferry" "$2")
+    if [[ ${3-} == --playback ]]; then exec_test+=(--playback); fi
+    "${exec_test[@]}"
+    exit 0
+fi
 if (( $# == 0 )); then set -- '[installed-runtime]'; fi
 
 # Check the launcher's direct dependencies separately from Qt Multimedia's runtime closure.

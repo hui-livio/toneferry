@@ -18,6 +18,7 @@ endif()
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(tone_ferry_warnings)
 include(tone_ferry_options)
+include(tone_ferry_identity)
 include(tone_ferry_dependencies)
 
 set(CMAKE_CXX_STANDARD 23)

@@ -49,6 +49,7 @@ import ToneFerry.UI.Desktop.SettingsPage;
 import ToneFerry.UI.Desktop.Workspace;
 import ToneFerry.UI.Desktop.HomePage;
 import ToneFerry.UI.Desktop.Transport;
+import ToneFerry.UI.Desktop.OpenRequests;
 
 namespace tone_ferry::ui::desktop::view_detail
 {
@@ -64,6 +65,7 @@ class LocalPlaybackView final : public fluent::windowing::Window
 public:
     LocalPlaybackView(arch::LocalPlaybackSession& session, LocalPlaybackVM& playback, std::filesystem::path sample);
     app::Status start();
+    app::Status open_files(std::vector<std::filesystem::path> files);
     app::Status shutdown();
 
 private:
@@ -92,7 +94,7 @@ private:
     void begin_restored(bool resumeSaved);
 
     void begin(const std::filesystem::path& path, const QString& title, QPushButton& trigger,
-               std::optional<std::filesystem::path> lyrics = {});
+               std::optional<std::filesystem::path> lyrics = {}, std::vector<std::filesystem::path> following = {});
 
     arch::LocalPlaybackSession&                session_;
     LocalPlaybackVM&                           playback_;
@@ -124,6 +126,7 @@ private:
     QShortcut                                  openShortcut_{QKeySequence::Open, this};
     QFileDialog                                picker_{this, text("Open local FLAC and optional lyrics")};
     QTimer                                     pump_;
+    OpenRequests                               batches_;
     std::optional<bool>                        sourceRequest_;
     bool                                       retryDisable_{};
     bool                                       closing_{};
@@ -179,7 +182,22 @@ LocalPlaybackView::LocalPlaybackView(arch::LocalPlaybackSession& session, LocalP
     mount_components(*body, *shell);
     bind_picker();
     connect(&resumeSaved_, &QPushButton::clicked, &bindings_, [this] { begin_restored(true); });
-    connect(&pump_, &QTimer::timeout, &bindings_, [this] { transport_->on_tick(); });
+    connect(&stop_, &QPushButton::clicked, &bindings_, [this] { batches_.clear(); });
+    connect(&toggle_, &QPushButton::clicked, &bindings_, [this] { batches_.clear(); });
+    connect(&pump_, &QTimer::timeout, &bindings_, [this] {
+        transport_->on_tick();
+        if (!batches_.waiting() || closing_)
+            return;
+        auto batch{batches_.take(playback_.state().snapshot_,
+                                 session_.plugins().local_source_state() == app::PluginViewState::Enabled)};
+        if (batches_.waiting() && !pump_.isActive())
+            pump_.start(10);
+        if (batch.empty())
+            return;
+        auto first{std::move(batch.front())};
+        batch.erase(batch.begin());
+        begin(first, QString::fromStdString(first.filename().string()), open_, {}, std::move(batch));
+    });
     connect(&pages_, &QTabWidget::currentChanged, &bindings_, [this] {
         routes_->refresh_navigation();
         library_->load_page();
@@ -710,8 +728,24 @@ void LocalPlaybackView::begin_restored(bool resumeSaved)
     show_status(text("Opening audio…"));
 }
 
+app::Status LocalPlaybackView::open_files(std::vector<std::filesystem::path> files)
+{
+    auto result{
+        batches_.accept(std::move(files), playback_.state().snapshot_, closing_,
+                        !sourceRequest_ && session_.plugins().local_source_state() == app::PluginViewState::Enabled)};
+    if (!result)
+        return result;
+    if (isMinimized())
+        setWindowState(windowState() & ~Qt::WindowMinimized);
+    raise();
+    activateWindow();
+    if (batches_.waiting() && !pump_.isActive())
+        pump_.start(10);
+    return {};
+}
+
 void LocalPlaybackView::begin(const std::filesystem::path& path, const QString& title, QPushButton& trigger,
-                              std::optional<std::filesystem::path> lyrics)
+                              std::optional<std::filesystem::path> lyrics, std::vector<std::filesystem::path> following)
 {
     if (closing_)
     {
@@ -719,7 +753,8 @@ void LocalPlaybackView::begin(const std::filesystem::path& path, const QString& 
     }
     const auto lifetime{&trigger == &playSample_ ? arch::LocalFileLifetime::TemporarySample
                                                  : arch::LocalFileLifetime::UserSelection};
-    auto       accepted{playback_.open_file(path, title.toUtf8().toStdString(), lifetime, std::move(lyrics))};
+    auto       accepted{
+        playback_.open_file(path, title.toUtf8().toStdString(), lifetime, std::move(lyrics), std::move(following))};
     if (!accepted)
     {
         show_status(playback_error(accepted.error().code_, accepted.error().messageKey_));
@@ -818,6 +853,7 @@ app::Status LocalPlaybackView::start()
 app::Status LocalPlaybackView::shutdown()
 {
     closing_ = true;
+    batches_.clear();
     stageControls_->set_active(false);
     settings_->stop();
     library_->shutdown();
@@ -941,6 +977,11 @@ LocalPlayback::~LocalPlayback()
 core::application::Status LocalPlayback::start()
 {
     return impl_->view_.start();
+}
+
+core::application::Status LocalPlayback::open_files(std::vector<std::filesystem::path> files)
+{
+    return impl_->view_.open_files(std::move(files));
 }
 
 core::application::Status LocalPlayback::shutdown()

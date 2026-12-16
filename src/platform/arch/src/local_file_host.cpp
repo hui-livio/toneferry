@@ -609,6 +609,19 @@ private:
 
 } /* namespace */
 
+core::domain::Result<void> check_local_flac(const std::filesystem::path&          path,
+                                            const core::domain::OperationContext& context)
+{
+    auto file{open_file(path, context)};
+    if (!file)
+        return std::unexpected{std::move(file.error())};
+    std::array<char, 4> header{};
+    if (::pread(file->fd_.get(), header.data(), header.size(), 0) != 4 ||
+        std::string_view{header.data(), header.size()} != "fLaC")
+        return fail(Unsupported, "local_media.expected_flac", context);
+    return {};
+}
+
 std::unique_ptr<core::plugin::LocalMediaHost> make_local_file_host()
 {
     return std::make_unique<LocalFileHost>();

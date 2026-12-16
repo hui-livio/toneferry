@@ -44,6 +44,13 @@ public:
  * zh_CN: 即使启动失败也显示窗口，并禁用不可用的操作。
  */
     [[nodiscard]] core::application::Status start();
+    /** en: On the UI thread after start, activate the window and accept a validated batch of absolute FLAC
+     * paths for ordered playback. Empty input only activates. Busy rejects overflow and closing windows.
+     * Admission does not guarantee playback. Stop, disable and shutdown cancel queued requests.
+     * zh_CN: 启动后在 UI 线程激活窗口，接收已校验的 FLAC 绝对路径批次。空批次仅激活。
+     * 积压超限或关闭中返回 Busy。接收不保证起播，停止、停用或关停时取消待处理批次。 */
+    [[nodiscard]] core::application::Status open_files(std::vector<std::filesystem::path> files);
+
     /** en: Stops UI event delivery and shuts down the playback session.
  * zh_CN: 停止界面事件交付并关停播放会话。
  */

@@ -780,6 +780,47 @@ TEST_CASE("desktop opens a selected FLAC and the bundled sample through the sign
     REQUIRE(run(qEnvironmentVariableIsSet("TONEFERRY_TEST_DESKTOP_DEVICE")));
 }
 
+TEST_CASE("desktop serializes explicit open batches across first-frame commits", "[desktop-queue-navigation]")
+{
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const auto first{directory / "first.flac"};
+    const auto second{directory / "second.flac"};
+    REQUIRE(std::filesystem::copy_file(TONE_FERRY_SAMPLE, first));
+    REQUIRE(std::filesystem::copy_file(TONE_FERRY_SAMPLE, second));
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    REQUIRE(shell.open_files({}));
+    REQUIRE(shell.open_files({first, second}));
+    REQUIRE(shell.open_files({first}));
+    REQUIRE(wait_for([&] { return session.queue().size() == 3; }));
+    const auto rows{session.queue()};
+    CHECK(rows[0].title_ == "first.flac");
+    CHECK(rows[1].title_ == "first.flac");
+    CHECK(rows[0].id_ != rows[1].id_);
+    CHECK(rows[1].current_);
+    CHECK(rows[2].title_ == "second.flac");
+    CHECK(device.starts_ == 2);
+    REQUIRE(shell.open_files({second, directory / "removed.flac"}));
+    REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == arch::LocalPlaybackState::Failed; }));
+    CHECK(session.queue() == rows);
+    CHECK(device.starts_ == 2);
+    REQUIRE(shell.shutdown());
+    const auto late{shell.open_files({first})};
+    REQUIRE_FALSE(late);
+    CHECK(late.error().code_ == domain::ErrorCode::Busy);
+}
+
 TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting playback", "[desktop-local-lyrics]")
 {
     using enum arch::LocalPlaybackState;

@@ -8,6 +8,13 @@ import ToneFerry.Core.Domain;
 export namespace tone_ferry::platform::arch
 {
 
+/** en: Synchronously check the native FLAC marker on an explicitly selected absolute regular file before
+ * startup. Reject symlinks and unreadable paths. This grants no access and does not replace decoding.
+ * zh_CN: 启动前同步检查用户明确选择的绝对路径普通文件的原生 FLAC 标记。拒绝符号链接和不可读路径。
+ * 此检查不授予访问权限，也不替代解码。 */
+[[nodiscard]] core::domain::Result<void> check_local_flac(const std::filesystem::path&          path,
+                                                          const core::domain::OperationContext& context);
+
 /** en: Opens explicitly selected absolute regular files; grants last only as long as the host instance.
  * Requires Linux openat2 and /proc/self/fd. Streams have one reader and may be cancelled from another thread.
  * zh_CN: 打开明确选中的绝对路径普通文件；授权仅在宿主实例存活期间有效。需要 Linux openat2 和 /proc/self/fd。

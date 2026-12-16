@@ -4,16 +4,16 @@ endif()
 
 include(GNUInstallDirs)
 block()
-    set(app_id io.github.hui_livio.ToneFerry)
+    include("${CMAKE_CURRENT_LIST_DIR}/tone_ferry_identity.cmake")
     set(icons "${CMAKE_INSTALL_DATADIR}/icons/hicolor")
     set(licenses "${CMAKE_INSTALL_DATADIR}/licenses/toneferry")
     set(assets "${PROJECT_SOURCE_DIR}/assets")
 
     install(FILES "${assets}/branding/toneferry-icon.svg"
-        DESTINATION "${icons}/scalable/apps" RENAME "${app_id}.svg" COMPONENT ToneFerryDesktop)
+        DESTINATION "${icons}/scalable/apps" RENAME "${TONEFERRY_APPLICATION_ID}.svg" COMPONENT ToneFerryDesktop)
     foreach(size IN ITEMS 16 32 48 64 128 256)
         install(FILES "${assets}/branding/icon-sizes/toneferry-${size}.png"
-            DESTINATION "${icons}/${size}x${size}/apps" RENAME "${app_id}.png" COMPONENT ToneFerryDesktop)
+            DESTINATION "${icons}/${size}x${size}/apps" RENAME "${TONEFERRY_APPLICATION_ID}.png" COMPONENT ToneFerryDesktop)
     endforeach()
     install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" "${assets}/release_assets.json"
         DESTINATION "${licenses}" COMPONENT ToneFerryDesktop)

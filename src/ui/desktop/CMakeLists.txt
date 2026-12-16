@@ -31,7 +31,7 @@ if(TARGET toneferry_arch_local_playback_session)
     add_subdirectory(component)
     add_subdirectory(view)
     add_library(toneferry_desktop_local_playback STATIC app/local_playback.cpp)
-    target_sources(toneferry_desktop_local_playback PUBLIC FILE_SET CXX_MODULES FILES app/local_playback.cppm)
+    target_sources(toneferry_desktop_local_playback PUBLIC FILE_SET CXX_MODULES FILES app/local_playback.cppm app/open_requests.cppm)
     target_link_libraries(toneferry_desktop_local_playback PUBLIC toneferry_desktop_models
         PRIVATE toneferry_desktop_pages Qt6::Widgets FluentQt::FluentQt)
     qt_add_resources(toneferry_desktop_local_playback toneferry_desktop_design
@@ -67,7 +67,12 @@ if(TONEFERRY_BUILD_DESKTOP)
 
         qt_add_executable(toneferry_desktop app/local_playback_main.cpp)
         target_link_libraries(toneferry_desktop PRIVATE
-            toneferry_desktop_local_playback toneferry_desktop_provider toneferry_arch_qt_audio_output toneferry_arch_instance_lock Qt6::Widgets)
+            toneferry_desktop_local_playback toneferry_desktop_provider toneferry_arch_qt_audio_output toneferry_arch_instance_lock
+            toneferry_arch_instance_bus toneferry_arch_local_file_host Qt6::Widgets)
+        target_compile_definitions(toneferry_desktop PRIVATE TONE_FERRY_VERSION="${PROJECT_VERSION}")
+        configure_file(app/toneferry.desktop.in "${CMAKE_CURRENT_BINARY_DIR}/${TONEFERRY_APPLICATION_ID}.desktop" @ONLY)
+        install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${TONEFERRY_APPLICATION_ID}.desktop"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/applications" COMPONENT ToneFerryDesktop)
         # en: Keep unused Qt Multimedia interface libraries out of the launcher's direct ELF dependencies.
         # zh_CN: Qt Multimedia 接口传递的未使用库不应成为启动程序的直接 ELF 依赖。
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
