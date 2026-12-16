@@ -5,6 +5,7 @@ installer=$(realpath "$(dirname "$0")/../../scripts/install_arch_deps.sh")
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export trace=$tmp/trace
+unset GITHUB_ACTIONS
 # Keep real package managers, Git and network tools out of PATH, even in root CI.
 for cmd in bash dirname mktemp rm sha256sum; do
     ln -s "$(command -v "$cmd")" "$tmp/$cmd"
@@ -18,15 +19,15 @@ case ${0##*/} in
         echo "$*" >>"$trace"
         case $1 in
             -Syu) exit "${install_status:-0}" ;;
-            -T) exit "${query_status:-0}" ;;
-            -U) [[ -s ${!#} ]] || exit 98 ;;
+            -T) [[ -e $trace.installed ]] && exit 0; exit "${query_status:-0}" ;;
+            -U) [[ -s ${!#} ]] || exit 98; : > "$trace.installed" ;;
             *) exit 99 ;;
         esac ;;
     sha256sum)
         read -r digest package
         [[ $1 == --check && $digest =~ ^[0-9a-f]{64}$ && -s $package ]] || exit 97
         echo "verified $package" >>"$trace" ;;
-    curl) echo curl >>"$trace"; printf invalid >"${!#}" ;;
+    curl) echo "curl $*" >>"$trace"; printf invalid >"${!#}" ;;
 esac
 MOCK
 chmod +x "$tmp/mock"
@@ -36,6 +37,7 @@ run() {
     local expected=$1 status=0
     shift
     : >"$trace"
+    rm -f "$trace.installed"
     PATH=$tmp "$installer" "$@" || status=$?
     [[ $status == "$expected" ]]
 }
@@ -52,16 +54,19 @@ install_status=42 run 42
 [[ $(wc -l <"$trace") == 1 ]]
 run 0 --noconfirm --fluent
 grep -q '^-Syu --needed --noconfirm ' "$trace"
-[[ $(tail -1 "$trace") == '-T fluent-qt>=1.13.1' ]]
+[[ $(tail -1 "$trace") == '-T fluent-qt>=1.13.3' ]]
 query_status=1 run 1 --fluent
-[[ $(tail -1 "$trace") == '-T fluent-qt>=1.13.1' ]]
+[[ $(tail -1 "$trace") == '-T fluent-qt>=1.13.3' ]]
 query_status=127 run 1 --fluent
-[[ $(tail -1 "$trace") == curl ]]
+grep -Fq 'releases/download/v1.13.3/fluent-qt-1.13.3-2-x86_64.pkg.tar.zst' "$trace"
+GITHUB_ACTIONS=true run 0 --noconfirm --fluent
+[[ $(tail -1 "$trace") == '-T fluent-qt=1.13.3-2' ]]
 
 # Only the success case substitutes the verifier; the corrupt archive above uses real SHA-256.
 ln -sf mock "$tmp/sha256sum"
-query_status=127 run 0 --noconfirm --fluent
+GITHUB_ACTIONS=true query_status=127 run 0 --noconfirm --fluent
 package=$(sed -n 's/^verified //p' "$trace")
-[[ $package == */fluent-qt-*.pkg.tar.zst ]]
-[[ $(tail -1 "$trace") == "-U --needed --noconfirm $package" ]]
+[[ $package == */fluent-qt-1.13.3-2-x86_64.pkg.tar.zst ]]
+grep -Fxq -- "-U --needed --noconfirm $package" "$trace"
+[[ $(tail -1 "$trace") == '-T fluent-qt=1.13.3-2' ]]
 [[ ! -e $(dirname "$package") ]]
