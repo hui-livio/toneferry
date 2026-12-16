@@ -21,7 +21,6 @@
 #include <QKeySequence>
 #include <QLabel>
 #include <QListWidget>
-#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -38,6 +37,7 @@
 #include <QSlider>
 #include <QStackedWidget>
 #include <QStandardItemModel>
+#include <QStringListModel>
 #include <QStyle>
 #include <QStyleHints>
 #include <QStyleOptionSlider>
@@ -45,12 +45,16 @@
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <FluentQt/components/collections/ListView.h>
 #include <FluentQt/components/layout/Card.h>
+#include <FluentQt/components/layout/Divider.h>
 #include <FluentQt/components/menus_toolbars/Menu.h>
 #include <FluentQt/components/textfields/AutoSuggestBox.h>
 #include <FluentQt/components/textfields/Label.h>
+#include <FluentQt/design/IconCatalog.h>
 
 #include <FluentQt/components/basicinput/Button.h>
+#include <FluentQt/components/basicinput/CheckBox.h>
 #include <FluentQt/components/basicinput/ComboBox.h>
 #include <FluentQt/components/basicinput/RadioButton.h>
 #include <FluentQt/components/foundation/ThemeRegistry.h>
@@ -143,8 +147,8 @@ void LocalPlaybackView::update_heading_fonts()
 
 void LocalPlaybackView::update_shell_icons(const QPalette& palette)
 {
-    /* en: Draw the prototype outlines with the theme's text color, independent of installed icon fonts.
-       zh_CN: 使用主题文字色绘制原型图标轮廓，不依赖系统安装的图标字体。 */
+    /* en: The SDK paints catalog glyphs. Only the custom shirt outline has no matching icon.
+       zh_CN: 目录图标由 SDK 绘制，仅保留没有匹配字形的衣服轮廓。 */
     const auto icon{[&](auto draw, QBrush ink) {
         QPixmap image{48, 48};
         image.fill(Qt::transparent);
@@ -157,7 +161,9 @@ void LocalPlaybackView::update_shell_icons(const QPalette& palette)
         return image;
     }};
     const auto secondary{palette.placeholderText()};
-    const auto routeIcon{[&](auto draw) {
+    const auto routeIcon{[&](const QString& glyph) {
+        const auto draw{
+            [&](QPainter& painter) { Typography::Icons::paintGlyph(painter, QRectF{0, 0, 24, 24}, glyph, 20); }};
         QIcon result{icon(draw, secondary)};
         result.addPixmap(icon(draw, palette.highlight()), QIcon::Normal, QIcon::On);
         return result;
@@ -182,63 +188,14 @@ void LocalPlaybackView::update_shell_icons(const QPalette& palette)
             p.drawPath(shirt);
         },
         secondary));
-    navHome_.setIcon(routeIcon([](QPainter& p) {
-        p.drawPolygon(QPolygon{
-            {3,  10},
-            {12, 3 },
-            {21, 10},
-            {21, 21},
-            {15, 21},
-            {15, 14},
-            {9,  14},
-            {9,  21},
-            {3,  21}
-        });
-    }));
-    navQueue_.setIcon(routeIcon([](QPainter& p) {
-        p.drawLine(4, 6, 20, 6);
-        p.drawLine(4, 12, 20, 12);
-        p.drawLine(4, 18, 12, 18);
-        p.drawLine(18, 15, 18, 21);
-        p.drawLine(15, 18, 21, 18);
-    }));
-    navFavorites_.setIcon(routeIcon([](QPainter& p) {
-        QPainterPath heart{
-            {12, 20}
-        };
-        heart.cubicTo(-6, 8, 7, 0, 12, 7);
-        heart.cubicTo(17, 0, 30, 8, 12, 20);
-        p.drawPath(heart);
-    }));
-    navSettings_.setIcon(routeIcon([&](QPainter& p) {
-        p.drawLine(4, 7, 20, 7);
-        p.drawLine(4, 17, 20, 17);
-        p.setBrush(palette.button());
-        p.drawEllipse(QPoint{9, 7}, 3, 3);
-        p.drawEllipse(QPoint{15, 17}, 3, 3);
-    }));
-    navSourceSettings_.setIcon(routeIcon([](QPainter& p) {
-        p.drawPolygon(QPolygon{
-            {3,  6 },
-            {9,  6 },
-            {12, 9 },
-            {21, 9 },
-            {21, 19},
-            {3,  19}
-        });
-    }));
+    navHome_.setIcon(routeIcon(Typography::Icons::Home));
+    navQueue_.setIcon(routeIcon(Typography::Icons::List));
+    navFavorites_.setIcon(routeIcon(Typography::Icons::Heart));
+    navSettings_.setIcon(routeIcon(Typography::Icons::Settings));
+    navSourceSettings_.setIcon(routeIcon(Typography::Icons::Folder));
     volumeIcon_.setPixmap(icon(
-        [](QPainter& p) {
-            p.drawPolygon(QPolygon{
-                {3,  10},
-                {7,  10},
-                {12, 6 },
-                {12, 18},
-                {7,  14},
-                {3,  14}
-            });
-            p.drawArc(10, 9, 6, 6, -45 * 16, 90 * 16);
-            p.drawArc(7, 5, 14, 14, -45 * 16, 90 * 16);
+        [](QPainter& painter) {
+            Typography::Icons::paintGlyph(painter, QRectF{0, 0, 24, 24}, Typography::Icons::Speaker, 20);
         },
         secondary));
 }
@@ -557,10 +514,7 @@ void LocalPlaybackView::setup_workspace(QVBoxLayout& shell)
         });
     }
     nav->addStretch(1);
-    auto* divider{new QFrame{&navigation_}};
-    divider->setObjectName(QStringLiteral("settingsDivider"));
-    divider->setFixedHeight(1);
-    nav->addWidget(divider);
+    nav->addWidget(new fluent::layout::Divider{Qt::Horizontal, &navigation_});
     navSourceSettings_.setProperty("toneferryRoute", true);
     nav->addWidget(&navSourceSettings_);
     for (auto* button : navigation_.findChildren<QPushButton*>())

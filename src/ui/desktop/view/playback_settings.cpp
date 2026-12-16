@@ -21,7 +21,6 @@
 #include <QKeySequence>
 #include <QLabel>
 #include <QListWidget>
-#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPointer>
 #include <QPropertyAnimation>
@@ -35,6 +34,7 @@
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QStackedWidget>
+#include <QStringListModel>
 #include <QStyle>
 #include <QStyleHints>
 #include <QStyleOptionSlider>
@@ -42,12 +42,16 @@
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <FluentQt/components/collections/ListView.h>
+#include <FluentQt/components/dialogs_flyouts/ContentDialog.h>
 #include <FluentQt/components/layout/Divider.h>
 #include <FluentQt/components/layout/SettingGroup.h>
 #include <FluentQt/components/menus_toolbars/Menu.h>
+#include <FluentQt/components/scrolling/ScrollBar.h>
 #include <FluentQt/components/textfields/Label.h>
 
 #include <FluentQt/components/basicinput/Button.h>
+#include <FluentQt/components/basicinput/CheckBox.h>
 #include <FluentQt/components/basicinput/ComboBox.h>
 #include <FluentQt/components/basicinput/RadioButton.h>
 #include <FluentQt/components/basicinput/ToggleSwitch.h>
@@ -93,7 +97,7 @@ void LocalPlaybackView::setup_settings()
     outer->setContentsMargins(0, 0, 0, 0);
     auto* scroll{new QScrollArea{&settingsPage_}};
     scroll->setFrameShape(QFrame::NoFrame);
-    scroll->verticalScrollBar()->setProperty("toneferryFallback", true);
+    scroll->setVerticalScrollBar(new fluent::scrolling::ScrollBar{Qt::Vertical, scroll});
     scroll->setWidgetResizable(true);
     outer->addWidget(scroll);
     auto* content{new QWidget{scroll}};
@@ -107,9 +111,13 @@ void LocalPlaybackView::setup_settings()
         if (auto* focus{QApplication::focusWidget()}; focus && content->isAncestorOf(focus))
         {
             auto* parent{focus->parentWidget()};
-            scroll->ensureWidgetVisible(parent->property("toneferrySettingsFocus").toBool() ? parent : focus, 0, 0);
+            /* en: Keep the outer two-pixel ring inside the viewport as the card settles.
+               zh_CN: 卡片重排时为外侧两像素焦点环保留视口余量。 */
+            const bool framed{parent->property("toneferrySettingsFocus").toBool()};
+            scroll->ensureWidgetVisible(framed ? parent : focus, 0, framed ? 2 : 0);
         }
     }};
+    connect(qApp, &QApplication::focusChanged, scroll, revealFocus);
     connect(qApp, &QApplication::focusChanged, scroll, revealFocus, Qt::QueuedConnection);
     connect(scroll->verticalScrollBar(), &QScrollBar::rangeChanged, scroll, revealFocus, Qt::QueuedConnection);
     settingsViewport_ = scroll->viewport();
@@ -130,8 +138,14 @@ void LocalPlaybackView::setup_settings()
     };
     menu->addAction(open_.text(), &open_, &QPushButton::click);
     menu->addAction(text("About ToneFerry"), this, [this] {
-        QMessageBox::about(this, QStringLiteral("ToneFerry"),
-                           text("ToneFerry %1").arg(QString::fromUtf8(domain::project_version())));
+        auto* about{new fluent::dialogs_flyouts::ContentDialog{this}};
+        about->setAttribute(Qt::WA_DeleteOnClose);
+        about->setTitle(text("About ToneFerry"));
+        about->setContent(new fluent::textfields::Label{
+            text("ToneFerry %1").arg(QString::fromUtf8(domain::project_version())), about});
+        about->setCloseButtonText(text("Close"));
+        about->setDefaultButton(fluent::dialogs_flyouts::ContentDialog::Close);
+        about->open();
     });
     menu->addSeparator();
     menu->addAction(text("Quit"), this, &QWidget::close);
@@ -334,7 +348,10 @@ void LocalPlaybackView::arrange_theme_tiles(int viewportWidth)
     int tileWidth{};
     for (auto* choice : themeChoices_->buttons())
         tileWidth = std::max(tileWidth, choice->parentWidget()->minimumSizeHint().width());
-    const int columns{viewportWidth >= std::max(840, 300 + 4 * tileWidth) ? 4 : 2};
+    /* en: At minimum width the compact rail leaves at most 896 px. Keep two columns
+       there regardless of the platform scrollbar thickness or visibility.
+       zh_CN: 最小窗口扣除紧凑侧栏后最多剩 896 像素，滚动条粗细与显隐不应让此处切回四列。 */
+    const int columns{viewportWidth > minimumWidth() - 64 && viewportWidth >= 300 + 4 * tileWidth ? 4 : 2};
     if (columns == themeTileColumns_)
         return;
     themeTileColumns_ = columns;
@@ -749,6 +766,8 @@ void LocalPlaybackView::apply_font_scale(int percent)
     }
     status_.setFont(scaled);
     update_heading_fonts();
+    if (recentRows_.rowCount() > 0)
+        recentPlays_.setMinimumHeight(recentPlays_.sizeHintForRow(0) + 2 * recentPlays_.frameWidth());
     fontScale_.setCurrentIndex(fontScale_.findData(percent));
     settingsFontScale_.setCurrentIndex(settingsFontScale_.findData(percent));
     arrange_theme_tiles(settingsViewport_->width());
