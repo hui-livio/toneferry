@@ -49,6 +49,7 @@ if(TONEFERRY_BUILD_SAMPLE_PREVIEW)
     add_subdirectory(assets/audio)
 endif()
 add_subdirectory(src)
+include(tone_ferry_desktop_assets)
 add_subdirectory(tools/core_test_host)
 add_subdirectory(tools/database_maintenance)
 

@@ -70,3 +70,21 @@ python3 tests/architecture/test_plugin_storage_schema.py
 bash tests/e2e/installed_desktop_smoke.sh "$(command -v cmake)" "$b" Release bin \
     "$b/toneferry_desktop_local_playback_tests" 0 '[installed-runtime]' --warn NoAssertions
 ```
+
+## 第二轮修复与复验（2026-12-16）
+
+上面的三文件结果对应首轮基线。T13 本轮补入[桌面资源安装规则](../../cmake/tone_ferry_desktop_assets.cmake)，顶层 `ToneFerryDesktop` 完整桌面组件新增 7 个图标和 11 个许可、声明及清单文件，使用 GNUInstallDirs，支持 DESTDIR 和前缀覆盖。桌面子目录的冒烟仍只覆盖其自身目标。以关测试的 Release 配置执行根资源安装规则，核对 Arch 默认 SDK 目录及 18 个文件通过。独立 CMake 夹具另验改前缀、缺 SDK 声明及替换文件。
+
+- D-005 按[清单](../../assets/release_assets.json)记录 13 个仓库输入的来源、提交、项目许可、署名和 SHA-256。项目输入按仓库 LICENSE 记录，未据此推断商标权或额外授权。当前样例为 [ToneFerry 原创合成音频](../../assets/audio/README.md)，ffprobe 只见一个 1.8 秒 FLAC 音频流，无附图、歌词标签或独立配套封面和歌词。设计 Token 和图标预览另作 Qt 输入；测试夹具不随包分发。更换正式素材或新增封面、歌词时先逐项复核并更新清单与测试。
+- D-004 仅登记 Provider 入口源码，独立包的来源、版本、摘要、官方签名及恢复仍须在 T12 验证。`--build` 检查完整桌面生成的 QRC 输入和别名，拒绝新增未审核资源及 Alpha 内嵌包；不能从 QRC 证明已编译二进制实际内容或独立签名包有效。
+- D-032 已覆盖静态 Fluent-Qt 的 LICENSE、第三方声明、商标说明、Inter 字体和 Fluent UI System Icons 的许可与声明，并安装 ormpp 和选用的 Iguana 许可。非标准 SDK 可用 `TONEFERRY_FLUENT_LICENSE_DIR`、`TONEFERRY_IGUANA_LICENSE` 指定来源，脚本对应 `--fluent-licenses` 和 `--iguana-license`。外部许可缺失会产生配置告警，开发构建仍可运行，完整暂存校验会失败。Qt Network 传递依赖、运行时包和正式 SBOM 仍须复查。
+
+在已完成全栈构建的仓库根复查，使用**顶层**构建目录。发布时必须同时核对候选资源与实际暂存内容。新目录可避免旧许可文件掩盖本次漏装。额外媒体检查覆盖 `/usr/share/toneferry` 下常用音频、图像和字幕扩展名，其他位置及格式仍需人工审查。
+
+```bash
+set -euo pipefail
+python3 tests/architecture/test_release_assets.py
+stage=$(mktemp -d)
+DESTDIR="$stage" cmake --install build/release --prefix /usr --component ToneFerryDesktop
+python3 scripts/check_release_assets.py --build build/release --stage "$stage"
+```

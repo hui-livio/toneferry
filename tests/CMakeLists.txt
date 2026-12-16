@@ -34,6 +34,8 @@ if(Python3_Interpreter_FOUND)
                  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_dependency_reconfigure.py")
         set_tests_properties(toneferry.architecture.dependency_reconfigure PROPERTIES ENVIRONMENT "CXX=${CMAKE_CXX_COMPILER}")
     endif()
+    add_test(NAME toneferry.architecture.release_assets COMMAND "${Python3_EXECUTABLE}"
+             "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_release_assets.py")
     add_test(NAME toneferry.architecture.module_layout COMMAND "${Python3_EXECUTABLE}"
              "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_module_layout.py")
     add_test(NAME toneferry.architecture.playback_comments COMMAND "${Python3_EXECUTABLE}"
