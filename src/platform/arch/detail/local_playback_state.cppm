@@ -203,6 +203,10 @@ public:
 
     LocalPlaybackSnapshot playback_view();
 
+    LocalMediaSnapshot media_snapshot() const;
+
+    void observe_seek(const Track& track);
+
     app::Status shutdown();
 
 private:
@@ -371,6 +375,8 @@ private:
     std::uint64_t                                sourceEpoch_{};
     std::optional<domain::OperationId>           lyricsRequest_;
     bool                                         savingScale_{};
+    std::optional<domain::PlaybackGeneration>    lastSeekGeneration_;
+    std::uint64_t                                seekSerial_{};
     bool                                         finished_{};
     bool                                         closing_{};
 };
