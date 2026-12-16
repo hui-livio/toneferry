@@ -51,6 +51,23 @@ public:
      * 积压超限或关闭中返回 Busy。接收不保证起播，停止、停用或关停时取消待处理批次。 */
     [[nodiscard]] core::application::Status open_files(std::vector<std::filesystem::path> files);
 
+    /** en: On the UI thread, replace the observer called after each delivered playback snapshot. The shell
+     * owns the callback until replacement or shutdown. Detach with {} before any borrowed listener dies.
+     * Do not poll, dispatch, throw, or destroy the shell from the callback.
+     * zh_CN: 在 UI 线程替换播放快照交付后的观察者。窗口持有回调至下次替换或关停，借用的监听器销毁前
+     * 须用 {} 解除。回调内不能轮询、派发、抛异常或销毁窗口。 */
+    void set_media_refresh(std::function<void()> refresh);
+
+    /** en: After the shared session accepts an external command, wake its existing UI pump. Pass true
+     * only for Stop to discard waiting opens. UI thread only. Ignored during shutdown.
+     * zh_CN: 共享会话接纳外部命令后，在 UI 线程唤醒既有轮询。仅停止命令传 true 以丢弃待打开批次。
+     * 关停期间忽略。 */
+    void media_command_accepted(bool stopped);
+
+    /** en: On the UI thread, queue the same close request as the window button. Dropped on teardown.
+     * zh_CN: 在 UI 线程排队请求与窗口按钮相同的关闭流程，销毁时丢弃未处理的请求。 */
+    void close_window();
+
     /** en: Stops UI event delivery and shuts down the playback session.
  * zh_CN: 停止界面事件交付并关停播放会话。
  */
