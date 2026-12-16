@@ -13,7 +13,6 @@ if [[ ${1-} == --pipewire ]]; then
                    "PIPEWIRE_REMOTE=$(basename -- "$socket")" "TONEFERRY_TEST_PIPEWIRE_SOCKET=$socket")
     fi
 fi
-if (( $# == 0 )); then set -- '[installed-runtime]'; fi
 root=$(mktemp -d)
 [[ $root == /* ]] || root=$PWD/$root
 trap 'rm -rf -- "$root"' EXIT
@@ -27,6 +26,23 @@ done
     echo "Expected a relocatable toneferry link to the installed toneferry_desktop" >&2
     exit 1
 }
+
+# A missing package in a signed installation must fail even if a build-tree copy still exists.
+mapfile -d '' -t archives < <(find "$root/stage" -name local-provider.zip -print0)
+[[ ${#archives[@]} == "$signed" ]] || { echo "Unexpected installed provider count" >&2; exit 1; }
+if [[ $signed == 1 ]]; then
+    package=${archives[0]}
+    version_dir=${package%/*}
+    source_dir=${version_dir%/*}
+    [[ -f $package && ! -L $package && $source_dir == */toneferry/plugins/local-file &&
+       $(readlink -- "$source_dir/distributed") == "${version_dir##*/}" ]]
+    if [[ ${1-} == --remove-provider ]]; then
+        shift
+        rm -- "$package"
+        signed=0
+    fi
+fi
+if (( $# == 0 )); then set -- '[installed-runtime]'; fi
 
 # Check the launcher's direct dependencies separately from Qt Multimedia's runtime closure.
 if [[ $(uname -s) == Linux ]]; then
