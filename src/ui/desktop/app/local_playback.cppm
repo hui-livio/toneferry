@@ -58,6 +58,11 @@ public:
      * 须用 {} 解除。回调内不能轮询、派发、抛异常或销毁窗口。 */
     void set_media_refresh(std::function<void()> refresh);
 
+    /** en: After start, report independent registration outcomes to Diagnostics on the UI thread.
+     * No bus objects are retained. Ignored after shutdown.
+     * zh_CN: 启动后在 UI 线程向诊断页报告两项服务各自的注册结果。不保留总线对象，关停后忽略。 */
+    void set_bus_availability(bool forwarding, bool media);
+
     /** en: After the shared session accepts an external command, wake its existing UI pump. Pass true
      * only for Stop to discard waiting opens. UI thread only. Ignored during shutdown.
      * zh_CN: 共享会话接纳外部命令后，在 UI 线程唤醒既有轮询。仅停止命令传 true 以丢弃待打开批次。

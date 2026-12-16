@@ -26,15 +26,14 @@ module;
 #include <FluentQt/components/basicinput/ComboBox.h>
 #include <FluentQt/components/basicinput/RadioButton.h>
 #include <FluentQt/components/basicinput/ToggleSwitch.h>
-#include <FluentQt/components/dialogs_flyouts/ContentDialog.h>
 #include <FluentQt/components/layout/Divider.h>
 #include <FluentQt/components/layout/SettingGroup.h>
-#include <FluentQt/components/menus_toolbars/Menu.h>
 #include <FluentQt/components/scrolling/ScrollBar.h>
 #include <FluentQt/components/textfields/Label.h>
 
 module ToneFerry.UI.Desktop.SettingsPage;
 
+import :AppMenu;
 import std;
 import ToneFerry.Core.Application;
 import ToneFerry.Core.Audio;
@@ -95,6 +94,21 @@ public:
     void open_settings(int category) override;
     void refresh_device_settings() override;
     void refresh_diagnostics() override;
+
+    void set_bus_availability(bool forwarding, bool media) override
+    {
+        if (closing_)
+            return;
+        busWarning_.setText(
+            !forwarding && !media
+                ? text("File forwarding and media controls are unavailable. Check the desktop session bus.")
+            : !media
+                ? text("Media controls are unavailable. Check for another MPRIS player using this application name.")
+            : !forwarding ? text("File forwarding is unavailable. Check for another ToneFerry instance.")
+                          : QString{});
+        busWarning_.setVisible(!forwarding || !media);
+    }
+
     void refresh_settings_source() override;
     void apply_appearance(domain::AppearancePreferences committed) override;
     void choose_theme(int index) override;
@@ -132,6 +146,7 @@ private:
     QLabel                            diagnosticSource_{this};
     QLabel                            diagnosticOutput_{this};
     QLabel                            diagnosticStorage_{this};
+    fluent::textfields::Label         busWarning_{this};
     QLabel                            diagnosticFeedback_{this};
     fluent::basicinput::Button        checkStorage_{text("Check local storage"), this};
     fluent::basicinput::Button        copyDiagnostics_{text("Copy summary"), this};
@@ -261,33 +276,7 @@ void SettingsView::setup_settings()
     auto* heading{new QHBoxLayout{}};
     heading->addWidget(section_title(text("Settings"), content, true));
     heading->addStretch();
-    auto* more{
-        new fluent::basicinput::Button{QStringLiteral("…"), content}
-    };
-    more->setObjectName(QStringLiteral("settingsAppMenu"));
-    more->setAccessibleName(text("Application menu"));
-    more->setToolTip(more->accessibleName());
-    auto* menu{
-        new fluent::menus_toolbars::FluentMenu{more->accessibleName(), more}
-    };
-    menu->addAction(host_.open_.text(), &host_.open_, &QPushButton::click);
-    menu->addAction(text("About ToneFerry"), this, [this] {
-        auto* about{new fluent::dialogs_flyouts::ContentDialog{&host_.window_}};
-        about->setAttribute(Qt::WA_DeleteOnClose);
-        about->setTitle(text("About ToneFerry"));
-        about->setContent(new fluent::textfields::Label{
-            text("ToneFerry %1").arg(QString::fromUtf8(domain::project_version())), about});
-        about->setCloseButtonText(text("Close"));
-        about->setDefaultButton(fluent::dialogs_flyouts::ContentDialog::Close);
-        about->open();
-    });
-    menu->addSeparator();
-    menu->addAction(text("Quit"), &host_.window_, &QWidget::close);
-    connect(more, &QPushButton::clicked, this, [more, menu, this] {
-        menu->actions().first()->setEnabled(host_.open_.isEnabled());
-        menu->popup(more->mapToGlobal(more->rect().bottomLeft()));
-    });
-    heading->addWidget(more);
+    heading->addWidget(make_settings_menu(content, host_.window_, host_.open_));
     layout->addLayout(heading);
     auto* columns{new QHBoxLayout{}};
     columns->setSpacing(14);
@@ -583,6 +572,11 @@ void SettingsView::setup_diagnostics()
         label->setWordWrap(true);
         content->addWidget(label);
     }
+    busWarning_.setObjectName(QStringLiteral("desktopBusWarning"));
+    busWarning_.setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
+    busWarning_.setWordWrap(true);
+    busWarning_.hide();
+    content->addWidget(&busWarning_);
     diagnosticOutput_.setObjectName(QStringLiteral("diagnosticsOutputStatus"));
     diagnosticVersion_.setText(text("ToneFerry %1").arg(QString::fromUtf8(domain::project_version())));
     categories_[3]->setObjectName(QStringLiteral("diagnosticsCategory"));
