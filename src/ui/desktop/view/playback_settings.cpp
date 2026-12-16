@@ -797,6 +797,7 @@ void LocalPlaybackView::apply_font_scale(int percent)
         fluent::FluentElement::refreshTheme();
     }
     status_.setFont(scaled);
+    followMotion_.setFont(followMotion_.themeFont().toQFont());
     update_heading_fonts();
     if (recentRows_.rowCount() > 0)
         recentPlays_.setMinimumHeight(recentPlays_.sizeHintForRow(0) + 2 * recentPlays_.frameWidth());
