@@ -103,7 +103,7 @@ void LocalPlaybackView::update_heading_fonts()
         for (auto* label : root->findChildren<QLabel*>())
             if (label->metaObject() == &QLabel::staticMetaObject && !label->property("toneferryHeadingScale").isValid())
                 label->setFont(font());
-    for (auto* combo : {&settingsFontScale_, &settingsMotion_, &lyricsSize_})
+    for (auto* combo : {&settingsFontScale_, &lyricsSize_})
     {
         /* en: Use a standard glyph when the installed platform fonts lack the Fluent icon font.
            zh_CN: 已安装的平台字体缺少 Fluent 图标字体时，使用通用箭头字形。 */

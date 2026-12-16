@@ -338,7 +338,8 @@ extern "C++"
         QTimer                        diagnosticsPump_;
         ShellComboBox                 settingsFontScale_{&settingsPage_};
         QLabel                        settingsFontStatus_{&settingsPage_};
-        ShellComboBox                 settingsMotion_{&settingsPage_};
+        QWidget*                      animationSwitch_{};
+        fluent::basicinput::CheckBox  followMotion_{text("Follow system"), &settingsPage_};
         QWidget*                      accessibilitySwitch_{};
         QPointer<QWidget>             appearanceFocus_;
         QLabel                        appearanceStatus_{&settingsPage_};
