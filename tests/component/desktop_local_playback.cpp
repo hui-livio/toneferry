@@ -786,6 +786,130 @@ TEST_CASE("desktop opens a selected FLAC and the bundled sample through the sign
     REQUIRE(run(qEnvironmentVariableIsSet("TONEFERRY_TEST_DESKTOP_DEVICE")));
 }
 
+TEST_CASE("external media commands update both playback views through one UI pump", "[desktop-queue-navigation]")
+{
+    using enum arch::LocalPlaybackState;
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const auto first{directory / "first.flac"};
+    const auto second{directory / "second.flac"};
+    REQUIRE(std::filesystem::copy_file(TONE_FERRY_SAMPLE, first));
+    REQUIRE(std::filesystem::copy_file(TONE_FERRY_SAMPLE, second));
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    desktop::PlaybackViewModel playback{session};
+    unsigned                   deliveries{};
+    std::optional<domain::QueueItemId> observed;
+    desktop::LocalPlayback             shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    auto* pause{window->findChild<QPushButton*>("pausePlayback")};
+    auto* progress{window->findChild<QSlider*>("playbackProgress")};
+    auto* volume{window->findChild<QSlider*>("playbackVolume")};
+    auto* mute{window->findChild<QCheckBox*>("playbackMuted")};
+    auto* title{window->findChild<QLabel*>("playbackTitle")};
+    auto* stageTitle{window->findChild<QLabel*>("fullscreenTrackTitle")};
+    auto* expand{window->findChild<QPushButton*>("openFullscreenPlayback")};
+    auto* back{window->findChild<QPushButton*>("closeFullscreenPlayback")};
+    auto* search{window->findChild<QLineEdit*>("desktopSearch")};
+    auto* status{window->findChild<QLabel*>("playbackStatus")};
+    REQUIRE((pause && progress && volume && mute && title && stageTitle && expand && back && search && status));
+    const auto& snapshot{playback.state().snapshot_};
+    shell.set_media_refresh([&] {
+        ++deliveries;
+        observed = snapshot.queue_.playbackItem_;
+    });
+    /* en: The adapter submits into the application session, never via a simulated UI click.
+     * Only the window drives poll(). Keep focus on unrelated controls across external commands.
+     * zh_CN: 适配器直接提交到应用会话，不模拟控件点击。仅窗口轮询；
+     * 外部命令执行时，焦点保持在其他控件上。 */
+    search->setFocus();
+    REQUIRE(wait_for([&] { return search->hasFocus(); }));
+    REQUIRE(session.update_options({.volume_ = 0.25F, .muted_ = true}));
+    shell.media_command_accepted(false);
+    REQUIRE(wait_for([&] { return deliveries && volume->value() == 25 && mute->isChecked(); }));
+    CHECK(search->hasFocus());
+    CHECK(device.starts_ == 0);
+    REQUIRE(shell.open_files({first, second}));
+    REQUIRE(wait_for([&] { return snapshot.state_ == Playing && snapshot.queue_.canNext_; }));
+    REQUIRE(observed);
+    const auto original{observed};
+    CHECK(title->text() == QStringLiteral("first.flac"));
+    REQUIRE(device.starts_ == 1);
+    expand->click();
+    back->setFocus();
+    REQUIRE(wait_for([&] { return back->isVisible() && back->hasFocus(); }));
+    REQUIRE(session.pause());
+    shell.media_command_accepted(false);
+    REQUIRE(wait_for([&] { return snapshot.state_ == Paused && pause->text() == QStringLiteral("Continue"); }));
+    CHECK(back->hasFocus());
+    REQUIRE(session.seek(500, *original));
+    shell.media_command_accepted(false);
+    REQUIRE(wait_for([&] { return snapshot.state_ == Paused && progress->value() == 500; }));
+    CHECK(status->text() == QStringLiteral("Paused"));
+    CHECK(back->hasFocus());
+    REQUIRE(session.resume());
+    shell.media_command_accepted(false);
+    REQUIRE(wait_for([&] { return snapshot.state_ == Playing && pause->text() == QStringLiteral("Pause"); }));
+    REQUIRE(session.next());
+    shell.media_command_accepted(false);
+    REQUIRE(wait_for([&] { return snapshot.state_ == Playing && observed && observed != original; }));
+    CHECK(stageTitle->text() == QStringLiteral("second.flac"));
+    CHECK(back->hasFocus());
+    const auto starts{device.starts_.load()};
+    REQUIRE(session.seek(200, *original));
+    shell.media_command_accepted(false);
+    REQUIRE(session.update_options({.volume_ = 0.75F}));
+    shell.media_command_accepted(false);
+    REQUIRE(wait_for([&] { return !mute->isChecked() && volume->value() == 75; }));
+    CHECK(progress->value() == 0);
+    CHECK(device.starts_ == starts);
+    CHECK(back->hasFocus());
+    back->click();
+    REQUIRE(wait_for([&] { return expand->isVisible(); }));
+    CHECK(title->text() == QStringLiteral("second.flac"));
+    search->setFocus();
+    REQUIRE(wait_for([&] { return search->hasFocus(); }));
+    REQUIRE(session.previous());
+    shell.media_command_accepted(false);
+    REQUIRE(wait_for([&] { return snapshot.state_ == Playing && observed == original; }));
+    CHECK(title->text() == QStringLiteral("first.flac"));
+    CHECK(search->hasFocus());
+    REQUIRE(shell.open_files({second}));
+    REQUIRE(session.stop());
+    shell.media_command_accepted(true);
+    REQUIRE(wait_for([&] { return snapshot.state_ == Stopped && pause->text() == QStringLiteral("Play"); }));
+    CHECK(search->hasFocus());
+    CHECK(session.queue().size() == 2);
+    shell.set_media_refresh({});
+    const auto detached{deliveries};
+    REQUIRE(session.resume());
+    shell.media_command_accepted(false);
+    REQUIRE(wait_for([&] { return snapshot.state_ == Playing; }));
+    CHECK(search->hasFocus());
+    CHECK(deliveries == detached);
+    shell.set_media_refresh([&] { ++deliveries; });
+    shell.close_window();
+    REQUIRE(window->isVisible());
+    REQUIRE(wait_for([&] { return !window->isVisible(); }));
+    REQUIRE(device.closed_);
+    const auto closed{deliveries};
+    shell.media_command_accepted(false);
+    QTest::qWait(30);
+    CHECK(deliveries == closed);
+    CHECK(shell.shutdown());
+}
+
 TEST_CASE("desktop serializes explicit open batches across first-frame commits", "[desktop-queue-navigation]")
 {
     const QTemporaryDir profile;
