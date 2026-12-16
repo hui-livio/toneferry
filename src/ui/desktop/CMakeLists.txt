@@ -25,9 +25,9 @@ if(TARGET toneferry_arch_local_playback_session)
             services/local_library_service.cppm)
     target_link_libraries(toneferry_desktop_local_playback PUBLIC toneferry_arch_local_playback_session
         PRIVATE Qt6::Widgets)
-    find_package(FluentQt 1.13.1 CONFIG QUIET GLOBAL)
+    find_package(FluentQt 1.13.3 CONFIG QUIET GLOBAL)
     if(NOT TARGET FluentQt::FluentQt)
-        message(FATAL_ERROR "Fluent-Qt 1.13.1 SDK required. On Arch Linux run: ./scripts/install_arch_deps.sh --fluent")
+        message(FATAL_ERROR "Fluent-Qt 1.13.3 SDK required. On Arch Linux run: ./scripts/install_arch_deps.sh --fluent")
     endif()
     target_link_libraries(toneferry_desktop_local_playback PRIVATE FluentQt::FluentQt)
     qt_add_resources(toneferry_desktop_local_playback toneferry_desktop_design

@@ -4,6 +4,8 @@
 
 ## 离线准备（D-035）
 
+2026-12-16 更新：下表与命令保留 U0 独立探针的历史环境。完整播放器已使用 SettingGroup，需 Fluent-Qt ≥ 1.13.3。CI 使用 [v1.13.3](https://github.com/calvinhxx/Fluent-Qt/releases/tag/v1.13.3) 的 `fluent-qt-1.13.3-2-x86_64.pkg.tar.zst`，下载地址与 SHA-256 见[安装脚本](../../scripts/install_arch_deps.sh)。
+
 | 依赖 | 实测版本与来源 | 许可 |
 |---|---|---|
 | Fluent-Qt | [calvinhxx/Fluent-Qt v1.13.1](https://github.com/calvinhxx/Fluent-Qt/releases/tag/v1.13.1)，提交 `03682c2f3afbac93227e194a68881d2cfceef52d`。使用上游发布的 Arch SDK 包 `fluent-qt-1.13.1-2-x86_64.pkg.tar.zst`，不需要 Gallery。 | MIT；内含 Inter 衍生字体（OFL-1.1）及 Fluent UI System Icons（MIT），分发时保留上游 `THIRD_PARTY_NOTICES.md` 与相应许可。 |
