@@ -7,17 +7,7 @@ import ToneFerry.Platform.Arch.LocalPlaybackSession;
 import ToneFerry.UI.Desktop.PlaybackViewModel;
 import ToneFerry.UI.Desktop.PlaybackStage;
 
-extern "C++"
-{
-    class QWidget;
-    class QLabel;
-    class QSlider;
-    class QPushButton;
-    class QComboBox;
-    class QCheckBox;
-    class QVBoxLayout;
-    class QString;
-}
+import ToneFerry.UI.Desktop.ViewTypes;
 
 export namespace tone_ferry::ui::desktop::view_detail
 {

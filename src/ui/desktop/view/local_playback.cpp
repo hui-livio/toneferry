@@ -63,7 +63,6 @@ class LocalPlaybackView final : public fluent::windowing::Window
 {
 public:
     LocalPlaybackView(arch::LocalPlaybackSession& session, LocalPlaybackVM& playback, std::filesystem::path sample);
-    ~LocalPlaybackView() override;
     app::Status start();
     app::Status shutdown();
 
@@ -107,7 +106,6 @@ private:
     QWidget                                    homePage_{this};
     ShellButton                                openDevices_{text("Output"), this};
     bool                                       deviceStartupFailed_{};
-    bool                                       startupSucceeded_{};
     domain::AppearancePreferences              appearance_{};
     HomeViewModel                              homeVM_;
     SearchViewModel                            searchVM_;
@@ -144,8 +142,8 @@ private:
     ShellButton                                next_{text("Next"), this};
     std::optional<app::QueueInsertion>         queueInsertion_;
     /* en: Components die before their borrowed controls. Detach the stage observer first,
-then release the queue drawer before its stage and the stage before the shared slider.
-zh_CN: 组件先于借用的控件销毁。先撤销舞台观察器，队列抽屉先于舞台释放，舞台先于共享滑块释放。 */
+       then release the queue drawer before its stage and the stage before the shared slider.
+       zh_CN: 组件先于借用的控件销毁。先撤销舞台观察器，队列抽屉先于舞台释放，舞台先于共享滑块释放。 */
     std::unique_ptr<Workspace>     routes_;
     std::unique_ptr<HomePage>      home_;
     std::unique_ptr<PlaybackBar>   bar_;
@@ -155,6 +153,9 @@ zh_CN: 组件先于借用的控件销毁。先撤销舞台观察器，队列抽�
     std::unique_ptr<SettingsPage>  settings_;
     std::unique_ptr<StageControls> stageControls_;
     std::optional<Transport>       transport_;
+    /* en: Disconnect all shell bindings before their borrowed components, even if construction fails.
+       zh_CN: 比借用组件更早断开窗口绑定，即使构造中断也能清理。 */
+    QObject bindings_;
 };
 
 LocalPlaybackView::LocalPlaybackView(arch::LocalPlaybackSession& session, LocalPlaybackVM& playback,
@@ -181,9 +182,9 @@ LocalPlaybackView::LocalPlaybackView(arch::LocalPlaybackSession& session, LocalP
     shell->setSpacing(0);
     mount_components(*body, *shell);
     bind_picker();
-    connect(&resumeSaved_, &QPushButton::clicked, this, [this] { begin_restored(true); });
-    connect(&pump_, &QTimer::timeout, this, [this] { transport_->on_tick(); });
-    connect(&pages_, &QTabWidget::currentChanged, this, [this] {
+    connect(&resumeSaved_, &QPushButton::clicked, &bindings_, [this] { begin_restored(true); });
+    connect(&pump_, &QTimer::timeout, &bindings_, [this] { transport_->on_tick(); });
+    connect(&pages_, &QTabWidget::currentChanged, &bindings_, [this] {
         routes_->refresh_navigation();
         library_->load_page();
     });
@@ -272,8 +273,8 @@ void LocalPlaybackView::resizeEvent(QResizeEvent* event)
 void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
 {
     /* en: Allocate all endpoints before activating routes or signals. No callback can observe
-a missing peer when the first tab becomes current.
-zh_CN: 激活路由和信号前先创建全部端点，确保首个页签成为当前页时回调能找到关联组件。 */
+       a missing peer when the first tab becomes current.
+       zh_CN: 激活路由和信号前先创建全部端点，确保首个页签成为当前页时回调能找到关联组件。 */
     auto submit{[this](app::Status result) { queue_->submit_queue(std::move(result)); }};
     auto status{[this](const QString& message) { show_status(message); }};
     auto arrange{[this] { bar_->arrange_player_columns(); }};
@@ -434,7 +435,7 @@ zh_CN: 激活路由和信号前先创建全部端点，确保首个页签成为�
                                  [this](int pos) { show_time(pos); },
                                  [this](bool resume) { begin_restored(resume); },
                                  submit});
-    transport_->bind();
+    transport_->bind(bindings_);
     pages_.setObjectName(QStringLiteral("localRoutes"));
     pages_.addTab(&homePage_, text("Home"));
     pages_.addTab(&queue_->widget(), text("Queue"));
@@ -451,7 +452,7 @@ zh_CN: 激活路由和信号前先创建全部端点，确保首个页签成为�
     queue_->setup_queue();
     bar_->setup(shell, *stage_);
     shell.addWidget(&queue_->status_widget());
-    connect(&fontScale_, &QComboBox::activated, this,
+    connect(&fontScale_, &QComboBox::activated, &bindings_,
             [this](int index) { settings_->save_font_scale(fontScale_.itemData(index).toInt()); });
 }
 
@@ -462,16 +463,16 @@ void LocalPlaybackView::bind_picker()
     picker_.setWindowModality(Qt::WindowModal);
     picker_.setFileMode(QFileDialog::ExistingFiles);
     picker_.setNameFilter(text("FLAC with optional LRC lyrics (*.flac *.FLAC *.lrc)"));
-    connect(&open_, &QPushButton::clicked, this, [this] {
+    connect(&open_, &QPushButton::clicked, &bindings_, [this] {
         queueInsertion_.reset();
         picker_.open();
     });
-    connect(&picker_, &QFileDialog::rejected, this, [this] {
+    connect(&picker_, &QFileDialog::rejected, &bindings_, [this] {
         reselectTrack_.reset();
         queueInsertion_.reset();
     });
     connect(&openShortcut_, &QShortcut::activated, &open_, &QPushButton::click);
-    connect(&picker_, &QFileDialog::filesSelected, this, [this](const QStringList& paths) {
+    connect(&picker_, &QFileDialog::filesSelected, &bindings_, [this](const QStringList& paths) {
         const auto favorite{std::exchange(reselectTrack_, std::nullopt)};
         const auto insertion{std::exchange(queueInsertion_, std::nullopt)};
         if (paths.isEmpty())
@@ -515,7 +516,8 @@ void LocalPlaybackView::bind_picker()
         else
             begin(file, name, open_, std::move(lyrics));
     });
-    connect(&playSample_, &QPushButton::clicked, this, [this] { begin(sample_, text("Bundled sample"), playSample_); });
+    connect(&playSample_, &QPushButton::clicked, &bindings_,
+            [this] { begin(sample_, text("Bundled sample"), playSample_); });
 }
 
 void LocalPlaybackView::set_playback_title(const QString& title)
@@ -682,13 +684,6 @@ void LocalPlaybackView::begin(const std::filesystem::path& path, const QString& 
     show_status(text("Opening audio…"));
 }
 
-LocalPlaybackView::~LocalPlaybackView()
-{
-    /* en: Removing member pages emits currentChanged before QObject disconnects the window receiver.
- * zh_CN: 成员页面销毁时会发出 currentChanged，此时 QObject 尚未断开窗口接收者。 */
-    disconnect(&pages_, nullptr, this, nullptr);
-}
-
 app::Status LocalPlaybackView::start()
 {
     app::Status started;
@@ -703,7 +698,6 @@ app::Status LocalPlaybackView::start()
     }
     deviceStartupFailed_ = !started && (started.error().code_ == domain::ErrorCode::AudioDeviceUnavailable ||
                                         started.error().messageKey_.starts_with("audio."));
-    startupSucceeded_    = started.has_value();
     set_enabled(started.has_value());
     toggle_.setEnabled(started.has_value());
     toggle_.setVisible(started.has_value());
@@ -866,6 +860,9 @@ void LocalPlaybackView::update_heading_fonts()
        zh_CN: 对由当前样式自行解析字体的控件显式应用用户字号。 */
     for (auto* button : findChildren<ShellButton*>())
         button->setFont(font());
+    for (auto* label : stage_->widget().findChildren<QLabel*>())
+        if (label->metaObject() == &QLabel::staticMetaObject && !label->property("toneferryHeadingScale").isValid())
+            label->setFont(font());
     settings_->update_settings_fonts();
     routes_->update_fonts();
     for (auto* label : findChildren<QLabel*>())

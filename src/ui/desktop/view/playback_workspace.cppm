@@ -6,21 +6,7 @@ import ToneFerry.Core.Application;
 import ToneFerry.UI.Desktop.LocalRoutes;
 import ToneFerry.Platform.Arch.LocalPlaybackSession;
 
-extern "C++"
-{
-    namespace fluent::windowing
-    {
-    class Window;
-    }
-    class QWidget;
-    class QTabWidget;
-    class QVBoxLayout;
-    class QLabel;
-    class QPalette;
-    class QString;
-    class QAction;
-    class QPushButton;
-}
+import ToneFerry.UI.Desktop.ViewTypes;
 
 export namespace tone_ferry::ui::desktop::view_detail
 {

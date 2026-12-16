@@ -6,16 +6,7 @@ import ToneFerry.Core.Domain;
 import ToneFerry.Platform.Arch.LocalPlaybackSession;
 import ToneFerry.UI.Desktop.PlaybackViewModel;
 
-extern "C++"
-{
-    class QWidget;
-    class QPushButton;
-    class QSlider;
-    class QLabel;
-    class QTimer;
-    class QString;
-    class QFileDialog;
-}
+import ToneFerry.UI.Desktop.ViewTypes;
 
 export namespace tone_ferry::ui::desktop::view_detail
 {
@@ -51,9 +42,9 @@ struct Transport
     std::function<void(int)>                                      show_time;
     std::function<void(bool)>                                     begin_restored;
     std::function<void(core::application::Status)>                submit_queue;
-    /** en: Wire the controls once, using the shell as signal context.
-    zh_CN: 以窗口为信号上下文，一次性连接播放控件。 */
-    void bind();
+    /** en: Wire the controls once, using a context destroyed before this object.
+    zh_CN: 一次性连接播放控件，信号上下文必须先于此对象销毁。 */
+    void bind(QObject& context);
     /** en: Drain one snapshot and update the shared playback controls.
     zh_CN: 消费一份快照并更新共享播放控件。 */
     void on_tick();
