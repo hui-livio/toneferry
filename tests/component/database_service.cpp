@@ -1777,6 +1777,7 @@ TEST_CASE("Appearance settings share the font revision and survive reopening", "
         const auto initial{(*db)->load_font_scale()};
         REQUIRE(initial);
         CHECK(initial->appearance_ == domain::AppearancePreferences{});
+        CHECK(initial->appearance_.motion_ == domain::ReducedMotion::Off);
         const auto stored{(*db)->set_appearance(chosen, initial->revision_)};
         REQUIRE(stored);
         CHECK(stored->appearance_ == chosen);
@@ -1817,6 +1818,7 @@ TEST_CASE("Appearance settings share the font revision and survive reopening", "
     const auto legacy{(*reopened)->load_font_scale()};
     REQUIRE(legacy);
     CHECK_FALSE(legacy->appearance_.accessibilityMode_);
+    CHECK(legacy->appearance_.motion_ == domain::ReducedMotion::Off);
 }
 
 TEST_CASE("Local storage health check reports invalid references without repairing them", "[database][diagnostics]")

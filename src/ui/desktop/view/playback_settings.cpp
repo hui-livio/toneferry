@@ -250,19 +250,39 @@ void LocalPlaybackView::setup_settings()
             [this](int index) { save_font_scale(settingsFontScale_.itemData(index).toInt()); });
     auto* motionRow{new QHBoxLayout{}};
     auto* motionLabel{
-        new fluent::textfields::Label{text("&Reduced motion"), textCard}
+        new fluent::textfields::Label{text("&Animation effects"), textCard}
     };
     motionLabel->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
-    motionLabel->setBuddy(&settingsMotion_);
+    motionLabel->setWordWrap(true);
+    auto* animations{new fluent::basicinput::ToggleSwitch{textCard}};
+    animationSwitch_ = animations;
+    animations->setObjectName(QStringLiteral("settingsAnimations"));
+    animations->setAccessibleName(text("Animation effects"));
+    animations->setFocusPolicy(Qt::StrongFocus);
+    animations->setOnContent(text("On"));
+    animations->setOffContent(text("Off"));
+    animations->setToolTip(
+        text("Turn interface animations on or off. Changing this switch stops following the system."));
+    animations->setAccessibleDescription(animations->toolTip());
+    motionLabel->setBuddy(animations);
     motionRow->addWidget(motionLabel, 1);
-    settingsMotion_.setObjectName(QStringLiteral("settingsReducedMotion"));
-    settingsMotion_.setAccessibleName(text("Reduced motion"));
-    settingsMotion_.addItems({text("Follow system"), text("On"), text("Off")});
-    motionRow->addWidget(settings_focus_frame(settingsMotion_, textCard));
+    motionRow->addWidget(settings_focus_frame(*animations, textCard));
     textLayout->addLayout(motionRow);
-    connect(&settingsMotion_, &QComboBox::activated, this, [this](int index) {
+    followMotion_.setObjectName(QStringLiteral("settingsFollowSystemMotion"));
+    followMotion_.setAccessibleName(text("Follow system animation preferences"));
+    textLayout->addWidget(&followMotion_, 0, Qt::AlignLeft);
+    connect(animations, &fluent::basicinput::ToggleSwitch::toggled, this, [this](bool enabled) {
         auto requested{appearance_};
-        requested.motion_ = static_cast<domain::ReducedMotion>(index);
+        /* en: The existing setting stores reduced motion, the inverse of the animation switch.
+           zh_CN: 既有设置保存的是减少动效，与动画效果开关的语义相反。 */
+        requested.motion_ = enabled ? domain::ReducedMotion::Off : domain::ReducedMotion::On;
+        save_appearance(requested);
+    });
+    connect(&followMotion_, &QCheckBox::clicked, this, [this, animations](bool follow) {
+        auto requested{appearance_};
+        requested.motion_ = follow               ? domain::ReducedMotion::System
+                            : animations->isOn() ? domain::ReducedMotion::Off
+                                                 : domain::ReducedMotion::On;
         save_appearance(requested);
     });
     connect(&reduceStageMotion_, &QCheckBox::clicked, this, [this](bool checked) {
@@ -623,8 +643,7 @@ void LocalPlaybackView::apply_appearance(domain::AppearancePreferences committed
     themeActions_[index]->setChecked(true);
     if (auto* choice{themeChoices_->button(index)})
         choice->setChecked(true);
-    settingsMotion_.setCurrentIndex(static_cast<int>(committed.motion_));
-    reduceStageMotion_.setChecked(committed.motion_ == domain::ReducedMotion::On);
+    followMotion_.setChecked(committed.motion_ == domain::ReducedMotion::System);
     if (themeChanged || accessibilityChanged)
         update_theme();
 }
@@ -643,8 +662,9 @@ void LocalPlaybackView::set_appearance_busy(bool busy)
        zh_CN: 所有编辑入口共享同一修订号。禁用前暂存焦点，等待期间若用户切页或移走焦点则不抢回。 */
     auto*      focus{focusWidget()};
     const auto buttons{themeChoices_->buttons()};
-    if (busy && (focus == &skin_ || focus == &settingsMotion_ || focus == accessibilitySwitch_ ||
-                 focus == &reduceStageMotion_ || buttons.contains(qobject_cast<QAbstractButton*>(focus))))
+    if (busy &&
+        (focus == &skin_ || focus == animationSwitch_ || focus == &followMotion_ || focus == accessibilitySwitch_ ||
+         focus == &reduceStageMotion_ || buttons.contains(qobject_cast<QAbstractButton*>(focus))))
     {
         appearanceFocus_ = focus;
         if (appearanceStatus_.isVisible())
@@ -658,7 +678,8 @@ void LocalPlaybackView::set_appearance_busy(bool busy)
     for (auto* button : buttons)
         button->setEnabled(enabled);
     skin_.setEnabled(enabled);
-    settingsMotion_.setEnabled(enabled);
+    animationSwitch_->setEnabled(enabled);
+    followMotion_.setEnabled(enabled);
     reduceStageMotion_.setEnabled(enabled);
     const bool writable{enabled && startupSucceeded_ && session_.font_scale().has_value()};
     accessibilitySwitch_->setEnabled(writable);
@@ -730,6 +751,17 @@ void LocalPlaybackView::update_theme()
             {"dark",     field},
             {"contrast", field}
     });
+    /* en: Keep short switch captions legible while an appearance write disables both switches.
+       zh_CN: 外观写入期间两个开关都会禁用，保持短状态文字清晰可读。 */
+    const QJsonObject caption{
+        {"textDisabled", palette.text().color().name()}
+    };
+    for (auto* control : {animationSwitch_, accessibilitySwitch_})
+        static_cast<fluent::basicinput::ToggleSwitch*>(control)->setThemeOverrides({
+            {"light",    caption},
+            {"dark",     caption},
+            {"contrast", caption}
+        });
     update_shell_icons(palette);
     /* en: Item brushes use the semantic colors directly; the native view palette can resolve to system blue.
        zh_CN: 列表项画刷直接取语义色，原生视图的调色板可能解析成系统蓝色。 */

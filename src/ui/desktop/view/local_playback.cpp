@@ -54,6 +54,7 @@ module;
 #include <FluentQt/components/basicinput/CheckBox.h>
 #include <FluentQt/components/basicinput/ComboBox.h>
 #include <FluentQt/components/basicinput/RadioButton.h>
+#include <FluentQt/components/basicinput/ToggleSwitch.h>
 #include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/foundation/ThemeRegistry.h>
 #include <FluentQt/components/windowing/TitleBar.h>
@@ -789,6 +790,11 @@ extern "C++"
         /* en: Fluent Reduced still animates short transitions; the desktop contract requires zero duration.
            zh_CN: Fluent 的 Reduced 仍有短过渡，桌面契约要求时长为零。 */
         fluent::MotionPolicy::instance().setMode(disable ? Mode::Disabled : Mode::Full);
+        /* en: System changes and failed saves must refresh both controls without submitting a new preference.
+           zh_CN: 系统变化和保存失败都要同步两个控件，不能触发新的偏好写入。 */
+        const QSignalBlocker blocker{animationSwitch_};
+        static_cast<fluent::basicinput::ToggleSwitch*>(animationSwitch_)->setIsOn(!disable);
+        reduceStageMotion_.setChecked(disable);
     }
 
     LocalPlaybackView::~LocalPlaybackView()

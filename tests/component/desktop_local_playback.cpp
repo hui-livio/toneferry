@@ -39,6 +39,7 @@
 #include <catch2/catch_session.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <FluentQt/components/basicinput/ToggleSwitch.h>
 #include <FluentQt/components/collections/ListView.h>
 #include <FluentQt/components/dialogs_flyouts/ContentDialog.h>
 #include <FluentQt/components/foundation/MotionPolicy.h>
@@ -3517,21 +3518,21 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
         REQUIRE(accessibility);
         CHECK(accessibility->property("isOn").toBool() == restart);
         using Motion = domain::ReducedMotion;
-        auto* motion{window->findChild<QComboBox*>(QStringLiteral("settingsReducedMotion"))};
+        auto* motion{window->findChild<fluent::basicinput::ToggleSwitch*>(QStringLiteral("settingsAnimations"))};
         auto* reduce{window->findChild<QCheckBox*>(QStringLiteral("fullscreenReduceMotion"))};
         REQUIRE(motion);
         REQUIRE(reduce);
         const auto check_motion{[&](Motion expected) {
             REQUIRE(session.appearance());
             CHECK(session.appearance()->motion_ == expected);
-            CHECK(motion->currentIndex() == static_cast<int>(expected));
+            CHECK(motion->isOn() == (expected == Motion::Off));
             CHECK(reduce->isChecked() == (expected == Motion::On));
             if (expected != Motion::System)
                 CHECK(
                     fluent::MotionPolicy::instance().mode() ==
                     (expected == Motion::On ? fluent::MotionPolicy::Mode::Disabled : fluent::MotionPolicy::Mode::Full));
         }};
-        check_motion(restart ? Motion::Off : Motion::System);
+        check_motion(Motion::Off);
         if (!restart)
         {
             auto* toggle{window->findChild<QPushButton*>(QStringLiteral("toggleLocalProvider"))};
@@ -3581,8 +3582,8 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
             window->activateWindow();
             motion->setFocus();
             REQUIRE(wait_for([&] { return motion->hasFocus(); }));
-            QTest::keyClick(motion, Qt::Key_Down);
-            check_motion(Motion::System);
+            QTest::keyClick(motion, Qt::Key_Space);
+            check_motion(Motion::Off);
             REQUIRE(wait_for([&] { return reduce->isChecked(); }));
             check_motion(Motion::On);
             expand->click();
@@ -3611,6 +3612,14 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
             REQUIRE((back && feedback && contrast));
             back->click();
             REQUIRE(contrast->isVisible());
+            motion->setFocus();
+            QTest::keyClick(motion, Qt::Key_Space);
+            CHECK_FALSE(motion->isEnabled());
+            check_motion(Motion::Off);
+            REQUIRE(wait_for([&] {
+                return motion->isEnabled() && feedback->text().contains(QStringLiteral("could not be saved"));
+            }));
+            check_motion(Motion::Off);
             contrast->click();
             REQUIRE(feedback->text().contains(QStringLiteral("Saving")));
             check_theme(Theme::Dark);
@@ -3723,7 +3732,7 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
     auto* home{window->findChild<QWidget*>("homeContent")};
     REQUIRE(home);
     CHECK(home->findChildren<fluent::layout::Card*>().size() == 2);
-    for (const auto* id : {"settingsFontScale", "settingsReducedMotion", "settingsAccessibilityMode"})
+    for (const auto* id : {"settingsFontScale", "settingsAnimations", "settingsAccessibilityMode"})
     {
         auto* control{group->findChild<QWidget*>(QString::fromLatin1(id))};
         REQUIRE(control);
@@ -3781,7 +3790,7 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
            should receive the window's type-specific style rules.
            zh_CN: Fluent 控件与原生控件共享基类，窗口中的类型样式只能命中明确保留的回退控件。 */
         for (const auto* id :
-             {"desktopBrand", "settingsFontScale", "settingsReducedMotion", "fullscreenLyricsSize", "playbackShuffle"})
+             {"desktopBrand", "settingsFontScale", "settingsAnimations", "fullscreenLyricsSize", "playbackShuffle"})
         {
             CAPTURE(id);
             auto* control{window->findChild<QWidget*>(QString::fromLatin1(id))};
@@ -4207,7 +4216,7 @@ TEST_CASE("desktop settings apply committed Fluent motion to menus switches and 
         REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
         auto* pages{window->findChild<QTabWidget*>("localRoutes")};
         auto* settings{window->findChild<QWidget*>("localSettingsPage")};
-        auto* motion{window->findChild<QComboBox*>("settingsReducedMotion")};
+        auto* motion{window->findChild<fluent::basicinput::ToggleSwitch*>("settingsAnimations")};
         auto* reduce{window->findChild<QCheckBox*>("fullscreenReduceMotion")};
         auto* expand{window->findChild<QPushButton*>("openFullscreenPlayback")};
         auto* back{window->findChild<QPushButton*>("closeFullscreenPlayback")};
@@ -4221,11 +4230,19 @@ TEST_CASE("desktop settings apply committed Fluent motion to menus switches and 
             CHECK(policy.resolvedDuration(150) == 0);
             CHECK_FALSE(policy.shouldAnimate(true, fluent::MotionPolicy::Kind::Continuous));
         }};
-        const auto systemMode{policy.mode()};
+        auto*      follow{window->findChild<QCheckBox*>("settingsFollowSystemMotion")};
+        REQUIRE(follow);
         pages->setCurrentWidget(settings);
         if (!restart)
         {
-            REQUIRE(session.appearance()->motion_ == Motion::System);
+            REQUIRE(session.appearance()->motion_ == Motion::Off);
+            CHECK_FALSE(follow->isChecked());
+            CHECK(motion->isOn());
+            CHECK(policy.mode() == Mode::Full);
+            CHECK(policy.resolvedDuration(150) == 150);
+            follow->click();
+            REQUIRE(wait_for([&] { return session.appearance()->motion_ == Motion::System && motion->isEnabled(); }));
+            const auto systemMode{policy.mode()};
             initialSystemMode = systemMode;
             expand->click();
             REQUIRE(back->isVisible());
@@ -4240,6 +4257,9 @@ TEST_CASE("desktop settings apply committed Fluent motion to menus switches and 
             }
             window->setStyle(&noAnimations);
             disabled();
+            CHECK_FALSE(motion->isOn());
+            CHECK(reduce->isChecked());
+            CHECK(follow->isChecked());
             CHECK_FALSE(idle->isActive());
             CHECK(controls->isVisible());
             CHECK_FALSE(controls->graphicsEffect()->isEnabled());
@@ -4247,12 +4267,20 @@ TEST_CASE("desktop settings apply committed Fluent motion to menus switches and 
             window->setStyle(nullptr);
             CHECK(policy.mode() == systemMode);
             back->click();
+            if (!motion->isOn())
+            {
+                motion->setFocus();
+                QTest::keyClick(motion, Qt::Key_Space);
+                REQUIRE(wait_for([&] { return motion->isOn() && motion->isEnabled(); }));
+            }
             motion->setFocus();
-            QTest::keyClick(motion, Qt::Key_Down);
-            CHECK(policy.mode() == systemMode);
+            QTest::keyClick(motion, Qt::Key_Space);
+            CHECK(policy.mode() == Mode::Full);
             REQUIRE(wait_for([&] { return reduce->isChecked() && motion->isEnabled(); }));
         }
         REQUIRE(session.appearance()->motion_ == Motion::On);
+        CHECK_FALSE(motion->isOn());
+        CHECK_FALSE(follow->isChecked());
         disabled();
         expand->click();
         REQUIRE(back->isVisible());
@@ -4275,11 +4303,12 @@ TEST_CASE("desktop settings apply committed Fluent motion to menus switches and 
             CHECK(toggle->property("knobPosition").toDouble() == 1.0);
             still(toggle);
             motion->setFocus();
-            QTest::keyClick(motion, Qt::Key_Down);
+            QTest::keyClick(motion, Qt::Key_Space);
             disabled();
             REQUIRE(wait_for([&] { return session.appearance()->motion_ == Motion::Off && motion->isEnabled(); }));
             CHECK(policy.mode() == Mode::Full);
-            QTest::keyClick(motion, Qt::Key_Home);
+            CHECK(motion->isOn());
+            follow->click();
             REQUIRE(wait_for([&] { return session.appearance()->motion_ == Motion::System && motion->isEnabled(); }));
             CHECK(policy.mode() == initialSystemMode);
         }
@@ -4306,8 +4335,10 @@ TEST_CASE("desktop settings gate all appearance controls until the shared save s
     auto* choices{window->findChild<QButtonGroup*>("settingsThemeChoices")};
     auto* menu{window->findChild<QMenu*>("themeMenu")};
     auto* skin{window->findChild<QPushButton*>("desktopTheme")};
-    auto* motion{window->findChild<QComboBox*>("settingsReducedMotion")};
+    auto* motion{window->findChild<fluent::basicinput::ToggleSwitch*>("settingsAnimations")};
     auto* stageMotion{window->findChild<QCheckBox*>("fullscreenReduceMotion")};
+    auto* follow{window->findChild<QCheckBox*>("settingsFollowSystemMotion")};
+    REQUIRE(follow);
     auto* scale{window->findChild<QComboBox*>("settingsFontScale")};
     auto* homeScale{window->findChild<QComboBox*>("fontScale")};
     REQUIRE((pages && settings && toggle && choices && menu && skin && motion && stageMotion && scale && homeScale));
@@ -4322,6 +4353,7 @@ TEST_CASE("desktop settings gate all appearance controls until the shared save s
         CHECK(skin->isEnabled() == enabled);
         CHECK(motion->isEnabled() == enabled);
         CHECK(stageMotion->isEnabled() == enabled);
+        CHECK(follow->isEnabled() == enabled);
         CHECK(scale->isEnabled() == enabled);
         CHECK(homeScale->isEnabled() == enabled);
         for (auto* button : choices->buttons())
@@ -4606,7 +4638,7 @@ TEST_CASE("desktop settings focus rings meet UI-08 across themes", "[desktop-set
             category->click();
             checkRing(category, category);
             checkHover(*category, category->rect().adjusted(8, 5, -8, -5));
-            for (const auto* name : {"settingsFontScale", "settingsReducedMotion", "settingsLocalProvider",
+            for (const auto* name : {"settingsFontScale", "settingsAnimations", "settingsLocalProvider",
                                      "diagnosticsCheckStorage", "diagnosticsCopy"})
             {
                 auto* control{page->findChild<QWidget*>(QString::fromLatin1(name))};
@@ -4692,7 +4724,7 @@ TEST_CASE("desktop settings categories expose keyboard focus and accessible sele
     {
         const bool rapid{GENERATE(false, true)};
         CAPTURE(rapid);
-        auto* motion{page->findChild<QComboBox*>(QStringLiteral("settingsReducedMotion"))};
+        auto* motion{page->findChild<fluent::basicinput::ToggleSwitch*>(QStringLiteral("settingsAnimations"))};
         REQUIRE(motion);
         REQUIRE(motion->visibleRegion().boundingRect() != motion->rect());
         do

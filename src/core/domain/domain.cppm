@@ -38,7 +38,7 @@ enum class ReducedMotion : std::uint8_t
 struct AppearancePreferences
 {
     AppearanceTheme theme_{AppearanceTheme::System};
-    ReducedMotion   motion_{ReducedMotion::System};
+    ReducedMotion   motion_{ReducedMotion::Off};
     /** en: Opt in to enhanced focus indicators and persistent stage controls, independently of OS assistive tools.
      * zh_CN: 显式启用增强焦点提示及常驻舞台控制栏，独立于操作系统辅助工具。 */
     bool accessibilityMode_{};
