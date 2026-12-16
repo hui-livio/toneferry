@@ -74,4 +74,9 @@ if(TONEFERRY_BUILD_DESKTOP AND TARGET toneferry_quickjs_adapter AND TARGET tonef
         PRIVATE toneferry::core_data toneferry::quickjs_adapter toneferry_platform_ffmpeg toneferry_arch_local_file_host
             toneferry_arch_local_lyrics)
     toneferry_enable_warnings(toneferry_arch_local_playback_session)
+
+    add_library(toneferry_arch_media_control STATIC)
+    target_sources(toneferry_arch_media_control PUBLIC FILE_SET CXX_MODULES FILES media_control.cppm)
+    target_link_libraries(toneferry_arch_media_control PUBLIC toneferry_arch_local_playback_session toneferry_arch_mpris)
+    toneferry_enable_warnings(toneferry_arch_media_control)
 endif()
