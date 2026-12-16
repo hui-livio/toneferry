@@ -117,7 +117,7 @@ extern "C++"
         auto* home{new QVBoxLayout{homeContent}};
         home->setContentsMargins(28, 22, 28, 22);
         home->setSpacing(16);
-        home->addWidget(section_title(text("Home"), homeContent, 1.85));
+        home->addWidget(section_title(text("Home"), homeContent, Typography::FontRole::Title));
         auto* hero{card(homeContent)};
         auto* heroRow{new QHBoxLayout{hero}};
         heroRow->setContentsMargins(24, 22, 24, 22);
@@ -180,7 +180,7 @@ extern "C++"
         auto* sourceRow{new QHBoxLayout{sourceCard}};
         sourceRow->setContentsMargins(16, 12, 16, 12);
         auto* sourceCopy{new QVBoxLayout{}};
-        sourceCopy->addWidget(section_title(text("Local files"), sourceCard, 1.05));
+        sourceCopy->addWidget(section_title(text("Local files"), sourceCard, Typography::FontRole::BodyStrong));
         sourceState_.setProperty("toneferryMuted", true);
         sourceState_.setWordWrap(true);
         sourceCopy->addWidget(&sourceState_);

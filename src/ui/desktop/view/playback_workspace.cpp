@@ -45,6 +45,7 @@
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <FluentQt/components/layout/Card.h>
 #include <FluentQt/components/menus_toolbars/Menu.h>
 #include <FluentQt/components/textfields/AutoSuggestBox.h>
 #include <FluentQt/components/textfields/Label.h>
@@ -71,17 +72,16 @@ namespace tone_ferry::ui::desktop::view_detail
 {
 QFrame* LocalPlaybackView::card(QWidget* parent)
 {
-    auto* frame{new QFrame{parent}};
-    frame->setProperty("toneferryCard", true);
-    return frame;
+    return new fluent::layout::Card{parent};
 }
 
-QLabel* LocalPlaybackView::section_title(const QString& title, QWidget* parent, double scale)
+QLabel* LocalPlaybackView::section_title(const QString& title, QWidget* parent, Typography::FontRole role)
 {
     auto* label{
-        new QLabel{title, parent}
+        new fluent::textfields::Label{title, parent}
     };
-    label->setProperty("toneferryHeadingScale", scale);
+    label->setFluentTypography(role);
+    label->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
     return label;
 }
 
@@ -97,7 +97,7 @@ void LocalPlaybackView::update_heading_fonts()
                 button->setFont(font());
     for (auto* root : {&settingsPage_, &fullscreen_})
         for (auto* label : root->findChildren<QLabel*>())
-            if (!label->property("toneferryHeadingScale").isValid())
+            if (label->metaObject() == &QLabel::staticMetaObject && !label->property("toneferryHeadingScale").isValid())
                 label->setFont(font());
     for (auto* combo : {&settingsFontScale_, &settingsMotion_, &lyricsSize_})
     {
@@ -518,7 +518,12 @@ void LocalPlaybackView::setup_workspace(QVBoxLayout& shell)
         menu->popup(skin_.mapToGlobal(QPoint{skin_.width() - menu->sizeHint().width(), skin_.height()}));
         menu->setActiveAction(themeActions_[static_cast<int>(appearance_.theme_)]);
     });
-    connect(QApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, [this] {
+    /* en: Keep the last system signal even while an explicit theme or stage is active,
+       so following the system again restores the most recently reported scheme.
+       zh_CN: 固定主题或舞台期间也记录系统信号，以便恢复跟随系统时使用最新报告的配色。 */
+    systemScheme_ = QApplication::styleHints()->colorScheme();
+    connect(QApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, [this](Qt::ColorScheme scheme) {
+        systemScheme_ = scheme;
         if (appearance_.theme_ == domain::AppearanceTheme::System)
             update_theme();
     });

@@ -132,7 +132,8 @@ extern "C++"
     private:
         static QFrame* card(QWidget* parent);
 
-        static QLabel* section_title(const QString& title, QWidget* parent, double scale = 1.3);
+        static QLabel* section_title(const QString& title, QWidget* parent,
+                                     Typography::FontRole role = Typography::FontRole::Subtitle);
 
         void update_heading_fonts();
 
@@ -346,6 +347,7 @@ extern "C++"
         QGridLayout*                  themeTiles_{};
         int                           themeTileColumns_{2};
         domain::AppearancePreferences appearance_{};
+        Qt::ColorScheme               systemScheme_{Qt::ColorScheme::Unknown};
         QLabel                        settingsSourceState_{&settingsPage_};
         ShellButton                   settingsSourceAction_{text("Local source unavailable"), &settingsPage_};
         QShortcut                     settingsShortcut_{QKeySequence{Qt::CTRL | Qt::Key_Comma}, this};
