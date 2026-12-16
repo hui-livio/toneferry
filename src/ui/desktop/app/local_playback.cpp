@@ -107,7 +107,7 @@ private:
     void changeEvent(QEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     const arch::LocalPlaybackSnapshot& poll_snapshot(bool startup = false);
-    void render_home(HomeAction mode);
+    void render_home();
     void set_playback_title(const QString& title = {});
     void closeEvent(QCloseEvent* event) override;
 
@@ -503,35 +503,35 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
         .sourcePending_ = [this] { return sourceRequest_.has_value(); },
     });
     transport_.emplace(Transport{
-        .window_                = *this,
-        .session_               = session_,
-        .playback_              = playback_,
-        .closing_               = closing_,
-        .resumeSaved_           = resumeSaved_,
-        .pump_                  = pump_,
-        .progress_              = bar_->progress(),
-        .open_                  = open_,
-        .playSample_            = playSample_,
-        .toggle_                = toggle_,
-        .pause_                 = pause_,
-        .stop_                  = stop_,
-        .status_                = status_,
-        .time_                  = time_,
-        .picker_                = picker_,
-        .returnFocus_           = returnFocus_,
-        .sourceRequest_         = sourceRequest_,
-        .retryDisable_          = retryDisable_,
-        .sample_                = sample_,
-        .pollSnapshot_          = [this]() -> const arch::LocalPlaybackSnapshot& { return poll_snapshot(); },
-        .setEnabled_            = [this](bool enabled) { set_enabled(enabled); },
-        .refreshSettingsSource_ = [this] { settings_->refresh_settings_source(); },
-        .setTitle_              = [this](const QString& title) { set_playback_title(title); },
-        .arrangePlayer_         = arrange,
-        .parkFocus_             = [this] { park_focus(); },
-        .showRestored_          = [this](std::uint32_t pos) { show_restored(pos); },
-        .showStatus_            = status,
-        .showTime_              = [this](int pos) { show_time(pos); },
-        .submitQueue_           = submit,
+        .window_        = *this,
+        .session_       = session_,
+        .playback_      = playback_,
+        .closing_       = closing_,
+        .resumeSaved_   = resumeSaved_,
+        .pump_          = pump_,
+        .progress_      = bar_->progress(),
+        .open_          = open_,
+        .playSample_    = playSample_,
+        .toggle_        = toggle_,
+        .pause_         = pause_,
+        .stop_          = stop_,
+        .status_        = status_,
+        .time_          = time_,
+        .picker_        = picker_,
+        .returnFocus_   = returnFocus_,
+        .sourceRequest_ = sourceRequest_,
+        .retryDisable_  = retryDisable_,
+        .sample_        = sample_,
+        .pollSnapshot_  = [this]() -> const arch::LocalPlaybackSnapshot& { return poll_snapshot(); },
+        .setEnabled_    = [this](bool enabled) { set_enabled(enabled); },
+        .refreshSource_ = [this] { render_home(); },
+        .setTitle_      = [this](const QString& title) { set_playback_title(title); },
+        .arrangePlayer_ = arrange,
+        .parkFocus_     = [this] { park_focus(); },
+        .showRestored_  = [this](std::uint32_t pos) { show_restored(pos); },
+        .showStatus_    = status,
+        .showTime_      = [this](int pos) { show_time(pos); },
+        .submitQueue_   = submit,
     });
     transport_->bind(bindings_);
     pages_.setObjectName(QStringLiteral("localRoutes"));
@@ -644,7 +644,7 @@ const arch::LocalPlaybackSnapshot& LocalPlaybackView::poll_snapshot(bool startup
 
     if (stage_->widget().isVisible())
         stage_->refresh_fullscreen();
-    render_home(homeVM_.action(session_.plugins().local_source_state(), playback_.state(), !queueVM_.rows().empty()));
+    render_home();
     if (!startup && pages_.currentWidget() == &homePage_ && snapshot.queue_.revision_ &&
         previousPhase != snapshot.state_ &&
         (snapshot.state_ == arch::LocalPlaybackState::Playing || snapshot.state_ == arch::LocalPlaybackState::Finished))
@@ -654,8 +654,10 @@ const arch::LocalPlaybackSnapshot& LocalPlaybackView::poll_snapshot(bool startup
     return snapshot;
 }
 
-void LocalPlaybackView::render_home(HomeAction mode)
+void LocalPlaybackView::render_home()
 {
+    const auto source{session_.plugins().local_source_state()};
+    const auto mode{homeVM_.action(source, playback_.state(), !queueVM_.rows().empty(), retryDisable_)};
     const auto id{playback_.state().snapshot_.queue_.playbackItem_};
     const auto item{std::ranges::find(queueVM_.rows(), id, &arch::LocalQueueRowView::id_)};
     home_->render(mode, item == queueVM_.rows().end() ? QString{} : QString::fromUtf8(item->title_),
@@ -738,7 +740,12 @@ app::Status LocalPlaybackView::start()
     }
     deviceStartupFailed_ = !started && (started.error().code_ == domain::ErrorCode::AudioDeviceUnavailable ||
                                         started.error().messageKey_.starts_with("audio."));
-    set_enabled(started.has_value());
+    /* en: Restoring a disabled source still starts the shell. Only explicit enable may unlock playback.
+     * zh_CN: 恢复停用状态时窗口仍正常启动，只有用户明确启用后才开放播放操作。 */
+    const bool disabled{started && session_.plugins().local_source_state() == app::PluginViewState::Disabled};
+    set_enabled(started && !disabled);
+    if (disabled)
+        toggle_.setText(text("Enable local source"));
     toggle_.setEnabled(started.has_value());
     toggle_.setVisible(started.has_value());
     const auto percent{session_.font_scale()};
@@ -772,7 +779,12 @@ app::Status LocalPlaybackView::start()
     else
     {
         const auto& snapshot{poll_snapshot(true)};
-        if (snapshot.state_ == arch::LocalPlaybackState::Paused)
+        if (disabled)
+        {
+            transport_->show_primary();
+            status_.setText(text("Local source disabled. Enable it to play files or the bundled sample."));
+        }
+        else if (snapshot.state_ == arch::LocalPlaybackState::Paused)
         {
             show_restored(snapshot.positionMs_);
             stop_.setEnabled(snapshot.queue_.canStop_);
@@ -789,7 +801,7 @@ app::Status LocalPlaybackView::start()
     if (!started && started.error().code_ != domain::ErrorCode::AudioDeviceUnavailable &&
         !started.error().messageKey_.starts_with("audio.") && !started.error().messageKey_.starts_with("database.") &&
         !started.error().messageKey_.starts_with("settings."))
-        render_home(HomeAction::RepairSource);
+        render_home();
     settings_->refresh_settings_source();
     settings_->refresh_device_settings();
     settings_->refresh_diagnostics();

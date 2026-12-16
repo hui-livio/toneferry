@@ -150,12 +150,13 @@ public:
         heroTitle_.setText(title.isNull() ? text("Listen on your terms") : title);
         heroDetail_.setText(mode == HomeAction::ContinueSaved  ? text("Your last track is ready to resume.")
                             : mode == HomeAction::OpenQueue    ? text("Your local queue is ready.")
+                            : mode == HomeAction::RetryDisable ? text("Could not disable local playback. Try again.")
                             : mode == HomeAction::RepairSource ? text("Check the signed local source to start playing.")
                             : mode == HomeAction::EnableSource
                                 ? text("Enable the local source to play files you choose.")
                                 : text("Open a FLAC file or try the bundled sample. No internet required."));
 
-        homeAction_.setEnabled(mode == HomeAction::RepairSource || !pending);
+        homeAction_.setEnabled(!pending);
         homeAction_.setVisible(mode != HomeAction::OpenFile);
         switch (mode)
         {
@@ -167,6 +168,9 @@ public:
             break;
         case HomeAction::EnableSource:
             homeAction_.setText(text("Enable local source"));
+            break;
+        case HomeAction::RetryDisable:
+            homeAction_.setText(text("Retry disable"));
             break;
         case HomeAction::RepairSource:
             homeAction_.setText(text("Repair local source"));

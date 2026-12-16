@@ -35,7 +35,7 @@ struct Transport
     const std::filesystem::path&                                  sample_;
     std::function<const platform::arch::LocalPlaybackSnapshot&()> pollSnapshot_;
     std::function<void(bool)>                                     setEnabled_;
-    std::function<void()>                                         refreshSettingsSource_;
+    std::function<void()>                                         refreshSource_;
     std::function<void(const QString&)>                           setTitle_;
     std::function<void()>                                         arrangePlayer_;
     std::function<void()>                                         parkFocus_;
