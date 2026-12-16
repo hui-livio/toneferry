@@ -4705,6 +4705,9 @@ TEST_CASE("desktop settings focus rings meet UI-08 across themes", "[desktop-set
         REQUIRE(wait_for([&] { return tile->isEnabled() && choices->checkedButton() == tile; }));
         REQUIRE(session.appearance());
         REQUIRE(session.appearance()->theme_ == theme);
+        auto* brand{window->findChild<QLabel*>(QStringLiteral("desktopBrand"))};
+        REQUIRE(brand);
+        checkText(*brand, brand->rect());
         checkRing(tile, tile->parentWidget());
         REQUIRE(sqlite3_exec(db.get(),
                              "CREATE TRIGGER reject_appearance BEFORE UPDATE ON settings "
