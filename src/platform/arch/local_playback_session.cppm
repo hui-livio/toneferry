@@ -222,12 +222,15 @@ public:
      * after the first accepted PCM frame; poll() reports a failed transaction. The outgoing checkpoint belongs to
      * its own item. Only the latest choice starts after teardown; explicit stop teardown returns Busy. Only
      * forward a lyrics path explicitly chosen in the same selection; samples do not accept companion paths.
+     * With persistence, additional user-selected paths are imported in order and committed with the first item.
      * zh_CN: 选择绝对路径的文件或可信样例。启用存储时只在首帧 PCM 被接收后持久化用户选件；事务失败通过 poll() 交付。
      * 旧检查点仅属于旧项。换曲收尾后只启动最后一次选择；显式停止收尾中返回 Busy。
-     * 仅转交同次明确选择的歌词路径；样例不接受伴随文件。 */
+     * 仅转交同次明确选择的歌词路径；样例不接受伴随文件。
+     * 已启用持久化时，按顺序导入同批用户明确选择的后续路径，与首项一起提交。 */
     [[nodiscard]] core::application::Status open_file(std::filesystem::path path, std::string displayName,
                                                       LocalFileLifetime lifetime = LocalFileLifetime::UserSelection,
-                                                      std::optional<std::filesystem::path> lyrics = {});
+                                                      std::optional<std::filesystem::path> lyrics    = {},
+                                                      std::vector<std::filesystem::path>   following = {});
     /** en: Authorizes and inserts a selected file without opening audio. Requires persistence. Next inserts
      * after the committed current item; Append adds at the end. After admission, poll() reports write failures.
      * Any lyrics path must come from the same explicit selection.

@@ -67,6 +67,56 @@ class AssetTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing desktop resources"):
             audit.check_qrc(ROOT, self.temp)
 
+    def test_provider_inventory_matches_build_and_selected_version(self):
+        build = self.temp / "build"
+        stage = self.temp / "stage"
+        source = self.temp / "signed input.zip"
+        source.write_bytes(b"signed bytes")
+        build.mkdir()
+        cache = build / "CMakeCache.txt"
+        key = "TONEFERRY_LOCAL_PROVIDER_ARCHIVE:FILEPATH="
+        cache.write_text(key, encoding="utf-8")
+        audit.check_provider_stage(build, stage)
+        installed = stage / "usr/share/toneferry/plugins/local-file"
+        built = build / "src/ui/desktop/provider-stage/Release"
+        version = "1.0.0-beta.1+build"
+        for folder in (built, installed):
+            (folder / version).mkdir(parents=True)
+            (folder / "distributed").symlink_to(version)
+            (folder / version / "local-provider.zip").write_bytes(source.read_bytes())
+        with self.assertRaisesRegex(ValueError, "Unexpected"):
+            audit.check_provider_stage(build, stage)
+        cache.write_text(key + str(source) + "\nCMAKE_BUILD_TYPE:STRING=Release\n", encoding="utf-8")
+        audit.check_provider_stage(build, stage)
+        (installed / "2.0.0").mkdir()
+        with self.assertRaisesRegex(ValueError, "inventory"):
+            audit.check_provider_stage(build, stage)
+        (installed / "2.0.0").rmdir()
+        archive = installed / version / "local-provider.zip"
+        for substitute in ("changed", "symlink", "missing"):
+            archive.unlink(missing_ok=True)
+            if substitute == "changed":
+                archive.write_bytes(b"after staging")
+            if substitute == "symlink":
+                archive.symlink_to(source)
+            with self.assertRaises(ValueError):
+                audit.check_provider_stage(build, stage)
+        archive.write_bytes(source.read_bytes())
+        (installed / "distributed").unlink()
+        (installed / "distributed").symlink_to(installed / version)
+        with self.assertRaisesRegex(ValueError, "selector"):
+            audit.check_provider_stage(build, stage)
+        (installed / "distributed").unlink()
+        (installed / "distributed").symlink_to(version)
+        stale = built.parent / "Debug"
+        (stale / version).mkdir(parents=True)
+        (stale / "distributed").symlink_to(version)
+        (stale / version / "local-provider.zip").write_bytes(source.read_bytes())
+        (built / "distributed").unlink()
+        (built / "distributed").symlink_to("2.0.0")
+        with self.assertRaisesRegex(ValueError, "build"):
+            audit.check_provider_stage(build, stage)
+
     def test_install_with_custom_sdk_and_prefix(self):
         # A tiny CMake project exercises the real rules without requiring Qt or a C++ build.
         sdk = self.temp / "sdk"

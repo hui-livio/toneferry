@@ -31,7 +31,7 @@ if(TARGET toneferry_arch_local_playback_session)
     add_subdirectory(component)
     add_subdirectory(view)
     add_library(toneferry_desktop_local_playback STATIC app/local_playback.cpp)
-    target_sources(toneferry_desktop_local_playback PUBLIC FILE_SET CXX_MODULES FILES app/local_playback.cppm)
+    target_sources(toneferry_desktop_local_playback PUBLIC FILE_SET CXX_MODULES FILES app/local_playback.cppm app/open_requests.cppm)
     target_link_libraries(toneferry_desktop_local_playback PUBLIC toneferry_desktop_models
         PRIVATE toneferry_desktop_pages Qt6::Widgets FluentQt::FluentQt)
     qt_add_resources(toneferry_desktop_local_playback toneferry_desktop_design
@@ -44,7 +44,7 @@ endif()
 
 if(TONEFERRY_BUILD_DESKTOP)
     if(TARGET toneferry_desktop_local_playback)
-        set(TONEFERRY_LOCAL_PROVIDER_ARCHIVE "" CACHE FILEPATH "Signed official local provider ZIP for the desktop Alpha")
+        set(TONEFERRY_LOCAL_PROVIDER_ARCHIVE "" CACHE FILEPATH "Signed official local provider ZIP to install")
         set(TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY "" CACHE STRING "Pinned Ed25519 public key as 64 hexadecimal digits")
         if(TONEFERRY_LOCAL_PROVIDER_ARCHIVE OR TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY)
             string(LENGTH "${TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY}" key_length)
@@ -53,16 +53,32 @@ if(TONEFERRY_BUILD_DESKTOP)
                 message(FATAL_ERROR "Set both TONEFERRY_LOCAL_PROVIDER_ARCHIVE (signed ZIP) and a 64-digit TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY.")
             endif()
         endif()
+        include(GNUInstallDirs)
+        set(provider_dir "${CMAKE_INSTALL_DATADIR}/toneferry/plugins/local-file")
+        file(RELATIVE_PATH provider_relative_dir "${CMAKE_INSTALL_FULL_BINDIR}"
+            "${CMAKE_INSTALL_FULL_DATADIR}/toneferry/plugins/local-file")
+        add_library(toneferry_desktop_provider STATIC services/local_provider_package.cpp)
+        target_sources(toneferry_desktop_provider PUBLIC FILE_SET CXX_MODULES FILES services/local_provider_package.cppm)
+        target_compile_definitions(toneferry_desktop_provider PRIVATE
+            "TONE_FERRY_PROVIDER_DIRECTORY=\"${provider_relative_dir}\"")
+        target_link_libraries(toneferry_desktop_provider PUBLIC toneferry::core_plugin)
+        toneferry_enable_warnings(toneferry_desktop_provider)
+        set_target_properties(toneferry_desktop_provider PROPERTIES AUTOMOC OFF AUTOUIC OFF)
+
         qt_add_executable(toneferry_desktop app/local_playback_main.cpp)
         target_link_libraries(toneferry_desktop PRIVATE
-            toneferry_desktop_local_playback toneferry_arch_qt_audio_output toneferry_arch_instance_lock Qt6::Widgets)
+            toneferry_desktop_local_playback toneferry_desktop_provider toneferry_arch_qt_audio_output toneferry_arch_instance_lock
+            toneferry_arch_instance_bus toneferry_arch_local_file_host Qt6::Widgets)
+        target_compile_definitions(toneferry_desktop PRIVATE TONE_FERRY_VERSION="${PROJECT_VERSION}")
+        configure_file(app/toneferry.desktop.in "${CMAKE_CURRENT_BINARY_DIR}/${TONEFERRY_APPLICATION_ID}.desktop" @ONLY)
+        install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${TONEFERRY_APPLICATION_ID}.desktop"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/applications" COMPONENT ToneFerryDesktop)
         # en: Keep unused Qt Multimedia interface libraries out of the launcher's direct ELF dependencies.
         # zh_CN: Qt Multimedia 接口传递的未使用库不应成为启动程序的直接 ELF 依赖。
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             target_link_options(toneferry_desktop PRIVATE "LINKER:--as-needed")
         endif()
         add_dependencies(toneferry_desktop toneferry_quickjs_startup_worker)
-        include(GNUInstallDirs)
         install(TARGETS toneferry_desktop toneferry_quickjs_startup_worker
             RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT ToneFerryDesktop)
         # A relative link keeps the command, legacy launcher and sibling Worker together under DESTDIR.
@@ -75,9 +91,20 @@ if(TONEFERRY_BUILD_DESKTOP)
         qt_add_resources(toneferry_desktop toneferry_desktop_sample
             PREFIX "/toneferry" BASE "${PROJECT_SOURCE_DIR}/assets/audio" FILES "${sample_file}")
         if(TONEFERRY_LOCAL_PROVIDER_ARCHIVE)
-            set_source_files_properties("${TONEFERRY_LOCAL_PROVIDER_ARCHIVE}" PROPERTIES QT_RESOURCE_ALIAS "local-provider.zip")
-            qt_add_resources(toneferry_desktop toneferry_local_provider
-                PREFIX "/toneferry" FILES "${TONEFERRY_LOCAL_PROVIDER_ARCHIVE}")
+            # en: Stage only bytes authenticated by Core, keeping previous build inputs out of the next install.
+            # zh_CN: 仅暂存 Core 验签成功的字节，避免上次构建的包混入本次安装。
+            add_executable(toneferry_stage_local_provider "${PROJECT_SOURCE_DIR}/tools/stage_local_provider.cpp")
+            target_link_libraries(toneferry_stage_local_provider PRIVATE toneferry_desktop_provider PkgConfig::TONEFERRY_SODIUM)
+            toneferry_enable_warnings(toneferry_stage_local_provider)
+            set_target_properties(toneferry_stage_local_provider PROPERTIES AUTOMOC OFF AUTOUIC OFF)
+            set(provider_stage "${CMAKE_CURRENT_BINARY_DIR}/provider-stage/$<CONFIG>")
+            add_custom_target(toneferry_local_provider
+                COMMAND "${CMAKE_COMMAND}" -E rm -rf "${provider_stage}"
+                COMMAND toneferry_stage_local_provider "${TONEFERRY_LOCAL_PROVIDER_ARCHIVE}"
+                    "${TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY}" "${provider_stage}"
+                VERBATIM)
+            add_dependencies(toneferry_desktop toneferry_local_provider)
+            install(DIRECTORY "${provider_stage}/" DESTINATION "${provider_dir}" COMPONENT ToneFerryDesktop)
         endif()
     else()
         qt_add_executable(toneferry_desktop app/desktop_main.cpp)

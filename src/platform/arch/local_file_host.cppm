@@ -8,6 +8,13 @@ import ToneFerry.Core.Domain;
 export namespace tone_ferry::platform::arch
 {
 
+/** en: Synchronously check the native FLAC marker on an explicitly selected absolute regular file before
+ * startup. Reject symlinks and unreadable paths. This grants no access and does not replace decoding.
+ * zh_CN: 启动前同步检查用户明确选择的绝对路径普通文件的原生 FLAC 标记。拒绝符号链接和不可读路径。
+ * 此检查不授予访问权限，也不替代解码。 */
+[[nodiscard]] core::domain::Result<void> check_local_flac(const std::filesystem::path&          path,
+                                                          const core::domain::OperationContext& context);
+
 /** en: Opens explicitly selected absolute regular files; grants last only as long as the host instance.
  * Requires Linux openat2 and /proc/self/fd. Streams have one reader and may be cancelled from another thread.
  * zh_CN: 打开明确选中的绝对路径普通文件；授权仅在宿主实例存活期间有效。需要 Linux openat2 和 /proc/self/fd。
@@ -37,8 +44,11 @@ struct LocalAssetStore
 
 /** en: Uses the supplied callbacks for durable grants. Missing callbacks throw std::invalid_argument.
  * File verification still occurs at reference issue and stream open; stream reads never use the callbacks.
- * zh_CN: 通过回调持久化授权；缺少回调时抛出 std::invalid_argument。签发引用和开流时仍核验文件，读流不调用这些回调。 */
-[[nodiscard]] std::unique_ptr<core::plugin::LocalMediaHost> make_local_file_host(LocalAssetStore store);
+ * Set requireFlac for batch entries that will be queued before decoding. Check the marker on the authorization descriptor.
+ * zh_CN: 通过回调持久化授权；缺少回调时抛出 std::invalid_argument。签发引用和开流时仍核验文件，读流不调用这些回调。
+ * 对解码前就要入队的批次项设置 requireFlac，在授权使用的同一描述符上核验标记。 */
+[[nodiscard]] std::unique_ptr<core::plugin::LocalMediaHost> make_local_file_host(LocalAssetStore store,
+                                                                                 bool            requireFlac = false);
 
 /** en: Maximum bytes per sealed local snapshot; larger files can only play without a durable offset.
  * zh_CN: 单个本地封印快照的字节上限；较大文件仍可播放，但不保存偏移。 */

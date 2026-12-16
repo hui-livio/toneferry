@@ -286,13 +286,16 @@ public:
     }
 
     /** en: Open the explicit selection or temporary sample, forwarding only a co-selected lyrics path and
-     * preserving the lifetime and admission error.
-     * zh_CN: 打开明确的选件或临时样例，只转发同选的歌词路径，保留生命周期及准入错误。 */
+     * preserving the lifetime, ordered batch and admission error.
+     * zh_CN: 打开明确的选件或临时样例，只转发同选的歌词路径，保留生命周期、批内顺序及准入错误。 */
     [[nodiscard]] Status open_file(std::filesystem::path path, std::string title,
                                    platform::arch::LocalFileLifetime    lifetime,
-                                   std::optional<std::filesystem::path> lyrics = {})
+                                   std::optional<std::filesystem::path> lyrics    = {},
+                                   std::vector<std::filesystem::path>   following = {})
     {
-        return opening(transport_.open_file(std::move(path), std::move(title), lifetime, std::move(lyrics)), false);
+        return opening(
+            transport_.open_file(std::move(path), std::move(title), lifetime, std::move(lyrics), std::move(following)),
+            false);
     }
 
     /** en: Explicit checkpoint resume; a rejected command does not consume the saved selection.

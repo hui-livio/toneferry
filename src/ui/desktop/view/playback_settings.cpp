@@ -76,6 +76,7 @@ public:
         /* en: A child can lose focus when its owner is destroyed. Detach before the member
            widgets start to disappear, including when setup stopped partway through.
            zh_CN: 销毁宿主可能令子控件失焦。成员控件开始销毁前移除过滤器，含初始化中断的情况。 */
+        deviceGuidance_.removeEventFilter(this);
         if (settingsViewport_)
             settingsViewport_->removeEventFilter(this);
         if (themeChoices_)
@@ -124,8 +125,9 @@ private:
     std::array<QPushButton*, 4>   categories_{
         make_route_button(text("Appearance"), this), make_route_button(text("Sources"), this),
         make_route_button(text("Devices"), this), make_route_button(text("Diagnostics"), this)};
-    QLabel                            deviceName_{this};
-    QLabel                            deviceDetails_{this};
+    fluent::textfields::Label         deviceName_{this};
+    fluent::textfields::Label         deviceDetails_{this};
+    fluent::textfields::Label         deviceGuidance_{this};
     QLabel                            diagnosticVersion_{this};
     QLabel                            diagnosticSource_{this};
     QLabel                            diagnosticOutput_{this};
@@ -133,6 +135,7 @@ private:
     QLabel                            diagnosticFeedback_{this};
     fluent::basicinput::Button        checkStorage_{text("Check local storage"), this};
     fluent::basicinput::Button        copyDiagnostics_{text("Copy summary"), this};
+    QTimer                            revealDevice_;
     QTimer                            diagnosticsPump_;
     QTimer                            fontPump_;
     fluent::basicinput::ComboBox      settingsFontScale_{this};
@@ -179,6 +182,8 @@ void SettingsView::stop()
 
 bool SettingsView::eventFilter(QObject* target, QEvent* event)
 {
+    if (target == &deviceGuidance_ && (event->type() == QEvent::Move || event->type() == QEvent::Resize))
+        revealDevice_.start();
     if (target == settingsViewport_ && event->type() == QEvent::Resize)
         arrange_theme_tiles(settingsViewport_->width());
     if (event->type() == QEvent::FocusIn || event->type() == QEvent::FocusOut)
@@ -221,9 +226,15 @@ void SettingsView::setup_settings()
        Resolve the current target again when the scroll range changes, not on manual scrolling.
        zh_CN: 字号变化可能在焦点移动后才重排播放栏、压缩视口。滚动范围变化时重新定位当前焦点，
        不干预手动滚动。 */
-    const auto revealFocus{[scroll, content] {
+    const auto revealFocus{[scroll, content, devices = categories_[2], details = QPointer<QLabel>{&deviceDetails_},
+                            guidance = QPointer<QLabel>{&deviceGuidance_}] {
         if (auto* focus{QApplication::focusWidget()}; focus && content->isAncestorOf(focus))
         {
+            /* en: On a short viewport show the recovery instructions with the selected category.
+               Reveal focus last so it remains visible even when the entire card cannot fit.
+               zh_CN: 矮窗口中同时露出选中的设备分类与恢复提示。卡片无法完整显示时优先保留键盘焦点。 */
+            if (focus == devices && details && details->isVisible())
+                scroll->ensureWidgetVisible(guidance && guidance->isVisible() ? guidance.data() : details.data(), 0, 8);
             auto* parent{focus->parentWidget()};
             /* en: Allow a gap beyond the two-pixel ring while the card settles.
                zh_CN: 卡片重排时在两像素焦点环之外留出空隙。 */
@@ -231,6 +242,10 @@ void SettingsView::setup_settings()
             scroll->ensureWidgetVisible(framed ? parent : focus, 0, framed ? 8 : 0);
         }
     }};
+    revealDevice_.setSingleShot(true);
+    connect(&revealDevice_, &QTimer::timeout, scroll, revealFocus);
+    deviceGuidance_.installEventFilter(this);
+    connect(&settingsCategories_, &QStackedWidget::currentChanged, scroll, revealFocus, Qt::QueuedConnection);
     connect(qApp, &QApplication::focusChanged, scroll, revealFocus);
     connect(qApp, &QApplication::focusChanged, scroll, revealFocus, Qt::QueuedConnection);
     /* en: A second layout pass can shrink the viewport after Tab focus has already settled.
@@ -533,23 +548,17 @@ void SettingsView::setup_device_settings()
     route->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
     route->setWordWrap(true);
     details->addWidget(route);
-    for (auto* label : {&deviceName_, &deviceDetails_})
+    for (auto* label : {&deviceName_, &deviceDetails_, &deviceGuidance_})
     {
+        label->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
         label->setTextFormat(Qt::PlainText);
+        label->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
         label->setWordWrap(true);
         details->addWidget(label);
     }
     deviceName_.setObjectName(QStringLiteral("settingsOpenedOutput"));
     deviceDetails_.setObjectName(QStringLiteral("settingsOutputDetails"));
-    deviceDetails_.setProperty("toneferryMuted", true);
-    auto* guidance{
-        new fluent::textfields::Label{text("To use another device, change the default in your system sound settings, "
-                                           "then restart ToneFerry."),
-                                      output}
-    };
-    guidance->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
-    guidance->setWordWrap(true);
-    details->addWidget(guidance);
+    deviceGuidance_.setObjectName(QStringLiteral("settingsOutputGuidance"));
     layout->addWidget(output);
     layout->addStretch(1);
     settingsCategories_.addWidget(devices);
@@ -574,6 +583,7 @@ void SettingsView::setup_diagnostics()
         label->setWordWrap(true);
         content->addWidget(label);
     }
+    diagnosticOutput_.setObjectName(QStringLiteral("diagnosticsOutputStatus"));
     diagnosticVersion_.setText(text("ToneFerry %1").arg(QString::fromUtf8(domain::project_version())));
     categories_[3]->setObjectName(QStringLiteral("diagnosticsCategory"));
     diagnosticStorage_.setObjectName(QStringLiteral("diagnosticsStorageStatus"));
@@ -667,9 +677,6 @@ void SettingsView::refresh_diagnostics()
                               : source == Disabled                        ? text("Local source: Disabled")
                               : source == Enabling || source == Disabling ? text("Local source: Changing state")
                                                                           : text("Local source: Unavailable"));
-    diagnosticOutput_.setText(host_.outputUnavailable_()             ? text("Audio output: Unavailable")
-                              : host_.session_.opened_audio_output() ? text("Audio output: Opened")
-                                                                     : text("Audio output: Not opened"));
     const bool canCheck{startupSucceeded_ && host_.session_.appearance() && !closing_};
     checkStorage_.setEnabled(canCheck && !diagnosticsPump_.isActive());
     if (diagnosticStorage_.text().isEmpty())
@@ -682,27 +689,61 @@ void SettingsView::refresh_device_settings()
         refresh_diagnostics();
     const auto* output{host_.session_.opened_audio_output()};
     const bool  error{host_.outputUnavailable_()};
-    /* en: The bound output is the route opened by Audio, never a fresh system-default lookup from UI.
-       zh_CN: 使用 Audio 已打开的路由，而不是由 UI 重新查询系统默认设备。 */
-    const auto name{output && !output->deviceName_.empty() ? QString::fromUtf8(output->deviceName_) : QString{}};
-    const auto title{error     ? (name.isEmpty() ? text("Audio output unavailable") : text("Unavailable: %1").arg(name))
-                     : !output ? text("No output has been opened")
-                     : name.isEmpty() ? text("System default device (name not reported)")
-                                      : name};
-    const auto details{
-        error    ? text("Check the default output and restart ToneFerry.")
-        : output ? text("Negotiated format: %1 Hz · %2")
-                       .arg(output->format_.sampleRate_)
-                       .arg(output->format_.layout_ == core::audio::ChannelLayout::Mono ? text("Mono") : text("Stereo"))
-                 : text("The device is selected when the audio session starts.")};
+    /* en: Only the device page receives the backend name. Publish the same bounded status to the
+       output button and the summary, even while diagnostics is hidden.
+       zh_CN: 后端名称只在设备页显示。即使诊断页隐藏，输出按钮与摘要也要同步更新同一条限定状态。 */
+    const auto name{output && !output->deviceName_.empty() ? QString::fromUtf8(output->deviceName_)
+                                                           : text("Device name not reported")};
+    QString    title;
+    QString    details;
+    QString    summary;
+    using enum SettingsViewModel::OutputState;
+    switch (SettingsViewModel::output_state(startupSucceeded_, error, output))
+    {
+    case NotOpened:
+        title   = text("No output has been opened");
+        details = text("The device is selected when the audio session starts.");
+        summary = text("Audio output: Not opened");
+        break;
+    case Opened:
+        title   = text("Opened output: %1").arg(name);
+        details = text("Negotiated format: %1 Hz · %2")
+                      .arg(output->format_.sampleRate_)
+                      .arg(output->format_.layout_ == core::audio::ChannelLayout::Mono ? text("Mono") : text("Stereo"));
+        summary = text("Audio output: Opened");
+        break;
+    case StartupFailed:
+        title   = text("Could not open the default output");
+        details = text("Connect an audio device, set it as the system default, then restart ToneFerry.");
+        summary = text("Audio output: Unavailable at startup");
+        break;
+    case Interrupted:
+        title   = text("Last output: %1").arg(name);
+        details = text("Audio interrupted. Check the default output.");
+        summary = text("Audio output: Interrupted");
+        break;
+    case Closed:
+        title   = text("Audio output closed");
+        details = text("Check the system default output and restart ToneFerry.");
+        summary = text("Audio output: Closed");
+        break;
+    }
     if (deviceName_.text() != title)
         deviceName_.setText(title);
     if (deviceDetails_.text() != details)
         deviceDetails_.setText(details);
-    const auto outputAction{error ? text("Output unavailable") : text("Output")};
-    if (host_.openDevices_.text() != outputAction)
+    if (diagnosticOutput_.text() != summary)
     {
-        host_.openDevices_.setText(outputAction);
+        diagnosticOutput_.setText(summary);
+        host_.openDevices_.setAccessibleDescription(summary);
+        host_.openDevices_.setToolTip(summary);
+        deviceGuidance_.setVisible(output != nullptr);
+        deviceGuidance_.setText(error ? text("Restart ToneFerry to reopen the device.")
+                                      : text("To switch devices, change the system default and restart ToneFerry."));
+        /* en: A long error caption would squeeze the adjacent volume and full-screen controls at 200%.
+           zh_CN: 200% 字号下，过长的错误文案会挤压相邻的音量和全屏控件。 */
+        if (auto* button{qobject_cast<fluent::basicinput::Button*>(&host_.openDevices_)})
+            button->setIconGlyph(error ? Typography::Icons::Warning : QString{});
         host_.arrangePlayer_();
     }
 }
