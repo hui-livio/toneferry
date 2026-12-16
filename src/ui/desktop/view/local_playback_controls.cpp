@@ -171,8 +171,8 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVis
             "QFrame#playbackControls { background:%1; border:0; border-top:1px solid %2; }"
             "QFrame[toneferryCard=\"true\"] { background:%1; border:1px solid %2; border-radius:16px; }"
             "QTabWidget#localRoutes::pane { border:0; }"
-            "QListWidget { background:%1; border:1px solid %2; border-radius:8px; }"
-            "QListWidget::item { padding:5px 8px; }"
+            "QListWidget[toneferryFallback=\"true\"] { background:%1; border:1px solid %2; border-radius:8px; }"
+            "QListWidget[toneferryFallback=\"true\"]::item { padding:5px 8px; }"
             "QLabel[toneferryHeroArtwork=\"true\"] { background:%3; border-radius:16px; }"
             "QFrame#settingsDivider { background:%2; }"
             "QFrame[toneferryThemeTile=\"true\"] { background:%3; border:2px solid %6; border-radius:10px; }"
@@ -194,7 +194,7 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVis
             "border-radius:12px; }"
             "QPushButton[toneferryRoute=\"true\"] { text-align:left; padding:8px 12px; border-radius:8px; border:1px "
             "solid transparent; }"
-            "QFrame#workspaceNavigation QPushButton { padding:8px 5px; }"
+            "QFrame#workspaceNavigation QPushButton[toneferryRoute=\"true\"] { padding:8px 5px; }"
             "QPushButton[toneferryRoute=\"true\"]:checked { background:%3; border-left:3px solid %4; }"
             "QPushButton[toneferryRoute=\"true\"]:hover { background:%3; }")
             .arg(surface.name(), border.name(), elevated.name(), accent.name(), focus.name(), secondary.name())};
@@ -206,36 +206,48 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVis
             "QWidget#libraryContent, "
             "QWidget#settingsContent { "
             "background:%1; }"
-            "QLabel, QCheckBox, QRadioButton, QListWidget, QPushButton[toneferryRoute=\"true\"] { color:%2; }"
+            "QLabel[toneferryFallback=\"true\"], "
+            "QCheckBox[toneferryFallback=\"true\"], QListWidget[toneferryFallback=\"true\"], "
+            "QPushButton[toneferryRoute=\"true\"] { color:%2; }"
             "QLabel[toneferryMuted=\"true\"] { color:%3; }"
             "QPushButton[toneferryRoute=\"true\"]:checked { color:%4; }"
-            "QComboBox { color:%2; background:%5; border:1px solid %6; border-radius:6px; padding:4px 22px 4px 8px; }"
-            "QComboBox QAbstractItemView { color:%2; background:%5; selection-background-color:%4; selection-color:%7; "
+            "QComboBox[toneferryFallback=\"true\"] { color:%2; background:%5; border:1px solid %6; border-radius:6px; "
+            "padding:4px 22px 4px 8px; }"
+            "QComboBox[toneferryFallback=\"true\"] QAbstractItemView { color:%2; background:%5; "
+            "selection-background-color:%4; selection-color:%7; "
             "}"
-            "QComboBox:focus { border:1px solid %8; }"
-            "QCheckBox::indicator:unchecked { border:1px solid %3; border-radius:3px; background:%5; }"
-            "QCheckBox::indicator:unchecked:focus { border-color:%8; }"
+            "QComboBox[toneferryFallback=\"true\"]:focus { border:1px solid %8; }"
+            "QCheckBox[toneferryFallback=\"true\"]::indicator:unchecked { border:1px solid %3; border-radius:3px; "
+            "background:%5; }"
+            "QCheckBox[toneferryFallback=\"true\"]::indicator:unchecked:focus { border-color:%8; }"
             "QListWidget#fullscreenQueueList::item:selected { background:%4; color:%7; }"
             "QListWidget#fullscreenQueueList:focus { border-color:%8; }"
-            "QComboBox:disabled, QCheckBox:disabled { color:%3; }")
+            "QComboBox[toneferryFallback=\"true\"]:disabled, QCheckBox[toneferryFallback=\"true\"]:disabled { "
+            "color:%3; }")
             .arg(background.name(), foreground.name(), secondary.name(), accent.name(), surface.name(), border.name(),
                  onAccent.name(), focus.name());
-    style += QStringLiteral(
-                 "QFrame#workspaceNavigation QPushButton { color:%1; }"
-                 "QFrame#workspaceNavigation QPushButton:checked { background:%2; border-left:3px solid %3; color:%4; }"
-                 "QWidget#localPlaybackWindow[accessibilityMode=\"true\"] QPushButton[toneferryRoute=\"true\"]:focus { "
-                 "border:2px solid %5; }"
-                 "QScrollBar:vertical { background:transparent; margin:0; }"
-                 "QScrollBar::handle:vertical { background:%1; min-height:20px; margin:2px 4px; border-radius:3px; }"
-                 "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }"
-                 "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:transparent; }"
-                 "QSlider::groove:horizontal { height:4px; background:%6; border-radius:2px; }"
-                 "QSlider::sub-page:horizontal { background:%3; border-radius:2px; }"
-                 "QSlider::handle:horizontal { width:12px; margin:-5px 0; border-radius:7px; background:%4; border:1px "
-                 "solid %4; }"
-                 "QSlider::handle:horizontal:focus { border:1px solid %5; }"
-                 "QSlider::handle:horizontal:disabled { background:%1; border-color:%1; }")
-                 .arg(secondary.name(), tint.name(), brand.name(), accent.name(), focus.name(), track.name());
+    style +=
+        QStringLiteral(
+            "QFrame#workspaceNavigation QPushButton[toneferryRoute=\"true\"] { color:%1; }"
+            "QFrame#workspaceNavigation QPushButton[toneferryRoute=\"true\"]:checked { background:%2; border-left:3px "
+            "solid %3; color:%4; }"
+            "QWidget#localPlaybackWindow[accessibilityMode=\"true\"] QPushButton[toneferryRoute=\"true\"]:focus { "
+            "border:2px solid %5; }"
+            "QScrollBar[toneferryFallback=\"true\"]:vertical { background:transparent; margin:0; }"
+            "QScrollBar[toneferryFallback=\"true\"]::handle:vertical { background:%1; min-height:20px; margin:2px 4px; "
+            "border-radius:3px; }"
+            "QScrollBar[toneferryFallback=\"true\"]::add-line:vertical, "
+            "QScrollBar[toneferryFallback=\"true\"]::sub-line:vertical { height:0; }"
+            "QScrollBar[toneferryFallback=\"true\"]::add-page:vertical, "
+            "QScrollBar[toneferryFallback=\"true\"]::sub-page:vertical { background:transparent; }"
+            "QSlider[toneferryFallback=\"true\"]::groove:horizontal { height:4px; background:%6; border-radius:2px; }"
+            "QSlider[toneferryFallback=\"true\"]::sub-page:horizontal { background:%3; border-radius:2px; }"
+            "QSlider[toneferryFallback=\"true\"]::handle:horizontal { width:12px; margin:-5px 0; border-radius:7px; "
+            "background:%4; border:1px "
+            "solid %4; }"
+            "QSlider[toneferryFallback=\"true\"]::handle:horizontal:focus { border:1px solid %5; }"
+            "QSlider[toneferryFallback=\"true\"]::handle:horizontal:disabled { background:%1; border-color:%1; }")
+            .arg(secondary.name(), tint.name(), brand.name(), accent.name(), focus.name(), track.name());
     if (stageVisible && mode != fluent::FluentElement::HighContrast)
     {
         /* en: The shared transport sits on the stage while it is visible. Use stage text and

@@ -112,6 +112,7 @@ void LocalPlaybackView::setup_library()
        zh_CN: 操作和列表一起滚动，反馈留在可禁用的控件组之外。 */
     auto* scroll{new QScrollArea{&libraryPage_}};
     scroll->setFrameShape(QFrame::NoFrame);
+    scroll->verticalScrollBar()->setProperty("toneferryFallback", true);
     scroll->setWidgetResizable(true);
     libraryControls_.setObjectName(QStringLiteral("libraryContent"));
     scroll->setWidget(&libraryControls_);

@@ -108,6 +108,7 @@ extern "C++"
         pageLayout->setContentsMargins(0, 0, 0, 0);
         auto* scroll{new QScrollArea{&homePage_}};
         scroll->setFrameShape(QFrame::NoFrame);
+        scroll->verticalScrollBar()->setProperty("toneferryFallback", true);
         scroll->setWidgetResizable(true);
         auto* homeContent{new QWidget{scroll}};
         homeContent->setObjectName(QStringLiteral("homeContent"));
@@ -707,6 +708,27 @@ extern "C++"
             refresh_navigation();
             load_page();
         });
+        /* en: Fluent controls inherit the same Qt classes. Opt only our native fallbacks
+           into the shell's QSS before the first theme polish, including their own scroll bars.
+           zh_CN: Fluent 控件继承相同的 Qt 基类，首次应用主题前仅让自有原生回退控件
+           及其滚动条显式启用窗口样式。 */
+        /* en: Styled parents can leave native status labels with system text on dark surfaces.
+           Mark plain labels in the composed player only, excluding Fluent Label and later popups.
+           zh_CN: 带样式的父控件可能让深色背景的原生状态标签沿用系统文字色。
+           仅标记播放器内容中已有的普通标签，排除 Fluent Label 与后续弹层。 */
+        for (auto* label : body->findChildren<QLabel*>())
+            if (label->metaObject() == &QLabel::staticMetaObject)
+                label->setProperty("toneferryFallback", true);
+        for (auto* list :
+             {&homeRecent_, &favorites_, &recentPlays_, &queueList_, &lyricsList_, &stageQueueList_, &stageSourceList_})
+        {
+            list->setProperty("toneferryFallback", true);
+            list->verticalScrollBar()->setProperty("toneferryFallback", true);
+        }
+        lyricsSettingsPanel_.verticalScrollBar()->setProperty("toneferryFallback", true);
+        for (auto* control : std::array<QWidget*, 8>{&fontScale_, &repeat_, &shuffle_, &muted_, &recordHistory_,
+                                                     &reduceStageMotion_, &progress_, &volume_})
+            control->setProperty("toneferryFallback", true);
         refresh_navigation();
         update_theme();
         update_heading_fonts();
