@@ -52,8 +52,10 @@ class LocalServices final : public app::ICompositionServices
 {
 public:
     LocalServices(std::filesystem::path worker, std::vector<std::byte> archive,
-                  std::optional<plugin::Ed25519PublicKey> key, std::filesystem::path dataDirectory)
-        : dataDirectory_{std::move(dataDirectory)}, worker_{std::move(worker)}, archive_{std::move(archive)}, key_{key}
+                  std::optional<plugin::Ed25519PublicKey> key, std::filesystem::path dataDirectory,
+                  LocalPlaybackSession::ArchiveLoader archiveLoader)
+        : dataDirectory_{std::move(dataDirectory)}, worker_{std::move(worker)}, archive_{std::move(archive)}, key_{key},
+          archiveLoader_{std::move(archiveLoader)}
     {
     }
 
@@ -65,6 +67,9 @@ public:
             [&root](const domain::OperationContext& context, app::DomainWork work, app::DomainCompletion completion) {
                 return root.post(app::WorkerDomain::Database, context, std::move(work), std::move(completion));
             }};
+        saveActivation_ = [this, post](bool enabled, const domain::OperationContext& context) {
+            return detail::on_database(post, context, [this, enabled] { return persist_activation(enabled); });
+        };
         readQueue_ = [this, post](const domain::OperationContext& context) {
             return detail::on_database(post, context, [this] { return database_->load_local_queue(); });
         };
@@ -142,29 +147,56 @@ public:
         return lifetime == LocalFileLifetime::UserSelection && !dataDirectory_.empty();
     }
 
+    bool starts_disabled() const noexcept
+    {
+        return startupActivation_ && !startupActivation_->enabled_;
+    }
+
     app::Status start_plugin_worker() override
     {
-        return ensure_provider(operation(domain::SteadyTimePoint::clock::now() + 5s));
+        callsEnabled_ = !starts_disabled();
+        return starts_disabled() ? app::Status{}
+                                 : ensure_provider(operation(domain::SteadyTimePoint::clock::now() + 5s));
+    }
+
+    void set_disable_pending(bool pending) noexcept
+    {
+        /* en: Only the owner updates the final-save flag. Database consumes it after admission closes
+         * and all callbacks drain. The Plugin lane observes the admission gate independently.
+         * zh_CN: 只有拥有者更新末次保存标记。准入关闭且回执排空后 Database 才读取，
+         * Plugin 域单独观察准入开关。 */
+        finalDisable_ = pending;
+        if (pending)
+            callsEnabled_ = false;
     }
 
     app::Status ensure_provider(const domain::OperationContext& context)
     {
-        if (provider_)
+        /* en: A previously queued lyrics, queue or playback task must not recreate a disabled Worker.
+         * Only an explicit enable can reopen admission after a successful verification and commit.
+         * zh_CN: 已排队的歌词、队列或播放任务不能重建停用的 Worker。仅显式启用并验签、提交成功后才重新准入。 */
+        if (!callsEnabled_)
+            return failure(domain::ErrorCode::ProviderUnavailable, "local_playback.provider_unavailable");
+        return provider_ ? app::Status{} : create_provider(context, false);
+    }
+
+    app::Status change_provider(bool enabled, const domain::OperationContext& context)
+    {
+        if (enabled)
+            return create_provider(context, true);
+        auto disposal{context};
+        disposal.deadline_ = domain::SteadyTimePoint::clock::now() + 5s;
+        auto disposed{dispose_provider(disposal)};
+        /* en: A broken dispose does not undo the user's stop. The context is gone in either case.
+         * zh_CN: 释放失败不撤销用户的停用意图。无论释放结果如何，原上下文均已销毁。 */
+        if (saveActivation_ && !context.cancellation_.is_cancelled())
         {
-            return {};
+            disposal.deadline_ = domain::SteadyTimePoint::clock::now() + 5s;
+            auto saved{saveActivation_(false, disposal)};
+            if (disposed && !saved && !context.cancellation_.is_cancelled())
+                return saved;
         }
-        if (!key_ || archive_.empty())
-        {
-            return failure(domain::ErrorCode::Forbidden, "local_playback.local_provider_unconfigured");
-        }
-        auto session{
-            quickjs::LocalProviderSession::start(worker_, archive_, key_, context, {}, storageReader_, storageWriter_)};
-        if (!session)
-        {
-            return std::unexpected(std::move(session.error()));
-        }
-        provider_ = std::move(*session);
-        return {};
+        return disposed;
     }
 
     app::Status stop_plugin_worker(domain::SteadyTimePoint deadline) override
@@ -187,6 +219,10 @@ public:
         if (!opened)
             return std::unexpected{std::move(opened.error())};
         database_ = std::move(*opened);
+        auto activation{database_->load_plugin_activation(localPlugin_)};
+        if (!activation)
+            return std::unexpected{std::move(activation.error())};
+        startupActivation_ = std::move(*activation);
         auto loaded{database_->load_font_scale()};
         if (!loaded)
             return std::unexpected{std::move(loaded.error())};
@@ -287,9 +323,19 @@ public:
     app::Status save_playback_state(app::PlaybackCheckpoint checkpoint, domain::SteadyTimePoint deadline) override
     {
         app::Status result;
+        /* en: Quiescing closes normal Database admission. Complete a still-pending disable only after
+         * plugin shutdown; the idempotent write also covers a commit whose receipt was lost.
+         * zh_CN: 关停收口后 Database 不再接受普通写入。待插件关停后补交未完成的停用，
+         * 幂等写入也涵盖已提交但回执丢失的情形。 */
+        if (database_ && finalDisable_)
+            result = persist_activation(false);
         if (database_ && finalQueueRevision_ && checkpoint.item_ && checkpoint.track_)
-            result = write_checkpoint({*checkpoint.item_, *checkpoint.track_}, *finalQueueRevision_,
-                                      checkpoint.position_, deadline);
+        {
+            auto saved{write_checkpoint({*checkpoint.item_, *checkpoint.track_}, *finalQueueRevision_,
+                                        checkpoint.position_, deadline)};
+            if (result)
+                result = std::move(saved);
+        }
         for (const auto start : std::exchange(pendingHistory_, {}))
         {
             if (domain::SteadyTimePoint::clock::now() >= deadline)
@@ -356,6 +402,50 @@ public:
     }
 
 private:
+    app::Status persist_activation(bool enabled)
+    {
+        if (!key_)
+            return failure(domain::ErrorCode::Forbidden, "local_playback.local_provider_unconfigured");
+        return database_->set_plugin_activation(localPlugin_, {*key_, enabled});
+    }
+
+    app::Status create_provider(const domain::OperationContext& context, bool explicitEnable)
+    {
+        if (!key_ || (startupActivation_ && startupActivation_->pinnedKey_ != *key_))
+            return failure(domain::ErrorCode::Forbidden, "local_playback.local_provider_unconfigured");
+        /* en: Reload the installed version on every Worker creation. Never fall back to old bytes after
+         * a failed reload. Worker startup independently verifies the official signature before running JS.
+         * zh_CN: 每次创建 Worker 都重新读取安装版本，失败时不回退旧字节。Worker 在执行 JS 前独立验签。 */
+        std::vector<std::byte> loaded;
+        if (archiveLoader_)
+        {
+            auto bytes{archiveLoader_()};
+            if (!bytes)
+                return failure(domain::ErrorCode::Forbidden, "local_playback.local_provider_unconfigured");
+            loaded = std::move(*bytes);
+        }
+        const auto& archive{archiveLoader_ ? loaded : archive_};
+        if (archive.empty())
+            return failure(domain::ErrorCode::Forbidden, "local_playback.local_provider_unconfigured");
+        auto session{
+            quickjs::LocalProviderSession::start(worker_, archive, key_, context, {}, storageReader_, storageWriter_)};
+        if (!session)
+            return std::unexpected(std::move(session.error()));
+        if (explicitEnable)
+        {
+            /* en: Until the write is acknowledged the verified Worker belongs only to this scope.
+             * A failed write releases it on Plugin and leaves regular calls blocked.
+             * zh_CN: 写入得到确认前，已验签的 Worker 仅属于当前作用域。写入失败时在 Plugin 域释放，
+             * 保持普通调用关闭。 */
+            if (saveActivation_)
+                if (auto saved{saveActivation_(true, context)}; !saved)
+                    return saved;
+            callsEnabled_ = true;
+        }
+        provider_ = std::move(*session);
+        return {};
+    }
+
     void clear_final_playback() noexcept
     {
         finalQueueRevision_.reset();
@@ -389,6 +479,12 @@ private:
     std::optional<plugin::Ed25519PublicKey>        key_;
     std::unique_ptr<quickjs::LocalProviderSession> provider_;
     LocalLyricsCache                               lyricsCache_;
+    const domain::PluginId                         localPlugin_{std::string{plugin::kOfficialLocalPluginId}};
+    std::optional<data::PluginActivation>          startupActivation_;
+    std::function<app::Status(bool, const domain::OperationContext&)> saveActivation_;
+    LocalPlaybackSession::ArchiveLoader                               archiveLoader_;
+    std::atomic<bool>                                                 callsEnabled_{};
+    bool                                                              finalDisable_{};
 };
 
 enum class Control
