@@ -15,7 +15,6 @@ module;
 #include <QLabel>
 #include <QScreen>
 #include <QShortcut>
-#include <QSignalBlocker>
 #include <QSlider>
 #include <QStyle>
 #include <QStyleHints>
@@ -68,6 +67,34 @@ public:
     app::Status open_files(std::vector<std::filesystem::path> files);
     app::Status shutdown();
 
+    void set_media_refresh(std::function<void()> refresh)
+    {
+        if (!closing_)
+            mediaRefresh_ = std::move(refresh);
+    }
+
+    void media_command_accepted(bool stopped)
+    {
+        if (closing_)
+            return;
+        if (stopped)
+            batches_.clear();
+        /* en: A remote command shares the UI clock. Restarting an active timer on every key repeat
+         * could starve delivery. No simulated clicks or focus transfer are needed.
+         * zh_CN: 外部命令共用 UI 时钟。按键连发时重复启动计时器会延误交付，
+         * 唤醒已有轮询即可，无需模拟点击或转移焦点。 */
+        if (!pump_.isActive())
+            pump_.start(10);
+    }
+
+    void close_window()
+    {
+        QTimer::singleShot(0, &bindings_, [this] {
+            if (!closing_)
+                close();
+        });
+    }
+
 private:
     void mount_components(QWidget& content, QVBoxLayout& shell);
     void bind_picker();
@@ -81,7 +108,6 @@ private:
     void resizeEvent(QResizeEvent* event) override;
     const arch::LocalPlaybackSnapshot& poll_snapshot(bool startup = false);
     void render_home(HomeAction mode);
-    void show_primary();
     void set_playback_title(const QString& title = {});
     void closeEvent(QCloseEvent* event) override;
 
@@ -90,11 +116,6 @@ private:
     void park_focus();
     void show_status(const QString& message);
     void show_restored(std::uint32_t positionMs);
-
-    void begin_restored(bool resumeSaved);
-
-    void begin(const std::filesystem::path& path, const QString& title, QPushButton& trigger,
-               std::optional<std::filesystem::path> lyrics = {}, std::vector<std::filesystem::path> following = {});
 
     arch::LocalPlaybackSession&                session_;
     LocalPlaybackVM&                           playback_;
@@ -127,6 +148,7 @@ private:
     QFileDialog                                picker_{this, text("Open local FLAC and optional lyrics")};
     QTimer                                     pump_;
     OpenRequests                               batches_;
+    std::function<void()>                      mediaRefresh_;
     std::optional<bool>                        sourceRequest_;
     bool                                       retryDisable_{};
     bool                                       closing_{};
@@ -181,7 +203,7 @@ LocalPlaybackView::LocalPlaybackView(arch::LocalPlaybackSession& session, LocalP
     shell->setSpacing(0);
     mount_components(*body, *shell);
     bind_picker();
-    connect(&resumeSaved_, &QPushButton::clicked, &bindings_, [this] { begin_restored(true); });
+    connect(&resumeSaved_, &QPushButton::clicked, &bindings_, [this] { transport_->begin_restored(true); });
     connect(&stop_, &QPushButton::clicked, &bindings_, [this] { batches_.clear(); });
     connect(&toggle_, &QPushButton::clicked, &bindings_, [this] { batches_.clear(); });
     connect(&pump_, &QTimer::timeout, &bindings_, [this] {
@@ -196,7 +218,7 @@ LocalPlaybackView::LocalPlaybackView(arch::LocalPlaybackSession& session, LocalP
             return;
         auto first{std::move(batch.front())};
         batch.erase(batch.begin());
-        begin(first, QString::fromStdString(first.filename().string()), open_, {}, std::move(batch));
+        transport_->begin(first, QString::fromStdString(first.filename().string()), open_, {}, std::move(batch));
     });
     connect(&pages_, &QTabWidget::currentChanged, &bindings_, [this] {
         routes_->refresh_navigation();
@@ -400,7 +422,7 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
         .activate_ =
             [this](HomeAction mode) {
                 if (mode == HomeAction::ContinueSaved)
-                    begin_restored(playback_.state().snapshot_.positionMs_ != 0);
+                    transport_->begin_restored(playback_.state().snapshot_.positionMs_ != 0);
                 else if (mode == HomeAction::OpenQueue)
                     queue_->open_queue_page();
                 else if (mode == HomeAction::RepairSource && !toggle_.isEnabled())
@@ -484,6 +506,8 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
         .window_                = *this,
         .session_               = session_,
         .playback_              = playback_,
+        .closing_               = closing_,
+        .resumeSaved_           = resumeSaved_,
         .pump_                  = pump_,
         .progress_              = bar_->progress(),
         .open_                  = open_,
@@ -501,13 +525,12 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
         .pollSnapshot_          = [this]() -> const arch::LocalPlaybackSnapshot& { return poll_snapshot(); },
         .setEnabled_            = [this](bool enabled) { set_enabled(enabled); },
         .refreshSettingsSource_ = [this] { settings_->refresh_settings_source(); },
-        .clearTitle_            = [this] { set_playback_title(); },
-        .showPrimary_           = [this] { show_primary(); },
+        .setTitle_              = [this](const QString& title) { set_playback_title(title); },
+        .arrangePlayer_         = arrange,
         .parkFocus_             = [this] { park_focus(); },
         .showRestored_          = [this](std::uint32_t pos) { show_restored(pos); },
         .showStatus_            = status,
         .showTime_              = [this](int pos) { show_time(pos); },
-        .beginRestored_         = [this](bool resume) { begin_restored(resume); },
         .submitQueue_           = submit,
     });
     transport_->bind(bindings_);
@@ -590,10 +613,10 @@ void LocalPlaybackView::bind_picker()
         else if (insertion)
             queue_->submit_queue(queueVM_.queue_file(file, name.toUtf8().toStdString(), *insertion, std::move(lyrics)));
         else
-            begin(file, name, open_, std::move(lyrics));
+            transport_->begin(file, name, open_, std::move(lyrics));
     });
     connect(&playSample_, &QPushButton::clicked, &bindings_,
-            [this] { begin(sample_, text("Bundled sample"), playSample_); });
+            [this] { transport_->begin(sample_, text("Bundled sample"), playSample_); });
 }
 
 void LocalPlaybackView::set_playback_title(const QString& title)
@@ -626,6 +649,8 @@ const arch::LocalPlaybackSnapshot& LocalPlaybackView::poll_snapshot(bool startup
         previousPhase != snapshot.state_ &&
         (snapshot.state_ == arch::LocalPlaybackState::Playing || snapshot.state_ == arch::LocalPlaybackState::Finished))
         library_->refresh_home();
+    if (mediaRefresh_)
+        mediaRefresh_();
     return snapshot;
 }
 
@@ -636,32 +661,6 @@ void LocalPlaybackView::render_home(HomeAction mode)
     home_->render(mode, item == queueVM_.rows().end() ? QString{} : QString::fromUtf8(item->title_),
                   sourceRequest_.has_value());
     settings_->refresh_settings_source();
-}
-
-void LocalPlaybackView::show_primary()
-{
-    const auto action{playback_.state().primary_};
-    const auto previous{pause_.text()};
-    switch (action)
-    {
-    case PlaybackAction::Pause:
-        pause_.setText(text("Pause"));
-        break;
-    case PlaybackAction::Continue:
-        pause_.setText(text("Continue"));
-        break;
-    case PlaybackAction::PlayQueue:
-        pause_.setText(text("Play"));
-        break;
-    case PlaybackAction::PlayFromStart:
-        pause_.setText(text("Play from start"));
-        break;
-    case PlaybackAction::None:
-        break;
-    }
-    pause_.setEnabled(action != PlaybackAction::None);
-    if (pause_.text() != previous)
-        bar_->arrange_player_columns();
 }
 
 void LocalPlaybackView::set_enabled(bool enabled)
@@ -704,28 +703,9 @@ void LocalPlaybackView::show_restored(std::uint32_t positionMs)
     const auto row{std::ranges::find(queueVM_.rows(), id, &arch::LocalQueueRowView::id_)};
     set_playback_title(row == queueVM_.rows().end() ? text("Saved queue item") : QString::fromUtf8(row->title_));
     time_.setText(positionMs ? playback_time(positionMs) : QString{});
-    show_primary();
+    transport_->show_primary();
     resumeSaved_.setVisible(positionMs != 0);
     show_status(text("Paused"));
-}
-
-void LocalPlaybackView::begin_restored(bool resumeSaved)
-{
-    const auto result{resumeSaved ? playback_.resume_saved() : playback_.activate()};
-    if (!result)
-    {
-        show_status(playback_error(result.error().code_, result.error().messageKey_));
-        return;
-    }
-
-    show_primary();
-    time_.clear();
-    returnFocus_ = &open_;
-    stop_.setEnabled(true);
-    stop_.setFocus();
-    resumeSaved_.hide();
-    pump_.start(10);
-    show_status(text("Opening audio…"));
 }
 
 app::Status LocalPlaybackView::open_files(std::vector<std::filesystem::path> files)
@@ -742,39 +722,6 @@ app::Status LocalPlaybackView::open_files(std::vector<std::filesystem::path> fil
     if (batches_.waiting() && !pump_.isActive())
         pump_.start(10);
     return {};
-}
-
-void LocalPlaybackView::begin(const std::filesystem::path& path, const QString& title, QPushButton& trigger,
-                              std::optional<std::filesystem::path> lyrics, std::vector<std::filesystem::path> following)
-{
-    if (closing_)
-    {
-        return;
-    }
-    const auto lifetime{&trigger == &playSample_ ? arch::LocalFileLifetime::TemporarySample
-                                                 : arch::LocalFileLifetime::UserSelection};
-    auto       accepted{
-        playback_.open_file(path, title.toUtf8().toStdString(), lifetime, std::move(lyrics), std::move(following))};
-    if (!accepted)
-    {
-        show_status(playback_error(accepted.error().code_, accepted.error().messageKey_));
-        return;
-    }
-
-    resumeSaved_.hide();
-    show_primary();
-    {
-        const QSignalBlocker blocker{bar_->progress()};
-        bar_->progress().setValue(0);
-        time_.clear();
-    }
-    bar_->progress().setEnabled(false);
-    set_playback_title(title);
-    returnFocus_ = &trigger;
-    stop_.setEnabled(true);
-    stop_.setFocus();
-    pump_.start(10);
-    show_status(text("Opening audio…"));
 }
 
 app::Status LocalPlaybackView::start()
@@ -832,7 +779,7 @@ app::Status LocalPlaybackView::start()
         }
         else
         {
-            show_primary();
+            transport_->show_primary();
             if (sample_.empty())
                 status_.setText(text("The bundled sample is unavailable. You can still open a FLAC file."));
         }
@@ -852,7 +799,8 @@ app::Status LocalPlaybackView::start()
 
 app::Status LocalPlaybackView::shutdown()
 {
-    closing_ = true;
+    closing_      = true;
+    mediaRefresh_ = {};
     batches_.clear();
     stageControls_->set_active(false);
     settings_->stop();
@@ -982,6 +930,21 @@ core::application::Status LocalPlayback::start()
 core::application::Status LocalPlayback::open_files(std::vector<std::filesystem::path> files)
 {
     return impl_->view_.open_files(std::move(files));
+}
+
+void LocalPlayback::set_media_refresh(std::function<void()> refresh)
+{
+    impl_->view_.set_media_refresh(std::move(refresh));
+}
+
+void LocalPlayback::media_command_accepted(bool stopped)
+{
+    impl_->view_.media_command_accepted(stopped);
+}
+
+void LocalPlayback::close_window()
+{
+    impl_->view_.close_window();
 }
 
 core::application::Status LocalPlayback::shutdown()
