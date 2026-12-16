@@ -56,6 +56,10 @@ if(TONEFERRY_BUILD_DESKTOP)
         include(GNUInstallDirs)
         install(TARGETS toneferry_desktop toneferry_quickjs_startup_worker
             RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT ToneFerryDesktop)
+        # A relative link keeps the command, legacy launcher and sibling Worker together under DESTDIR.
+        file(CREATE_LINK toneferry_desktop "${CMAKE_CURRENT_BINARY_DIR}/toneferry" SYMBOLIC)
+        install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/toneferry"
+            DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT ToneFerryDesktop)
         target_compile_definitions(toneferry_desktop PRIVATE
             "TONE_FERRY_PROVIDER_PUBLIC_KEY=\"${TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY}\"")
         set(sample_file "${PROJECT_SOURCE_DIR}/assets/audio/sample.flac")
