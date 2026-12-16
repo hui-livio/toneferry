@@ -28,6 +28,15 @@ done
     exit 1
 }
 
+# Check the launcher's direct dependencies separately from Qt Multimedia's runtime closure.
+if [[ $(uname -s) == Linux ]]; then
+    dynamic=$(LC_ALL=C readelf -d "$bin/toneferry")
+    if [[ $dynamic == *"Shared library: [libQt6Network.so"* ]]; then
+        echo "Unexpected direct Qt Network dependency in toneferry" >&2
+        exit 1
+    fi
+fi
+
 mkdir -m 700 "$root/home" "$root/runtime" "$root/tmp"
 cd "$root/home"
 env -i HOME="$PWD" TMPDIR="$root/tmp" XDG_RUNTIME_DIR="$root/runtime" QT_QPA_PLATFORM=offscreen \

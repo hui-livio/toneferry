@@ -52,6 +52,11 @@ if(TONEFERRY_BUILD_DESKTOP)
         qt_add_executable(toneferry_desktop app/local_playback_main.cpp)
         target_link_libraries(toneferry_desktop PRIVATE
             toneferry_desktop_local_playback toneferry_arch_qt_audio_output toneferry_arch_instance_lock Qt6::Widgets)
+        # en: Keep unused Qt Multimedia interface libraries out of the launcher's direct ELF dependencies.
+        # zh_CN: Qt Multimedia 接口传递的未使用库不应成为启动程序的直接 ELF 依赖。
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            target_link_options(toneferry_desktop PRIVATE "LINKER:--as-needed")
+        endif()
         add_dependencies(toneferry_desktop toneferry_quickjs_startup_worker)
         include(GNUInstallDirs)
         install(TARGETS toneferry_desktop toneferry_quickjs_startup_worker
