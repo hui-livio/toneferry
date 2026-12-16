@@ -1,48 +1,31 @@
+module;
+
 #include <QAccessible>
 #include <QAction>
 #include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QClipboard>
-#include <QCloseEvent>
 #include <QComboBox>
-#include <QFile>
-#include <QFileDialog>
-#include <QFileInfo>
-#include <QFont>
-#include <QFontMetrics>
 #include <QFrame>
-#include <QGraphicsOpacityEffect>
 #include <QGridLayout>
 #include <QHBoxLayout>
-#include <QJsonDocument>
 #include <QJsonObject>
-#include <QKeyEvent>
-#include <QKeySequence>
 #include <QLabel>
-#include <QListWidget>
-#include <QMouseEvent>
 #include <QPointer>
-#include <QPropertyAnimation>
 #include <QPushButton>
 #include <QRadioButton>
-#include <QResizeEvent>
-#include <QScreen>
 #include <QScrollArea>
-#include <QScrollBar>
 #include <QShortcut>
 #include <QSignalBlocker>
-#include <QSlider>
 #include <QStackedWidget>
-#include <QStringListModel>
-#include <QStyle>
-#include <QStyleHints>
-#include <QStyleOptionSlider>
-#include <QTabBar>
-#include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
-#include <FluentQt/components/collections/ListView.h>
+#include <FluentQt/components/basicinput/Button.h>
+#include <FluentQt/components/basicinput/CheckBox.h>
+#include <FluentQt/components/basicinput/ComboBox.h>
+#include <FluentQt/components/basicinput/RadioButton.h>
+#include <FluentQt/components/basicinput/ToggleSwitch.h>
 #include <FluentQt/components/dialogs_flyouts/ContentDialog.h>
 #include <FluentQt/components/layout/Divider.h>
 #include <FluentQt/components/layout/SettingGroup.h>
@@ -50,30 +33,161 @@
 #include <FluentQt/components/scrolling/ScrollBar.h>
 #include <FluentQt/components/textfields/Label.h>
 
-#include <FluentQt/components/basicinput/Button.h>
-#include <FluentQt/components/basicinput/CheckBox.h>
-#include <FluentQt/components/basicinput/ComboBox.h>
-#include <FluentQt/components/basicinput/RadioButton.h>
-#include <FluentQt/components/basicinput/ToggleSwitch.h>
-#include <FluentQt/components/foundation/ThemeRegistry.h>
-#include <FluentQt/components/textfields/LineEdit.h>
-#include <FluentQt/components/windowing/TitleBar.h>
-#include <FluentQt/components/windowing/Window.h>
+module ToneFerry.UI.Desktop.SettingsPage;
 
 import std;
 import ToneFerry.Core.Application;
 import ToneFerry.Core.Audio;
 import ToneFerry.Core.Domain;
-import ToneFerry.UI.Desktop.PlaybackViewModel;
 import ToneFerry.UI.Desktop.LocalRoutes;
+import ToneFerry.UI.Desktop.ViewSupport;
 import ToneFerry.Platform.Arch.LocalPlaybackSession;
-import ToneFerry.UI.Desktop.LocalLibraryService;
-
-#include "local_playback_view.hpp"
 
 namespace tone_ferry::ui::desktop::view_detail
 {
-QFrame* LocalPlaybackView::settings_focus_frame(QWidget& control, QWidget* parent)
+namespace
+{
+namespace app    = core::application;
+namespace domain = core::domain;
+
+class ThemeChoice final : public fluent::basicinput::RadioButton
+{
+public:
+    using fluent::basicinput::RadioButton::RadioButton;
+
+private:
+    /* en: Preserve the radio accessibility role while making the entire tile clickable.
+       zh_CN: 保留单选控件的无障碍角色，同时让整个选项卡可点击。 */
+    bool hitButton(const QPoint& position) const override
+    {
+        return rect().contains(position);
+    }
+};
+
+class SettingsView final : public QWidget, public SettingsPage
+{
+public:
+    explicit SettingsView(SettingsHost host) : QWidget{&host.window_}, host_{std::move(host)}
+    {
+    }
+
+    ~SettingsView() override
+    {
+        /* en: A child can lose focus when its owner is destroyed. Detach before the member
+           widgets start to disappear, including when setup stopped partway through.
+           zh_CN: 销毁宿主可能令子控件失焦。成员控件开始销毁前移除过滤器，含初始化中断的情况。 */
+        if (settingsViewport_)
+            settingsViewport_->removeEventFilter(this);
+        if (themeChoices_)
+            for (auto* button : themeChoices_->buttons())
+                button->removeEventFilter(this);
+    }
+
+    QWidget& widget() override
+    {
+        return *this;
+    }
+
+    void setup_settings() override;
+    void set_startup(bool started, bool canEditScale) override;
+    void stop() override;
+    void open_settings(int category) override;
+    void refresh_device_settings() override;
+    void refresh_diagnostics() override;
+    void refresh_settings_source() override;
+    void apply_appearance(domain::AppearancePreferences committed) override;
+    void choose_theme(int index) override;
+    void sync_motion(bool disabled) override;
+    void apply_caption_color(const QColor& foreground) override;
+    void update_settings_fonts() override;
+    void apply_font_scale(int percent) override;
+    void save_font_scale(int percent) override;
+
+private:
+    bool eventFilter(QObject* target, QEvent* event) override;
+    static QFrame* settings_focus_frame(QWidget& control, QWidget* parent);
+    void arrange_theme_tiles(int viewportWidth);
+    void show_settings_category(int index);
+    void setup_device_settings();
+    void setup_diagnostics();
+    void show_diagnostic_feedback(const QString& message);
+    void check_storage();
+    void set_appearance_busy(bool busy);
+    void save_appearance(domain::AppearancePreferences requested);
+
+    SettingsHost                  host_;
+    SettingsViewModel             settingsVM_;
+    domain::AppearancePreferences appearance_{};
+    bool                          startupSucceeded_{};
+    bool                          closing_{};
+    QStackedWidget                settingsCategories_{this};
+    std::array<QPushButton*, 4>   categories_{
+        make_route_button(text("Appearance"), this), make_route_button(text("Sources"), this),
+        make_route_button(text("Devices"), this), make_route_button(text("Diagnostics"), this)};
+    QLabel                            deviceName_{this};
+    QLabel                            deviceDetails_{this};
+    QLabel                            diagnosticVersion_{this};
+    QLabel                            diagnosticSource_{this};
+    QLabel                            diagnosticOutput_{this};
+    QLabel                            diagnosticStorage_{this};
+    QLabel                            diagnosticFeedback_{this};
+    fluent::basicinput::Button        checkStorage_{text("Check local storage"), this};
+    fluent::basicinput::Button        copyDiagnostics_{text("Copy summary"), this};
+    QTimer                            diagnosticsPump_;
+    QTimer                            fontPump_;
+    fluent::basicinput::ComboBox      settingsFontScale_{this};
+    QLabel                            settingsFontStatus_{this};
+    fluent::basicinput::ToggleSwitch* animationSwitch_{};
+    fluent::basicinput::CheckBox      followMotion_{text("Follow system"), this};
+    fluent::basicinput::ToggleSwitch* accessibilitySwitch_{};
+    QPointer<QWidget>                 appearanceFocus_;
+    QLabel                            appearanceStatus_{this};
+    QButtonGroup*                     themeChoices_{};
+    QWidget*                          settingsViewport_{};
+    QGridLayout*                      themeTiles_{};
+    int                               themeTileColumns_{2};
+    QLabel                            settingsSourceState_{this};
+    fluent::basicinput::Button        settingsSourceAction_{text("Local source unavailable"), this};
+    QShortcut                         settingsShortcut_{QKeySequence{Qt::CTRL | Qt::Key_Comma}, &host_.window_};
+};
+
+void SettingsView::set_startup(bool started, bool canEditScale)
+{
+    startupSucceeded_ = started;
+    settingsFontScale_.setEnabled(canEditScale);
+    accessibilitySwitch_->setEnabled(canEditScale);
+    if (!started)
+        diagnosticStorage_.setText(text("Local storage: Check unavailable in this session"));
+}
+
+void SettingsView::stop()
+{
+    if (closing_)
+        return;
+    /* en: Close admission before the host drains accepted settings and health-check callbacks.
+       zh_CN: 宿主排空已受理的设置和健康检查回执之前，先关闭页面的操作入口。 */
+    closing_ = true;
+    settingsShortcut_.setEnabled(false);
+    appearanceFocus_.clear();
+    fontPump_.stop();
+    diagnosticsPump_.stop();
+    checkStorage_.setEnabled(false);
+    copyDiagnostics_.setEnabled(false);
+    settingsSourceAction_.setEnabled(false);
+    set_appearance_busy(false);
+}
+
+bool SettingsView::eventFilter(QObject* target, QEvent* event)
+{
+    if (target == settingsViewport_ && event->type() == QEvent::Resize)
+        arrange_theme_tiles(settingsViewport_->width());
+    if (event->type() == QEvent::FocusIn || event->type() == QEvent::FocusOut)
+        if (auto* radio{qobject_cast<QRadioButton*>(target)}; radio && radio->group() == themeChoices_)
+            set_frame_state(*radio->parentWidget(), "toneferryFocused", event->type() == QEvent::FocusIn);
+    return QWidget::eventFilter(target, event);
+}
+
+QFrame* SettingsView::settings_focus_frame(QWidget& control, QWidget* parent)
 {
     /* en: Reserve the ring outside native and Fluent painting so focus never resizes the control.
        zh_CN: 在原生和 Fluent 绘制区域外预留焦点环，避免聚焦时控件尺寸变化。 */
@@ -90,12 +204,12 @@ QFrame* LocalPlaybackView::settings_focus_frame(QWidget& control, QWidget* paren
     return frame;
 }
 
-void LocalPlaybackView::setup_settings()
+void SettingsView::setup_settings()
 {
-    settingsPage_.setObjectName(QStringLiteral("localSettingsPage"));
-    auto* outer{new QVBoxLayout{&settingsPage_}};
+    setObjectName(QStringLiteral("localSettingsPage"));
+    auto* outer{new QVBoxLayout{this}};
     outer->setContentsMargins(0, 0, 0, 0);
-    auto* scroll{new QScrollArea{&settingsPage_}};
+    auto* scroll{new QScrollArea{this}};
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setVerticalScrollBar(new fluent::scrolling::ScrollBar{Qt::Vertical, scroll});
     scroll->setWidgetResizable(true);
@@ -125,10 +239,10 @@ void LocalPlaybackView::setup_settings()
     layout->setContentsMargins(28, 22, 28, 22);
     layout->setSpacing(16);
     auto* heading{new QHBoxLayout{}};
-    heading->addWidget(section_title(text("Settings"), content, Typography::FontRole::Title));
+    heading->addWidget(section_title(text("Settings"), content, true));
     heading->addStretch();
     auto* more{
-        new ShellButton{QStringLiteral("…"), content}
+        new fluent::basicinput::Button{QStringLiteral("…"), content}
     };
     more->setObjectName(QStringLiteral("settingsAppMenu"));
     more->setAccessibleName(text("Application menu"));
@@ -136,9 +250,9 @@ void LocalPlaybackView::setup_settings()
     auto* menu{
         new fluent::menus_toolbars::FluentMenu{more->accessibleName(), more}
     };
-    menu->addAction(open_.text(), &open_, &QPushButton::click);
+    menu->addAction(host_.open_.text(), &host_.open_, &QPushButton::click);
     menu->addAction(text("About ToneFerry"), this, [this] {
-        auto* about{new fluent::dialogs_flyouts::ContentDialog{this}};
+        auto* about{new fluent::dialogs_flyouts::ContentDialog{&host_.window_}};
         about->setAttribute(Qt::WA_DeleteOnClose);
         about->setTitle(text("About ToneFerry"));
         about->setContent(new fluent::textfields::Label{
@@ -148,9 +262,9 @@ void LocalPlaybackView::setup_settings()
         about->open();
     });
     menu->addSeparator();
-    menu->addAction(text("Quit"), this, &QWidget::close);
+    menu->addAction(text("Quit"), &host_.window_, &QWidget::close);
     connect(more, &QPushButton::clicked, this, [more, menu, this] {
-        menu->actions().first()->setEnabled(open_.isEnabled());
+        menu->actions().first()->setEnabled(host_.open_.isEnabled());
         menu->popup(more->mapToGlobal(more->rect().bottomLeft()));
     });
     heading->addWidget(more);
@@ -162,7 +276,7 @@ void LocalPlaybackView::setup_settings()
     auto* categoryList{new QVBoxLayout{categories}};
     categoryList->setContentsMargins(8, 8, 8, 8);
     categoryList->setSpacing(4);
-    const std::array buttons{&appearanceCategory_, &sourcesCategory_, &devicesCategory_, &diagnosticsCategory_};
+    const auto& buttons{categories_};
     for (std::size_t index{}; index < buttons.size(); ++index)
     {
         auto* button{buttons[index]};
@@ -195,14 +309,14 @@ void LocalPlaybackView::setup_settings()
     themeTiles_->setSpacing(8);
     themeChoices_ = new QButtonGroup{themeCard};
     themeChoices_->setObjectName(QStringLiteral("settingsThemeChoices"));
-    for (int index{}; index < static_cast<int>(themeActions_.size()); ++index)
+    for (int index{}; index < static_cast<int>(host_.themeActions_.size()); ++index)
     {
         auto* tile{new QFrame{themeCard}};
         tile->setProperty("toneferryThemeTile", true);
         auto* tileLayout{new QHBoxLayout{tile}};
         tileLayout->setContentsMargins(2, 2, 2, 2);
         auto* choice{
-            new ThemeChoice{themeActions_[index]->text(), tile}
+            new ThemeChoice{host_.themeActions_[index]->text(), tile}
         };
         choice->setMinimumHeight(48);
         tileLayout->addWidget(choice);
@@ -235,8 +349,8 @@ void LocalPlaybackView::setup_settings()
     scaleRow->addWidget(scaleLabel, 1);
     settingsFontScale_.setAccessibleName(text("Font size"));
     settingsFontScale_.setObjectName(QStringLiteral("settingsFontScale"));
-    for (int index{}; index < fontScale_.count(); ++index)
-        settingsFontScale_.addItem(fontScale_.itemText(index), fontScale_.itemData(index));
+    for (int index{}; index < host_.fontScale_.count(); ++index)
+        settingsFontScale_.addItem(host_.fontScale_.itemText(index), host_.fontScale_.itemData(index));
     settingsFontScale_.setEnabled(false);
     scaleRow->addWidget(settings_focus_frame(settingsFontScale_, textCard));
     textLayout->addLayout(scaleRow);
@@ -285,7 +399,7 @@ void LocalPlaybackView::setup_settings()
                                                  : domain::ReducedMotion::On;
         save_appearance(requested);
     });
-    connect(&reduceStageMotion_, &QCheckBox::clicked, this, [this](bool checked) {
+    connect(&host_.reduceStageMotion_, &QCheckBox::clicked, this, [this](bool checked) {
         auto requested{appearance_};
         requested.motion_ = checked ? domain::ReducedMotion::On : domain::ReducedMotion::Off;
         save_appearance(requested);
@@ -346,22 +460,19 @@ void LocalPlaybackView::setup_settings()
     setup_diagnostics();
     /* en: Both surfaces use the original Provider command and its completion; never start a second transition.
        zh_CN: 两处使用原有音源命令和回执，不另起一条状态切换路径。 */
-    connect(&settingsSourceAction_, &QPushButton::clicked, &toggle_, &QPushButton::click);
+    connect(&settingsSourceAction_, &QPushButton::clicked, &host_.toggle_, &QPushButton::click);
     connect(&settingsShortcut_, &QShortcut::activated, this,
             [this] { open_settings(settingsCategories_.currentIndex()); });
     show_settings_category(0);
     settingsViewport_->installEventFilter(this);
+    /* en: Let the host drain the session when the transport timer is idle. Neither page timer
+       owns playback transitions; the diagnostics timer also yields to an active font save.
+       zh_CN: 播放计时器空闲时由宿主消费会话回执。页面计时器均不接管播放状态转换，
+       诊断计时器还需让正在执行的字号写入优先。 */
+    connect(&fontPump_, &QTimer::timeout, this, [this] { host_.pollIfIdle_(); });
 }
 
-void LocalPlaybackView::set_frame_state(QWidget& frame, const char* property, bool value)
-{
-    frame.setProperty(property, value);
-    frame.style()->unpolish(&frame);
-    frame.style()->polish(&frame);
-    frame.update();
-}
-
-void LocalPlaybackView::arrange_theme_tiles(int viewportWidth)
+void SettingsView::arrange_theme_tiles(int viewportWidth)
 {
     /* en: The scroll viewport can shrink even when the four-column card still has a wider size hint.
        zh_CN: 即使四列卡片的建议宽度较大，滚动视口也可以缩窄。 */
@@ -371,11 +482,12 @@ void LocalPlaybackView::arrange_theme_tiles(int viewportWidth)
     /* en: At minimum width the compact rail leaves at most 896 px. Keep two columns
        there regardless of the platform scrollbar thickness or visibility.
        zh_CN: 最小窗口扣除紧凑侧栏后最多剩 896 像素，滚动条粗细与显隐不应让此处切回四列。 */
-    const int columns{viewportWidth > minimumWidth() - 64 && viewportWidth >= 300 + 4 * tileWidth ? 4 : 2};
+    const int columns{viewportWidth > host_.window_.minimumWidth() - 64 && viewportWidth >= 300 + 4 * tileWidth ? 4
+                                                                                                                : 2};
     if (columns == themeTileColumns_)
         return;
     themeTileColumns_ = columns;
-    for (int index{}; index < static_cast<int>(themeActions_.size()); ++index)
+    for (int index{}; index < static_cast<int>(host_.themeActions_.size()); ++index)
     {
         auto* tile{themeChoices_->button(index)->parentWidget()};
         themeTiles_->removeWidget(tile);
@@ -383,30 +495,25 @@ void LocalPlaybackView::arrange_theme_tiles(int viewportWidth)
     }
 }
 
-void LocalPlaybackView::show_settings_category(int index)
+void SettingsView::show_settings_category(int index)
 {
     settingsCategories_.setCurrentIndex(index);
-    appearanceCategory_.setChecked(index == 0);
-    sourcesCategory_.setChecked(index == 1);
-    devicesCategory_.setChecked(index == 2);
-    diagnosticsCategory_.setChecked(index == 3);
+    for (int i{}; i < static_cast<int>(categories_.size()); ++i)
+        categories_[i]->setChecked(index == i);
     if (index == 3)
         refresh_diagnostics();
 }
 
-void LocalPlaybackView::open_settings(int category)
+void SettingsView::open_settings(int category)
 {
-    if (closing_)
+    if (closing_ || category < 0 || category >= static_cast<int>(categories_.size()))
         return;
-    if (fullscreen_.isVisible())
-        show_fullscreen(false);
-    pages_.setCurrentWidget(&settingsPage_);
+    host_.showSettings_();
     show_settings_category(category);
-    const std::array entries{&appearanceCategory_, &sourcesCategory_, &devicesCategory_, &diagnosticsCategory_};
-    entries[static_cast<std::size_t>(category)]->setFocus();
+    categories_[category]->setFocus();
 }
 
-void LocalPlaybackView::setup_device_settings()
+void SettingsView::setup_device_settings()
 {
     auto* devices{new QWidget{&settingsCategories_}};
     auto* layout{new QVBoxLayout{devices}};
@@ -441,13 +548,13 @@ void LocalPlaybackView::setup_device_settings()
     layout->addWidget(output);
     layout->addStretch(1);
     settingsCategories_.addWidget(devices);
-    openDevices_.setObjectName(QStringLiteral("openOutputSettings"));
-    openDevices_.setAccessibleName(text("Open audio device settings"));
-    connect(&openDevices_, &QPushButton::clicked, this, [this] { open_settings(2); });
+    host_.openDevices_.setObjectName(QStringLiteral("openOutputSettings"));
+    host_.openDevices_.setAccessibleName(text("Open audio device settings"));
+    connect(&host_.openDevices_, &QPushButton::clicked, this, [this] { open_settings(2); });
     refresh_device_settings();
 }
 
-void LocalPlaybackView::setup_diagnostics()
+void SettingsView::setup_diagnostics()
 {
     auto* page{new QWidget{&settingsCategories_}};
     auto* layout{new QVBoxLayout{page}};
@@ -463,7 +570,7 @@ void LocalPlaybackView::setup_diagnostics()
         content->addWidget(label);
     }
     diagnosticVersion_.setText(text("ToneFerry %1").arg(QString::fromUtf8(domain::project_version())));
-    diagnosticsCategory_.setObjectName(QStringLiteral("diagnosticsCategory"));
+    categories_[3]->setObjectName(QStringLiteral("diagnosticsCategory"));
     diagnosticStorage_.setObjectName(QStringLiteral("diagnosticsStorageStatus"));
     diagnosticStorage_.setFocusPolicy(Qt::ClickFocus);
     checkStorage_.setObjectName(QStringLiteral("diagnosticsCheckStorage"));
@@ -496,13 +603,13 @@ void LocalPlaybackView::setup_diagnostics()
         show_diagnostic_feedback(text("Summary copied."));
     });
     connect(&diagnosticsPump_, &QTimer::timeout, this, [this] {
-        if (!pump_.isActive() && !fontPump_.isActive() && !libraryPump_.isActive())
-            static_cast<void>(poll_snapshot());
+        if (!fontPump_.isActive())
+            host_.pollDiagnosticsIfIdle_();
     });
     refresh_diagnostics();
 }
 
-void LocalPlaybackView::show_diagnostic_feedback(const QString& message)
+void SettingsView::show_diagnostic_feedback(const QString& message)
 {
     diagnosticFeedback_.setText(message);
     diagnosticFeedback_.show();
@@ -513,7 +620,7 @@ void LocalPlaybackView::show_diagnostic_feedback(const QString& message)
     }
 }
 
-void LocalPlaybackView::check_storage()
+void SettingsView::check_storage()
 {
     if (closing_ || diagnosticsPump_.isActive())
         return;
@@ -523,59 +630,53 @@ void LocalPlaybackView::check_storage()
         diagnosticStorage_.setFocus();
     checkStorage_.setEnabled(false);
     diagnosticsPump_.start(10);
-    auto complete{[window = QPointer<LocalPlaybackView>{this}](app::Status result) noexcept {
-        if (!window || window->closing_)
+    auto complete{[page = QPointer<SettingsView>{this}](app::Status result) noexcept {
+        if (!page || page->closing_)
             return;
-        window->diagnosticsPump_.stop();
+        page->diagnosticsPump_.stop();
         using enum domain::ErrorCode;
-        window->diagnosticStorage_.setText(
+        page->diagnosticStorage_.setText(
             result                                     ? text("Local storage: Checks passed")
             : result.error().code_ == IntegrityFailure ? text("Local storage: Integrity check failed")
             : result.error().code_ == DeadlineExceeded ? text("Local storage: Check timed out")
             : result.error().code_ == Cancelled        ? text("Local storage: Check cancelled")
                                                        : text("Local storage: Check unavailable or failed"));
-        window->refresh_diagnostics();
-        if (window->diagnosticStorage_.hasFocus() && window->checkStorage_.isEnabled())
-            window->checkStorage_.setFocus();
-        window->show_diagnostic_feedback(
+        page->refresh_diagnostics();
+        if (page->diagnosticStorage_.hasFocus() && page->checkStorage_.isEnabled())
+            page->checkStorage_.setFocus();
+        page->show_diagnostic_feedback(
             result ? text("Read-only checks completed.")
             : result.error().code_ == IntegrityFailure
                 ? text("No repairs were attempted. Keep your data and review the database recovery instructions.")
                 : text("No repairs were attempted. You can retry the check."));
     }};
-    if (auto posted{session_.check_local_storage(complete)}; !posted)
+    if (auto posted{host_.session_.check_local_storage(complete)}; !posted)
         complete(std::move(posted));
 }
 
-bool LocalPlaybackView::output_unavailable() const
-{
-    const auto& snapshot{playback_.state().snapshot_};
-    return deviceStartupFailed_ || snapshot.state_ == arch::LocalPlaybackState::OutputClosed ||
-           snapshot.error_ == domain::ErrorCode::AudioDeviceUnavailable ||
-           snapshot.messageKey_.starts_with("audio.output_");
-}
-
-void LocalPlaybackView::refresh_diagnostics()
+void SettingsView::refresh_diagnostics()
 {
     using enum app::PluginViewState;
-    const auto source{session_.plugins().local_source_state()};
+    const auto source{host_.session_.plugins().local_source_state()};
     diagnosticSource_.setText(source == Enabled                           ? text("Local source: Available")
                               : source == Disabled                        ? text("Local source: Disabled")
                               : source == Enabling || source == Disabling ? text("Local source: Changing state")
                                                                           : text("Local source: Unavailable"));
-    diagnosticOutput_.setText(output_unavailable()             ? text("Audio output: Unavailable")
-                              : session_.opened_audio_output() ? text("Audio output: Opened")
-                                                               : text("Audio output: Not opened"));
-    const bool canCheck{startupSucceeded_ && session_.appearance() && !closing_};
+    diagnosticOutput_.setText(host_.outputUnavailable_()             ? text("Audio output: Unavailable")
+                              : host_.session_.opened_audio_output() ? text("Audio output: Opened")
+                                                                     : text("Audio output: Not opened"));
+    const bool canCheck{startupSucceeded_ && host_.session_.appearance() && !closing_};
     checkStorage_.setEnabled(canCheck && !diagnosticsPump_.isActive());
     if (diagnosticStorage_.text().isEmpty())
         diagnosticStorage_.setText(text("Local storage: Not checked"));
 }
 
-void LocalPlaybackView::refresh_device_settings()
+void SettingsView::refresh_device_settings()
 {
-    const auto* output{session_.opened_audio_output()};
-    const bool  error{output_unavailable()};
+    if (!isHidden() && settingsCategories_.currentIndex() == 3)
+        refresh_diagnostics();
+    const auto* output{host_.session_.opened_audio_output()};
+    const bool  error{host_.outputUnavailable_()};
     /* en: The bound output is the route opened by Audio, never a fresh system-default lookup from UI.
        zh_CN: 使用 Audio 已打开的路由，而不是由 UI 重新查询系统默认设备。 */
     const auto name{output && !output->deviceName_.empty() ? QString::fromUtf8(output->deviceName_) : QString{}};
@@ -594,26 +695,25 @@ void LocalPlaybackView::refresh_device_settings()
     if (deviceDetails_.text() != details)
         deviceDetails_.setText(details);
     const auto outputAction{error ? text("Output unavailable") : text("Output")};
-    if (openDevices_.text() != outputAction)
+    if (host_.openDevices_.text() != outputAction)
     {
-        openDevices_.setText(outputAction);
-        arrange_player_columns();
+        host_.openDevices_.setText(outputAction);
+        host_.arrangePlayer_();
     }
 }
 
-void LocalPlaybackView::refresh_settings_source()
+void SettingsView::refresh_settings_source()
 {
-    const auto state{session_.plugins().local_source_state()};
+    const auto state{host_.session_.plugins().local_source_state()};
     using enum app::PluginViewState;
     const auto summary{state == Enabled                          ? text("Available · Offline playback")
                        : state == Disabled                       ? text("Disabled")
                        : state == Enabling || state == Disabling ? text("Changing source state…")
                                                                  : text("Unavailable · Check the local provider")};
-    sourceState_.setText(summary);
-    stageSourceState_.setText(summary);
+    host_.setSourceSummary_(summary);
     settingsSourceState_.setText(summary);
-    settingsSourceAction_.setText(toggle_.isHidden() ? text("Local source unavailable") : toggle_.text());
-    const bool enabled{!closing_ && toggle_.isEnabled() && !toggle_.isHidden() && !sourceRequest_};
+    settingsSourceAction_.setText(host_.toggle_.isHidden() ? text("Local source unavailable") : host_.toggle_.text());
+    const bool enabled{!closing_ && host_.toggle_.isEnabled() && !host_.toggle_.isHidden() && !host_.sourcePending_()};
     if (!enabled && settingsSourceAction_.hasFocus())
         settingsSourceState_.setFocus();
     settingsSourceAction_.setEnabled(enabled);
@@ -621,88 +721,82 @@ void LocalPlaybackView::refresh_settings_source()
         settingsSourceAction_.setFocus();
 }
 
-void LocalPlaybackView::apply_appearance(domain::AppearancePreferences committed)
+void SettingsView::apply_appearance(domain::AppearancePreferences committed)
 {
-    const bool themeChanged{committed.theme_ != appearance_.theme_};
-    const bool accessibilityChanged{committed.accessibilityMode_ != appearance_.accessibilityMode_};
     appearance_ = committed;
-    update_motion();
+    host_.applyAppearance_(committed);
     /* en: The Fluent switch emits toggled on programmatic changes too. Restore the committed value
        while saving, and refresh navigation styles only after a successful receipt or reload.
        zh_CN: Fluent 开关在程序设置时也发出 toggled。保存期间还原已提交值，回执成功或重新加载后才刷新导航样式。 */
     {
         const QSignalBlocker blocker{accessibilitySwitch_};
-        static_cast<fluent::basicinput::ToggleSwitch*>(accessibilitySwitch_)->setIsOn(committed.accessibilityMode_);
-    }
-    if (accessibilityChanged)
-    {
-        setProperty("accessibilityMode", committed.accessibilityMode_);
-        stageControls_->set_accessibility_mode(committed.accessibilityMode_);
+        accessibilitySwitch_->setIsOn(committed.accessibilityMode_);
     }
     const auto index{static_cast<int>(committed.theme_)};
-    themeActions_[index]->setChecked(true);
+    host_.themeActions_[index]->setChecked(true);
     if (auto* choice{themeChoices_->button(index)})
         choice->setChecked(true);
     followMotion_.setChecked(committed.motion_ == domain::ReducedMotion::System);
-    if (themeChanged || accessibilityChanged)
-        update_theme();
 }
 
-void LocalPlaybackView::choose_theme(int index)
+void SettingsView::choose_theme(int index)
 {
     auto requested{appearance_};
+    if (index < 0 || index >= static_cast<int>(host_.themeActions_.size()))
+        return;
     requested.theme_ = static_cast<domain::AppearanceTheme>(index);
     save_appearance(requested);
 }
 
-void LocalPlaybackView::set_appearance_busy(bool busy)
+void SettingsView::set_appearance_busy(bool busy)
 {
     /* en: All editors share a single revision. Park focus before disabling the origin, and
        never reclaim it if the user moved to another page or control while waiting.
        zh_CN: 所有编辑入口共享同一修订号。禁用前暂存焦点，等待期间若用户切页或移走焦点则不抢回。 */
-    auto*      focus{focusWidget()};
+    auto*      focus{host_.window_.focusWidget()};
     const auto buttons{themeChoices_->buttons()};
-    if (busy &&
-        (focus == &skin_ || focus == animationSwitch_ || focus == &followMotion_ || focus == accessibilitySwitch_ ||
-         focus == &reduceStageMotion_ || buttons.contains(qobject_cast<QAbstractButton*>(focus))))
+    if (busy && (focus == &host_.skin_ || focus == animationSwitch_ || focus == &followMotion_ ||
+                 focus == accessibilitySwitch_ || focus == &host_.reduceStageMotion_ ||
+                 buttons.contains(qobject_cast<QAbstractButton*>(focus))))
     {
         appearanceFocus_ = focus;
         if (appearanceStatus_.isVisible())
             appearanceStatus_.setFocus();
         else
-            park_focus();
+            host_.parkFocus_();
     }
-    const bool enabled{!busy && !closing_ && session_.appearance().has_value()};
-    for (auto* action : themeActions_)
+    const bool enabled{!busy && !closing_ && host_.session_.appearance().has_value()};
+    for (auto* action : host_.themeActions_)
         action->setEnabled(enabled);
     for (auto* button : buttons)
         button->setEnabled(enabled);
-    skin_.setEnabled(enabled);
+    host_.skin_.setEnabled(enabled);
     animationSwitch_->setEnabled(enabled);
     followMotion_.setEnabled(enabled);
-    reduceStageMotion_.setEnabled(enabled);
-    const bool writable{enabled && startupSucceeded_ && session_.font_scale().has_value()};
+    host_.reduceStageMotion_.setEnabled(enabled);
+    const bool writable{enabled && startupSucceeded_ && host_.session_.font_scale().has_value()};
     accessibilitySwitch_->setEnabled(writable);
     settingsFontScale_.setEnabled(writable);
-    fontScale_.setEnabled(writable);
+    host_.fontScale_.setEnabled(writable);
     if (!busy)
     {
         if (appearanceFocus_ && appearanceFocus_->isVisible() && appearanceFocus_->isEnabled() &&
-            (appearanceStatus_.hasFocus() || status_.hasFocus()))
+            (appearanceStatus_.hasFocus() || host_.status_.hasFocus()))
             appearanceFocus_->setFocus();
         appearanceFocus_.clear();
     }
 }
 
-void LocalPlaybackView::save_appearance(domain::AppearancePreferences requested)
+void SettingsView::save_appearance(domain::AppearancePreferences requested)
 {
+    if (closing_)
+        return;
     apply_appearance(appearance_);
-    if (closing_ || !session_.appearance())
+    if (!host_.session_.appearance())
     {
         /* en: Startup diagnostics can still preview a theme without an available settings store.
            zh_CN: 设置存储不可用时，启动诊断界面仍可临时预览主题。 */
-        if (!closing_)
-            apply_appearance(requested);
+        apply_appearance(requested);
         return;
     }
     if (requested == appearance_ || !settingsVM_.begin_appearance())
@@ -711,114 +805,81 @@ void LocalPlaybackView::save_appearance(domain::AppearancePreferences requested)
     appearanceStatus_.show();
     set_appearance_busy(true);
     fontPump_.start(10);
-    const auto complete{[window = QPointer<LocalPlaybackView>{this}](app::Status result) {
-        if (!window || window->closing_)
+    const auto complete{[page = QPointer<SettingsView>{this}](app::Status result) {
+        if (!page || page->closing_)
             return;
-        window->fontPump_.stop();
-        const auto outcome{window->settingsVM_.finish(result)};
-        if (const auto committed{window->session_.appearance()})
-            window->apply_appearance(*committed);
-        if (const auto scale{window->session_.font_scale()}; scale && outcome == SettingsViewModel::Outcome::Conflict)
-            window->apply_font_scale(*scale);
+        page->fontPump_.stop();
+        const auto outcome{page->settingsVM_.finish(result)};
+        if (const auto committed{page->host_.session_.appearance()})
+            page->apply_appearance(*committed);
+        if (const auto scale{page->host_.session_.font_scale()};
+            scale && outcome == SettingsViewModel::Outcome::Conflict)
+            page->apply_font_scale(*scale);
         const auto message{result ? text("Appearance saved.") : text("Appearance could not be saved. Try again.")};
-        window->appearanceStatus_.setText(message);
-        window->set_appearance_busy(false);
-        if (!result && !window->appearanceStatus_.isVisible())
-            window->show_status(message);
+        page->appearanceStatus_.setText(message);
+        page->set_appearance_busy(false);
+        if (!result && !page->appearanceStatus_.isVisible())
+            page->host_.showStatus_(message);
     }};
-    if (auto submitted{session_.set_appearance(requested, complete)}; !submitted)
+    if (auto submitted{host_.session_.set_appearance(requested, complete)}; !submitted)
         complete(std::move(submitted));
 }
 
-void LocalPlaybackView::update_theme()
+void SettingsView::sync_motion(bool disabled)
 {
-    using enum domain::AppearanceTheme;
-    const bool        stage{fullscreen_.isVisible()};
-    const bool        dark{stage || appearance_.theme_ == Dark ||
-                           (appearance_.theme_ == System && systemScheme_ == Qt::ColorScheme::Dark)};
-    const auto        palette{apply_desktop_theme(*this,
-                                                  appearance_.theme_ == HighContrast ? QStringLiteral("highContrast")
-                                                  : dark                             ? QStringLiteral("dark")
-                                                                                     : QStringLiteral("light"),
-                                                  stage)};
-    const QJsonObject field{
-        {"controlDefault", palette.alternateBase().color().name()  },
-        {"textTertiary",   palette.placeholderText().color().name()}
-    };
-    static_cast<fluent::textfields::LineEdit*>(searchField_)
-        ->setThemeOverrides({
-            {"light",    field},
-            {"dark",     field},
-            {"contrast", field}
-    });
+    const QSignalBlocker blocker{animationSwitch_};
+    animationSwitch_->setIsOn(!disabled);
+}
+
+void SettingsView::apply_caption_color(const QColor& foreground)
+{
     /* en: Keep short switch captions legible while an appearance write disables both switches.
        zh_CN: 外观写入期间两个开关都会禁用，保持短状态文字清晰可读。 */
     const QJsonObject caption{
-        {"textDisabled", palette.text().color().name()}
+        {"textDisabled", foreground.name()}
     };
     for (auto* control : {animationSwitch_, accessibilitySwitch_})
-        static_cast<fluent::basicinput::ToggleSwitch*>(control)->setThemeOverrides({
+        control->setThemeOverrides({
             {"light",    caption},
             {"dark",     caption},
             {"contrast", caption}
         });
-    update_shell_icons(palette);
-    /* en: Item brushes use the semantic colors directly; the native view palette can resolve to system blue.
-       zh_CN: 列表项画刷直接取语义色，原生视图的调色板可能解析成系统蓝色。 */
-    lyricHighlightText_    = palette.highlight();
-    lyricHighlightSurface_ = palette.alternateBase();
-    mark_lyric(shownLine_, true);
 }
 
-void LocalPlaybackView::apply_font_scale(int percent)
+void SettingsView::update_settings_fonts()
 {
-    /* en: Always scale the original point or pixel size, not the previous selection.
-     * zh_CN: 始终按初始点数或像素字号换算，不在上次选择的字号上叠加。
-     */
-    const auto ratio{percent / 100.0};
-    auto       scaled{originalFont_};
-    if (originalFont_.pixelSize() > 0)
-    {
-        scaled.setPixelSize(qRound(originalFont_.pixelSize() * ratio));
-    }
-    else
-    {
-        scaled.setPointSizeF(originalFont_.pointSizeF() * ratio);
-    }
-    setFont(scaled);
-    /* en: Fluent text roles use pixel tokens, not the inherited Qt point size. Apply the same
-       absolute scale to each baseline once, then refresh the current theme without switching modes.
-       zh_CN: Fluent 文字角色按像素 Token 而非继承的 Qt 点数计算。两个基准分别只缩放一次，
-       刷新当前主题时不切换明暗模式。 */
-    auto& registry{fluent::ThemeRegistry::instance()};
-    if (!qFuzzyCompare(registry.fontScale(), ratio))
-    {
-        registry.setFontScale(ratio);
-        fluent::FluentElement::refreshTheme();
-    }
-    status_.setFont(scaled);
+    const auto current{host_.window_.font()};
+    for (auto* button : categories_)
+        button->setFont(current);
+    for (auto* label : findChildren<QLabel*>())
+        if (label->metaObject() == &QLabel::staticMetaObject)
+            label->setFont(current);
+    settingsFontScale_.setChevronGlyph(QStringLiteral("▾"));
+    settingsFontScale_.setFont(current);
+    for (auto* button : themeChoices_->buttons())
+        static_cast<ThemeChoice*>(button)->setTextFont(current);
+}
+
+void SettingsView::apply_font_scale(int percent)
+{
+    host_.applyScale_(percent);
     followMotion_.setFont(followMotion_.themeFont().toQFont());
-    update_heading_fonts();
-    if (recentRows_.rowCount() > 0)
-        recentPlays_.setMinimumHeight(recentPlays_.sizeHintForRow(0) + 2 * recentPlays_.frameWidth());
-    fontScale_.setCurrentIndex(fontScale_.findData(percent));
+    host_.fontScale_.setCurrentIndex(host_.fontScale_.findData(percent));
     settingsFontScale_.setCurrentIndex(settingsFontScale_.findData(percent));
     arrange_theme_tiles(settingsViewport_->width());
-    /* en: Measure the new font after nested layouts discard their cached button widths.
-       zh_CN: 等内层布局丢弃按钮的旧宽度后再按新字号测量。 */
-    QMetaObject::invokeMethod(this, [this] { arrange_player_columns(); }, Qt::QueuedConnection);
-    update_lyrics_font();
 }
 
-void LocalPlaybackView::save_font_scale(int percent)
+void SettingsView::save_font_scale(int percent)
 {
-    const auto saved{session_.font_scale()};
-    if (closing_ || !saved)
+    if (closing_)
+        return;
+    const auto saved{host_.session_.font_scale()};
+    if (!saved)
         return;
     /* en: Activation already moved the combo. Keep the committed value visible until storage confirms.
      * zh_CN: 激活动作已改变下拉框选项；存储确认前仍显示已提交值。
      */
-    fontScale_.setCurrentIndex(fontScale_.findData(*saved));
+    host_.fontScale_.setCurrentIndex(host_.fontScale_.findData(*saved));
     settingsFontScale_.setCurrentIndex(settingsFontScale_.findData(*saved));
     if (!settingsVM_.begin_font_scale(saved, percent))
         return;
@@ -826,62 +887,68 @@ void LocalPlaybackView::save_font_scale(int percent)
     settingsFontStatus_.show();
     if (settingsFontScale_.hasFocus())
         settingsFontStatus_.setFocus();
-    fontScaleStatus_.setText(text("Saving font size…"));
-    fontScaleStatus_.show();
-    if (fontScale_.hasFocus())
+    host_.fontScaleStatus_.setText(text("Saving font size…"));
+    host_.fontScaleStatus_.show();
+    if (host_.fontScale_.hasFocus())
     {
-        fontScaleStatus_.setFocus();
+        host_.fontScaleStatus_.setFocus();
     }
     set_appearance_busy(true);
     fontPump_.start(10);
-    const auto complete = [window = QPointer<LocalPlaybackView>{this}](app::Status result) {
-        if (!window || window->closing_)
+    const auto complete = [page = QPointer<SettingsView>{this}](app::Status result) {
+        if (!page || page->closing_)
         {
             return;
         }
-        window->fontPump_.stop();
-        const auto outcome{window->settingsVM_.finish(result)};
+        page->fontPump_.stop();
+        const auto outcome{page->settingsVM_.finish(result)};
         /* en: External shutdown drains admitted saves after the session snapshot becomes unavailable.
          * zh_CN: 从外部关停会话时，快照会先失效，再交付已受理保存的回调。
          */
-        const auto current{window->session_.font_scale()};
+        const auto current{page->host_.session_.font_scale()};
         if (!current)
         {
-            window->fontScale_.setEnabled(false);
-            window->fontScaleStatus_.hide();
-            window->settingsFontScale_.setEnabled(false);
-            window->settingsFontStatus_.hide();
+            page->host_.fontScale_.setEnabled(false);
+            page->host_.fontScaleStatus_.hide();
+            page->settingsFontScale_.setEnabled(false);
+            page->settingsFontStatus_.hide();
             return;
         }
         using enum SettingsViewModel::Outcome;
         if (outcome != Failed)
         {
-            window->apply_font_scale(*current);
-            if (const auto appearance{window->session_.appearance()})
-                window->apply_appearance(*appearance);
+            page->apply_font_scale(*current);
+            if (const auto appearance{page->host_.session_.appearance()})
+                page->apply_appearance(*appearance);
         }
         const auto message{outcome == Saved ? text("Font size saved.")
                            : outcome == Conflict
                                ? text("Font size changed elsewhere. Choose a size again to change it.")
                                : text("Font size could not be saved. Try again.")};
-        window->fontScaleStatus_.setText(message);
-        window->settingsFontStatus_.setText(message);
-        window->set_appearance_busy(false);
-        if (window->settingsFontStatus_.hasFocus())
-            window->settingsFontScale_.setFocus();
-        if (window->fontScaleStatus_.hasFocus())
+        page->host_.fontScaleStatus_.setText(message);
+        page->settingsFontStatus_.setText(message);
+        page->set_appearance_busy(false);
+        if (page->settingsFontStatus_.hasFocus())
+            page->settingsFontScale_.setFocus();
+        if (page->host_.fontScaleStatus_.hasFocus())
         {
-            window->fontScale_.setFocus();
+            page->host_.fontScale_.setFocus();
         }
-        auto* feedback{window->pages_.currentWidget() == &window->settingsPage_ ? &window->settingsFontStatus_
-                                                                                : &window->fontScaleStatus_};
+        auto* feedback{page->isHidden() ? &page->host_.fontScaleStatus_ : &page->settingsFontStatus_};
         QAccessibleAnnouncementEvent announcement{feedback, message};
         QAccessible::updateAccessibility(&announcement);
     };
-    if (auto submitted{session_.set_font_scale(percent, complete)}; !submitted)
+    if (auto submitted{host_.session_.set_font_scale(percent, complete)}; !submitted)
     {
         complete(std::move(submitted));
     }
+}
+
+} /* namespace */
+
+std::unique_ptr<SettingsPage> make_settings_page(SettingsHost host)
+{
+    return std::make_unique<SettingsView>(std::move(host));
 }
 
 } /* namespace tone_ferry::ui::desktop::view_detail */
