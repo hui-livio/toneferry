@@ -306,7 +306,8 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
                                  submit,
                                  status,
                                  [this](int value) { show_time(value); },
-                                 [this](bool stacked) { routes_->compact_navigation(stacked); }});
+                                 [this](bool stacked) { routes_->compact_navigation(stacked); },
+                                 [this](QWidget* opener) { stage_->show_fullscreen(true, opener); }});
     stage_  = make_playback_stage({*this, playback_, bar_->progress(), pause_, pump_, closing_,
                                    [this]() -> QWidget& { return queue_->stage_queue(); },
                                    [this](bool show, bool restore) { queue_->show_stage_queue(show, restore); },
@@ -320,7 +321,9 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
                                    poll, status});
     queue_  = make_queue_page({*this,
                                pages_,
-                               *stage_,
+                               stage_->widget(),
+                               [this](bool saved, const QString& title) { stage_->set_queue_source(saved, title); },
+                               [this](bool visible) { stage_->set_queue_overlay(visible); },
                                pump_,
                                closing_,
                                playback_,
@@ -357,9 +360,9 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
              else
                  toggle_.click();
          }});
-    library_  = make_library_page({*this, pages_, homePage_, home_->recent_label(), home_->recent_list(),
-                                   home_->recent_rows(), libraryButton_, pump_, closing_, session_, playback_, queueVM_,
-                                   homeVM_, searchVM_, poll, [this] { routes_->clear_search(); }, refreshSearch,
+    library_  = make_library_page({*this, pages_, homePage_, [this] { home_->show_recent(homeVM_); }, libraryButton_,
+                                   pump_, closing_, session_, playback_, queueVM_, homeVM_, searchVM_, poll,
+                                   [this] { routes_->clear_search(); }, refreshSearch,
                                    [this](domain::TrackId track) {
                                       reselectTrack_ = track;
                                       queueInsertion_.reset();
@@ -450,7 +453,8 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
     settings_->setup_settings();
     library_->setup_library();
     queue_->setup_queue();
-    bar_->setup(shell, *stage_);
+    stage_->setup_fullscreen(shell, bar_->setup());
+    shell.addWidget(&bar_->slot());
     shell.addWidget(&queue_->status_widget());
     connect(&fontScale_, &QComboBox::activated, &bindings_,
             [this](int index) { settings_->save_font_scale(fontScale_.itemData(index).toInt()); });

@@ -21,7 +21,6 @@ import ToneFerry.Core.Application;
 import ToneFerry.Core.Domain;
 import ToneFerry.Platform.Arch.LocalPlaybackSession;
 import ToneFerry.UI.Desktop.PlaybackViewModel;
-import ToneFerry.UI.Desktop.PlaybackStage;
 import ToneFerry.UI.Desktop.ViewSupport;
 
 namespace tone_ferry::ui::desktop::view_detail
@@ -121,7 +120,7 @@ public:
         return *frame_;
     }
 
-    void setup(QVBoxLayout& shell, PlaybackStage& stage) override;
+    QBoxLayout& setup() override;
     void set_title(const QString& displayTitle) override;
     void arrange_player_columns() override;
 
@@ -171,7 +170,7 @@ void BarController::set_title(const QString& displayTitle)
     arrange_player_columns();
 }
 
-void BarController::setup(QVBoxLayout& shell, PlaybackStage& stage)
+QBoxLayout& BarController::setup()
 {
     slot_         = new QWidget{&host_.window_};
     playerLayout_ = new QVBoxLayout{slot_};
@@ -196,7 +195,7 @@ void BarController::setup(QVBoxLayout& shell, PlaybackStage& stage)
     playerOptions_ = new QBoxLayout{QBoxLayout::TopToBottom, group()};
     for (auto* layout : std::array<QBoxLayout*, 3>{summary, center, playerOptions_})
         layout->setContentsMargins(0, 0, 0, 0);
-    const auto entryFrame{[this, &stage](ShellButton& entry) {
+    const auto entryFrame{[this](ShellButton& entry) {
         auto* frame{new QFrame{frame_}};
         frame->setProperty("toneferryStageEntry", true);
         auto* layout{new QVBoxLayout{frame}};
@@ -208,8 +207,7 @@ void BarController::setup(QVBoxLayout& shell, PlaybackStage& stage)
         entry.setFluentStyle(ShellButton::Subtle);
         entry.setFocusVisual(false);
         entry.installEventFilter(this);
-        connect(&entry, &QPushButton::clicked, this,
-                [&stage, opener = &entry] { stage.show_fullscreen(true, opener); });
+        connect(&entry, &QPushButton::clicked, this, [this, opener = &entry] { host_.openStage_(opener); });
         return frame;
     }};
     auto*      artworkEntryFrame{entryFrame(artworkEntry_)};
@@ -372,10 +370,9 @@ void BarController::setup(QVBoxLayout& shell, PlaybackStage& stage)
     playerActions_->addWidget(&host_.openDevices_);
     playerActions_->addWidget(&host_.openQueue_);
     playerOptions_->addLayout(playerActions_);
-    stage.setup_fullscreen(shell, *playerActions_);
-    shell.addWidget(slot_);
     host_.stop_.setObjectName(QStringLiteral("stopPlayback"));
     host_.stop_.setEnabled(false);
+    return *playerActions_;
 }
 
 void BarController::arrange_player_columns()

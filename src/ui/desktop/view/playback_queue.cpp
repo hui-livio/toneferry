@@ -26,7 +26,6 @@ import ToneFerry.Platform.Arch.LocalPlaybackSession;
 import ToneFerry.UI.Desktop.LocalRoutes;
 import ToneFerry.UI.Desktop.PlaybackViewModel;
 import ToneFerry.UI.Desktop.ViewSupport;
-import ToneFerry.UI.Desktop.PlaybackStage;
 
 namespace tone_ferry::ui::desktop::view_detail
 {
@@ -98,7 +97,7 @@ private:
     ShellButton removeQueued_{text("Remove selected"), this};
     QLabel      queueStatus_{&host_.owner_};
     QShortcut   queueShortcut_{QKeySequence{Qt::CTRL | Qt::Key_L}, &host_.owner_};
-    QFrame      stageQueue_{&host_.stage_.widget()};
+    QFrame      stageQueue_{&host_.stage_};
     QLabel      stageQueueCount_{text("Queue (0)"), &stageQueue_};
     QLabel      stageQueueEmpty_{text("Queue is empty."), &stageQueue_};
     ShellButton closeStageQueue_{text("Close queue"), &stageQueue_};
@@ -277,7 +276,7 @@ void QueueView::refresh_queue(const arch::LocalQueueControls& controls, bool ite
            zh_CN: 样例或尚未提交的打开请求不能沿用上一个已保存文件。 */
         const bool saved{item != host_.queueVM_.rows().end() && item->current_};
         const auto name{saved ? QString::fromUtf8(item->title_) : QString{}};
-        host_.stage_.set_queue_source(saved, saved && item->unavailable_ ? text("%1 (unavailable)").arg(name) : name);
+        host_.setSource_(saved, saved && item->unavailable_ ? text("%1 (unavailable)").arg(name) : name);
         if (itemChanged && item != host_.queueVM_.rows().end())
         {
             host_.setPlaybackTitle_(QString::fromUtf8(item->title_));
@@ -331,13 +330,13 @@ void QueueView::setup_stage_queue()
     drawer->addLayout(actions);
     stageQueue_.hide();
     connect(&host_.openQueue_, &QPushButton::clicked, this, [this] {
-        if (host_.stage_.widget().isVisible())
+        if (host_.stage_.isVisible())
             show_stage_queue(!stageQueue_.isVisible());
         else
             open_queue_page();
     });
     connect(&queueShortcut_, &QShortcut::activated, this, [this] {
-        if (host_.stage_.widget().isVisible())
+        if (host_.stage_.isVisible())
         {
             if (stageQueue_.isVisible())
                 focus_stage_queue();
@@ -397,16 +396,12 @@ void QueueView::focus_stage_queue()
 void QueueView::show_stage_queue(bool visible, bool restoreFocus)
 {
     if (host_.closing_ || stageQueue_.isHidden() != visible ||
-        (visible && (!host_.stage_.widget().isVisible() || !host_.openQueue_.isEnabled())))
+        (visible && (!host_.stage_.isVisible() || !host_.openQueue_.isEnabled())))
         return;
     /* en: Only one auxiliary panel is open. Showing the drawer changes focus, never the queue or playback.
        zh_CN: 同时只打开一个辅助面板；显示队列浮层只改焦点，不改队列或播放。 */
-    if (visible && host_.stage_.lyrics_panel().isVisible())
-        host_.stage_.close_lyrics_settings();
-    if (visible)
-        host_.stage_.show_stage_source(false, false);
+    host_.queueOverlay_(visible);
     stageQueue_.setVisible(visible);
-    host_.stage_.content().setEnabled(!visible);
     if (visible)
     {
         stageQueue_.raise();

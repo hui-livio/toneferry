@@ -116,9 +116,7 @@ void LibraryView::load_page()
         return;
     libraryRequests_.invalidate();
     host_.homeVM_.recent_.clear();
-    host_.homeRows_.setStringList({});
-    host_.homeRecentLabel_.hide();
-    host_.homeRecent_.hide();
+    host_.refreshHomeRows_();
     favoritesVM_.snapshot_.reset();
     update_library();
     if (!host_.playback_.state().snapshot_.queue_.revision_ ||
@@ -330,12 +328,7 @@ void LibraryView::request_library(const LocalLibraryCommand& command)
             if (result)
             {
                 page->host_.homeVM_.apply(std::move(*result));
-                QStringList titles;
-                for (const auto& row : page->host_.homeVM_.recent_)
-                    titles.append(QString::fromStdString(row.title_));
-                page->host_.homeRows_.setStringList(titles);
-                page->host_.homeRecentLabel_.setVisible(!page->host_.homeVM_.recent_.empty());
-                page->host_.homeRecent_.setVisible(!page->host_.homeVM_.recent_.empty());
+                page->host_.refreshHomeRows_();
             }
             return;
         }

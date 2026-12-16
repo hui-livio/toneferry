@@ -39,21 +39,12 @@ public:
     /** en: The stage root, shared with shell layout and focus management.
      * zh_CN: 舞台根控件，供窗口布局与焦点管理借用。 */
     virtual QWidget& widget() = 0;
-    /** en: The content disabled while the queue overlay is open.
-     * zh_CN: 队列浮层打开期间需禁用的内容区。 */
-    virtual QWidget& content() = 0;
     /** en: The nonmodal source panel, used to pin playback controls.
      * zh_CN: 非模态来源面板，供判断播放栏是否保持可见。 */
     virtual QWidget& source_panel() = 0;
     /** en: The nonmodal lyrics panel, shared with queue and playback controls.
      * zh_CN: 非模态歌词面板，供队列与播放栏借用。 */
     virtual QWidget& lyrics_panel() = 0;
-    /** en: The stage entry mounted on the shared transport strip.
-     * zh_CN: 安装在共享控制栏上的舞台入口。 */
-    virtual QPushButton& open_button() = 0;
-    /** en: Safe focus target when the active item disappears.
-     * zh_CN: 当前项消失时可供焦点回退的入口。 */
-    virtual QPushButton& close_button() = 0;
     /** en: Borrow the reduced-motion editor for appearance synchronization.
      * zh_CN: 借用减少动效控件以同步外观偏好。 */
     virtual QCheckBox& reduce_motion() = 0;
@@ -63,12 +54,9 @@ public:
     /** en: Change the playback view without changing playback. Borrow opener for focus restoration.
      * zh_CN: 只切换播放视图，不改变播放；借用入口以恢复焦点。 */
     virtual void show_fullscreen(bool visible, QWidget* opener = nullptr) = 0;
-    /** en: Hide or reveal the local source, optionally restoring focus to the source button.
-     * zh_CN: 显隐本地来源，按需恢复焦点至来源按钮。 */
-    virtual void show_stage_source(bool visible, bool restoreFocus = true) = 0;
-    /** en: Dismiss lyrics controls and restore focus before another panel opens.
-     * zh_CN: 其他面板打开前收起歌词控件并恢复焦点。 */
-    virtual void close_lyrics_settings() = 0;
+    /** en: Close competing panels before the queue opens and restore interaction after it closes.
+     * zh_CN: 队列打开前收起其他面板，关闭后恢复舞台交互。 */
+    virtual void set_queue_overlay(bool visible) = 0;
     /** en: Replace the source summary with the latest application message.
      * zh_CN: 用应用最新消息替换来源摘要。 */
     virtual void set_source_state(const QString& summary) = 0;

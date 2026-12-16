@@ -70,4 +70,4 @@ public:
 [[nodiscard]] std::unique_ptr<StageControls> make_stage_controls(QWidget& owner, QWidget& slot, QWidget& frame,
                                                                  QWidget& stage, std::array<QWidget*, 3> panels,
                                                                  QCheckBox& reduceMotion);
-}  // namespace tone_ferry::ui::desktop::view_detail
+} /* namespace tone_ferry::ui::desktop::view_detail */

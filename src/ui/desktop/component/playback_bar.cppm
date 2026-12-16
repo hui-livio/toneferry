@@ -5,7 +5,6 @@ import ToneFerry.Core.Application;
 import ToneFerry.Core.Domain;
 import ToneFerry.Platform.Arch.LocalPlaybackSession;
 import ToneFerry.UI.Desktop.PlaybackViewModel;
-import ToneFerry.UI.Desktop.PlaybackStage;
 
 import ToneFerry.UI.Desktop.ViewTypes;
 
@@ -41,6 +40,7 @@ struct BarHost
     std::function<void(const QString&)>                      showStatus_;
     std::function<void(int)>                                 showTime_;
     std::function<void(bool)>                                compactNavigation_;
+    std::function<void(QWidget*)>                            openStage_;
 };
 
 /** en: A single bar shared by the workspace and stage. All calls run on the UI thread.
@@ -55,9 +55,9 @@ public:
     /** en: Borrow the slider even before setup. Stop using it before the bar is destroyed.
      * zh_CN: 可在装配前借用进度条，在控制栏销毁前结束使用。 */
     virtual QSlider& progress() = 0;
-    /** en: Mount once onto the shell, wiring entry buttons to the borrowed stage.
-     * zh_CN: 只挂载到窗口一次，将入口按钮绑定至借用的舞台。 */
-    virtual void setup(QVBoxLayout& shell, PlaybackStage& stage) = 0;
+    /** en: Build once and borrow the action row for the stage entry until bar destruction.
+     * zh_CN: 仅构建一次，借用操作行挂载舞台入口，直至控制栏销毁。 */
+    virtual QBoxLayout& setup() = 0;
     /** en: Borrow the mounted layout slot for fade coordination after setup.
      * zh_CN: 装配后借用布局占位控件以协调淡出。 */
     virtual QWidget& slot() = 0;
