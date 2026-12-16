@@ -22,6 +22,6 @@ QT_AUDIO_BACKEND=pipewire ./stage/bin/toneferry
 
 公钥占位符须替换为可信值。构建时校验官方 ID、公钥、签名、完整性和版本兼容性。安装后的 `share/toneferry/plugins/local-file/distributed` 相对链接指向签名版本目录，其中含 `local-provider.zip`。[加载器](../../src/ui/desktop/services/local_provider_package.cpp)从可执行目录定位它并复核签名与目录版本。Worker 位于程序同目录，执行前再次校验。缺包、版本不符或未配置时窗口显示音源不可用。样例音频仍作为 Qt 资源随程序构建。
 
-`distributed` 只标识随包发行版本。用户停用意图持久化、保留旧版以及切换中断恢复见 [T12 后续计划](../../docs/19-并行开发计划.md#任务和责任)。不要将测试密钥或测试包用于发行。
+`distributed` 只标识随包发行版本。[会话](../../src/platform/arch/local_playback_session.cppm)启动时先读已提交的启停状态。停用期间不读取安装包、不启动 Worker。显式启用从当前安装前缀重新加载，验签、Worker 初始化和状态提交均成功后才可播放。签名变化、缺包或写入失败时保持不可用。旧版保留和切换中断恢复见 [T12.3](../../docs/19-并行开发计划.md#任务和责任)。不要将测试密钥或测试包用于发行。
 
 Qt、FFmpeg、QuickJS-NG 等运行库由系统或受信任的部署前缀提供。开发机若将 QuickJS-NG 安装在非系统目录，配置时除 `CMAKE_PREFIX_PATH` 外还可显式设置 `-DCMAKE_INSTALL_RPATH=/absolute/trusted/prefix/lib`；Worker 使用空环境启动，不依赖 `LD_LIBRARY_PATH`。不要把开发机私有路径写入发布包。
