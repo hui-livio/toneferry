@@ -621,6 +621,8 @@ void LocalPlaybackSession::Impl::complete_track(const std::shared_ptr<Track>& co
             static_cast<void>(player_.handle(app::PlaybackStopped{track.attempt_}));
             return;
         }
+        if (!track.checkpoint_ && ended->state_ != app::PlaybackState::Failed)
+            observe_seek(track);
         if (track.can_checkpoint() && (ended->state_ == app::PlaybackState::Stopped ||
                                        ended->state_ == app::PlaybackState::Ended || ended->atConfirmedEnd_))
             save_terminal_checkpoint(app::PlaybackCheckpoint::capture(player_), *track.queueRevision_);

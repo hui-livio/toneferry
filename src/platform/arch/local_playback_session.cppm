@@ -100,6 +100,19 @@ struct LocalPlaybackSnapshot
     std::optional<LocalLyricsSelection>    lyricsSelection_{};
 };
 
+/** en: Owned owner-thread snapshot for desktop media controls. Capabilities include local transport
+ * availability. The title is display text only. seekSerial_ changes on confirmed repositioning.
+ * zh_CN: 供桌面媒体控制使用的拥有者线程快照，持有自己的数据。能力包含本地传输限制，
+ * 标题仅供显示。seekSerial_ 在确认位置跳变时变更。 */
+struct LocalMediaSnapshot
+{
+    core::application::PlaybackSnapshot playback_;
+    std::string                         title_;
+    bool                                canControl_{};
+    bool                                canPause_{};
+    std::uint64_t                       seekSerial_{};
+};
+
 /** en: Owns the composition root and provider. Call all methods on the root owner thread.
  * zh_CN: 拥有组合根和音源会话；所有公开方法均在组合根拥有者线程调用。
  */
@@ -315,6 +328,12 @@ public:
  * zh_CN: 请求取消，不等待收尾；轮询至 Stopped 后可提交下一文件，OutputClosed 则不可重试。
  */
     [[nodiscard]] core::application::Status stop();
+    /** en: On the session owner, read the current media projection without draining completions,
+     * acquiring a grant or opening audio. An unavailable session reports no usable controls.
+     * zh_CN: 会话拥有者读取当前媒体投影，不消费回执、不申请授权、不开启音频。
+     * 会话不可用时不提供控制能力。 */
+    [[nodiscard]] LocalMediaSnapshot media_snapshot() const;
+
     /** en: Delivers ready results. Playing means the output accepted PCM and any required insertion committed.
      * After shutdown, polling returns OutputClosed.
      * zh_CN: 交付就绪结果。Playing 表示输出已接收 PCM，且所需的入队事务已提交。关停后轮询返回 OutputClosed。 */
