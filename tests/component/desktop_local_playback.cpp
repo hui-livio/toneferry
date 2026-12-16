@@ -3706,7 +3706,26 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
         }));
         const auto colors{themes.value(QLatin1StringView{name}).toObject()};
         const auto surface{colors.value("surface").toString().toLower()};
-        auto       image{window->grab().toImage()};
+        /* en: Fluent widgets share base classes with native controls. Only explicit fallbacks
+           should receive the window's type-specific style rules.
+           zh_CN: Fluent 控件与原生控件共享基类，窗口中的类型样式只能命中明确保留的回退控件。 */
+        for (const auto* id : {"desktopBrand", "settingsFontScale", "settingsReducedMotion", "fullscreenLyricsSize"})
+        {
+            CAPTURE(id);
+            auto* control{window->findChild<QWidget*>(QString::fromLatin1(id))};
+            REQUIRE(control);
+            control->ensurePolished();
+            CHECK_FALSE(control->testAttribute(Qt::WA_StyleSheetTarget));
+        }
+        for (const auto* id : {"localPlaybackQueue", "playbackRepeat", "playbackShuffle"})
+        {
+            CAPTURE(id);
+            auto* control{window->findChild<QWidget*>(QString::fromLatin1(id))};
+            REQUIRE(control);
+            control->ensurePolished();
+            CHECK(control->testAttribute(Qt::WA_StyleSheetTarget));
+        }
+        auto image{window->grab().toImage()};
         if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_HEADER_CAPTURE")}; !path.isEmpty())
             REQUIRE(image.save(path + QStringLiteral("-%1.png").arg(QString::fromLatin1(name))));
         /* en: Sample empty insets in the composed window; individual widget grabs miss backdrop bleed.

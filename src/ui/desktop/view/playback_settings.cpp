@@ -90,6 +90,7 @@ void LocalPlaybackView::setup_settings()
     outer->setContentsMargins(0, 0, 0, 0);
     auto* scroll{new QScrollArea{&settingsPage_}};
     scroll->setFrameShape(QFrame::NoFrame);
+    scroll->verticalScrollBar()->setProperty("toneferryFallback", true);
     scroll->setWidgetResizable(true);
     outer->addWidget(scroll);
     auto* content{new QWidget{scroll}};
