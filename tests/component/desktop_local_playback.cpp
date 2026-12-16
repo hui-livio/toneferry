@@ -2382,6 +2382,13 @@ TEST_CASE("disabling the provider fences a queued play receipt before it can ope
     REQUIRE(sqlite3_exec(db.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK);
     play->click();
     toggle->click();
+    /* en: Both the preceding selection and the durable disable need the Database lane.
+     * Do not wait for either receipt with the write lock held. The epoch must still fence playback.
+     * zh_CN: 先前选曲和持久停用都需要数据库执行域，持写锁时不等待回执，音源代次仍须阻止旧选曲起播。 */
+    CHECK_FALSE(toggle->isEnabled());
+    CHECK_FALSE(add->isEnabled());
+    CHECK(device.starts_ == 0);
+    REQUIRE(sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr) == SQLITE_OK);
     REQUIRE(wait_for([&] { return toggle->isEnabled() && toggle->text() == QStringLiteral("Enable local source"); }));
     const bool reenable{GENERATE(false, true)};
     if (reenable)
@@ -2389,11 +2396,7 @@ TEST_CASE("disabling the provider fences a queued play receipt before it can ope
         toggle->click();
         REQUIRE(
             wait_for([&] { return toggle->isEnabled() && toggle->text() == QStringLiteral("Disable local source"); }));
-        CHECK_FALSE(add->isEnabled());
     }
-    REQUIRE(sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr) == SQLITE_OK);
-    /* en: Only the window pumps the owner here; its timer must outlive the source transition if a write is pending.
-     * zh_CN: 此处只由窗口驱动拥有者；有写入待回执时，窗口的定时器不能随音源切换完成而停止。 */
     REQUIRE(wait_for([&] { return list->item(0)->text().startsWith(QStringLiteral("Current: ")); }));
     CHECK(add->isEnabled() == reenable);
     CHECK(session.poll().state_ == arch::LocalPlaybackState::Stopped);
@@ -2780,6 +2783,26 @@ TEST_CASE("desktop explicitly starts a saved local item only after revalidation"
         REQUIRE(wait_for([&] { return toggle->isEnabled() && replay->isEnabled() && resume->isEnabled(); }));
         CHECK(replay->text() == QStringLiteral("Play from start"));
         CHECK(device.writes_ == 0);
+    }
+    SECTION("a media key resumes the checkpoint without leaving the old replay action active")
+    {
+        auto* status{window->findChild<QLabel*>("playbackStatus")};
+        REQUIRE(status);
+        device.blockFromFrame_ = 0;
+        device.block_          = true;
+        REQUIRE(session.resume());
+        shell.media_command_accepted(false);
+        REQUIRE(wait_for([&] {
+            return device.writes_ > 0 && playback.state().snapshot_.state_ == arch::LocalPlaybackState::Opening;
+        }));
+        CHECK_FALSE(resume->isVisible());
+        CHECK_FALSE(replay->isEnabled());
+        CHECK(status->text() == QStringLiteral("Opening audio…"));
+        device.block_ = false;
+        REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == arch::LocalPlaybackState::Finished; }));
+        CHECK(device.starts_ == 1);
+        CHECK(device.frames_ == 62'400 + 48'000);
+        expectedStoredPosition = 0;
     }
     SECTION("playing from the start ignores the saved offset")
     {
@@ -5737,6 +5760,138 @@ TEST_CASE("local file loss or replacement requires explicit reselection before p
     CHECK(progress->maximum() == (retryPath == selected ? 1801 : 1800));
 }
 
+TEST_CASE("desktop source settings stay disabled across restart until verified enable", "[desktop-settings]")
+{
+    using enum tone_ferry::core::application::PluginViewState;
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const auto first{directory / "selected.flac"};
+    const auto worker{directory / "worker"};
+    REQUIRE(std::filesystem::copy_file(TONE_FERRY_SAMPLE, first));
+    REQUIRE(std::filesystem::copy_file(TONE_FERRY_WORKER, worker));
+    const fixture::FixtureKey key{1};
+    enum class Step
+    {
+        Disable,
+        FailEnable,
+        Enable,
+        Verify
+    };
+    for (const auto step : {Step::Disable, Step::FailEnable, Step::Enable, Step::Verify})
+    {
+        CAPTURE(step);
+        auto  output{std::make_unique<RecordingOutput>()};
+        auto& device{*output};
+        device.manualDrain_ = true;
+        arch::LocalPlaybackSession session{worker, signed_provider(key), key.publicKey_, std::move(output), directory};
+        desktop::PlaybackViewModel playback{session};
+        desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+        REQUIRE(shell.start());
+        auto* window{playback_window()};
+        REQUIRE(window);
+        window->activateWindow();
+        REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+        auto* home{window->findChild<QPushButton*>("homePrimaryAction")};
+        auto* toggle{window->findChild<QPushButton*>("toggleLocalProvider")};
+        auto* settings{window->findChild<QPushButton*>("settingsLocalProvider")};
+        auto* play{window->findChild<QPushButton*>("pausePlayback")};
+        auto* open{window->findChild<QPushButton*>("openLocalFile")};
+        auto* sample{window->findChild<QPushButton*>("playSample")};
+        auto* status{window->findChild<QLabel*>("playbackStatus")};
+        auto* resume{window->findChild<QPushButton*>("resumeSavedPlayback")};
+        auto* search{window->findChild<QLineEdit*>("desktopSearch")};
+        REQUIRE((home && toggle && settings && play && open && sample && status && resume && search));
+        CHECK(device.writes_ == 0);
+        CHECK(device.starts_ == 0);
+        if (step == Step::Disable)
+        {
+            REQUIRE(shell.open_files({first}));
+            REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == arch::LocalPlaybackState::Playing; }));
+            auto db{open_queue_probe(directory)};
+            REQUIRE(sqlite3_exec(db.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK);
+            toggle->setFocus();
+            toggle->click();
+            REQUIRE_FALSE(toggle->isEnabled());
+            CHECK_FALSE(settings->isEnabled());
+            search->setFocus();
+            REQUIRE(sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr) == SQLITE_OK);
+            REQUIRE(
+                wait_for([&] { return toggle->isEnabled() && session.plugins().local_source_state() == Disabled; }));
+            CHECK(search->hasFocus());
+            CHECK(home->isEnabled());
+            CHECK(home->text() == QStringLiteral("Enable local source"));
+            REQUIRE(device.stops_ == 1);
+            REQUIRE(shell.shutdown());
+            /* en: A disabled restart must not launch or require the worker. The explicit enable must
+             * still fail with the worker missing, and the next restart must remain disabled.
+             * zh_CN: 停用后重启不能启动或依赖 Worker。缺少 Worker 时显式启用应失败，
+             * 下次重启仍须保持停用。 */
+            REQUIRE(std::filesystem::remove(worker));
+            continue;
+        }
+        if (step == Step::Verify)
+        {
+            REQUIRE(session.plugins().local_source_state() == Enabled);
+            CHECK(open->isEnabled());
+            CHECK(sample->isEnabled());
+            CHECK(toggle->text() == QStringLiteral("Disable local source"));
+            CHECK(play->isEnabled());
+            REQUIRE(shell.shutdown());
+            continue;
+        }
+        REQUIRE(session.plugins().local_source_state() == Disabled);
+        CHECK(status->text().contains(QStringLiteral("disabled")));
+        CHECK_FALSE(play->isEnabled());
+        CHECK_FALSE(resume->isVisible());
+        CHECK_FALSE(open->isEnabled());
+        CHECK_FALSE(sample->isEnabled());
+        CHECK_FALSE(shell.open_files({first}));
+        CHECK(home->isVisible());
+        CHECK(home->isEnabled());
+        CHECK(home->text() == QStringLiteral("Enable local source"));
+        CHECK(toggle->text() == home->text());
+        auto* nav{window->findChild<QFrame*>("workspaceNavigation")};
+        REQUIRE(nav);
+        const auto entries{nav->findChildren<QPushButton*>()};
+        const auto manage{std::ranges::find_if(
+            entries, [](const auto* entry) { return entry->accessibleName() == QStringLiteral("Manage sources"); })};
+        REQUIRE(manage != entries.end());
+        (*manage)->click();
+        REQUIRE(settings->isVisible());
+        CHECK(settings->text() == toggle->text());
+        settings->setFocus();
+        settings->click();
+        REQUIRE_FALSE(settings->isEnabled());
+        CHECK_FALSE(toggle->isEnabled());
+        REQUIRE(wait_for([&] { return settings->isEnabled(); }));
+        CHECK(device.writes_ == 0);
+        CHECK(device.starts_ == 0);
+        if (step == Step::FailEnable)
+        {
+            REQUIRE(session.plugins().local_source_state() == Unavailable);
+            CHECK_FALSE(play->isEnabled());
+            CHECK_FALSE(open->isEnabled());
+            CHECK_FALSE(sample->isEnabled());
+            CHECK(status->text().contains(QStringLiteral("unavailable")));
+            CHECK(settings->text() == QStringLiteral("Enable local source"));
+            REQUIRE(std::filesystem::copy_file(TONE_FERRY_WORKER, worker));
+        }
+        else
+        {
+            REQUIRE(session.plugins().local_source_state() == Enabled);
+            CHECK(settings->hasFocus());
+            CHECK(settings->text() == QStringLiteral("Disable local source"));
+            CHECK(play->isEnabled());
+            CHECK(open->isEnabled());
+            CHECK(sample->isEnabled());
+        }
+        REQUIRE(shell.shutdown());
+    }
+}
+
 TEST_CASE("home disables the local provider and requires fresh startup before playback")
 {
     const fixture::FixtureKey key{1};
@@ -5858,7 +6013,11 @@ TEST_CASE("a failed provider dispose stays unavailable until a fresh lifecycle c
     CHECK(plugins.local_source_state() == Unavailable);
     CHECK_FALSE(session.open_file(TONE_FERRY_SAMPLE, "Unavailable"));
     CHECK(toggle->text().contains(QStringLiteral("Retry disable")));
-    toggle->click();
+    auto* retry{window->findChild<QPushButton*>("homePrimaryAction")};
+    REQUIRE(retry);
+    CHECK(retry->isEnabled());
+    CHECK(retry->text() == toggle->text());
+    retry->click();
     REQUIRE(wait_for([&] { return toggle->isEnabled(); }));
     CHECK(plugins.local_source_state() == Disabled);
 }

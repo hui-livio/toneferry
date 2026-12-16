@@ -33,8 +33,10 @@ void Transport::bind(QObject& context)
         }
         sourceRequest_ = enable;
         setEnabled_(false);
+        if (toggle_.hasFocus())
+            parkFocus_();
         toggle_.setEnabled(false);
-        refreshSettingsSource_();
+        refreshSource_();
         picker_.reject();
         pause_.setEnabled(false);
         stop_.setEnabled(false);
@@ -188,8 +190,8 @@ void Transport::on_tick()
                         : source == Enabled ? text("Disable local source")
                                             : text("Enable local source"));
         toggle_.setEnabled(true);
-        refreshSettingsSource_();
-        if (toggle_.isVisible())
+        refreshSource_();
+        if (toggle_.isVisible() && status_.hasFocus())
             toggle_.setFocus();
         const bool outputClosed{snapshot.state_ == arch::LocalPlaybackState::OutputClosed};
         setEnabled_(source == Enabled && !outputClosed);
@@ -273,8 +275,7 @@ void Transport::on_tick()
      * zh_CN: 继续后可能仍在等待首帧；此时恢复暂停按钮，不提前报告正在播放。
      */
     const bool playing{snapshot.state_ == arch::LocalPlaybackState::Playing};
-    if (playing ||
-        (snapshot.state_ == arch::LocalPlaybackState::Opening && playback_.state().primary_ == PlaybackAction::Pause))
+    if (playing || snapshot.state_ == arch::LocalPlaybackState::Opening)
     {
         stop_.setEnabled(true);
         /* en: A replacement can reach Playing between polls without an observed Opening phase.
