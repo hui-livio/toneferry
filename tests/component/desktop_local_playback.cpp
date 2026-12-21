@@ -4042,6 +4042,18 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
         REQUIRE(wait_for([&] { return view->isVisible() && view->model()->rowCount() == 2; }));
         view->setFocus(Qt::TabFocusReason);
         REQUIRE(wait_for([&] { return view->hasFocus(); }));
+        /* en: Both rows must fit vertically before navigation. Scrolling to the second item
+           afterwards would mask an initial undercount by screen readers.
+           zh_CN: 导航前两行必须在垂直方向完整可见。滚动到第二行后再检查会掩盖读屏初始少报。 */
+        for (int row : {0, 1})
+        {
+            CAPTURE(view->objectName().toStdString(), row);
+            const QAbstractItemView& list{*view};
+            const auto               bounds{list.visualRect(list.model()->index(row, 0))};
+            CHECK(bounds.isValid());
+            CHECK(bounds.top() >= 0);
+            CHECK(bounds.bottom() < view->viewport()->height());
+        }
         auto* accessible{QAccessible::queryAccessibleInterface(view)};
         REQUIRE(accessible);
         CHECK(accessible->text(QAccessible::Name) == QStringLiteral("Recent plays"));

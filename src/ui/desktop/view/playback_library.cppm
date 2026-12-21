@@ -65,8 +65,8 @@ public:
      * zh_CN: 队列受理状态变化时重新判断可用操作，保持选中项。 */
     virtual void update_favorite_actions() = 0;
 
-    /** en: Reserve a full history row after a committed font change.
-     * zh_CN: 字号提交后为历史列表预留完整一行。 */
+    /** en: Reserve space for up to two full history rows after a font change.
+     * zh_CN: 字号变更后按历史条目数预留最多两行完整高度。 */
     virtual void refresh_row_height() = 0;
 
     /** en: Report whether the library is polling the shared session for receipts.

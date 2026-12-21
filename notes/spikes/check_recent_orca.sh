@@ -9,7 +9,7 @@ if [[ $# == 3 && $1 =~ ^[0-9]+$ ]]; then
     "$ORCA_ROW_PROBE" "$@"
     step=$(wc -l <"$ORCA_RUN/rows")
     expected="$2'"
-    if (( step % 3 == 0 )); then expected='Recent plays'; fi
+    if (( step % 3 == 0 )); then expected="Recent plays List with 2 items'"; fi
     start=$(cat "$ORCA_RUN/offset")
     for _ in {1..100}; do
         if tail -c +"$start" "$ORCA_RUN/debug" | grep -F "SPEECH OUTPUT: '$expected" >/dev/null; then

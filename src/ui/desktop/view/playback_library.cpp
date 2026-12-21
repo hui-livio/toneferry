@@ -113,10 +113,14 @@ private:
 
 void LibraryView::refresh_row_height()
 {
-    /* en: Let the outer page scroll before a large font clips the first history row.
-       zh_CN: 大字号下优先滚动外层页面，确保至少完整显示第一条历史。 */
-    if (recentRows_.rowCount() > 0)
-        recentPlays_.setMinimumHeight(recentPlays_.sizeHintForRow(0) + 2 * recentPlays_.frameWidth());
+    /* en: Orca counts showing list items. Let the page scroll before the first two rows are
+       clipped, while keeping a long history scrollable inside the list.
+       zh_CN: Orca 按可见列表项计数。优先让页面滚动以完整显示前两行，长历史仍在列表内滚动。 */
+    const int rows{std::min(2, recentRows_.rowCount())};
+    int       height{2 * recentPlays_.frameWidth()};
+    for (int row{}; row < rows; ++row)
+        height += recentPlays_.sizeHintForRow(row) + 2 * recentPlays_.spacing();
+    recentPlays_.setMinimumHeight(rows > 0 ? height : 0);
 }
 
 void LibraryView::load_page()
