@@ -154,17 +154,17 @@ private:
     QTimer                            diagnosticsPump_;
     QTimer                            fontPump_;
     fluent::basicinput::ComboBox      settingsFontScale_{this};
-    QLabel                            settingsFontStatus_{this};
+    fluent::textfields::Label         settingsFontStatus_{this};
     fluent::basicinput::ToggleSwitch* animationSwitch_{};
     fluent::basicinput::CheckBox      followMotion_{text("Follow system"), this};
     fluent::basicinput::ToggleSwitch* accessibilitySwitch_{};
     QPointer<QWidget>                 appearanceFocus_;
-    QLabel                            appearanceStatus_{this};
+    fluent::textfields::Label         appearanceStatus_{this};
     QButtonGroup*                     themeChoices_{};
     QWidget*                          settingsViewport_{};
     QGridLayout*                      themeTiles_{};
     int                               themeTileColumns_{2};
-    QLabel                            settingsSourceState_{this};
+    fluent::textfields::Label         settingsSourceState_{this};
     fluent::basicinput::Button        settingsSourceAction_{text("Local source unavailable"), this};
     QShortcut                         settingsShortcut_{QKeySequence{Qt::CTRL | Qt::Key_Comma}, &host_.window_};
 };
@@ -364,9 +364,14 @@ void SettingsView::setup_settings()
     scaleRow->addWidget(settings_focus_frame(settingsFontScale_, textCard));
     textLayout->addLayout(scaleRow);
     textLayout->addWidget(new fluent::layout::Divider{Qt::Horizontal, textCard});
+    for (auto* status : {&settingsFontStatus_, &appearanceStatus_, &settingsSourceState_})
+    {
+        status->setTextFormat(Qt::PlainText);
+        status->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
+        status->setWordWrap(true);
+        status->setFocusPolicy(Qt::ClickFocus);
+    }
     settingsFontStatus_.setObjectName(QStringLiteral("settingsFontStatus"));
-    settingsFontStatus_.setWordWrap(true);
-    settingsFontStatus_.setFocusPolicy(Qt::ClickFocus);
     settingsFontStatus_.hide();
     textLayout->addWidget(&settingsFontStatus_);
     connect(&settingsFontScale_, &QComboBox::activated, this,
@@ -438,8 +443,6 @@ void SettingsView::setup_settings()
         save_appearance(requested);
     });
     appearanceStatus_.setObjectName(QStringLiteral("settingsAppearanceStatus"));
-    appearanceStatus_.setFocusPolicy(Qt::ClickFocus);
-    appearanceStatus_.setWordWrap(true);
     appearanceStatus_.hide();
     textLayout->addWidget(&appearanceStatus_);
     group->addCard(textCard, fluent::WidgetOwnership::Owned);
@@ -457,8 +460,7 @@ void SettingsView::setup_settings()
     auto* sourceLayout{new QVBoxLayout{localSource}};
     sourceLayout->setContentsMargins(16, 14, 16, 14);
     sourceLayout->addWidget(section_title(text("Local files"), localSource));
-    settingsSourceState_.setWordWrap(true);
-    settingsSourceState_.setFocusPolicy(Qt::ClickFocus);
+    settingsSourceState_.setObjectName(QStringLiteral("settingsSourceState"));
     sourceLayout->addWidget(&settingsSourceState_);
     settingsSourceAction_.setObjectName(QStringLiteral("settingsLocalProvider"));
     sourceLayout->addWidget(settings_focus_frame(settingsSourceAction_, localSource), 0, Qt::AlignLeft);
