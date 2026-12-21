@@ -834,11 +834,15 @@ void SettingsView::save_appearance(domain::AppearancePreferences requested)
     if (closing_)
         return;
     apply_appearance(appearance_);
-    if (!host_.session_.appearance())
+    if (!startupSucceeded_ || !host_.session_.appearance())
     {
-        /* en: Startup diagnostics can still preview a theme without an available settings store.
-           zh_CN: 设置存储不可用时，启动诊断界面仍可临时预览主题。 */
+        /* en: A failed startup can expose a saved snapshot without accepting writes.
+           Preview locally and keep the startup error visible in the player.
+           zh_CN: 启动失败时可能已读到设置快照，但无法受理写入。
+           仅在本次会话预览，保留播放栏中的启动错误。 */
         apply_appearance(requested);
+        appearanceStatus_.setText(text("Preview only. Appearance changes will not be saved."));
+        appearanceStatus_.show();
         return;
     }
     if (requested == appearance_ || !settingsVM_.begin_appearance())

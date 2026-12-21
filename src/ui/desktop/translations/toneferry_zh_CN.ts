@@ -4,6 +4,10 @@
 <context>
     <name>LocalPlayback</name>
     <message>
+        <source>Preview only. Appearance changes will not be saved.</source>
+        <translation>仅本次预览，外观更改不会保存。</translation>
+    </message>
+    <message>
         <source>CURRENT QUEUE</source>
         <translation>当前队列</translation>
     </message>

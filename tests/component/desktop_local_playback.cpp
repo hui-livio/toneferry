@@ -5863,6 +5863,78 @@ TEST_CASE("desktop settings apply committed Fluent motion to menus switches and 
     CHECK(policy.mode() == previous);
 }
 
+TEST_CASE("desktop without a signed source previews themes from both mouse entry points", "[desktop-settings]")
+{
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    arch::LocalPlaybackSession session{
+        TONE_FERRY_WORKER, {}, std::nullopt, std::make_unique<RecordingOutput>(), directory.path().toStdString()};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE_FALSE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    auto* nav{window->findChild<QFrame*>("workspaceNavigation")};
+    auto* pages{window->findChild<QTabWidget*>("localRoutes")};
+    auto* skin{window->findChild<QPushButton*>("desktopTheme")};
+    auto* menu{window->findChild<QMenu*>("themeMenu")};
+    auto* choices{window->findChild<QButtonGroup*>("settingsThemeChoices")};
+    REQUIRE((nav && pages && skin && menu && choices));
+    const auto click{[&](QWidget* target) {
+        REQUIRE(target);
+        CAPTURE(target->objectName().toStdString());
+        REQUIRE(target->isVisible());
+        REQUIRE(target->isEnabled());
+        const auto point{target->mapTo(window, target->rect().center())};
+        auto*      hit{window->childAt(point)};
+        REQUIRE((hit == target || target->isAncestorOf(hit)));
+        QTest::mouseClick(window->windowHandle(), Qt::LeftButton, Qt::NoModifier, point);
+    }};
+    for (auto* button : nav->findChildren<QPushButton*>())
+        if (button->accessibleName() == QStringLiteral("Settings"))
+            click(button);
+    REQUIRE(wait_for([&] { return pages->currentIndex() == 3; }));
+    const auto category{[&](const QString& name, const char* field) {
+        for (auto* button : pages->currentWidget()->findChildren<QPushButton*>())
+            if (button->property("toneferryRoute").toBool() && button->text() == name)
+            {
+                click(button);
+                REQUIRE(button->isChecked());
+                auto* target{pages->currentWidget()->findChild<QWidget*>(field)};
+                REQUIRE(target);
+                REQUIRE(target->isVisible());
+                return;
+            }
+        FAIL("Missing settings category");
+    }};
+    category(QStringLiteral("Sources"), "settingsSourceState");
+    category(QStringLiteral("Devices"), "settingsOpenedOutput");
+    category(QStringLiteral("Diagnostics"), "diagnosticsStorageStatus");
+    category(QStringLiteral("Appearance"), "settingsFontScale");
+    click(skin);
+    REQUIRE(wait_for([&] { return menu->isVisible(); }));
+    REQUIRE(menu->actions().size() == 4);
+    auto* dark{menu->actions().at(2)};
+    QTest::mouseClick(menu->windowHandle(), Qt::LeftButton, Qt::NoModifier, menu->actionGeometry(dark).center());
+    REQUIRE(wait_for([&] { return !menu->isVisible(); }));
+    CHECK(dark->isChecked());
+    CHECK(choices->checkedId() == 2);
+    const auto darkBackground{window->palette().window().color()};
+    click(choices->button(1));
+    CHECK(choices->checkedId() == 1);
+    CHECK(menu->actions().at(1)->isChecked());
+    CHECK(window->palette().window().color().lightness() > darkBackground.lightness());
+    auto* status{window->findChild<QLabel*>("settingsAppearanceStatus")};
+    REQUIRE(status);
+    CHECK(status->isVisible());
+    CHECK(status->text().contains(QStringLiteral("Preview only")));
+    REQUIRE(session.appearance());
+    CHECK(session.appearance()->theme_ == domain::AppearanceTheme::System);
+    REQUIRE(shell.shutdown());
+}
+
 TEST_CASE("desktop settings gate all appearance controls until the shared save settles", "[desktop-settings]")
 {
     const QTemporaryDir directory;
