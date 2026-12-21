@@ -31,7 +31,7 @@ ctest --preset debug --output-on-failure
 
 ### 持续集成
 
-[CI](.github/workflows/ci.yml) 在 PR 和推送至 `main`、`master` 时运行。同一 PR 的新提交会取消旧运行。所有运行都检查仓库已跟踪 Markdown 文件的本地行内链接、简单标题锚点和 [DB-15 文档 SQL](tests/architecture/test_queue_resume_schema.py)。本地先初始化子模块，再运行：
+[CI](.github/workflows/ci.yml) 在 PR、推送至 `main` 或 `master`、每周日 17:41 UTC 和手动触发时运行。同一 PR 的新提交会取消旧运行。所有运行都检查仓库已跟踪 Markdown 文件的本地行内链接、简单标题锚点和 [DB-15 文档 SQL](tests/architecture/test_queue_resume_schema.py)。本地先初始化子模块，再运行：
 
 ```sh
 python3 tests/architecture/test_ci.py
@@ -41,11 +41,24 @@ python3 tests/architecture/test_queue_resume_schema.py
 
 纯文档变更可以跳过编译。范围包括根目录的 `README.md` 和 `AGENTS.md`、`docs/` 与 `notes/` 下的 Markdown、`design/` 直属 Markdown 和 `.agents/skills/*/SKILL.md`。PR 核对合并提交的两个父提交。推送必须能确认旧分支顶端是新提交的第一父提交。强制推送、无法确认完整范围、符号链接和混合变更均执行完整检查。
 
-完整路径先在 Ubuntu runner 上用 actionlint、ShellCheck 和 clang-format 检查工作流、CI 脚本和 C++ 格式，通过后才启动 Arch 构建容器。Clang 的 `debug`、`release` 启用完整桌面，`asan` 和 GCC 的 `gcc-debug`、`gcc-rel` 验证基础配置。各预设独立构建、审计 Core 依赖并以 `ctest --parallel 2` 运行测试。常规和扩展任务使用[同一套 Arch 安装脚本](scripts/ci_arch.sh)，只在检出代码前更新一次系统和软件包数据库。[Debug 检查脚本](scripts/ci_debug.sh) 复用同一份构建。先运行 CTest，再运行全量 clang-tidy，避免静态分析与限时桌面用例争用资源。两项检查都会执行，任一失败都会让任务失败。静态分析根据可用 CPU 和内存使用 1～4 个进程，摘要列出最常见的五类警告。自定义 UUID、示例预览和精简桌面在单独的任务中构建并核对各自的必测用例。常规 CI 不执行严格离线首播和原生设备验收。
+代码变更先在 Ubuntu runner 上运行 actionlint、ShellCheck 和 clang-format，再启动 Arch 构建容器。每个预设独立构建、审计 Core 依赖并以 `ctest --parallel 2` 运行测试。常规 CI 不执行严格离线首播和原生设备验收。
+
+| 变更范围 | 构建预设 | clang-tidy |
+|---|---|---|
+| PR 仅修改已有的 `src/`、`tests/`、`tools/` 下普通 `.cpp`，可伴随文档修改 | `debug`、`release`、`gcc-debug`、`asan` | 检查通过依赖验证的变更文件，证据不足时全量检查 |
+| 其他代码变更、定时或手动运行 | 上述四项及 `gcc-rel` | 全量检查 |
+
+Clang Debug 和 Release 启用完整桌面，其他三个预设验证基础配置。自定义 UUID、示例预览和精简桌面另行构建。各容器在检出前更新一次系统。[安装任务](.github/actions/arch-deps/action.yml)按软件包文件名及 SHA-256 复用五个 LLVM 工具链下载包。只有默认分支的 Debug 任务写缓存。缓存不可用时仍正常安装并由 pacman 校验，构建目录和模块文件不进缓存。
+
+[Debug 检查脚本](scripts/ci_debug.sh)在 CTest 结束后复用构建目录，按 CPU 和内存使用 1～4 个进程运行 clang-tidy。增量检查要求变更文件在编译数据库中存在、每份编译器扫描记录都未提供模块，且 Ninja 记录的消费者恰好对应这些编译命令。新增、删除、重命名、模块接口或构建配置变更走全量路径。分析结束后逐个核对 `run-clang-tidy` 进度日志中的完成路径。缺失、重复、额外路径或无法识别进度格式都会使检查失败。工具升级后若出现此类错误，先核对 `clang-tidy.log` 和解析用例。
+
+[警告门禁](tools/ci_warnings.py)对七项 bugprone 检查按检查名、仓库路径、去掉首尾空白的源码行及出现次数比对[历史基线](tools/ci_warnings.json)。新增命中会失败。修复存量问题时同步删除对应基线项，避免为之后的回归保留额度。其他检查仍保留诊断。任务摘要展示最常见的五类警告。
+
+常规矩阵的 `ci-metrics.jsonl` 按阶段记录配置、构建、测试和静态分析耗时、退出码、提交信息和 LLVM 安装包缓存状态。任务摘要用 `hit`、`miss`、`unavailable`、`error` 区分精确命中、未命中、无法确定缓存键和恢复出错。比较时使用相同预设和分析文件范围，增量记录仅反映所选文件。独立构建记录配置、构建和测试耗时，扩展任务记录测试耗时。共享依赖安装成功后，三个独立配置分别执行，单项失败仍保留其他配置的检查结果。主矩阵构建成功后，即使测试失败，也会继续执行对应的安装和运行库检查。取消任务时停止后续检查，任一必需检查失败仍阻断 CI。
 
 [CTest 报告检查](tools/check_ci_report.py)在测试失败时仍会运行。任务摘要列出退出码和最多 15 条问题，包括失败、漏跑、重复和意外跳过的用例。通过时显示通过数、禁用数及耗时至少一秒的最慢三项。JUnit 与静态分析报告保留 7 天。下载报告后可运行 `python3 tools/check_ci_report.py full-desktop <报告路径>` 复查完整桌面用例。
 
-[Extended CI](.github/workflows/extended.yml) 每周一、四 18:27 UTC 和手动触发时运行 GCC Debug 完整桌面测试。手动勾选 `offline` 会先检查容器能否创建用户和网络命名空间。[Docker 默认 seccomp 策略](https://docs.docker.com/engine/security/seccomp/) 限制创建网络命名空间，预检失败时任务直接报错。可在支持隔离的原生 Arch 环境[运行同一套严格离线验收](docs/07-测试与验收文档.md#ci-离线验收与运行库检查)。
+[Extended CI](.github/workflows/extended.yml) 每周一、四 18:27 UTC 和手动触发时运行 GCC Debug 完整桌面测试。手动勾选 `offline` 时，Docker 准备 Arch 依赖，Ubuntu 24.04 虚拟机上的 Bubblewrap 在断网沙箱内构建并运行[严格离线验收](docs/07-测试与验收文档.md#ci-离线验收与运行库检查)。嵌套网络隔离预检失败会中止任务。
 
 Release 任务检查安装后的三个可执行文件。开发 CI 对桌面经 Qt Multimedia 引入的 Qt Network 记录警告，[D-032](docs/10-设计决策与缺口清单.md) 仍阻塞发布。
 

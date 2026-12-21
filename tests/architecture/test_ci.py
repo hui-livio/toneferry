@@ -18,12 +18,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from check_ci_report import ACCEPTANCE, REQUIRED, summarize, verify
 from check_runtime_dependencies import audit
 from check_docs import broken_links
-from ci_scope import docs_only, select_docs_only
+from ci_scope import changes, plan, select_changes
 import ci_tidy
+from ci_warnings import regressions
 
 
 def git(*args):
     return subprocess.check_output(["git", *args], text=True).strip()
+
+
+def docs_only(*args, **kwargs):
+    return changes(*args, **kwargs) == []
+
+
+def select_docs_only(event):
+    return select_changes(event) == []
 
 
 class ScopeTests(unittest.TestCase):
@@ -113,6 +122,45 @@ class ScopeTests(unittest.TestCase):
         Path("README.md").write_text("docs")
         Path("CMakeLists.txt").write_text("build")
         self.assertFalse(docs_only(self.base, self.merge()))
+
+    def test_only_existing_implementation_changes_reduce_the_matrix(self):
+        Path("src").mkdir()
+        source = Path("src/implementation.cpp")
+        source.write_text("initial")
+        git("add", ".")
+        git("commit", "-qm", "initial implementation")
+        git("branch", "-f", "main", "HEAD")
+        base = git("rev-parse", "HEAD")
+        source.write_text("modified")
+        Path("README.md").write_text("doc")
+        head = self.merge()
+        event = {"GITHUB_EVENT_NAME": "pull_request", "PR_BASE": base, "PR_HEAD": head}
+        result = plan(event)
+        self.assertFalse(result["docs_only"])
+        self.assertEqual(result["tidy_files"], [str(source)])
+        self.assertEqual({row["preset"] for row in result["matrix"]["include"]},
+                         {"debug", "release", "asan", "gcc-debug"})
+        for other in (dict(event, PR_HEAD="unknown"), {"GITHUB_EVENT_NAME": "schedule"},
+                      {"GITHUB_EVENT_NAME": "workflow_dispatch"},
+                      {"GITHUB_EVENT_NAME": "push", "PUSH_FORCED": "false",
+                       "PUSH_BEFORE": base, "PUSH_AFTER": git("rev-parse", "HEAD")}):
+            self.assertEqual(len(plan(other)["matrix"]["include"]), 5)
+            self.assertEqual(plan(other)["tidy_files"], [])
+
+    def test_new_source_and_module_require_full_coverage(self):
+        Path("src").mkdir()
+        Path("src/new.cpp").write_text("source")
+        self.assertIsNone(changes(self.base, self.merge()))
+        git("switch", "-qc", "module")
+        base = git("rev-parse", "HEAD")
+        Path("src/new.cpp").write_text("modified")
+        Path("src/api.cppm").write_text("interface")
+        git("add", ".")
+        git("commit", "-qm", "module")
+        head = git("rev-parse", "HEAD")
+        git("switch", "-q", "main")
+        git("merge", "--no-ff", "-qm", "merge", "module")
+        self.assertIsNone(changes(base, head))
 
 
 class LinkTests(unittest.TestCase):
@@ -222,6 +270,129 @@ class ReportTests(unittest.TestCase):
                              ["test-8", "test-5", "test-3"])
 
 
+class IncrementalTests(unittest.TestCase):
+    def test_only_confirmed_leaf_objects_qualify(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            build = root / "build"
+            build.mkdir()
+            source = root / "src/test.cpp"
+            source.parent.mkdir()
+            source.touch()
+            db = [{"file": str(source), "directory": str(build), "output": str(build / "test.o")},
+                  {"file": str(root / "tests/other.cpp"), "directory": str(build)}]
+            candidates = '["src/test.cpp"]'
+            rule = {"primary-output": "test.o"}
+            scan = build / "test.o.ddi"
+            deps = f"test.o: #deps 1, deps mtime 1 (VALID)\n    {source}\n"
+
+            def select(records=deps):
+                with patch("ci_tidy.subprocess.check_output", return_value=records), redirect_stdout(StringIO()):
+                    return ci_tidy.selection(root, db, build, candidates)[1]
+
+            self.assertEqual(select(), 2)
+            scan.write_text(json.dumps({"version": 1, "rules": [rule]}))
+            self.assertEqual(select(), 1)
+            self.assertEqual(select(deps.replace("VALID", "STALE")), 2)
+            self.assertEqual(select(deps + "\n" + deps.replace("test.o", "other.o")), 2)
+            rule["provides"] = [{"logical-name": "Example"}]
+            scan.write_text(json.dumps({"version": 1, "rules": [rule]}))
+            self.assertEqual(select(), 2)
+            scan.write_text("invalid")
+            self.assertEqual(select(), 2)
+
+    def test_warning_baseline_tracks_the_source_and_multiplicity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "src/worker.cpp"
+            source.parent.mkdir()
+            source.write_text("\n    consume(value);\n")
+            log, baseline = root / "tidy.log", root / "baseline.json"
+            check = "bugprone-use-after-move"
+            warning = f"{source}:2:5: warning: example [{check}]\n"
+            baseline.write_text(json.dumps([[check, "src/worker.cpp", "consume(value);"]]))
+            log.write_text(warning + warning.replace(check, "readability-magic-numbers"))
+            self.assertEqual(list(regressions(log, root, baseline)), [])
+            log.write_text(warning * 2)
+            self.assertEqual(len(list(regressions(log, root, baseline))), 1)
+            source.write_text("\n    another(value);\n")
+            self.assertEqual(len(list(regressions(log, root, baseline))), 2)
+
+    def test_tidy_coverage_matches_paths_not_only_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            log = root / "tidy.log"
+            paths = ["src/a file.cpp", "tests/b.cpp", "build/generated.cpp"]
+            database = [{"directory": str(root), "file": path} for path in paths + paths[:1]]
+            pattern, _ = ci_tidy.source_filter(root, database)
+
+            def coverage(files):
+                log.write_text("".join(
+                    f"[{i:2}/{len(files)}][1.2s] /bin/clang-tidy -quiet '{root / name}'\n"
+                    for i, name in enumerate(files, 1)
+                ))
+                return ci_tidy.check_coverage(log, database, pattern)
+
+            self.assertEqual(coverage(paths[:2]), (2, []))
+            self.assertEqual(coverage([])[0], 0)
+            for files, issue in (([], "missing"), (paths[:1] * 2, "duplicate"),
+                                 (paths[1:], "unexpected")):
+                with self.subTest(files=files):
+                    self.assertIn(issue, " ".join(coverage(files)[1]))
+
+    def test_zero_exit_with_no_completed_files_fails(self):
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            build = Path("build/debug")
+            build.mkdir(parents=True)
+            (build / "compile_commands.json").write_text(json.dumps([
+                {"directory": str(Path.cwd()), "file": "src/example.cpp"}
+            ]))
+            with patch.dict(os.environ, GITHUB_STEP_SUMMARY="", GITHUB_EVENT_NAME="schedule"), \
+                    patch("ci_tidy.subprocess.check_output", return_value=b"2"), \
+                    patch("ci_tidy.subprocess.run", return_value=subprocess.CompletedProcess([], 0)), \
+                    redirect_stdout(StringIO()):
+                self.assertEqual(ci_tidy.main(), 1)
+            metrics = json.loads((build / "ci-metrics.jsonl").read_text())
+            self.assertEqual((metrics["files"], metrics["completed"], metrics["coverage_issues"]), (1, 0, 1))
+
+    def test_tidy_exit_rejects_new_blocking_diagnostic(self):
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            root = Path.cwd()
+            (root / "src").mkdir()
+            source = root / "src/worker.cpp"
+            source.write_text("consume(value);")
+            build = root / "build/debug"
+            build.mkdir(parents=True)
+            (build / "compile_commands.json").write_text(json.dumps([
+                {"directory": str(root), "file": str(source)}
+            ]))
+
+            def analyze(command, stdout, stderr):
+                print(f"[1/1][0.3s] clang-tidy -quiet {source}", file=stdout)
+                print(f"{source}:1:1: warning: moved [bugprone-use-after-move]", file=stdout)
+                return subprocess.CompletedProcess(command, 0)
+
+            with patch.dict(os.environ, GITHUB_STEP_SUMMARY="", GITHUB_EVENT_NAME="schedule"), \
+                    patch("ci_tidy.subprocess.check_output", return_value=b"2"), \
+                    patch("ci_tidy.subprocess.run", side_effect=analyze), redirect_stdout(StringIO()):
+                self.assertEqual(ci_tidy.main(), 1)
+            metrics = json.loads((build / "ci-metrics.jsonl").read_text())
+            self.assertEqual((metrics["exit"], metrics["new_blocking"]), (1, 1))
+
+    def test_timings_preserve_the_command_exit_code(self):
+        tool = Path(__file__).resolve().parents[2] / "tools/ci_timing.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp) / "summary"
+            env = dict(os.environ, GITHUB_STEP_SUMMARY=str(summary), GITHUB_SHA="revision", TONEFERRY_TOOLCHAIN_CACHE="miss")
+            result = subprocess.run([sys.executable, tool, tmp, "build", sys.executable, "-c", "exit(9)"], env=env)
+            self.assertEqual(result.returncode, 9)
+            self.assertIn(f"{Path(tmp).name} / build", summary.read_text())
+            row = json.loads((Path(tmp) / "ci-metrics.jsonl").read_text())
+            self.assertEqual((row["revision"], row["exit"], row["phase"]), ("revision", 9, "build"))
+            self.assertEqual(row["toolchain_cache"], "miss")
+            self.assertGreaterEqual(row["seconds"], 0)
+
+
 class DebugTests(unittest.TestCase):
     def test_tidy_limits_workers_by_cpu_and_memory(self):
         self.assertEqual(ci_tidy.worker_count(16, 32768), 4)
@@ -269,7 +440,7 @@ class DebugTests(unittest.TestCase):
             runner = root / "scripts/ci_debug.sh"
             shutil.copy(script, runner)
             (root / "tools").mkdir()
-            for name in ("check_ci_report.py", "ci_tidy.py"):
+            for name in ("check_ci_report.py", "ci_tidy.py", "ci_timing.py", "ci_warnings.py", "ci_warnings.json"):
                 shutil.copy(script.parents[1] / "tools" / name, root / "tools")
             (root / "build/debug/compile_commands.json").write_text(
                 json.dumps([{"directory": str(root), "file": "src/a.cppm"}])
@@ -281,7 +452,7 @@ class DebugTests(unittest.TestCase):
             ctest = root / "ctest"
             ctest.write_text('#!/bin/bash\nif [[ $TESTS == 0 ]]; then cp fixture.xml "${!#}"; fi\ntouch done\nexit "$TESTS"\n')
             tidy_tool = root / "run-clang-tidy"
-            tidy_tool.write_text('#!/bin/sh\ntest -e done || exit 99\necho run-clang-tidy\nexit "$TIDY"\n')
+            tidy_tool.write_text('#!/bin/sh\ntest -e done || exit 99\necho run-clang-tidy\necho "[1/1][0.2s] clang-tidy -quiet $PWD/src/a.cppm"\nexit "$TIDY"\n')
             ctest.chmod(0o755)
             tidy_tool.chmod(0o755)
             for tests, tidy in ((0, 0), (8, 0), (0, 2), (8, 2)):

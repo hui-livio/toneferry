@@ -1,0 +1,13 @@
+[
+  ["bugprone-exception-escape", "src/core/application/player_transitions.cppm", "bool same_start(const PlaybackStarted& a, const PlaybackStarted& b) noexcept"],
+  ["bugprone-invalid-enum-default-initialization", "src/platform/quickjs/src/official_plugin_startup.cpp", "detail::ProviderEvent event{};"],
+  ["bugprone-invalid-enum-default-initialization", "src/platform/quickjs/src/startup_runtime.cpp", "SessionCommand command{};"],
+  ["bugprone-suspicious-stringview-data-usage", "src/core/application/src/lyrics.cpp", "const auto  parsed{std::from_chars(text.data(), end, number)};"],
+  ["bugprone-suspicious-stringview-data-usage", "src/core/data/database_provider_storage.cpp", "const auto  parsed{std::from_chars(json.data(), end, field)};"],
+  ["bugprone-suspicious-stringview-data-usage", "src/core/data/database_repository.cppm", "const auto parsed{std::from_chars(token.data(), end, snapshot.percent_)};"],
+  ["bugprone-suspicious-stringview-data-usage", "src/core/plugin/src/manifest_json_reader.cpp", "const auto [next, error] = iguana::detail::from_chars<false>(token.data(), end, number);"],
+  ["bugprone-suspicious-stringview-data-usage", "src/core/plugin/src/manifest_json_reader.cpp", "const auto [next, error] = std::from_chars(token.data(), end, integer);"],
+  ["bugprone-suspicious-stringview-data-usage", "src/core/plugin/src/manifest_json_reader.cpp", "const auto [next, error] = std::from_chars(token.data(), end, integer);"],
+  ["bugprone-suspicious-stringview-data-usage", "src/platform/arch/src/local_file_host.cpp", "const auto  result{std::from_chars(text.data(), end, value)};"],
+  ["bugprone-use-after-move", "tests/component/official_plugin_startup.cpp", "REQUIRE(root.post_audio(context, std::move(openAndRead), [&](domain::OperationId, app::Status status) noexcept {"]
+]

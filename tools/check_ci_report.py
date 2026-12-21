@@ -7,7 +7,10 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
+
+from ci_timing import record
 
 ACCEPTANCE = {"FIRST-01", "LOCAL-01"}
 CORE = {
@@ -130,11 +133,15 @@ def main():
             parser.error("CTest output must be an XML file")
         # A failed launch must never publish results from an earlier run.
         args.report.unlink(missing_ok=True)
+        start = time.monotonic()
         status = subprocess.run([
             "ctest", *args.run, "--no-tests=error", "--output-on-failure",
             "--output-junit", args.report.absolute(),
         ]).returncode
-    return summarize(args.profile, args.report, status)
+    result = summarize(args.profile, args.report, status)
+    if args.run is not None:
+        record(args.report.parent, "ctest-" + args.profile, time.monotonic() - start, result)
+    return result
 
 
 if __name__ == "__main__":

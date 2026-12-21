@@ -4,6 +4,9 @@ on:
   push:
     branches: [main, master]
   pull_request:
+  schedule:
+    - cron: '41 17 * * 0'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -19,8 +22,10 @@ jobs:
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
+      matrix: ${{ steps.scope.outputs.matrix }}
+      tidy_files: ${{ steps.scope.outputs.tidy_files }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
           # docs/03 links to the license inside the pinned ormpp checkout.
@@ -50,7 +55,7 @@ jobs:
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $archive" | sha256sum --check
           tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
-          shellcheck --severity=warning scripts/ci_*.sh scripts/with_ci_audio.sh scripts/install_arch_deps.sh
+          shellcheck --severity=warning scripts/ci_*.sh scripts/with_ci_audio.sh scripts/install_arch_deps.sh tests/architecture/test_ci_offline_sandbox.sh
 
       - name: Check formatting before starting the build matrix
         if: steps.scope.outputs.docs_only == 'false'
@@ -72,13 +77,7 @@ jobs:
         shell: bash
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - {preset: debug, profile: full-desktop}
-          - {preset: release, profile: full-desktop}
-          - {preset: gcc-debug, profile: base}
-          - {preset: gcc-rel, profile: base}
-          - {preset: asan, profile: base}
+      matrix: ${{ fromJSON(needs.checks.outputs.matrix) }}
 
     steps:
       # Checkout needs Git in the container to fetch the Iguana submodule.
@@ -92,18 +91,21 @@ jobs:
 
       - &checkout
         name: Check out repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
 
       - name: Install build dependencies and pinned CMake
-        run: ./scripts/ci_arch.sh "${{ matrix.profile }}"
+        uses: ./.github/actions/arch-deps
+        with:
+          profile: ${{ matrix.profile }}
+          populate: ${{ matrix.preset == 'debug' }}
 
       - name: Configure
         run: |
           mkdir -p "build/${{ matrix.preset }}"
-          cmake --preset "${{ matrix.preset }}" -DTONEFERRY_EXPORT_DEPENDENCY_AUDIT=ON \
+          python3 tools/ci_timing.py "build/${{ matrix.preset }}" configure cmake --preset "${{ matrix.preset }}" -DTONEFERRY_EXPORT_DEPENDENCY_AUDIT=ON \
             --trace-expand --trace-format=json-v1 --trace-redirect="build/${{ matrix.preset }}/core-audit-trace.jsonl"
 
       - name: Check Core target dependencies
@@ -117,10 +119,13 @@ jobs:
           CXX=clang++ python3 tests/architecture/test_iguana_probe.py
 
       - name: Build
-        run: cmake --build --preset "${{ matrix.preset }}" --parallel
+        id: compile
+        run: python3 tools/ci_timing.py "build/${{ matrix.preset }}" build cmake --build --preset "${{ matrix.preset }}" --parallel
 
-      - name: Run Debug tests followed by full clang-tidy
+      - name: Run Debug tests and verify clang-tidy coverage
         if: matrix.preset == 'debug'
+        env:
+          CI_TIDY_FILES: ${{ needs.checks.outputs.tidy_files }}
         run: ./scripts/ci_debug.sh
 
       - name: Run tests and verify coverage
@@ -130,13 +135,13 @@ jobs:
             --run --preset "${{ matrix.preset }}" --parallel 2
 
       - name: Check module navigation with the Debug database
-        if: matrix.preset == 'debug'
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' && matrix.preset == 'debug' }}
         run: |
           cmake --build --preset clangd --target toneferry_core_test_host
           clangd --check="$PWD/tests/unit/core_smoke.cpp"
 
       - name: Verify the installed desktop and Worker
-        if: matrix.preset == 'debug'
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' && matrix.preset == 'debug' }}
         run: |
           prefix="$RUNNER_TEMP/desktop-prefix"
           cmake --install build/debug --prefix "$prefix" --component ToneFerryDesktop
@@ -154,7 +159,7 @@ jobs:
           cmp "$RUNNER_TEMP/desktop-install-manifest.txt" "$manifest"
 
       - name: Audit installed Release dependencies (D-032)
-        if: matrix.preset == 'release'
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' && matrix.preset == 'release' }}
         run: |
           prefix="$RUNNER_TEMP/release-prefix"
           cmake --install build/release --prefix "$prefix" --component ToneFerryDesktop
@@ -162,7 +167,7 @@ jobs:
             | tee build/release/runtime-libraries.txt
 
       - name: Verify Qt refuses a live PulseAudio output
-        if: matrix.preset == 'debug'
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' && matrix.preset == 'debug' }}
         timeout-minutes: 2
         run: |
           pacman -S --needed --noconfirm pulseaudio
@@ -186,12 +191,13 @@ jobs:
 
       - name: Preserve test reports
         if: "!cancelled()"
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tests-${{ matrix.preset }}
           retention-days: 7
           if-no-files-found: ignore
           path: |
+            build/${{ matrix.preset }}/ci-metrics.jsonl
             build/${{ matrix.preset }}/ctest.xml
             build/${{ matrix.preset }}/installed-runtime.xml
             build/${{ matrix.preset }}/runtime-libraries.txt
@@ -213,34 +219,45 @@ jobs:
       - *bootstrap
       - *checkout
       - name: Install Arch desktop dependencies
-        run: ./scripts/ci_arch.sh full-desktop
+        id: dependencies
+        uses: ./.github/actions/arch-deps
+        with:
+          profile: full-desktop
 
       - name: Verify an out-of-tree UUID backend without Catch2
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: |
-          cmake -S tests/architecture/custom_uuid -B build/custom-uuid -G Ninja
-          cmake --build build/custom-uuid --parallel
+          mkdir -p build/custom-uuid
+          python3 tools/ci_timing.py build/custom-uuid configure cmake -S tests/architecture/custom_uuid -B build/custom-uuid -G Ninja
+          python3 tools/ci_timing.py build/custom-uuid build cmake --build build/custom-uuid --parallel
           python3 tools/check_ci_report.py custom-uuid build/custom-uuid/ctest.xml --run --test-dir build/custom-uuid
 
       - name: Test Qt and FFmpeg module consumers without a device
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: |
-          cmake --preset sample-preview
-          cmake --build --preset sample-preview --parallel
+          mkdir -p build/sample-preview
+          python3 tools/ci_timing.py build/sample-preview configure cmake --preset sample-preview
+          python3 tools/ci_timing.py build/sample-preview build cmake --build --preset sample-preview --parallel
           python3 tools/check_ci_report.py sample-preview build/sample-preview/ctest.xml --run --preset sample-preview -R '^toneferry[.]sample[.]'
 
       - name: Test the Qt desktop shell offscreen
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: |
-          cmake --preset desktop
-          cmake --build --preset desktop --target toneferry_desktop toneferry_desktop_lifecycle --parallel
+          mkdir -p build/desktop
+          python3 tools/ci_timing.py build/desktop configure cmake --preset desktop
+          python3 tools/ci_timing.py build/desktop build cmake --build --preset desktop --target toneferry_desktop toneferry_desktop_lifecycle --parallel
           python3 tools/check_ci_report.py desktop build/desktop/ctest.xml --run --preset desktop -R '^toneferry[.]desktop[.]'
 
       - name: Preserve standalone test reports
         if: "!cancelled()"
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tests-standalone
           retention-days: 7
           if-no-files-found: ignore
-          path: build/*/ctest.xml
+          path: |
+            build/*/ctest.xml
+            build/*/ci-metrics.jsonl
 
   result:
     name: CI result
