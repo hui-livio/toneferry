@@ -130,7 +130,7 @@ public:
         }
         if (manualDrain_)
         {
-            static_cast<void>(mock_.advance_frames(consume_.exchange(0)));
+            consumed_ += mock_.advance_frames(consume_.exchange(0));
         }
         auto timing{mock_.query_timing()};
         if (timing && estimatedTiming_)
@@ -212,6 +212,7 @@ public:
     bool                             manualDrain_{};
     bool                             estimatedTiming_{};
     mutable std::atomic<std::size_t> consume_{};
+    mutable std::atomic<std::size_t> consumed_{};
     std::atomic<std::size_t>         frames_{};
     std::atomic<bool>                block_{};
     std::size_t                      blockFromFrame_{1};
@@ -903,6 +904,84 @@ TEST_CASE("RAL-DEC-02/03 desktop opens a real FLAC and recovers in the same sess
             CHECK(status->text() ==
                   QStringLiteral("The file could not be played. Choose a readable, supported FLAC file."));
         }
+    }
+    REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("RAL-AUDIO-02 desktop drains real tracks without advancing into silence", "[.][ral-audio-desktop]")
+{
+    using enum arch::LocalPlaybackState;
+    const std::filesystem::path root{qgetenv("TONEFERRY_RAL_DATASET").toStdString()};
+    REQUIRE_FALSE(root.empty());
+
+    struct Track
+    {
+        char        id_;
+        const char* name_;
+        std::size_t mediaFrames_;
+    };
+
+    /* en: Independent FFmpeg stereo float32 reference counts at 48 kHz exclude the one-second drain suffix.
+       zh_CN: 独立 FFmpeg 参考以 48 kHz 双声道 float32 计帧，不含排空时附加的一秒静音。 */
+    constexpr std::array kTracks{
+        Track{'A', "samplelib-3s.flac",           153'392  },
+        Track{'C', "star-spangled-banner.flac",   4'229'120},
+        Track{'E', "cellar/60 - mono audio.flac", 247'344  }
+    };
+    constexpr std::size_t kRate{48'000};
+    constexpr std::size_t kStride{2 * sizeof(float)};
+    const QTemporaryDir   profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>(kTracks[1].mediaFrames_ + kRate)};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    const auto& snapshot{playback.state().snapshot_};
+    for (const auto& track : kTracks)
+    {
+        CAPTURE(track.id_);
+        const auto path{root / "audio/flac" / track.name_};
+        REQUIRE(std::filesystem::is_regular_file(path));
+        const auto before{device.frames_.load()};
+        const auto starts{device.starts_.load()};
+        REQUIRE(shell.open_files({path}));
+        REQUIRE(QTest::qWaitFor(
+            [&] { return snapshot.state_ == Playing && device.frames_ >= before + track.mediaFrames_ + kRate; },
+            30000));
+        CHECK(device.starts_ == starts + 1);
+        REQUIRE(device.consumed_ == before);
+        CHECK(snapshot.positionMs_ == 0);
+        /* en: Cross EOF in one consumption step. Leave half the silence queued so playback cannot finish
+           before the UI reports the media endpoint, even if the track itself ends with silent samples.
+           zh_CN: 一次消费跨过媒体终点，保留半秒静音，确保界面能在结束前报告媒体终点，不依赖原曲尾部是否静音。 */
+        device.consume_ = track.mediaFrames_ - kRate;
+        const auto endMs{track.mediaFrames_ * 1000 / kRate};
+        REQUIRE(wait_for([&] { return snapshot.positionMs_ == endMs - 1000; }));
+        device.consume_ = kRate + kRate / 2;
+        REQUIRE(wait_for([&] { return snapshot.positionMs_ == endMs; }));
+        REQUIRE(snapshot.state_ == Playing);
+        CHECK(device.consumed_ == before + track.mediaFrames_ + kRate / 2);
+        device.consume_ = kRate / 2;
+        REQUIRE(wait_for([&] { return snapshot.state_ == Finished; }));
+        const auto accepted{device.frames_.load() - before};
+        const auto consumed{device.consumed_.load() - before};
+        REQUIRE(accepted == track.mediaFrames_ + kRate);
+        REQUIRE(consumed == accepted);
+        REQUIRE(device.lastPcm_.size() == accepted * kStride);
+        const auto silence{std::span{device.lastPcm_}.subspan(track.mediaFrames_ * kStride)};
+        REQUIRE(std::ranges::all_of(silence, [](std::byte value) { return value == std::byte{}; }));
+        std::println(
+            "RAL-AUDIO-DESKTOP track={} accepted_frames={} consumed_frames={} silence_frames={} media_frames={}",
+            track.id_, accepted, consumed, silence.size() / kStride, accepted - silence.size() / kStride);
+        std::fflush(stdout);
     }
     REQUIRE(shell.shutdown());
 }
