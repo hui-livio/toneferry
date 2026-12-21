@@ -25,7 +25,8 @@ case ${0##*/} in
         esac ;;
     sha256sum)
         read -r digest package
-        [[ $1 == --check && $digest =~ ^[0-9a-f]{64}$ && -s $package ]] || exit 97
+        [[ $1 == --check && -s $package ]] || exit 97
+        [[ $digest == 110369cf9425bb58da606a140d17c9a318944841c46a19577cc5d995cdf9ef06 ]] || exit 97
         echo "verified $package" >>"$trace" ;;
     curl) echo "curl $*" >>"$trace"; printf invalid >"${!#}" ;;
 esac
@@ -54,19 +55,19 @@ install_status=42 run 42
 [[ $(wc -l <"$trace") == 1 ]]
 run 0 --noconfirm --fluent
 grep -q '^-Syu --needed --noconfirm ' "$trace"
-[[ $(tail -1 "$trace") == '-T fluent-qt>=1.13.3' ]]
+[[ $(tail -1 "$trace") == '-T fluent-qt>=1.13.4' ]]
 query_status=1 run 1 --fluent
-[[ $(tail -1 "$trace") == '-T fluent-qt>=1.13.3' ]]
+[[ $(tail -1 "$trace") == '-T fluent-qt>=1.13.4' ]]
 query_status=127 run 1 --fluent
-grep -Fq 'releases/download/v1.13.3/fluent-qt-1.13.3-2-x86_64.pkg.tar.zst' "$trace"
+grep -Fq 'releases/download/v1.13.4/fluent-qt-1.13.4-2-x86_64.pkg.tar.zst' "$trace"
 GITHUB_ACTIONS=true run 0 --noconfirm --fluent
-[[ $(tail -1 "$trace") == '-T fluent-qt=1.13.3-2' ]]
+[[ $(tail -1 "$trace") == '-T fluent-qt=1.13.4-2' ]]
 
 # Only the success case substitutes the verifier; the corrupt archive above uses real SHA-256.
 ln -sf mock "$tmp/sha256sum"
 GITHUB_ACTIONS=true query_status=127 run 0 --noconfirm --fluent
 package=$(sed -n 's/^verified //p' "$trace")
-[[ $package == */fluent-qt-1.13.3-2-x86_64.pkg.tar.zst ]]
+[[ $package == */fluent-qt-1.13.4-2-x86_64.pkg.tar.zst ]]
 grep -Fxq -- "-U --needed --noconfirm $package" "$trace"
-[[ $(tail -1 "$trace") == '-T fluent-qt=1.13.3-2' ]]
+[[ $(tail -1 "$trace") == '-T fluent-qt=1.13.4-2' ]]
 [[ ! -e $(dirname "$package") ]]
