@@ -13,7 +13,12 @@ from pathlib import Path
 from provider_rollback import PLUGIN, SCHEMA, connect, switch
 
 A, B = "1.0.0", "2.0.0"
-TOOL = Path(sys.argv.pop(1)).resolve()
+TOOL, SIGN, PROBE, WORKER = (Path(arg).resolve() for arg in sys.argv[1:5])
+del sys.argv[1:5]
+
+
+def preflight(archive, pin):
+    subprocess.run([PROBE, WORKER, archive, pin], check=True, timeout=12, capture_output=True)
 
 
 def sync(path):
@@ -47,8 +52,7 @@ def stage(root, source, expected, crash=None):
             sync(directory.parent)
             if crash == "published":
                 os._exit(73)
-        if crash == "preflight":
-            raise RuntimeError("injected Worker rejection")
+        preflight(directory / "provider.zip", pin)
         with closing(connect(root / "test.db")) as db:
             switch(db, version, digest, expected=expected, key=bytes.fromhex(pin),
                    pin=bytes.fromhex(pin), crash=crash)
@@ -83,10 +87,14 @@ class Slots(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=self.root) as tmp:
             subprocess.run([TOOL, archive, self.pin, tmp], check=True, timeout=10)
             self.assertEqual(os.readlink(Path(tmp) / "distributed"), active)
+        preflight(archive, self.pin)
 
     def test_interruption(self):
         for point, status in (("staged", 70), ("published", 73), ("before", 71), ("after", 72)):
-            child = subprocess.run([sys.executable, __file__, TOOL, "--child", self.root, point], timeout=15)
+            child = subprocess.run(
+                [sys.executable, "-B", __file__, TOOL, SIGN, PROBE, WORKER, "--child", self.root, point],
+                timeout=25,
+            )
             self.assertEqual(child.returncode, status)
             self.assertEqual((self.root / "versions" / B).exists(), point != "staged")
             self.recover(*((B, A) if point == "after" else (A, None)))
@@ -94,8 +102,11 @@ class Slots(unittest.TestCase):
         self.recover(A, B)
 
     def test_failed_preflight(self):
-        with self.assertRaisesRegex(RuntimeError, "Worker"):
-            stage(self.root, self.candidate, A, "preflight")
+        with self.assertRaises(subprocess.CalledProcessError) as rejected:
+            stage(self.root, self.root / "broken.zip", A)
+        self.assertEqual(rejected.exception.cmd[0], PROBE)
+        self.assertEqual(rejected.exception.stderr.strip(), b"plugin.runtime_initialize_failed")
+        self.assertTrue((self.root / "versions" / B / "provider.zip").is_file())
         self.recover(A, None)
 
     def test_invalid_archive(self):
@@ -105,8 +116,9 @@ class Slots(unittest.TestCase):
         with zipfile.ZipFile(self.candidate, "w") as archive:
             for name, data in files.items():
                 archive.writestr(name, data)
-        with self.assertRaises(subprocess.CalledProcessError):
+        with self.assertRaises(subprocess.CalledProcessError) as rejected:
             stage(self.root, self.candidate, A)
+        self.assertEqual(rejected.exception.cmd[0], TOOL)
         self.assertFalse((self.root / "versions" / B).exists())
         self.recover(A, None)
 
@@ -116,5 +128,4 @@ if __name__ == "__main__":
         root = Path(sys.argv[2])
         stage(root, root / f"{B}.zip", A, sys.argv[3])
     else:
-        SIGN = Path(sys.argv.pop(1)).resolve()
         unittest.main()
