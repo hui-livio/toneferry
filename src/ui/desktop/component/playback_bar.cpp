@@ -16,6 +16,7 @@ module;
 #include <QStyleOptionSlider>
 #include <FluentQt/components/basicinput/Button.h>
 #include <FluentQt/components/foundation/MotionPolicy.h>
+#include <FluentQt/components/status_info/ToolTip.h>
 #include <FluentQt/design/Animation.h>
 
 module ToneFerry.UI.Desktop.PlaybackBar;
@@ -371,6 +372,24 @@ QBoxLayout& BarController::setup()
     host_.volume_.setObjectName(QStringLiteral("playbackVolume"));
     host_.volume_.setRange(0, 100);
     host_.volume_.setTracking(false);
+    /* en: Keep drag feedback synchronous and separate from the gain committed on release.
+       zh_CN: 拖动反馈同步跟手，实际增益仍在松开后提交。 */
+    auto* preview{new fluent::status_info::ToolTip{&host_.volume_}};
+    preview->setObjectName(QStringLiteral("volumePreview"));
+    preview->setThemeSource(&host_.volume_);
+    preview->setAnimationEnabled(false);
+    const auto showPreview{[this, preview] {
+        auto& slider{host_.volume_};
+        if (!slider.isSliderDown())
+            return;
+        preview->setText(QString::number(slider.sliderPosition()) + QLatin1Char('%'));
+        preview->adjustSize();
+        preview->move(slider.mapToGlobal(QPoint{(slider.width() - preview->width()) / 2, -preview->height()}));
+        preview->show();
+    }};
+    connect(&host_.volume_, &QSlider::sliderPressed, this, showPreview);
+    connect(&host_.volume_, &QSlider::sliderMoved, this, showPreview);
+    connect(&host_.volume_, &QSlider::sliderReleased, preview, &QWidget::hide);
     host_.muted_.setObjectName(QStringLiteral("playbackMuted"));
     optionsRow->addWidget(&host_.shuffle_);
     optionsRow->addWidget(&host_.repeat_);
