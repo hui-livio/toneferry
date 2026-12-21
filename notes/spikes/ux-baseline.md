@@ -343,3 +343,26 @@ dbus-run-session -- bash scripts/with_ci_audio.sh bash notes/spikes/check_playba
 ```
 
 TF-P004 三轮 18 次首页到队列切换，动画完成信号耗时 144.47–160.19 ms。主控在集成头重跑 960、1280 两种宽度和三种主题，614 条断言通过。六次耗时 154.54–157.49 ms，位置从 63 ms 前进到 149 或 213 ms，进度条与快照一致，当前项不变。见 `main/motion-final.log`。Qt 使用私有 PipeWire 空输出，数据不代表合成器呈现时间或实机出声。
+
+## 第八批第十三轮交互复验
+
+2026-12-21，Arch KDE Wayland、Fluent-Qt 1.13.5-2，集成头 `5e516ee`。主控重建 Release 桌面和组件测试，11 项桌面回归与 2 项架构检查全部通过。以下日志在本地 `build/ux-thirteen/main/`。
+
+### UX-06 两条历史的可见性
+
+按上轮 Orca 命令复跑。旧布局在资料库仅保证一行高度，Orca 51.2 排除了未显示的第二项，新增数量断言在进入资料库时失败。第一次调整后已报两项，但第二行底部坐标 77 超出 72 像素高的视口。现按 Fluent ListView 的前两行实际高度、上下间距和边框计算最小高度，继续使用外层页面滚动。导航前检查两行的垂直边界，避免按 Down 后滚动掩盖问题。
+
+`orca-final.log` 通过 147 条断言。两页都生成两项及完整曲名的播报文本。结论限于两首歌的无声测试。长列表计数、实际听感和日志中的失效对象路径仍待独立核对。选择器另见[焦点记录](picker-focus.md)，主控复跑 `focus-final.log` 通过 87 条断言及两次焦点往返。
+
+### UI-14 播放期间的 Wayland 帧回调
+
+在已有 KDE Wayland 会话运行，先将显示套接字转为绝对路径，再进入私有音频环境。
+
+```sh
+socket=${WAYLAND_DISPLAY:-wayland-0}
+case "$socket" in /*) ;; *) socket="$XDG_RUNTIME_DIR/$socket" ;; esac
+WAYLAND_DISPLAY="$socket" QT_IM_MODULE=compose dbus-run-session -- bash scripts/with_ci_audio.sh \
+  bash notes/spikes/check_playback_motion.sh build/ux-thirteen/playback wayland
+```
+
+三轮共 18 次切页，主窗口有 154 对匹配的帧请求和回调，每次 8 至 9 对。按单调时钟记录管道读取时间，只统计请求与回调均落在动画期间的配对，排除起始 1 ms 的截断误差。136 个相邻回调间隔中位数 16.683 ms，包含日志管道调度开销。主控 `play-final.log` 复跑 614 条断言通过。合成器公布了 wp_presentation，但未观察到客户端请求反馈，不能从帧回调推断实际呈现时间。私有空输出不覆盖实机出声。
