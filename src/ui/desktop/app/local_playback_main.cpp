@@ -210,8 +210,8 @@ try
 #endif
                                                              dataDirectory,
                                                              std::move(loadPackage)};
-    tone_ferry::ui::desktop::PlaybackViewModel       playback{session};
-    tone_ferry::ui::desktop::LocalPlayback           shell{
+    tone_ferry::ui::desktop::PlaybackViewModel playback{session};
+    tone_ferry::ui::desktop::LocalPlayback     shell{
         session, playback,
         sample ? std::filesystem::path{QFile::encodeName(sample->fileName()).constData()} : std::filesystem::path{}};
     const bool started{run_logged_host_operation(std::clog, HostOperation::Start, [&] { return shell.start(); })};
