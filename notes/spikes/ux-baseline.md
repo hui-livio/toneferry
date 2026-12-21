@@ -2,6 +2,24 @@
 
 2026-12-21，TF-P002，稿件与代码审查基线 `7f05881`。按 [02 行为契约](../../docs/02-UI设计文档.md) 和 [页面稿](../../design/toneferry-page-set-v1.md) 对照。目前已取得首页故障态、测试包空库态与长曲名播放态，UX-01 保持进行中。
 
+## 第八批第四轮交互复验
+
+2026-12-21，对照 `e5a9b3b` 与 `c337740`，按[交互表](../../docs/02-UI设计文档.md#主界面交互动效)和[页面稿](../../design/toneferry-page-set-v1.md)复验。Clang Release、英文界面、Fusion。本地截图位于 `build/ux-fourth/{before,after}`。
+
+- UX-03 桌面（P2）在同名结果中按下方向键预览，输入法预编辑 yin，按 Ctrl+K，再提交“音”。基线只剩“音”，现为“same音”，未启动播放，提交后 Ctrl+K 可全选。使用 Qt 输入事件，真实输入法与中文界面另验。
+- UX-04 资料库（P3）首页和资料库各有一条最近播放时，正常点击移开后基线两处均保留选择，取消按压本就能恢复。现两种操作均无残留选中项，键盘焦点和播放次数保持。对照 recenthomeRecentPlays.png 和 recentlocalRecentPlays.png。
+- UX-05 播放（P3）对照 source.png 和 timing.png，原面板直接显示。现取 75 ms 帧（追加 .mid.png），核对来源从右侧 12 px 入场、退场 40 ms 反向位置连续、关闭动效立即复位、Esc 立即还焦。歌词设置首帧先处理布局事件再检查横向滚动条，960×600、200% 字号另验终态与键盘滚动。初次截图在处理布局前出现横条，未确认实际显示时存在该问题。
+- 导航（P2，主控）首轮全量种子 `3785627972` 在 960 宽深色用例再次出现停止后页面效果仍启用。新用例在透明度通知内同步关闭动效，修改前六组均重启动画。修复后复验三主题、960 与 1280 两种起始宽度。该同步路径可复现相同症状，原偶发失败的具体事件顺序未确定。
+
+```sh
+p="$PWD/build/ux-fourth/after"
+mkdir -p "$p"
+QT_QPA_PLATFORM=offscreen QT_STYLE_OVERRIDE=Fusion \
+TONEFERRY_TEST_SOURCE_CAPTURE="$p/source.png" TONEFERRY_TEST_TIMING_CAPTURE="$p/timing.png" \
+TONEFERRY_TEST_RECENT_CAPTURE="$p/recent" TONEFERRY_TEST_SEARCH_CAPTURE="$p/search" \
+build/release/toneferry_desktop_local_playback_tests 'fullscreen queue panel*,desktop co-selects*,desktop routes share*,desktop search*'
+```
+
 ## 第八批第三轮交互复验
 
 2026-12-21，以 `78fae58` 和第三轮集成树对照 [壳层稿](../../design/svg/toneferry-shell-v1.svg)及 [交互表](../../docs/02-UI设计文档.md#主界面交互动效)。Clang Release，英文、Fusion、offscreen。截图在本地 `build/ux-third/{before,after}`，下列命令复验修改后状态。
