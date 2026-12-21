@@ -1719,9 +1719,25 @@ TEST_CASE("UI-14 route indicator follows activation and retargets in flight", "[
     CAPTURE(width, theme);
     const QTemporaryDir profile;
     REQUIRE(profile.isValid());
-    const fixture::FixtureKey  key{1};
-    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
-                                       std::make_unique<RecordingOutput>(), profile.path().toStdString()};
+    const fixture::FixtureKey key{1};
+    const bool                measurePlayback{qEnvironmentVariableIsSet("TONEFERRY_TEST_ROUTE_PLAYBACK")};
+    if (measurePlayback)
+    {
+        /* en: Fail closed before opening audio if the isolated PipeWire endpoint is absent.
+           zh_CN: 打开音频前检查隔离的 PipeWire 端点，缺失时停止测试。 */
+        const std::filesystem::path socket{qgetenv("TONEFERRY_TEST_PIPEWIRE_SOCKET").toStdString()};
+        REQUIRE(socket.is_absolute());
+        REQUIRE(std::filesystem::is_socket(socket));
+        REQUIRE(socket == std::filesystem::path{qgetenv("PIPEWIRE_RUNTIME_DIR").toStdString()} /
+                              qgetenv("PIPEWIRE_REMOTE").toStdString());
+        REQUIRE(!qEnvironmentVariableIsEmpty("TONEFERRY_TEST_ROUTE_TIMING"));
+        REQUIRE(QPlatformMediaIntegration::audioBackendName() == QLatin1StringView{"PipeWire"});
+    }
+    std::unique_ptr<audio::IAudioOutput> output{std::make_unique<RecordingOutput>()};
+    if (measurePlayback)
+        output = arch::make_qt_audio_output();
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       profile.path().toStdString()};
     desktop::PlaybackViewModel playback{session};
     desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
     REQUIRE(shell.start());
@@ -1780,6 +1796,21 @@ TEST_CASE("UI-14 route indicator follows activation and retargets in flight", "[
             }
         } trace;
 
+        const auto& state{playback.state().snapshot_};
+        const auto* progress{window->findChild<QSlider*>("playbackProgress")};
+        if (measurePlayback)
+        {
+            auto* sample{window->findChild<QPushButton*>("playSample")};
+            REQUIRE((sample && sample->isEnabled() && progress && progress->isVisible()));
+            sample->click();
+            REQUIRE(
+                wait_for([&] { return state.state_ == arch::LocalPlaybackState::Playing && progress->value() > 0; }));
+            REQUIRE(state.queue_.playbackItem_);
+            REQUIRE(progress->value() == static_cast<int>(state.positionMs_));
+            REQUIRE(aligned(home));
+        }
+        const auto item{state.queue_.playbackItem_};
+        const auto before{state.positionMs_};
         trace.samples_.reserve(32);
         QObject::connect(
             motion, &QAbstractAnimation::finished, &trace, [&] { trace.finishedNs_ = trace.timer_.nsecsElapsed(); },
@@ -1792,6 +1823,17 @@ TEST_CASE("UI-14 route indicator follows activation and retargets in flight", "[
         REQUIRE(wait_for([&] { return trace.samples_.back().second == y(); }));
         marker->removeEventFilter(&trace);
         REQUIRE(trace.finishedNs_ > 0);
+        if (measurePlayback)
+        {
+            CAPTURE(before, state.positionMs_, progress->value());
+            REQUIRE(state.state_ == arch::LocalPlaybackState::Playing);
+            REQUIRE(state.queue_.playbackItem_ == item);
+            REQUIRE(state.positionMs_ > before);
+            REQUIRE(progress->isVisible());
+            REQUIRE(progress->value() == static_cast<int>(state.positionMs_));
+            std::println("route width={} theme={} before_ms={} after_ms={} slider_ms={} finished_ns={}", width,
+                         static_cast<int>(theme), before, state.positionMs_, progress->value(), trace.finishedNs_);
+        }
         QFile file{QStringLiteral("%1-%2-%3.csv").arg(prefix).arg(width).arg(static_cast<int>(theme))};
         REQUIRE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
         QByteArray rows{"elapsed_ns,center_y,finished_ns\n"};
