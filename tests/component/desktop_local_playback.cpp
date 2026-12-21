@@ -6344,6 +6344,22 @@ TEST_CASE("fixed output timing loss reports the interruption and never restarts 
     REQUIRE(wait_for([&] { return session.poll().state_ == State::Playing && device.frames_ >= 48'000; }));
     device.consume_ = 48'000;
     REQUIRE(wait_for([&] { return session.poll().positionMs_ == 1000; }));
+    if (queued && error == domain::ErrorCode::AudioDeviceUnavailable && GENERATE(false, true))
+    {
+        /* en: Wait for physical teardown without polling. Shutdown must deliver the pending
+         * interruption and save the confirmed clock before the database closes.
+         * zh_CN: 等待物理输出停止，期间不轮询。关停须在数据库关闭前交付中断并保存已确认的时钟。 */
+        device.failTiming_ = true;
+        REQUIRE(wait_for([&] { return device.stops_ == 1; }));
+        REQUIRE(session.shutdown());
+        arch::LocalPlaybackSession restored{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
+                                            std::make_unique<RecordingOutput>(), profile.path().toStdString()};
+        REQUIRE(restored.start());
+        const auto saved{restored.poll()};
+        REQUIRE(saved.state_ == State::Paused);
+        CHECK(saved.positionMs_ == 1000);
+        return;
+    }
     device.failStop_   = queued && error == domain::ErrorCode::AudioDeviceUnavailable;
     device.failTiming_ = true;
     REQUIRE(wait_for([&] { return session.poll().error_ == error; }));
