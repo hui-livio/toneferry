@@ -49,11 +49,13 @@ public:
         intro->setSpacing(10);
         heroRow->addLayout(intro, 1);
         heroKicker_.setProperty("toneferryMuted", true);
-        heroTitle_.setProperty("toneferryHeadingScale", 2.15);
-        heroTitle_.setWordWrap(true);
+        heroTitle_.setObjectName(QStringLiteral("homeHeroTitle"));
+        heroTitle_.setFluentTypography(Typography::FontRole::TitleLarge);
+        heroTitle_.setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
+        heroTitle_.setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         heroDetail_.setWordWrap(true);
         heroDetail_.setProperty("toneferryMuted", true);
-        for (auto* label : {&heroKicker_, &heroTitle_, &heroDetail_})
+        for (auto* label : std::array<QLabel*, 3>{&heroKicker_, &heroTitle_, &heroDetail_})
         {
             label->setTextFormat(Qt::PlainText);
             intro->addWidget(label);
@@ -147,7 +149,14 @@ public:
     {
         homeMode_ = mode;
         heroKicker_.setText(title.isNull() ? text("YOUR LOCAL MUSIC") : text("CURRENT QUEUE"));
-        heroTitle_.setText(title.isNull() ? text("Listen on your terms") : title);
+        /* en: Keep the introduction wrappable. A filename must not push actions down by growing
+           the card indefinitely. Fluent elides the visible line and retains the full text for hover.
+           zh_CN: 引导语允许换行。文件名不能让卡片无限增高并挤走操作，Fluent 省略可见行并保留悬停全文。 */
+        const auto heading{title.isNull() ? text("Listen on your terms") : title};
+        heroTitle_.setWordWrap(title.isNull());
+        heroTitle_.setTextElideMode(title.isNull() ? Qt::ElideNone : Qt::ElideRight);
+        heroTitle_.setAccessibleName(heading);
+        heroTitle_.setText(heading);
         heroDetail_.setText(mode == HomeAction::ContinueSaved  ? text("Your last track is ready to resume.")
                             : mode == HomeAction::OpenQueue    ? text("Your local queue is ready.")
                             : mode == HomeAction::RetryDisable ? text("Could not disable local playback. Try again.")
@@ -184,7 +193,7 @@ private:
     HomeAction                    homeMode_{HomeAction::OpenFile};
     fluent::basicinput::Button    homeAction_{&page_};
     QLabel                        heroKicker_{&page_};
-    QLabel                        heroTitle_{&page_};
+    fluent::textfields::Label     heroTitle_{&page_};
     QLabel                        heroDetail_{&page_};
     QLabel                        sourceState_{&page_};
     QLabel                        homeRecentLabel_{text("Recent plays"), &page_};

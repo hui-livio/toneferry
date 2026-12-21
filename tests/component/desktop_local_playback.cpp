@@ -47,6 +47,7 @@
 #include <FluentQt/components/layout/Card.h>
 #include <FluentQt/components/layout/Divider.h>
 #include <FluentQt/components/layout/SettingGroup.h>
+#include <FluentQt/components/textfields/Label.h>
 #include <cerrno>
 #include <csignal>
 #include <sqlite3.h>
@@ -1420,6 +1421,67 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
         return session.plugins().local_source_state() == PluginViewState::Disabled;
     }));
     CHECK(cached_files() == 0);
+    REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("UI-14 home keeps a long title accessible on one line", "[desktop-fullscreen-controls]")
+{
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const auto directory{std::filesystem::path{profile.path().toStdString()}};
+    const auto lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    output->manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    auto* hero{window->findChild<fluent::textfields::Label*>(QStringLiteral("homeHeroTitle"))};
+    auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
+    auto* action{window->findChild<QPushButton*>(QStringLiteral("homePrimaryAction"))};
+    auto* scale{window->findChild<QComboBox*>(QStringLiteral("fontScale"))};
+    REQUIRE((hero && open && action && scale));
+    CHECK(hero->wordWrap());
+    const auto name{QStringLiteral("ToneFerry narrow window playback with a long local title ").repeated(2) +
+                    QStringLiteral("01.flac")};
+    const auto file{profile.filePath(name)};
+    REQUIRE(QFile::copy(QStringLiteral(TONE_FERRY_SEEK_FIXTURES "/keyboard_seek.flac"), file));
+    REQUIRE(select_file(*open, file));
+    REQUIRE(wait_for([&] { return hero->text() == name && action->isVisible(); }));
+    for (const int percent : {100, 200})
+    {
+        if (percent == 200)
+        {
+            scale->setFocus();
+            QTest::keyClick(scale, Qt::Key_End);
+            REQUIRE(wait_for([&] { return session.font_scale() == 200 && scale->isEnabled(); }));
+        }
+        for (const int width : {960, 1280, 960})
+        {
+            CAPTURE(percent, width);
+            window->resize(width, 600);
+            QApplication::processEvents();
+            if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_BREAKPOINT_CAPTURE")}; !path.isEmpty())
+                REQUIRE(
+                    window->grab().save(QStringLiteral("%1-home-title-%2-%3.png").arg(path).arg(percent).arg(width)));
+            CHECK_FALSE(hero->wordWrap());
+            CHECK(hero->isTextElided());
+            CHECK(hero->text() == name);
+            auto* accessible{QAccessible::queryAccessibleInterface(hero)};
+            REQUIRE(accessible);
+            CHECK(accessible->text(QAccessible::Name) == name);
+            action->setFocus(Qt::TabFocusReason);
+            REQUIRE(wait_for(
+                [&] { return action->hasFocus() && action->visibleRegion().boundingRect() == action->rect(); }));
+        }
+    }
     REQUIRE(shell.shutdown());
 }
 
