@@ -314,3 +314,32 @@ bash notes/spikes/check_recent_atspi.sh build/ux-eleven/probe
 Fluent-Qt 1.13.5-2，Xvfb 1440×960、Openbox、Fusion，窗口 960×600。首页和资料库各按 Home、Down、Up，独立进程按 PID 查询可见的 Recent plays 列表，两行均为列表项，完整名称依次以 02.flac、01.flac、02.flac 结尾。连续三轮各 131 项断言通过。进程内同时检查焦点、空选择与播放项未变化。跨进程只核对角色和指定行全名，尚未验证语音播报。
 
 前期在 1.13.4-2 直连 XCB 上，三次重复中一次列表失焦，另两次通过。P3 跟踪项为在原生桌面记录活动窗口与焦点变化，确认是否存在外部窗口抢焦。未放宽原断言。负对照给预期文件名追加 .wrong，探针返回 1，组件测试按预期失败。
+
+## 第八批第十二轮交互复验
+
+2026-12-21，集成头 `ccc9756`，Arch、Fluent-Qt 1.13.5-2、Clang Release。记录位于本地 `build/ux-twelve/`。生产代码和依赖关系未变。桌面组件测试、模型测试、模块布局和注释检查共 13 项通过，见 `main/final-ctest.log`。选文件和建议弹窗见[焦点复验](picker-focus.md)。
+
+### UX-06 长曲名与读屏
+
+沿用第十一轮的 probe 编译命令。第一条在空闲的 KDE Wayland 会话运行，第二条需独立的 Orca 51.2 测试环境、Xvfb、xauth 和 Openbox，不加载 Python speechd 或 Spiel。脚本创建临时 HOME 和私有总线。
+
+```sh
+TONEFERRY_TEST_RECENT_PLATFORM=wayland bash notes/spikes/check_recent_atspi.sh build/ux-eleven/probe
+notes/spikes/check_recent_orca.sh build/ux-eleven/probe
+```
+
+直连初测三轮两轮出现失焦，最终三轮各 131 条断言通过，隔离 XCB 复跑也通过。缺少 Wayland 套接字时返回 2。P3 焦点波动仍需关联活动窗口记录。
+
+Orca 启用后，按键可能异步到达。原同步检查两次在 Down 后失败，现按目标行等待，仍核对焦点、空选择和当前播放项。读屏专项在两条历史记录写入后暂停录制替身，避免等待播报时触发超时。集成复跑 135 条断言通过，见 `main/orca.log`。两页 Home 时核对列表名称，Down、Up 分别核对完整的 01.flac、02.flac 播报文本。未验证有声输出。
+
+**P3 数量播报**。AT-SPI 两页均有两行，Orca 首页报 2 项、资料库报 1 项。暂停后仍复现，脚本只断言列表名称和曲名。下一轮对照切页时的对象路径、子项变化事件与可见行，确认数量差异发生在哪一层。
+
+### UI-14 播放中导航
+
+在有 Openbox 的独立 Xvfb 1440×960 会话中，从仓库根运行下列命令。需要 PipeWire、WirePlumber 和 wpctl。未提供私有输出时脚本返回 2。
+
+```sh
+dbus-run-session -- bash scripts/with_ci_audio.sh bash notes/spikes/check_playback_motion.sh
+```
+
+TF-P004 三轮 18 次首页到队列切换，动画完成信号耗时 144.47–160.19 ms。主控在集成头重跑 960、1280 两种宽度和三种主题，614 条断言通过。六次耗时 154.54–157.49 ms，位置从 63 ms 前进到 149 或 213 ms，进度条与快照一致，当前项不变。见 `main/motion-final.log`。Qt 使用私有 PipeWire 空输出，数据不代表合成器呈现时间或实机出声。
