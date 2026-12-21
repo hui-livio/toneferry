@@ -1,6 +1,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#if defined(__linux__)
+#include <sys/resource.h>
+#endif
+
 import std;
 import ToneFerry.Core.Audio;
 import ToneFerry.Core.Domain;
@@ -15,6 +19,46 @@ namespace audio  = tone_ferry::core::audio;
 namespace domain = tone_ferry::core::domain;
 using tone_ferry::platform::ffmpeg::decode_local_flac;
 using tone_ferry::platform::ffmpeg::submit_local_flac;
+
+/* en: Count successful AVIO reads, including rereads after seeks. Preloading the encoded fixture
+   is separate from decoder I/O and only contributes to the process high-water mark.
+   zh_CN: 统计 AVIO 成功读取的字节，包含定位后的重读。预载压缩样本不计入解码器读取量，
+   但会影响测试进程的内存峰值。 */
+class MeasuredInput final : public audio::IByteStream
+{
+public:
+    explicit MeasuredInput(audio::IByteStream& source) : source_{source}
+    {
+    }
+
+    domain::Result<audio::SeekResult> seek(audio::SeekTarget target) override
+    {
+        return source_.seek(target);
+    }
+
+    audio::StreamCapabilities capabilities() const noexcept override
+    {
+        return source_.capabilities();
+    }
+
+    domain::Result<void> cancel() override
+    {
+        return source_.cancel();
+    }
+
+    std::uint64_t bytesRead_{};
+
+private:
+    domain::Result<audio::ReadResult> read_raw(std::span<std::byte> buffer) override
+    {
+        auto result{source_.read(buffer)};
+        if (result)
+            bytesRead_ += result->bytes_;
+        return result;
+    }
+
+    audio::IByteStream& source_;
+};
 
 TEST_CASE("RAL-DEC-01 compares native interleaved S16 against an external reference",
           "[.][offline-acceptance][ral-dec-01]")
@@ -64,7 +108,15 @@ TEST_CASE("RAL-DEC-01 compares native interleaved S16 against an external refere
     std::vector<std::byte>     block;
     std::size_t                frames{};
     std::optional<std::size_t> firstByte;
-    const auto                 collect{[&](audio::PcmFormat format, audio::PcmView pcm) -> audio::Status {
+    const auto*                metrics{std::getenv("TONEFERRY_RAL_METRICS")};
+    const bool                 measure{metrics && std::string_view{metrics} == "1"};
+    MeasuredInput              measured{stream};
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point started{};
+    std::int64_t      firstFrameNs{-1};
+    const auto        collect{[&](audio::PcmFormat format, audio::PcmView pcm) -> audio::Status {
+        if (measure && firstFrameNs < 0 && pcm.frameCount_ != 0)
+            firstFrameNs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started).count();
         REQUIRE(format == expected);
         REQUIRE(pcm.bytes_.size() == pcm.frameCount_ * stride);
         REQUIRE(output.write(reinterpret_cast<const char*>(pcm.bytes_.data()),
@@ -81,7 +133,11 @@ TEST_CASE("RAL-DEC-01 compares native interleaved S16 against an external refere
         frames += pcm.frameCount_;
         return {};
     }};
-    const auto                 decoded{decode_local_flac(stream, {}, collect)};
+    /* en: Time the decoder alone through the first non-empty PCM callback, before reference I/O.
+       zh_CN: 仅测量解码调用至首个非空 PCM 回调的时间，在读取参考数据之前结束计时。 */
+    audio::IByteStream& inputStream{measure ? static_cast<audio::IByteStream&>(measured) : stream};
+    started = Clock::now();
+    const auto decoded{decode_local_flac(inputStream, {}, collect)};
     output.close();
     REQUIRE(output);
     if (!firstByte && frames * stride < referenceBytes)
@@ -90,6 +146,17 @@ TEST_CASE("RAL-DEC-01 compares native interleaved S16 against an external refere
         "RAL-DEC-01 rate={} channels={} frames={} reference_frames={} first_diff_frame={} first_diff_channel={}", rate,
         channels, frames, referenceBytes / stride, firstByte ? static_cast<std::int64_t>(*firstByte / stride) : -1,
         firstByte ? static_cast<int>(*firstByte % stride / 2) : -1);
+    if (measure)
+    {
+#if defined(__linux__)
+        rusage usage{};
+        REQUIRE(getrusage(RUSAGE_SELF, &usage) == 0);
+        std::println("RAL-DEC-02 read_bytes={} first_frame_ns={} peak_rss_kib={} reason={}", measured.bytesRead_,
+                     firstFrameNs, usage.ru_maxrss, decoded ? "ok" : decoded.error().messageKey_);
+#else
+        FAIL("RAL-DEC-02 process peak RSS requires Linux");
+#endif
+    }
     INFO((decoded ? "Decoded FLAC" : decoded.error().messageKey_));
     REQUIRE(decoded);
     REQUIRE(frames > 0);

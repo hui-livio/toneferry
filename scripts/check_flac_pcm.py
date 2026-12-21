@@ -40,7 +40,9 @@ def samples(root: Path) -> list[Path]:
     return paths
 
 
-def compare(binary: Path, source: Path, folder: Path, label: str) -> str:
+def compare(
+    binary: Path, source: Path, folder: Path, label: str, *, metrics: bool = False
+) -> str:
     reference = folder / "reference.s16le"
     output = folder / "decoded.s16le"
     if label == "known-stereo":
@@ -96,6 +98,7 @@ def compare(binary: Path, source: Path, folder: Path, label: str) -> str:
         digest = hashlib.file_digest(data, "sha256").hexdigest()
     env = dict(
         os.environ,
+        TONEFERRY_RAL_METRICS="1" if metrics else "0",
         TONEFERRY_RAL_INPUT=str(source),
         TONEFERRY_RAL_REFERENCE=str(reference),
         TONEFERRY_RAL_OUTPUT=str(output),
