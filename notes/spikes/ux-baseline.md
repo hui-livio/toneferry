@@ -2,6 +2,26 @@
 
 2026-12-21，TF-P002，稿件与代码审查基线 `7f05881`。按 [02 行为契约](../../docs/02-UI设计文档.md) 和 [页面稿](../../design/toneferry-page-set-v1.md) 对照。目前已取得首页故障态、测试包空库态与长曲名播放态，UX-01 保持进行中。
 
+## 第八批第九轮交互复验
+
+2026-12-21，`dev@038338e`。本地日志位于 `build/ux-ninth/`。Release 桌面与架构 13/13 通过（`ctest.log`），重建 PipeWire 桌面及测试目标后 4/4 通过（`audio/current.log`）。
+
+### UX-03 真实候选
+
+[输入法专项](check_search_ime.sh)使用 Xvfb、xauth、Openbox、独立 D-Bus、Fcitx5、Qt 6 输入法插件、Rime 的 luna_pinyin_simp、xdotool、xclip 和 FFmpeg。脚本在临时用户目录和独立 X 服务器内发送按键并读取剪贴板。使用带测试签名本地音源的安装目录，按以下方式在仓库根复跑，私有音频脚本需要 PipeWire、WirePlumber 与 wpctl。
+
+```sh
+dbus-run-session -- bash scripts/with_ci_audio.sh bash notes/spikes/check_search_ime.sh     build/ux-ninth/install/bin/toneferry_desktop
+```
+
+Ctrl+K 聚焦，键入 seed 并读回。切到 Rime 后追加 yin，检查 before.png 的候选窗。按 Esc 后 after.png 只保留 seed，剪贴板读回相同。清空后键入 yinyue，candidates.png 首选为“音乐”，空格提交后读回“音乐”。首次探测中引擎名称先于新配置初始化完成，脚本为初始化预留两秒，慢机仍需结合截图确认。最终两轮分别见 `verify-1.log` 和 `verify-2.log`，均核对三张截图，应用启动和关停均为 Ok。未覆盖原生 Wayland 或直连 WSLg XCB 的选文件还焦。
+
+### UX-04 与设备输出
+
+两首曲目的公共前缀为 210 个字符，实测宽度超过两个列表的视口。测试以完整文件名为基准，检查首页与资料库两行可区分，Home、下、上键定位后的 QAccessible 名称与原文件名一致，未改变选中状态与播放次数。沿用 Fluent ListView 的只读模式，未进行读屏软件听测。
+
+音频回归使用私有空输出，检查 Qt 缓冲与 PipeWire 无设备、暂停及停止、固定路由移除行为。安装包使用测试音源签名；实体设备与正式签名仍待验。
+
 ## 第八批第八轮交互复验
 
 2026-12-21，沿用第七轮工作区，Clang Release、Fusion。日志位于本地 `build/ux-eighth/`，相关桌面及架构 CTest 13/13 通过。
