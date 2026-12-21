@@ -9,6 +9,7 @@ module;
 #include <QPushButton>
 #include <QScrollArea>
 #include <QStringListModel>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <FluentQt/components/basicinput/Button.h>
 #include <FluentQt/components/collections/ListView.h>
@@ -142,6 +143,7 @@ public:
         fontScaleStatus_.setFocusPolicy(Qt::ClickFocus);
         fontScaleStatus_.hide();
         home->addStretch();
+        scroll_ = scroll;
         scroll->viewport()->installEventFilter(this);
     }
 
@@ -229,10 +231,19 @@ private:
                 heroTitle_.setFluentTypography(compact ? Typography::FontRole::Subtitle
                                                        : Typography::FontRole::TitleLarge);
             }
+            /* en: Reflow can move an already focused action without emitting focusChanged.
+               Check the current focus after the viewport has applied its new layout.
+               zh_CN: 重排可能移动已聚焦的操作而不触发焦点变化。等视口应用新布局后再检查当前焦点。 */
+            QTimer::singleShot(0, scroll_, [scroll = scroll_] {
+                auto* focus{QApplication::focusWidget()};
+                if (focus && scroll->widget()->isAncestorOf(focus))
+                    scroll->ensureWidgetVisible(focus, 0, 8);
+            });
         }
         return QObject::eventFilter(watched, event);
     }
 
+    QScrollArea*                  scroll_{};
     QLabel*                       pageTitle_{};
     QLabel*                       heroArtwork_{};
     HomeAction                    homeMode_{HomeAction::OpenFile};
