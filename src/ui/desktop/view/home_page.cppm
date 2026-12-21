@@ -7,13 +7,14 @@ import ToneFerry.UI.Desktop.ViewTypes;
 
 export namespace tone_ferry::ui::desktop::view_detail
 {
-/** en: The shell owns all references. Home actions execute synchronously on the UI thread.
-    zh_CN: 由窗口持有全部借用对象。首页操作在 UI 线程同步执行。 */
+/** en: The shell owns all references. The page manages the sample button accent.
+    Home actions execute synchronously on the UI thread.
+    zh_CN: 由窗口持有全部借用对象。页面管理样例按钮的强调样式。首页操作在 UI 线程同步执行。 */
 struct HomeHost
 {
     QWidget&                        page_;
     QPushButton&                    open_;
-    QPushButton&                    playSample_;
+    fluent::basicinput::Button&     playSample_;
     QPushButton&                    toggle_;
     QPushButton&                    libraryButton_;
     QLabel&                         fontScaleLabel_;

@@ -77,6 +77,7 @@ public:
         heroActions->addStretch(1);
         intro->addLayout(heroActions);
         accent_button(homeAction_);
+        accent_button(playSample_);
 
         auto* heroArtwork{new QLabel{hero}};
         heroArtwork->setPixmap(QPixmap{QStringLiteral(":/toneferry/assets/branding/toneferry-icon-preview.png")}.scaled(
@@ -157,7 +158,6 @@ public:
 
     void render(HomeAction mode, const QString& title, bool pending) override
     {
-        homeMode_ = mode;
         heroKicker_.setText(title.isNull() ? text("YOUR LOCAL MUSIC") : text("CURRENT QUEUE"));
         /* en: Keep the introduction wrappable. A filename must not push actions down by growing
            the card indefinitely. Fluent elides the visible line and retains the full text for hover.
@@ -176,7 +176,14 @@ public:
                                 : text("Open a FLAC file or try the bundled sample. No internet required."));
 
         homeAction_.setEnabled(!pending);
-        homeAction_.setVisible(mode != HomeAction::OpenFile);
+        /* en: Keep one accent when a queue or source action takes precedence.
+           Restyle the existing sample button to preserve keyboard focus and tab order.
+           zh_CN: 队列或音源操作优先时只保留一个强调按钮。沿用样例按钮以保留键盘焦点和 Tab 顺序。 */
+        const bool samplePrimary{mode == HomeAction::OpenFile};
+        if (samplePrimary != (homeMode_ == HomeAction::OpenFile))
+            accent_button(playSample_, samplePrimary);
+        homeMode_ = mode;
+        homeAction_.setVisible(!samplePrimary);
         switch (mode)
         {
         case HomeAction::ContinueSaved:
