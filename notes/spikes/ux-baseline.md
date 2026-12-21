@@ -2,6 +2,19 @@
 
 2026-12-21，TF-P002，稿件与代码审查基线 `7f05881`。按 [02 行为契约](../../docs/02-UI设计文档.md) 和 [页面稿](../../design/toneferry-page-set-v1.md) 对照。目前已取得首页故障态、测试包空库态与长曲名播放态，UX-01 保持进行中。
 
+## 第八批第二轮交互复验
+
+2026-12-21，Clang Release，英文离屏。对照 `49ebd4c`，在 `8030dfe` 复跑以下命令。5 项 5847 条断言通过。首页 960×600、200% 回顶后两个操作完整可见。搜索、队列在入场 75 ms 取帧，另验同名结果高亮和播放态。离屏截图不证明原生帧率或读屏效果。
+
+```sh
+d="$PWD/build/ux-motion/after"
+mkdir -p "$d"
+QT_QPA_PLATFORM=offscreen QT_STYLE_OVERRIDE=Fusion \
+TONEFERRY_TEST_QUEUE_CAPTURE="$d/queue.png" TONEFERRY_TEST_SEARCH_CAPTURE="$d/search" \
+TONEFERRY_TEST_BREAKPOINT_CAPTURE="$d/home" build/release/toneferry_desktop_local_playback_tests \
+  'UI-14 keeps navigation*,UI-14 home keeps*,fullscreen queue panel*,desktop search refreshes*,UI-18 preserves*'
+```
+
 ## 已采集的生产 Qt 窗口
 
 在仓库根运行，参数可指向其他工作树已有的 Release 文件。
