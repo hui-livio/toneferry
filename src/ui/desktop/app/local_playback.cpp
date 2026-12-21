@@ -549,7 +549,6 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
     pages_.setTabVisible(pages_.indexOf(&library_->widget()), false);
     pages_.tabBar()->hide();
     routes_->setup_workspace(shell, queue_->widget(), library_->widget(), settings_->widget());
-    accent_button(playSample_);
     accent_button(pause_);
     settings_->setup_settings();
     library_->setup_library();
@@ -628,7 +627,7 @@ void LocalPlaybackView::bind_picker()
 void LocalPlaybackView::set_playback_title(const QString& title)
 {
     const auto display{title.isEmpty() ? text("No track playing") : title};
-    bar_->set_title(display);
+    bar_->set_title(display, !title.isEmpty());
     stage_->set_title(display, !title.isEmpty());
 }
 

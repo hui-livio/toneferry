@@ -3,6 +3,7 @@ module;
 #include <QActionGroup>
 #include <QApplication>
 #include <QFrame>
+#include <QGraphicsOpacityEffect>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QJsonObject>
@@ -10,12 +11,12 @@ module;
 #include <QLabel>
 #include <QPainter>
 #include <QPainterPath>
-#include <QPropertyAnimation>
 #include <QShortcut>
 #include <QStandardItemModel>
 #include <QStyleHints>
 #include <QTabWidget>
 #include <QVBoxLayout>
+#include <QVariantAnimation>
 #include <FluentQt/components/basicinput/Button.h>
 #include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/layout/Divider.h>
@@ -24,6 +25,7 @@ module;
 #include <FluentQt/components/textfields/Label.h>
 #include <FluentQt/components/windowing/TitleBar.h>
 #include <FluentQt/components/windowing/Window.h>
+#include <FluentQt/design/Animation.h>
 #include <FluentQt/design/IconCatalog.h>
 
 module ToneFerry.UI.Desktop.Workspace;
@@ -96,6 +98,7 @@ public:
 private:
     void setup_search();
     void position_indicator(bool animate);
+    void render_transition(qreal progress);
     bool eventFilter(QObject* watched, QEvent* event) override;
     QFrame                    shellHeader_{&window_};
     fluent::textfields::Label brand_{QStringLiteral("ToneFerry"), &shellHeader_};
@@ -106,15 +109,28 @@ private:
     QPushButton&              navSettings_{*make_route_button(text("Settings"), &navigation_)};
     QPushButton&              navSourceSettings_{*make_route_button(text("Manage sources"), &navigation_)};
     QFrame                    indicator_{&navigation_};
-    QPropertyAnimation        slide_{&indicator_, "pos", &indicator_};
-    QPushButton*              selected_{};
-    ShellButton               skin_{&shellHeader_};
-    std::array<QAction*, 4>   themeActions_{};
-    Qt::ColorScheme           systemScheme_{Qt::ColorScheme::Unknown};
-    QLineEdit*                searchField_{};
-    QWidget*                  queueSection_{};
-    QWidget*                  libraryPage_{};
-    QWidget*                  settingsPage_{};
+
+    struct RowFill
+    {
+        QPushButton*            button_;
+        QFrame*                 layer_;
+        QGraphicsOpacityEffect* opacity_;
+        qreal                   from_{};
+    };
+
+    std::vector<RowFill>    fills_;
+    QGraphicsOpacityEffect* pageOpacity_{};
+    QVariantAnimation       slide_{&indicator_};
+    QPoint                  origin_{};
+    QPoint                  destination_{};
+    QPushButton*            selected_{};
+    ShellButton             skin_{&shellHeader_};
+    std::array<QAction*, 4> themeActions_{};
+    Qt::ColorScheme         systemScheme_{Qt::ColorScheme::Unknown};
+    QLineEdit*              searchField_{};
+    QWidget*                queueSection_{};
+    QWidget*                libraryPage_{};
+    QWidget*                settingsPage_{};
 };
 
 void WorkspaceView::update_fonts()
@@ -495,7 +511,14 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
     indicator_.setAttribute(Qt::WA_TransparentForMouseEvents);
     indicator_.hide();
     slide_.setObjectName(QStringLiteral("routeSelectionMotion"));
-    slide_.setEasingCurve(QEasingCurve::OutCubic);
+    slide_.setEasingCurve(Animation::getEasing(Animation::EasingType::Decelerate));
+    slide_.setStartValue(0.0);
+    slide_.setEndValue(1.0);
+    connect(&slide_, &QVariantAnimation::valueChanged, this,
+            [this](const QVariant& value) { render_transition(value.toReal()); });
+    pageOpacity_ = new QGraphicsOpacityEffect{&pages_};
+    pageOpacity_->setEnabled(false);
+    pages_.setGraphicsEffect(pageOpacity_);
     connect(&fluent::MotionPolicy::instance(), &fluent::MotionPolicy::modeChanged, this,
             [this] { position_indicator(false); });
     auto* nav{new QVBoxLayout{&navigation_}};
@@ -511,6 +534,17 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
     {
         button->setProperty("toneferryRoute", true);
         button->setCheckable(true);
+        /* en: Animate the fill behind the row, leaving the icon, focus ring and input target intact.
+           zh_CN: 仅过渡行后方的底色层，图标、焦点框和输入目标保持不变。 */
+        auto* fill{new QFrame{&navigation_}};
+        fill->setObjectName(QStringLiteral("routeSelectionFill"));
+        fill->setAttribute(Qt::WA_TransparentForMouseEvents);
+        fill->lower();
+        fill->hide();
+        auto* opacity{new QGraphicsOpacityEffect{fill}};
+        opacity->setOpacity(0.0);
+        fill->setGraphicsEffect(opacity);
+        fills_.push_back({button, fill, opacity});
         /* en: Auto-exclusive buttons share one Tab stop. Let the current route own selection
            so each visible destination remains independently reachable by keyboard.
            zh_CN: 自动互斥按钮共用一个 Tab 停靠点。由当前路由决定选中状态，让每个可见入口都能独立聚焦。 */
@@ -604,24 +638,50 @@ void WorkspaceView::position_indicator(bool animate)
     /* en: Stop at the displayed position before retargeting. Old coordinates expire on reflow.
        zh_CN: 改换目标前停在当前显示位置。重排后旧坐标失效。 */
     slide_.stop();
+    pageOpacity_->setEnabled(false);
     if (!selected_ || !selected_->isVisible())
     {
         indicator_.hide();
+        for (const auto& fill : fills_)
+            fill.layer_->hide();
         return;
     }
-    const auto   row{selected_->geometry()};
-    const QPoint target{row.left() + 3, row.center().y() - indicator_.rect().center().y()};
-    const int    duration{fluent::MotionPolicy::instance().resolvedDuration(150, animate && indicator_.isVisible())};
-    if (duration == 0 || indicator_.pos() == target)
+    for (auto& fill : fills_)
     {
-        indicator_.move(target);
+        fill.from_ = fill.opacity_->opacity();
+        fill.layer_->setGeometry(fill.button_->geometry());
+    }
+    const auto row{selected_->geometry()};
+    origin_      = indicator_.pos();
+    destination_ = QPoint{row.left() + 3, row.center().y() - indicator_.rect().center().y()};
+    const int duration{fluent::MotionPolicy::instance().resolvedDuration(Animation::Duration::Fast,
+                                                                         animate && indicator_.isVisible())};
+    if (duration == 0 || origin_ == destination_)
+    {
+        render_transition(1.0);
         indicator_.show();
         return;
     }
     slide_.setDuration(duration);
-    slide_.setStartValue(indicator_.pos());
-    slide_.setEndValue(target);
+    render_transition(0.0);
     slide_.start();
+}
+
+void WorkspaceView::render_transition(qreal progress)
+{
+    /* en: A single clock drives all visual changes. Navigation has already committed; no
+       completion callback can activate a stale page. Keep focused content fully legible.
+       zh_CN: 同一时钟驱动所有视觉变化。路由已经提交，不由结束回调激活旧页面。聚焦内容保持清晰。 */
+    indicator_.move(origin_ + (destination_ - origin_) * progress);
+    for (const auto& fill : fills_)
+    {
+        const qreal opacity{std::lerp(fill.from_, fill.button_ == selected_ ? 1.0 : 0.0, progress)};
+        fill.opacity_->setOpacity(opacity);
+        fill.layer_->setVisible(opacity > 0 && fill.button_->isVisible());
+    }
+    pageOpacity_->setOpacity(0.8 + 0.2 * progress);
+    pageOpacity_->setEnabled(progress < 1.0 && appearance_.theme_ != domain::AppearanceTheme::HighContrast &&
+                             !appearance_.accessibilityMode_ && !pages_.isAncestorOf(QApplication::focusWidget()));
 }
 
 void WorkspaceView::refresh_navigation()

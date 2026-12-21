@@ -258,8 +258,10 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVis
     style +=
         QStringLiteral(
             "QFrame#workspaceNavigation QPushButton[toneferryRoute=\"true\"] { color:%1; }"
-            "QFrame#workspaceNavigation QPushButton[toneferryRoute=\"true\"]:checked { background:%2; border-left:1px "
+            "QFrame#workspaceNavigation QPushButton[toneferryRoute=\"true\"]:checked { background:transparent; "
+            "border-left:1px "
             "solid transparent; color:%4; }"
+            "QFrame#routeSelectionFill { background:%2; border:0; border-radius:8px; }"
             "QFrame#routeSelectionIndicator { background:%3; border:0; border-radius:1px; }"
             "QWidget#localPlaybackWindow[accessibilityMode=\"true\"] QPushButton[toneferryRoute=\"true\"]:focus { "
             "border:2px solid %5; }"
