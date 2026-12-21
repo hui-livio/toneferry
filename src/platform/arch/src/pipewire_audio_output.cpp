@@ -1,7 +1,10 @@
 module;
 
+#include <pipewire/extensions/metadata.h>
 #include <pipewire/pipewire.h>
 #include <spa/param/audio/format-utils.h>
+#include <spa/utils/json.h>
+#include <spa/utils/string.h>
 
 module ToneFerry.Platform.Arch.PipeWireAudioOutput;
 
@@ -56,6 +59,217 @@ template <typename Sample> void scale(std::span<std::byte> bytes, float gain) no
     }
 }
 
+/* en: All registry changes and link checks run under the playback loop lock.
+   zh_CN: 注册表变化和链接核对都在播放循环锁保护下执行。 */
+class Graph
+{
+    struct Sink
+    {
+        audio::OutputDeviceView device_;
+        std::string             serial_;
+    };
+
+public:
+    Graph(pw_thread_loop* loop, std::atomic_bool& lost) : loop_{loop}, lost_{lost}
+    {
+        coreEvents_.version = PW_VERSION_CORE_EVENTS;
+        coreEvents_.done    = [](void* data, std::uint32_t id, int seq) noexcept {
+            auto& graph{*static_cast<Graph*>(data)};
+            if (id == PW_ID_CORE && seq == graph.sequence_)
+            {
+                graph.done_ = true;
+                pw_thread_loop_signal(graph.loop_, false);
+            }
+        };
+        coreEvents_.error = [](void* data, std::uint32_t id, int, int, const char*) noexcept {
+            if (id == PW_ID_CORE)
+                static_cast<Graph*>(data)->fail();
+        };
+        registryEvents_.version = PW_VERSION_REGISTRY_EVENTS;
+        registryEvents_.global  = [](void* data, std::uint32_t id, std::uint32_t, const char* type,
+                                     std::uint32_t version, const spa_dict* props) noexcept {
+            auto& graph{*static_cast<Graph*>(data)};
+            try
+            {
+                if (props)
+                    graph.add(id, type, version, props);
+            }
+            catch (...)
+            {
+                graph.fail();
+            }
+        };
+        registryEvents_.global_remove = [](void* data, std::uint32_t id) noexcept {
+            auto& graph{*static_cast<Graph*>(data)};
+            if (id == graph.fixed_)
+                graph.fail();
+            graph.sinks_.erase(id);
+            graph.links_.erase(id);
+        };
+        metadataEvents_.version  = PW_VERSION_METADATA_EVENTS;
+        metadataEvents_.property = [](void* data, std::uint32_t subject, const char* key, const char*,
+                                      const char* value) noexcept {
+            if (subject == PW_ID_CORE && (!key || std::string_view{key} == "default.audio.sink"))
+            {
+                auto& name{static_cast<Graph*>(data)->defaultName_};
+                if (!key || !value ||
+                    spa_json_str_object_find(value, std::strlen(value), "name", name.data(), name.size()) <= 0)
+                    name.front() = 0;
+            }
+            return 0;
+        };
+    }
+
+    Graph(const Graph&)            = delete;
+    Graph& operator=(const Graph&) = delete;
+
+    ~Graph()
+    {
+        if (metadata_)
+            pw_proxy_destroy(reinterpret_cast<pw_proxy*>(metadata_));
+        if (registry_)
+            pw_proxy_destroy(reinterpret_cast<pw_proxy*>(registry_));
+        if (core_)
+            pw_core_disconnect(core_);
+        if (context_)
+            pw_context_destroy(context_);
+    }
+
+    bool discover(timespec& deadline)
+    {
+        context_ = pw_context_new(pw_thread_loop_get_loop(loop_), nullptr, 0);
+        if (!context_ || !(core_ = pw_context_connect(context_, nullptr, 0)))
+            return false;
+        pw_core_add_listener(core_, &coreHook_, &coreEvents_, this);
+        registry_ = pw_core_get_registry(core_, PW_VERSION_REGISTRY, 0);
+        if (!registry_ || pw_registry_add_listener(registry_, &registryHook_, &registryEvents_, this) < 0)
+            return false;
+        /* en: The metadata subscription is created in the first round. Its initial values arrive in the second.
+           zh_CN: 第一轮在发现元数据时订阅，第二轮等待初始值送达。 */
+        return sync(deadline) && sync(deadline);
+    }
+
+    audio::DeviceList devices() const
+    {
+        audio::DeviceList result;
+        for (const auto& [id, sink] : sinks_)
+        {
+            result.push_back(sink.device_);
+            result.back().isSystemDefault_ = sink.device_.deviceId_ == defaultName_.data();
+        }
+        return result;
+    }
+
+    bool pin(const std::string& name, pw_properties* props)
+    {
+        /* en: Resolve a stable name to a unique live serial so a replacement cannot inherit the route.
+           zh_CN: 将稳定名称解析到本次唯一的存活序列号，避免同名替代设备继承路由。 */
+        for (const auto& [id, sink] : sinks_)
+        {
+            if (sink.device_.deviceId_ != name)
+                continue;
+            if (fixed_ != PW_ID_ANY || sink.serial_.empty())
+                return false;
+            fixed_ = id;
+            if (pw_properties_set(props, PW_KEY_TARGET_OBJECT, sink.serial_.c_str()) < 0)
+                return false;
+        }
+        return fixed_ != PW_ID_ANY && pw_properties_set(props, "node.dont-fallback", "true") >= 0 &&
+               pw_properties_set(props, PW_KEY_NODE_DONT_RECONNECT, "true") >= 0 &&
+               pw_properties_set(props, "node.dont-move", "true") >= 0;
+    }
+
+    bool verify(std::uint32_t source, timespec& deadline, std::string& name)
+    {
+        if (source == PW_ID_ANY || !sync(deadline))
+            return false;
+        source_ = source;
+        for (const auto& [id, link] : links_)
+        {
+            if (link.first != source)
+                continue;
+            if (fixed_ != PW_ID_ANY && link.second != fixed_)
+                return false;
+            if (auto target{sinks_.find(link.second)}; target != sinks_.end())
+                name = target->second.device_.displayName_;
+        }
+        return fixed_ == PW_ID_ANY || !name.empty();
+    }
+
+private:
+    void fail() noexcept
+    {
+        lost_.store(true);
+        pw_thread_loop_signal(loop_, false);
+    }
+
+    bool sync(timespec& deadline)
+    {
+        done_     = false;
+        sequence_ = pw_core_sync(core_, PW_ID_CORE, sequence_);
+        if (sequence_ < 0)
+            return false;
+        while (!done_ && !lost_.load())
+            if (pw_thread_loop_timed_wait_full(loop_, &deadline) < 0)
+                return false;
+        return !lost_.load();
+    }
+
+    void add(std::uint32_t id, std::string_view type, std::uint32_t version, const spa_dict* props)
+    {
+        const auto get{[props](const char* key) {
+            const char* value{spa_dict_lookup(props, key)};
+            return value ? value : "";
+        }};
+        if (type == PW_TYPE_INTERFACE_Node && std::string_view{get(PW_KEY_MEDIA_CLASS)} == "Audio/Sink")
+        {
+            const auto* name{get(PW_KEY_NODE_NAME)};
+            const auto* description{get(PW_KEY_NODE_DESCRIPTION)};
+            if (*name)
+                sinks_[id] = Sink{
+                    {name, *description ? description : name, false},
+                    get(PW_KEY_OBJECT_SERIAL)
+                };
+        }
+        else if (type == PW_TYPE_INTERFACE_Metadata && !metadata_ &&
+                 std::string_view{get(PW_KEY_METADATA_NAME)} == "default")
+        {
+            metadata_ = static_cast<pw_metadata*>(pw_registry_bind(
+                registry_, id, PW_TYPE_INTERFACE_Metadata, std::min<std::uint32_t>(version, PW_VERSION_METADATA), 0));
+            if (metadata_)
+                pw_metadata_add_listener(metadata_, &metadataHook_, &metadataEvents_, this);
+        }
+        else if (type == PW_TYPE_INTERFACE_Link)
+        {
+            std::uint32_t source{}, target{};
+            if (!spa_atou32(get(PW_KEY_LINK_OUTPUT_NODE), &source, 10) ||
+                !spa_atou32(get(PW_KEY_LINK_INPUT_NODE), &target, 10))
+                return;
+            if (fixed_ != PW_ID_ANY && source == source_ && target != fixed_)
+                fail();
+            links_[id] = {source, target};
+        }
+    }
+
+    pw_thread_loop*                                                  loop_;
+    std::atomic_bool&                                                lost_;
+    pw_context*                                                      context_{};
+    pw_core*                                                         core_{};
+    pw_registry*                                                     registry_{};
+    pw_metadata*                                                     metadata_{};
+    pw_core_events                                                   coreEvents_{};
+    pw_registry_events                                               registryEvents_{};
+    pw_metadata_events                                               metadataEvents_{};
+    spa_hook                                                         coreHook_{}, registryHook_{}, metadataHook_{};
+    int                                                              sequence_{};
+    bool                                                             done_{};
+    std::uint32_t                                                    fixed_{PW_ID_ANY};
+    std::uint32_t                                                    source_{PW_ID_ANY};
+    std::array<char, 1024>                                           defaultName_{};
+    std::map<std::uint32_t, Sink>                                    sinks_;
+    std::map<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>> links_;
+};
+
 class PipeWireOutput final : public audio::IAudioOutput
 {
 public:
@@ -81,21 +295,40 @@ public:
 
     audio::DeviceList enumerate_devices() const override
     {
-        return {};
+        PipeWireOutput snapshot;
+        snapshot.loop_.reset(pw_thread_loop_new("toneferry-devices", nullptr));
+        if (!snapshot.loop_ || pw_thread_loop_start(snapshot.loop_.get()) < 0)
+            return {};
+        snapshot.started_ = true;
+        LoopGuard guard{snapshot.loop_.get()};
+        timespec  deadline{};
+        auto&     graph{snapshot.graph_.emplace(snapshot.loop_.get(), snapshot.lost_)};
+        if (pw_thread_loop_get_time(snapshot.loop_.get(), &deadline, 2'000'000'000) < 0 || !graph.discover(deadline))
+            return {};
+        return graph.devices();
     }
 
     audio::OptionalDevice default_device() const override
     {
+        for (auto& device : enumerate_devices())
+            if (device.isSystemDefault_)
+                return device;
         return {};
+    }
+
+    std::string opened_device_name() const override
+    {
+        return openedName_;
     }
 
     domain::Result<audio::PcmFormat> open(audio::DeviceSelection selection, audio::PcmFormat requested) override
     {
         if (state_.is_open())
             return OutputState::invalid_state();
-        if (selection.mode_ == audio::DeviceRouteMode::Fixed)
-            return audio::detail::error(domain::ErrorCode::Unsupported, "audio.fixed_route_unsupported");
-        if (selection.mode_ != audio::DeviceRouteMode::FollowSystemDefault)
+        const bool fixed{selection.mode_ == audio::DeviceRouteMode::Fixed};
+        if (fixed && (selection.deviceId_.empty() || selection.deviceId_.contains('\0')))
+            return audio::detail::error(domain::ErrorCode::InvalidArgument, "audio.invalid_device_id");
+        if (!fixed && selection.mode_ != audio::DeviceRouteMode::FollowSystemDefault)
             return audio::detail::error(domain::ErrorCode::InvalidArgument, "audio.invalid_route_mode");
         if (!std::in_range<int>(requested.sampleRate_))
             return audio::detail::error(domain::ErrorCode::InvalidArgument, "audio.invalid_pcm_format");
@@ -103,7 +336,8 @@ public:
         if (!result)
             return result;
         loop_.reset(pw_thread_loop_new("toneferry-output", nullptr));
-        if (!loop_ || !(started_ = pw_thread_loop_start(loop_.get()) >= 0) || !connect_stream(requested))
+        if (!loop_ || !(started_ = pw_thread_loop_start(loop_.get()) >= 0) ||
+            !connect_stream(requested, fixed ? &selection.deviceId_ : nullptr))
         {
             close();
             return unavailable();
@@ -178,6 +412,8 @@ public:
             pw_thread_loop_stop(loop_.get());
         started_ = false;
         stream_.reset();
+        graph_.reset();
+        openedName_.clear();
         loop_.reset();
         buffer_.reset();
         state_.close();
@@ -194,13 +430,22 @@ public:
     }
 
 private:
-    bool connect_stream(audio::PcmFormat format)
+    bool connect_stream(audio::PcmFormat format, const std::string* fixed)
     {
         LoopGuard guard{loop_.get()};
+        timespec  deadline{};
+        auto&     graph{graph_.emplace(loop_.get(), lost_)};
+        if (pw_thread_loop_get_time(loop_.get(), &deadline, 2'000'000'000) < 0 || !graph.discover(deadline))
+            return false;
         auto* props{pw_properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Playback", PW_KEY_MEDIA_ROLE,
                                       "Music", nullptr)};
         if (!props)
             return false;
+        if (fixed && !graph.pin(*fixed, props))
+        {
+            pw_properties_free(props);
+            return false;
+        }
         stream_.reset(pw_stream_new_simple(pw_thread_loop_get_loop(loop_.get()), "ToneFerry", props, &events_, this));
         if (!stream_)
             return false;
@@ -220,16 +465,15 @@ private:
            zh_CN: 不启用 RT_PROCESS，回调与控制共用循环锁。未连接的节点也能进入 PAUSED，
            因此确认进入 STREAMING 后才接受默认路由。 */
         constexpr auto flags{static_cast<pw_stream_flags>(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS)};
-        timespec       deadline{};
-        if (!pod || pw_thread_loop_get_time(loop_.get(), &deadline, 2'000'000'000) < 0 ||
-            pw_stream_connect(stream_.get(), PW_DIRECTION_OUTPUT, PW_ID_ANY, flags, &pod, 1) < 0)
+        if (!pod || pw_stream_connect(stream_.get(), PW_DIRECTION_OUTPUT, PW_ID_ANY, flags, &pod, 1) < 0)
             return false;
         while (!streaming_ && !lost_.load())
         {
             if (pw_thread_loop_timed_wait_full(loop_.get(), &deadline) < 0)
                 return false;
         }
-        return !lost_.load() && pw_stream_set_active(stream_.get(), false) >= 0;
+        return !lost_.load() && graph.verify(pw_stream_get_node_id(stream_.get()), deadline, openedName_) &&
+               pw_stream_set_active(stream_.get(), false) >= 0;
     }
 
     void process() noexcept
@@ -270,6 +514,8 @@ private:
             lost_.store(true);
     }
 
+    std::optional<Graph>                                               graph_;
+    std::string                                                        openedName_;
     OutputState                                                        state_;
     pw_stream_events                                                   events_{};
     std::unique_ptr<pw_thread_loop, decltype(&pw_thread_loop_destroy)> loop_{nullptr, pw_thread_loop_destroy};
