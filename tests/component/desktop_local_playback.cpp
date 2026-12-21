@@ -3910,16 +3910,22 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
     auto* openLibrary{window->findChild<QPushButton*>("openLocalLibrary")};
     auto* open{window->findChild<QPushButton*>("openLocalFile")};
     REQUIRE((home && library && openLibrary && open));
+    /* en: Only the suffix distinguishes the tracks. Keep the shared prefix wider than either
+       viewport and compare accessible names against the files, independent of model truncation.
+       zh_CN: 仅后缀能区分两首歌。公共前缀宽于两个视口，用原文件名独立核对无障碍名称，防止模型也被截断。 */
+    window->resize(960, 600);
+    const auto        prefix{QStringLiteral("ToneFerry concert recording - ").repeated(7)};
+    const QStringList names{prefix + QStringLiteral("01.flac"), prefix + QStringLiteral("02.flac")};
     /* en: Use the window command so it starts the session pump. Wait for each history receipt
        before opening the next track to keep the first row observable.
        zh_CN: 通过窗口命令启动会话轮询。逐曲等待历史回执，确保打开下一曲前能观察到首行。 */
     for (int count : {1, 2})
     {
         CAPTURE(count);
-        const auto name{QStringLiteral("recent-%1.flac").arg(count)};
-        const auto path{profile.filePath(name)};
-        const auto source{count == 1 ? QStringLiteral(TONE_FERRY_SAMPLE)
-                                     : QStringLiteral(TONE_FERRY_SEEK_FIXTURES "/keyboard_seek.flac")};
+        const auto& name{names.at(count - 1)};
+        const auto  path{profile.filePath(name)};
+        const auto  source{count == 1 ? QStringLiteral(TONE_FERRY_SAMPLE)
+                                      : QStringLiteral(TONE_FERRY_SEEK_FIXTURES "/keyboard_seek.flac")};
         REQUIRE(QFile::copy(source, path));
         REQUIRE(wait_for([&] { return open->isEnabled(); }));
         REQUIRE(select_file(*open, path));
@@ -3940,13 +3946,17 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
         REQUIRE(accessible);
         CHECK(accessible->text(QAccessible::Name) == QStringLiteral("Recent plays"));
         REQUIRE(accessible->childCount() == 2);
-        CHECK(view->model()->index(0, 0).data() != view->model()->index(1, 0).data());
+        REQUIRE(view->viewport()->width() > 0);
+        REQUIRE(view->fontMetrics().horizontalAdvance(prefix) > view->viewport()->width());
+        REQUIRE(view->model()->index(0, 0).data() != view->model()->index(1, 0).data());
         const auto navigate{[&](Qt::Key keyCode, int row) {
             QTest::keyClick(view, keyCode);
             REQUIRE(view->currentIndex() == view->model()->index(row, 0));
             auto* entry{accessible->child(row)};
             REQUIRE(entry);
-            CHECK(entry->text(QAccessible::Name) == view->currentIndex().data().toString());
+            const auto title{view->currentIndex().data().toString()};
+            REQUIRE(names.contains(title));
+            CHECK(entry->text(QAccessible::Name) == title);
             CHECK_FALSE(entry->state().selected);
             CHECK(view->selectionModel()->selectedIndexes().isEmpty());
             CHECK(view->hasFocus());
