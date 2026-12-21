@@ -4,6 +4,18 @@
 <context>
     <name>LocalPlayback</name>
     <message>
+        <source>Application menu</source>
+        <translation>应用菜单</translation>
+    </message>
+    <message>
+        <source>About ToneFerry</source>
+        <translation>关于 ToneFerry</translation>
+    </message>
+    <message>
+        <source>Quit</source>
+        <translation>退出</translation>
+    </message>
+    <message>
         <source>Preview only. Appearance changes will not be saved.</source>
         <translation>仅本次预览，外观更改不会保存。</translation>
     </message>
@@ -603,6 +615,258 @@
     <message>
         <source>Favorites and recent plays could not be updated.</source>
         <translation>无法更新收藏和最近播放。</translation>
+    </message>
+    <message>
+        <source>File forwarding and media controls are unavailable. Check the desktop session bus.</source>
+        <translation>文件转发和媒体控制不可用，请检查桌面会话总线。</translation>
+    </message>
+    <message>
+        <source>Media controls are unavailable. Check for another MPRIS player using this application name.</source>
+        <translation>媒体控制不可用，请检查是否有其他 MPRIS 播放器正在使用相同的应用名称。</translation>
+    </message>
+    <message>
+        <source>File forwarding is unavailable. Check for another ToneFerry instance.</source>
+        <translation>文件转发不可用，请检查是否有其他 ToneFerry 实例正在运行。</translation>
+    </message>
+    <message>
+        <source>Appearance</source>
+        <translation>外观</translation>
+    </message>
+    <message>
+        <source>Devices</source>
+        <translation>设备</translation>
+    </message>
+    <message>
+        <source>Diagnostics</source>
+        <translation>诊断</translation>
+    </message>
+    <message>
+        <source>Check local storage</source>
+        <translation>检查本地存储</translation>
+    </message>
+    <message>
+        <source>Copy summary</source>
+        <translation>复制摘要</translation>
+    </message>
+    <message>
+        <source>Follow system</source>
+        <translation>跟随系统</translation>
+    </message>
+    <message>
+        <source>Local storage: Check unavailable in this session</source>
+        <translation>本地存储：当前会话无法检查</translation>
+    </message>
+    <message>
+        <source>Theme</source>
+        <translation>主题</translation>
+    </message>
+    <message>
+        <source>Text and motion</source>
+        <translation>文字与动效</translation>
+    </message>
+    <message>
+        <source>&amp;Animation effects</source>
+        <translation>动画效果(&amp;A)</translation>
+    </message>
+    <message>
+        <source>Animation effects</source>
+        <translation>动画效果</translation>
+    </message>
+    <message>
+        <source>On</source>
+        <translation>开</translation>
+    </message>
+    <message>
+        <source>Off</source>
+        <translation>关</translation>
+    </message>
+    <message>
+        <source>Turn interface animations on or off. Changing this switch stops following the system.</source>
+        <translation>开启或关闭界面动画。手动切换后将不再跟随系统。</translation>
+    </message>
+    <message>
+        <source>Follow system animation preferences</source>
+        <translation>跟随系统动画设置</translation>
+    </message>
+    <message>
+        <source>Accessibility mode</source>
+        <translation>无障碍模式</translation>
+    </message>
+    <message>
+        <source>Show navigation focus outlines and keep full-screen playback controls visible.</source>
+        <translation>显示导航焦点轮廓，并在全屏播放时始终显示播放控件。</translation>
+    </message>
+    <message>
+        <source>Audio output</source>
+        <translation>音频输出</translation>
+    </message>
+    <message>
+        <source>Output policy: Follow system default</source>
+        <translation>输出策略：跟随系统默认设备</translation>
+    </message>
+    <message>
+        <source>Open audio device settings</source>
+        <translation>打开音频设备设置</translation>
+    </message>
+    <message>
+        <source>Local status</source>
+        <translation>本地状态</translation>
+    </message>
+    <message>
+        <source>ToneFerry %1</source>
+        <translation>ToneFerry %1</translation>
+    </message>
+    <message>
+        <source>The summary excludes file paths, track titles, device names and raw logs.</source>
+        <translation>摘要不包含文件路径、曲名、设备名称或原始日志。</translation>
+    </message>
+    <message>
+        <source>Summary copied.</source>
+        <translation>已复制摘要。</translation>
+    </message>
+    <message>
+        <source>Local storage: Checking…</source>
+        <translation>本地存储：正在检查…</translation>
+    </message>
+    <message>
+        <source>Local storage: Checks passed</source>
+        <translation>本地存储：检查通过</translation>
+    </message>
+    <message>
+        <source>Local storage: Integrity check failed</source>
+        <translation>本地存储：完整性检查失败</translation>
+    </message>
+    <message>
+        <source>Local storage: Check timed out</source>
+        <translation>本地存储：检查超时</translation>
+    </message>
+    <message>
+        <source>Local storage: Check cancelled</source>
+        <translation>本地存储：已取消检查</translation>
+    </message>
+    <message>
+        <source>Local storage: Check unavailable or failed</source>
+        <translation>本地存储：无法检查或检查失败</translation>
+    </message>
+    <message>
+        <source>Read-only checks completed.</source>
+        <translation>只读检查已完成。</translation>
+    </message>
+    <message>
+        <source>No repairs were attempted. Keep your data and review the database recovery instructions.</source>
+        <translation>未尝试修复。请保留现有数据并查看数据库恢复说明。</translation>
+    </message>
+    <message>
+        <source>No repairs were attempted. You can retry the check.</source>
+        <translation>未尝试修复，可重新检查。</translation>
+    </message>
+    <message>
+        <source>Local source: Available</source>
+        <translation>本地音源：可用</translation>
+    </message>
+    <message>
+        <source>Local source: Disabled</source>
+        <translation>本地音源：已停用</translation>
+    </message>
+    <message>
+        <source>Local source: Changing state</source>
+        <translation>本地音源：正在切换状态</translation>
+    </message>
+    <message>
+        <source>Local source: Unavailable</source>
+        <translation>本地音源：不可用</translation>
+    </message>
+    <message>
+        <source>Local storage: Not checked</source>
+        <translation>本地存储：尚未检查</translation>
+    </message>
+    <message>
+        <source>Device name not reported</source>
+        <translation>设备未提供名称</translation>
+    </message>
+    <message>
+        <source>No output has been opened</source>
+        <translation>尚未打开输出设备</translation>
+    </message>
+    <message>
+        <source>The device is selected when the audio session starts.</source>
+        <translation>音频会话启动时会选择输出设备。</translation>
+    </message>
+    <message>
+        <source>Opened output: %1</source>
+        <translation>当前输出设备：%1</translation>
+    </message>
+    <message>
+        <source>Negotiated format: %1 Hz · %2</source>
+        <translation>协商格式：%1 Hz · %2</translation>
+    </message>
+    <message>
+        <source>Mono</source>
+        <translation>单声道</translation>
+    </message>
+    <message>
+        <source>Stereo</source>
+        <translation>立体声</translation>
+    </message>
+    <message>
+        <source>Could not open the default output</source>
+        <translation>无法打开默认输出设备</translation>
+    </message>
+    <message>
+        <source>Connect an audio device, set it as the system default, then restart ToneFerry.</source>
+        <translation>请连接音频设备，将其设为系统默认输出设备，然后重启 ToneFerry。</translation>
+    </message>
+    <message>
+        <source>Last output: %1</source>
+        <translation>上次使用的输出设备：%1</translation>
+    </message>
+    <message>
+        <source>Audio interrupted. Check the default output.</source>
+        <translation>音频已中断，请检查默认输出设备。</translation>
+    </message>
+    <message>
+        <source>Audio output closed</source>
+        <translation>音频输出已关闭</translation>
+    </message>
+    <message>
+        <source>Check the system default output and restart ToneFerry.</source>
+        <translation>请检查系统默认输出设备，然后重启 ToneFerry。</translation>
+    </message>
+    <message>
+        <source>Restart ToneFerry to reopen the device.</source>
+        <translation>请重启 ToneFerry 以重新打开设备。</translation>
+    </message>
+    <message>
+        <source>To switch devices, change the system default and restart ToneFerry.</source>
+        <translation>如需切换设备，请更改系统默认输出设备，然后重启 ToneFerry。</translation>
+    </message>
+    <message>
+        <source>Saving appearance…</source>
+        <translation>正在保存外观设置…</translation>
+    </message>
+    <message>
+        <source>Appearance saved.</source>
+        <translation>外观设置已保存。</translation>
+    </message>
+    <message>
+        <source>Appearance could not be saved. Try again.</source>
+        <translation>无法保存外观设置，请重试。</translation>
+    </message>
+    <message>
+        <source>Saving font size…</source>
+        <translation>正在保存字号…</translation>
+    </message>
+    <message>
+        <source>Font size saved.</source>
+        <translation>字号已保存。</translation>
+    </message>
+    <message>
+        <source>Font size changed elsewhere. Choose a size again to change it.</source>
+        <translation>字号已在其他位置更改。如需修改，请重新选择字号。</translation>
+    </message>
+    <message>
+        <source>Font size could not be saved. Try again.</source>
+        <translation>无法保存字号，请重试。</translation>
     </message>
 </context>
 </TS>

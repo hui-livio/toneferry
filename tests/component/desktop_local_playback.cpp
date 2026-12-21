@@ -5340,6 +5340,16 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
         CHECK(sample->text() == QStringLiteral("播放样例"));
         CHECK(open->text() == QStringLiteral("打开文件…"));
         CHECK(heading->text() == QStringLiteral("听你喜欢的音乐"));
+        auto* accessibility{window->findChild<QWidget*>("settingsAccessibilityMode")};
+        auto* more{window->findChild<QPushButton*>("settingsAppMenu")};
+        REQUIRE((accessibility && more));
+        CHECK(accessibility->accessibleName() == QStringLiteral("无障碍模式"));
+        CHECK(more->accessibleName() == QStringLiteral("应用菜单"));
+        auto* appMenu{more->findChild<QMenu*>()};
+        REQUIRE(appMenu);
+        REQUIRE(appMenu->actions().size() == 4);
+        CHECK(appMenu->actions().at(1)->text() == QStringLiteral("关于 ToneFerry"));
+        CHECK(appMenu->actions().last()->text() == QStringLiteral("退出"));
         CHECK(sample->width() >= sample->minimumSizeHint().width());
         CHECK(open->width() >= open->minimumSizeHint().width());
     }
