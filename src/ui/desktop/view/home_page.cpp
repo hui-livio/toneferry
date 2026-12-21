@@ -1,5 +1,6 @@
 module;
 
+#include <QApplication>
 #include <QComboBox>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -37,8 +38,17 @@ public:
         auto* homeContent{new QWidget{scroll}};
         homeContent->setObjectName(QStringLiteral("homeContent"));
         scroll->setWidget(homeContent);
+        /* en: A focused action may sit below the viewport at large font scales.
+           zh_CN: 大字号下获得焦点的操作可能位于可视区域下方。 */
+        connect(qApp, &QApplication::focusChanged, scroll, [scroll, homeContent](QWidget*, QWidget* focus) {
+            if (focus && homeContent->isAncestorOf(focus))
+                scroll->ensureWidgetVisible(focus, 0, 8);
+        });
         pageLayout->addWidget(scroll);
         auto* home{new QVBoxLayout{homeContent}};
+        /* en: Grow the scroll content when the queue appears instead of compressing the title and actions.
+           zh_CN: 队列出现时让滚动内容增高，避免挤压标题和操作按钮。 */
+        home->setSizeConstraint(QLayout::SetMinimumSize);
         home->setContentsMargins(28, 22, 28, 22);
         home->setSpacing(16);
         home->addWidget(section_title(text("Home"), homeContent, true));

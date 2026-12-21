@@ -65,4 +65,6 @@ dbus-run-session -- scripts/with_ci_audio.sh sh notes/spikes/capture-ux-home.sh 
 
 TF-P002 使用 Fluent-Qt 1.13.4 的 `textfields::Label`，按 TitleLarge 角色响应字号。队列曲名单行右侧省略，保留控件全文和显式无障碍名称，空库引导语继续换行。没有新增原生控件回退。底栏及其他页面不变。
 
-组件用例 `UI-14 home keeps a long title accessible on one line` 使用与安装版相同的长文件名，按 100% 和 200% 字号分别调整到 960 → 1280 → 960，检查省略状态、完整名称及主操作获取焦点后的可见区域。组件采集脚本输出 `window-home-title-字号-宽度.png`。待统一构建和安装版复验，焦点断言不覆盖实际读屏发音或完整 Tab 顺序。
+组件用例 `UI-14 home keeps a long title accessible on one line` 使用与安装版相同的长文件名，按 100% 和 200% 字号分别调整到 960 → 1280 → 960，检查省略状态、完整名称及主操作获取焦点后的可见区域。组件采集脚本输出 `window-home-title-字号-宽度.png`。主控复验 89 条断言通过。焦点断言不覆盖实际读屏发音或完整 Tab 顺序。
+
+集成时发现 OpenFile 模式隐藏 homePrimaryAction，改为检查实际可用的 Play sample。关闭文件选择框后重新激活测试窗口。队列出现时保留布局最小尺寸，防止标题与操作被压扁；200% 字号下让滚动区显示获得焦点的操作。安装版 960×600、100% 字号长曲名截图显示单行省略及两个完整操作，UX-04 本项 P2 关闭。

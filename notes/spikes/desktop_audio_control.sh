@@ -15,7 +15,7 @@ done
 cd "$root"
 main=src/ui/desktop/app/local_playback_main.cpp
 sed -i 's/import ToneFerry.Platform.Arch.QtAudioOutput;/import ToneFerry.Core.Audio;/;s/tone_ferry::platform::arch::make_qt_audio_output()/tone_ferry::core::audio::make_null_audio_output()/' "$main"
-sed -i 's/ toneferry_arch_qt_audio_output / toneferry::core_audio /' src/ui/desktop/CMakeLists.txt
+sed -i 's/PRIVATE toneferry_arch_qt_audio_output)/PRIVATE toneferry::core_audio)/' src/ui/desktop/CMakeLists.txt
 grep -F 'make_null_audio_output()' "$main"
 # The default null sink consumes the 40-second track in milliseconds.
 # Pace only the temporary sink so the unmodified MPRIS seek checks remain meaningful.

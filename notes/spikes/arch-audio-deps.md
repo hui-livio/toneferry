@@ -60,3 +60,30 @@ PipeWire 1.6.12，使用本地临时前缀的 WirePlumber。Clang 和 GCC 各自
 [严格检查](../../tools/check_runtime_dependencies.py)未传豁免参数。安装的桌面、Worker、数据库工具直接及传递依赖通过，播放时桌面映射含 Qt Core、DBus、Gui、Widgets 与 FFmpeg，未见 Qt Multimedia 和 Qt Network。构建配置仍查找 Qt Multimedia，采样未覆盖全部动态插件。
 
 **架构结论**：下一批优先在 Arch 层实现可独立选择的 PipeWire 输出，保留现有 Qt 路径作回归对照。先覆盖格式协商、有界写入、设备计时、暂停、停止和关闭，再接入路由切换。设备丢失须回到会话层处理，禁止固定输出自动切换到默认设备。只有实际后端的完整安装版通过依赖检查、断网播放和原生设备复验后才能解除 D-032 的发布阻塞。
+
+## 第三批 · 原生 PipeWire 输出
+
+2026-12-21，Linux 完整桌面预设新增 `TONEFERRY_DESKTOP_PIPEWIRE`，默认关闭。开启后[入口](../../src/ui/desktop/app/local_playback_main.cpp)直接装配[原生输出](../../src/platform/arch/pipewire_audio_output.cppm)，不做运行时后端回退。关闭后恢复原 Qt 工厂。构建环境仍需要 Qt Multimedia 开发包，用于 Qt 对照目标和已有专项测试。
+
+在本地已生成离线测试夹具、可运行 WirePlumber 和用户命名空间的 Arch 环境复验。仅可使用测试签名，不分发该构建。
+
+```bash
+set -e
+b=build/pw-desktop
+fixture="$PWD/build/ci-offline/tests/support"
+cmake --preset debug -B "$b" -DTONEFERRY_DESKTOP_PIPEWIRE=ON \
+  -DTONEFERRY_LOCAL_PROVIDER_ARCHIVE="$fixture/test-provider.zip" \
+  -DTONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY="$(cat "$fixture/test-public-key.hex")"
+cmake --build "$b" -j4 --target toneferry_desktop toneferry-db toneferry_pipewire_tests
+ctest --test-dir "$b" -R '^toneferry\.pipewire\.' --output-on-failure
+prefix=$(mktemp -d)
+cmake --install "$b" --prefix "$prefix" --component ToneFerryDesktop
+export TONEFERRY_CI_PLAYBACK_LIBRARIES="$prefix/libs"
+unshare --user --map-root-user --net -- dbus-run-session -- scripts/with_ci_audio.sh \
+  python3 tests/e2e/desktop_media.py "$prefix/bin/toneferry" "$PWD/tests/fixtures/keyboard_seek.flac"
+python3 tools/check_runtime_dependencies.py "$prefix/bin" --playback "$prefix/libs"
+```
+
+Clang Debug 安装版在私有虚拟输出上通过 MPRIS 用例及严格检查。链接和播放采样均有 libpipewire，未见 Qt Multimedia、Qt Network。Core 依赖审计通过。Clang 三轮、GCC 一轮通过[无服务和生命周期测试](../../tests/component/pipewire_audio_output.cpp)，覆盖立体声 F32、单声道 S16、短写、暂停保留、恢复排空、停止清空和重新打开。关闭后端开关的 Release 继续使用 Qt。配置缺少完整桌面时，显式开启会失败。
+
+当前只支持系统默认输出，按回调消费估算时钟。设备枚举为空，固定路由返回 Unsupported。前一轮的双虚拟设备移除实验仅针对独立探针。真实设备枚举、默认设备切换、固定耳机丢失暂停与重连、正式包动态加载仍需复验，D-032 保持发布阻塞。

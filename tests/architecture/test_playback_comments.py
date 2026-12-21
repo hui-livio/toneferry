@@ -16,6 +16,7 @@ INTERFACES = {
         "PluginApplicationService& plugins() noexcept;", "Status open_file(", "Status pause();", "Status seek(", "Status resume();", "Status stop();", "LocalPlaybackSnapshot poll();", "Status shutdown();",
     ),
     "platform/arch/qt_audio_output.cppm": ("make_qt_audio_output();",),
+    "platform/arch/pipewire_audio_output.cppm": ("make_pipewire_audio_output();",),
     "platform/ffmpeg/local_flac_decoder.cppm": ("using PcmSink", "struct FlacPosition", "decode_local_flac(", "submit_local_flac("),
     "ui/desktop/app/local_playback.cppm": (
         "class LocalPlayback", "LocalPlayback(platform::arch", "~LocalPlayback();", "Status start();",
