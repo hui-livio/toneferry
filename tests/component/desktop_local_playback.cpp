@@ -818,7 +818,8 @@ bool run(bool realDevice, bool failStop = false)
 }
 } /* namespace */
 
-TEST_CASE("desktop opens a selected FLAC and the bundled sample through the signed provider")
+TEST_CASE("desktop opens a selected FLAC and the bundled sample through the signed provider",
+          "[desktop-signed-provider]")
 {
     REQUIRE(run(qEnvironmentVariableIsSet("TONEFERRY_TEST_DESKTOP_DEVICE")));
 }
@@ -905,6 +906,107 @@ TEST_CASE("RAL-DEC-02/03 desktop opens a real FLAC and recovers in the same sess
             CHECK(status->text() ==
                   QStringLiteral("The file could not be played. Choose a readable, supported FLAC file."));
         }
+    }
+    REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("RAL-PLAY-02 exact endpoint finishes play and permits a paused rewind")
+{
+    using enum arch::LocalPlaybackState;
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output)};
+    REQUIRE(session.start());
+    REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "Exact"));
+    REQUIRE(wait_for([&] { return session.poll().state_ == Playing && device.frames_ == 86'400 + 48'000; }));
+    REQUIRE(session.poll().durationMs_ == 1800);
+    const auto accepted{device.frames_.load()};
+    SECTION("playing")
+    {
+        REQUIRE(session.seek(1800));
+        REQUIRE(wait_for([&] { return session.poll().state_ == Finished; }));
+        CHECK(device.frames_ == accepted);
+    }
+    SECTION("paused")
+    {
+        REQUIRE(session.pause());
+        REQUIRE(wait_for([&] { return session.poll().state_ == Paused; }));
+        for (const auto target : {1800U, 900U})
+        {
+            CAPTURE(target);
+            REQUIRE(session.seek(target));
+            REQUIRE(wait_for([&] {
+                const auto snapshot{session.poll()};
+                return snapshot.state_ == Paused && snapshot.positionMs_ == target;
+            }));
+            CHECK(device.frames_ == accepted);
+        }
+        REQUIRE(session.resume());
+        REQUIRE(
+            wait_for([&] { return session.poll().state_ == Playing && device.frames_ == accepted + 43'200 + 48'000; }));
+        device.consume_ = 43'200 + 48'000;
+        REQUIRE(wait_for([&] { return session.poll().state_ == Finished; }));
+    }
+    REQUIRE(session.shutdown());
+}
+
+TEST_CASE("RAL-PLAY-01 natural queue advance and long FLAC tail", "[.][ral-play-01]")
+{
+    using enum arch::LocalPlaybackState;
+    const std::filesystem::path root{qgetenv("TONEFERRY_RAL_DATASET").toStdString()};
+    REQUIRE_FALSE(root.empty());
+    const auto          base{root / "audio/flac"};
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>(600'000)};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    const auto& snapshot{playback.state().snapshot_};
+    SECTION("A to B")
+    {
+        REQUIRE(shell.open_files({base / "samplelib-3s.flac", base / "samplelib-6s.flac"}));
+        REQUIRE(wait_for([&] { return snapshot.state_ == Playing && snapshot.queue_.canNext_; }));
+        const auto rows{session.queue()};
+        REQUIRE(rows.size() == 2);
+        REQUIRE(rows[0].current_);
+        /* en: Consume only the current track. A second start must come from natural completion.
+           zh_CN: 只消费当前曲目，第二次启动必须由自然结束触发。 */
+        REQUIRE(wait_for([&] { return device.frames_ == 153'392 + 48'000; }));
+        device.consume_ = device.frames_.load();
+        REQUIRE(wait_for([&] { return snapshot.state_ == Playing && snapshot.queue_.playbackItem_ == rows[1].id_; }));
+        REQUIRE(wait_for([&] { return device.frames_ == 153'392 + 306'783 + 96'000; }));
+        device.consume_ = 306'783 + 48'000;
+        REQUIRE(wait_for([&] { return snapshot.state_ == Finished; }));
+        CHECK(device.starts_ == 2);
+        const auto retained{session.queue()};
+        REQUIRE(retained.size() == 2);
+        CHECK(retained[1].id_ == rows[1].id_);
+        CHECK(retained[1].current_);
+        CHECK_FALSE(snapshot.queue_.canNext_);
+    }
+    SECTION("D from 4:50")
+    {
+        REQUIRE(shell.open_files({base / "巴赫 - Goldberg Variations (Aria).flac"}));
+        REQUIRE(wait_for([&] { return snapshot.state_ == Playing; }));
+        REQUIRE(session.seek(290'000));
+        shell.media_command_accepted(false);
+        REQUIRE(wait_for([&] { return snapshot.state_ == Playing && snapshot.positionMs_ == 290'000; }));
+        REQUIRE(wait_for([&] {
+            device.consume_ = 48'000;
+            return snapshot.state_ == Finished;
+        }));
+        CHECK(device.consumed_ == 456'960 + 48'000);
     }
     REQUIRE(shell.shutdown());
 }

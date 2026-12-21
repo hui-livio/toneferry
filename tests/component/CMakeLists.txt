@@ -102,7 +102,8 @@ if(TARGET toneferry_desktop_local_playback)
         "TONE_FERRY_WORKER=\"$<TARGET_FILE:toneferry_quickjs_startup_worker>\"")
     set_target_properties(toneferry_desktop_local_playback_tests PROPERTIES CXX_SCAN_FOR_MODULES ON)
     toneferry_enable_warnings(toneferry_desktop_local_playback_tests)
-    add_test(NAME toneferry.desktop.local_playback COMMAND toneferry_desktop_local_playback_tests "~[desktop-playback-vm]~[desktop-restored-play]~[desktop-queue-restart]~[desktop-queue-navigation]~[desktop-local-library]~[desktop-local-lyrics]~[desktop-fullscreen-queue]~[desktop-fullscreen-controls]~[desktop-settings]")
+    add_test(NAME toneferry.desktop.local_playback COMMAND toneferry_desktop_local_playback_tests "~[desktop-signed-provider]~[desktop-playback-vm]~[desktop-restored-play]~[desktop-queue-restart]~[desktop-queue-navigation]~[desktop-local-library]~[desktop-local-lyrics]~[desktop-fullscreen-queue]~[desktop-fullscreen-controls]~[desktop-settings]")
+    add_test(NAME toneferry.desktop.local_playback.signed_provider COMMAND toneferry_desktop_local_playback_tests "[desktop-signed-provider]")
     add_test(NAME toneferry.desktop.local_playback.settings COMMAND toneferry_desktop_local_playback_tests "[desktop-settings]~[desktop-startup-ux]")
     add_test(NAME toneferry.desktop.local_playback.startup_ux COMMAND toneferry_desktop_local_playback_tests "[desktop-startup-ux]")
     add_test(NAME toneferry.desktop.settings_focus_125 COMMAND toneferry_desktop_local_playback_tests "desktop settings focus rings*")
@@ -117,7 +118,7 @@ if(TARGET toneferry_desktop_local_playback)
     add_test(NAME toneferry.desktop.local_playback.lyrics COMMAND toneferry_desktop_local_playback_tests "[desktop-local-lyrics]")
     add_test(NAME toneferry.desktop.local_playback.fullscreen_queue COMMAND toneferry_desktop_local_playback_tests "[desktop-fullscreen-queue]")
     add_test(NAME toneferry.desktop.local_playback.fullscreen_controls COMMAND toneferry_desktop_local_playback_tests "[desktop-fullscreen-controls]")
-    set_tests_properties(toneferry.desktop.playback_view_model toneferry.desktop.local_playback toneferry.desktop.local_playback.restored
+    set_tests_properties(toneferry.desktop.local_playback.signed_provider toneferry.desktop.playback_view_model toneferry.desktop.local_playback toneferry.desktop.local_playback.restored
         toneferry.desktop.local_playback.queue_restart toneferry.desktop.local_playback.queue_navigation
         toneferry.desktop.local_playback.library toneferry.desktop.local_playback.lyrics toneferry.desktop.local_playback.fullscreen_queue
         toneferry.desktop.local_playback.fullscreen_controls toneferry.desktop.local_playback.settings
