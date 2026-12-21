@@ -7,6 +7,7 @@ module;
 #include <QCheckBox>
 #include <QFontMetrics>
 #include <QFrame>
+#include <QGraphicsOpacityEffect>
 #include <QGridLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -17,10 +18,13 @@ module;
 #include <QShortcut>
 #include <QSlider>
 #include <QTimer>
+#include <QVariantAnimation>
 #include <FluentQt/components/basicinput/Button.h>
 #include <FluentQt/components/basicinput/CheckBox.h>
 #include <FluentQt/components/basicinput/ComboBox.h>
+#include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/scrolling/ScrollBar.h>
+#include <FluentQt/design/Animation.h>
 
 module ToneFerry.UI.Desktop.PlaybackStage;
 
@@ -89,8 +93,9 @@ public:
     {
         if (visible)
         {
+            settle_detail();
             if (lyricsSettingsPanel_.isVisible())
-                close_lyrics_settings();
+                close_lyrics_settings(false);
             show_stage_source(false, false);
         }
         stageContent_.setEnabled(!visible);
@@ -111,7 +116,10 @@ public:
 
 private:
     void show_stage_source(bool visible, bool restoreFocus = true);
-    void close_lyrics_settings();
+    void close_lyrics_settings(bool restoreFocus = true);
+    void present_detail(QWidget& panel, bool visible, bool animate = true);
+    void render_detail(double progress);
+    void settle_detail();
     void setup_stage_content(QGridLayout& body);
     void arrange_stage();
     bool eventFilter(QObject* target, QEvent* event) override;
@@ -159,6 +167,9 @@ private:
     QPointer<QWidget>            workspaceFocus_;
     QPointer<QWidget>            offsetFocus_;
     QTimer                       followLyrics_;
+    QLabel                       detailExit_{&stageBody_};
+    QVariantAnimation            detailMotion_{&stageBody_};
+    QWidget*                     detailPanel_{};
     QBrush                       lyricHighlightText_;
     QBrush                       lyricHighlightSurface_;
     std::uint64_t                shownLyricsRevision_{};
@@ -171,6 +182,7 @@ void StageView::shutdown()
        child teardown, which can issue synchronous resize and value-change events.
        zh_CN: 共享滑块比舞台页面长寿。子控件销毁时可能同步发出尺寸与数值变化事件，
        必须先移除所有过滤器和滚动回调。 */
+    settle_detail();
     followLyrics_.stop();
     host_.progress_.removeEventFilter(this);
     fullscreen_.removeEventFilter(this);
@@ -192,6 +204,9 @@ void StageView::set_queue_source(bool saved, const QString& title)
 {
     /* en: A sample or uncommitted open cannot expose the previous saved source.
        zh_CN: 样例和未提交的打开操作不得继续展示上一条已保存来源。 */
+    if (detailPanel_ == &stageSource_ &&
+        (!saved || stageSourceList_.count() == 0 || stageSourceList_.item(0)->text() != title))
+        settle_detail();
     if (!saved && !stageSource_.isHidden())
     {
         show_stage_source(false, false);
@@ -403,6 +418,20 @@ void StageView::setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player)
     sources->addWidget(&stageSourceList_, 1);
     body->addWidget(&stageSource_, 0, 0, Qt::AlignRight);
     stageSource_.hide();
+    detailExit_.setObjectName(QStringLiteral("fullscreenDetailExit"));
+    detailExit_.setAttribute(Qt::WA_TransparentForMouseEvents);
+    detailExit_.hide();
+    for (QWidget* panel : std::array<QWidget*, 3>{&stageSource_, &lyricsSettingsPanel_, &detailExit_})
+    {
+        auto* opacity{new QGraphicsOpacityEffect{panel}};
+        opacity->setEnabled(false);
+        panel->setGraphicsEffect(opacity);
+    }
+    detailMotion_.setObjectName(QStringLiteral("fullscreenDetailMotion"));
+    connect(&detailMotion_, &QVariantAnimation::valueChanged, this,
+            [this](const QVariant& value) { render_detail(value.toDouble()); });
+    connect(&detailMotion_, &QVariantAnimation::finished, this, &StageView::settle_detail);
+    connect(&fluent::MotionPolicy::instance(), &fluent::MotionPolicy::modeChanged, this, &StageView::settle_detail);
     connect(&stageTrackSource_, &QPushButton::clicked, this, [this] { show_stage_source(!stageSource_.isVisible()); });
     connect(&closeStageSource_, &QPushButton::clicked, this, [this] { show_stage_source(false); });
     body->addWidget(&host_.queuePanel_(), 0, 0, Qt::AlignRight);
@@ -441,11 +470,12 @@ void StageView::setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player)
         {
             host_.showStageQueue_(false, false);
             show_stage_source(false, false);
-            /* en: Show first so the size hint reflects the current font, then reserve room for vertical scrolling.
-               zh_CN: 先显示以取得当前字号下的尺寸提示，再预留纵向滚动条宽度。 */
+            /* en: Showing applies pending font changes before we measure the scroll content.
+               zh_CN: 先显示以应用挂起的字号变更，再测量滚动内容。 */
             lyricsSettingsPanel_.show();
             lyricsSettingsPanel_.setMinimumWidth(lyricsSettingsPanel_.widget()->minimumSizeHint().width() +
                                                  lyricsSettingsPanel_.verticalScrollBar()->sizeHint().width());
+            present_detail(lyricsSettingsPanel_, true);
             lyricsSize_.setFocus();
         }
     });
@@ -467,6 +497,8 @@ void StageView::setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player)
 
 bool StageView::eventFilter(QObject* target, QEvent* event)
 {
+    if (target == &fullscreen_ && (event->type() == QEvent::Resize || event->type() == QEvent::Hide))
+        settle_detail();
     if (event->type() == QEvent::Resize)
     {
         if (target == &stageContent_)
@@ -548,6 +580,63 @@ void StageView::show_fullscreen(bool visible, QWidget* opener)
     }
 }
 
+void StageView::render_detail(double progress)
+{
+    if (!detailPanel_)
+        return;
+    QWidget& surface{detailPanel_->isHidden() ? static_cast<QWidget&>(detailExit_) : *detailPanel_};
+    static_cast<QGraphicsOpacityEffect*>(surface.graphicsEffect())->setOpacity(progress);
+    const int edge{stageBody_.contentsRect().right() + 1};
+    surface.move(edge - surface.width() + qRound(12 * (1.0 - progress)), surface.y());
+}
+
+void StageView::settle_detail()
+{
+    detailMotion_.stop();
+    if (!detailPanel_)
+        return;
+    if (!detailPanel_->isHidden())
+        render_detail(1.0);
+    detailPanel_->graphicsEffect()->setEnabled(false);
+    detailExit_.hide();
+    detailExit_.clear();
+    detailPanel_ = nullptr;
+}
+
+void StageView::present_detail(QWidget& panel, bool visible, bool animate)
+{
+    /* en: Only a reversal on the same panel inherits progress. Switching panels discards the
+       previous snapshot before the new panel can accept focus.
+       zh_CN: 只有同一面板反向时才继承进度。换面板时先清除旧快照，再允许新面板接收焦点。 */
+    const double from{detailPanel_ == &panel ? detailMotion_.currentValue().toDouble() : (visible ? 0.0 : 1.0)};
+    settle_detail();
+    const double to{visible ? 1.0 : 0.0};
+    const int    duration{fluent::MotionPolicy::instance().resolvedDuration(
+        visible ? Animation::Duration::Fast : 100, animate && !QAccessible::isActive() && from != to)};
+    /* en: Hide real controls immediately on close. The outgoing image cannot receive input.
+       zh_CN: 关闭时立即隐藏真实控件，退场图像不接收输入。 */
+    if (!visible && duration)
+    {
+        detailExit_.setGeometry(panel.geometry());
+        detailExit_.setPixmap(panel.grab());
+        detailExit_.show();
+        detailExit_.raise();
+    }
+    panel.setVisible(visible);
+    stageBody_.layout()->activate();
+    if (!duration)
+        return;
+    detailMotion_.setDuration(duration);
+    detailMotion_.setEasingCurve(
+        Animation::getEasing(visible ? Animation::EasingType::Decelerate : Animation::EasingType::Accelerate));
+    detailMotion_.setStartValue(from);
+    detailMotion_.setEndValue(to);
+    detailPanel_ = &panel;
+    (visible ? panel.graphicsEffect() : detailExit_.graphicsEffect())->setEnabled(true);
+    render_detail(from);
+    detailMotion_.start();
+}
+
 void StageView::show_stage_source(bool visible, bool restoreFocus)
 {
     if (stageSource_.isHidden() != visible)
@@ -556,9 +645,9 @@ void StageView::show_stage_source(bool visible, bool restoreFocus)
     {
         host_.showStageQueue_(false, false);
         if (lyricsSettingsPanel_.isVisible())
-            close_lyrics_settings();
+            close_lyrics_settings(false);
     }
-    stageSource_.setVisible(visible);
+    present_detail(stageSource_, visible, visible || restoreFocus);
     stageLyrics_.setEnabled(!visible);
     if (visible)
     {
@@ -575,12 +664,13 @@ void StageView::request_lyrics()
         host_.pump_.start(10);
 }
 
-void StageView::close_lyrics_settings()
+void StageView::close_lyrics_settings(bool restoreFocus)
 {
     lyricsSize_.hidePopup();
     offsetFocus_.clear();
-    lyricsSettingsPanel_.hide();
-    lyricsSettings_.setFocus();
+    present_detail(lyricsSettingsPanel_, false, restoreFocus);
+    if (restoreFocus)
+        lyricsSettings_.setFocus();
 }
 
 void StageView::adjust_lyrics_offset(std::optional<std::int32_t> step)
@@ -600,6 +690,8 @@ void StageView::refresh_lyrics_settings()
     const bool  synced{ready && lyrics.document_->timeline_.kind() == app::LyricsKind::Synced};
     if (!ready || lyrics.revision_ != shownLyricsRevision_)
     {
+        if (detailPanel_ == &lyricsSettingsPanel_)
+            settle_detail();
         if (lyricsSettingsPanel_.isVisible())
             lyricsSize_.hidePopup();
         if (lyricsSettings_.hasFocus() || lyricsSettingsPanel_.isAncestorOf(host_.window_.focusWidget()))
