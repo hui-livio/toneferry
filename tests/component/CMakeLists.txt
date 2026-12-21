@@ -106,7 +106,8 @@ if(TARGET toneferry_desktop_local_playback)
     add_test(NAME toneferry.desktop.local_playback.settings COMMAND toneferry_desktop_local_playback_tests "[desktop-settings]~[desktop-startup-ux]")
     add_test(NAME toneferry.desktop.local_playback.startup_ux COMMAND toneferry_desktop_local_playback_tests "[desktop-startup-ux]")
     add_test(NAME toneferry.desktop.settings_focus_125 COMMAND toneferry_desktop_local_playback_tests "desktop settings focus rings*")
-    set_tests_properties(toneferry.desktop.settings_focus_125 PROPERTIES
+    add_test(NAME toneferry.desktop.theme_popup_125 COMMAND toneferry_desktop_local_playback_tests "[theme-popup]")
+    set_tests_properties(toneferry.desktop.settings_focus_125 toneferry.desktop.theme_popup_125 PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_STYLE_OVERRIDE=Fusion;QT_FONT_DPI=96;QT_SCALE_FACTOR=1.25" TIMEOUT 20)
     add_test(NAME toneferry.desktop.playback_view_model COMMAND toneferry_desktop_local_playback_tests "[desktop-playback-vm]")
     add_test(NAME toneferry.desktop.local_playback.restored COMMAND toneferry_desktop_local_playback_tests "[desktop-restored-play]")

@@ -51,9 +51,28 @@ using ShellButton = fluent::basicinput::Button;
 class ThemeMenu final : public fluent::menus_toolbars::FluentMenu
 {
 public:
-    using FluentMenu::FluentMenu;
+    ThemeMenu(const QString& title, fluent::dialogs_flyouts::Popup& popup) : FluentMenu{title, &popup}, popup_{popup}
+    {
+        setWindowFlags(Qt::Widget);
+        setFocusPolicy(Qt::StrongFocus);
+    }
 
 private:
+    fluent::dialogs_flyouts::Popup& popup_;
+
+    void keyPressEvent(QKeyEvent* event) override
+    {
+        /* en: Embedded FluentMenu only clears selection on Escape. Dismiss its host and restore focus.
+           zh_CN: 嵌入式 FluentMenu 按 Esc 仅清除选中项，需关闭宿主弹层并恢复焦点。 */
+        if (event->key() == Qt::Key_Escape)
+        {
+            popup_.closeWithReason(fluent::dialogs_flyouts::Popup::Escape);
+            event->accept();
+            return;
+        }
+        FluentMenu::keyPressEvent(event);
+    }
+
     void update_card_mask()
     {
         /* en: FluentMenu reserves the horizontal margins for its painted shadow. Clip only
@@ -74,6 +93,18 @@ private:
     void showEvent(QShowEvent* event) override
     {
         FluentMenu::showEvent(event);
+        /* en: The same-window Popup already accounts for the shadow inset.
+           zh_CN: 同窗口 Popup 已计算阴影边距，无需菜单再次偏移。 */
+        const int offset{fluent::overlay::defaultShadowMargin() - contentsMargins().left()};
+        move(offset, offset);
+        /* en: Fluent-Qt 1.13.5 reveals the labels beyond the partially painted card.
+           Finish only this menu's entrance before the first frame, leaving global motion intact.
+           zh_CN: Fluent-Qt 1.13.5 在卡片展开完成前就绘制下方文字。
+           仅让本菜单的入场在首帧前完成，不修改全局动效。 */
+        if (auto* reveal{findChild<QVariantAnimation*>(QStringLiteral("fluentMenuEntranceAnimation"),
+                                                       Qt::FindDirectChildrenOnly)};
+            reveal && reveal->state() == QAbstractAnimation::Running)
+            reveal->setCurrentTime(reveal->duration());
         update_card_mask();
     }
 };
@@ -655,9 +686,19 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
     skin_.setFixedSize(40, 40);
     skin_.setFocusPolicy(Qt::StrongFocus);
     right->addWidget(&skin_);
+    /* en: Keep the menu on the window's backing store. A separate translucent Wayland
+       popup can expose stale content when switching to the output's fractional scale.
+       zh_CN: 菜单与主窗口共用绘制缓冲，避免独立透明弹窗在 Wayland 分数缩放时露出旧画面。 */
+    using Popup = fluent::dialogs_flyouts::Popup;
+    auto* popup{new Popup{&window_}};
+    popup->setAnimationEnabled(false);
+    popup->setLightDismissConsumesPress(true);
+    popup->setDim(false);
     auto* menu{
-        new ThemeMenu{skin_.accessibleName(), &skin_}
+        new ThemeMenu{skin_.accessibleName(), *popup}
     };
+    popup->setFocusProxy(menu);
+    connect(menu, &QMenu::triggered, popup, &Popup::close);
     menu->setObjectName(QStringLiteral("themeMenu"));
     auto*            group{new QActionGroup{menu}};
     const std::array names{text("System theme"), text("Light"), text("Dark"), text("High contrast")};
@@ -670,9 +711,15 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
         themeActions_[i] = action;
         connect(action, &QAction::triggered, this, [this, i] { chooseTheme_(static_cast<int>(i)); });
     }
-    connect(&skin_, &QPushButton::clicked, this, [this, menu] {
-        const int cardWidth{menu->sizeHint().width() - 2 * menu->contentsMargins().left()};
-        menu->popup(skin_.mapToGlobal(QPoint{skin_.width() - cardWidth, skin_.height()}));
+    connect(&skin_, &QPushButton::clicked, this, [this, menu, popup] {
+        menu->ensurePolished();
+        menu->resize(menu->sizeHint());
+        const auto card{fluent::overlay::visibleCardSize(menu->size(), menu->contentsMargins().left())};
+        popup->resize(fluent::overlay::outerSizeForVisibleCard(card));
+        popup->setMask(fluent::overlay::roundedRectRegion(fluent::overlay::visibleCardRect(popup->rect()),
+                                                          popup->themeRadius().overlay));
+        popup->setPosition(&skin_, {skin_.width() - card.width(), skin_.height() + menu->themeSpacing().gap.tight});
+        popup->open();
         menu->setActiveAction(themeActions_[static_cast<int>(appearance_.theme_)]);
     });
     /* en: Keep the last system signal even while an explicit theme or stage is active,

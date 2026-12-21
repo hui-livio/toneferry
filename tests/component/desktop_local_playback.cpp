@@ -5034,6 +5034,57 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
     }
 }
 
+TEST_CASE("theme popup reopens on the chosen theme and returns focus on Escape", "[desktop-settings][theme-popup]")
+{
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    arch::LocalPlaybackSession session{
+        TONE_FERRY_WORKER, {}, std::nullopt, std::make_unique<RecordingOutput>(), directory.path().toStdString()};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE_FALSE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* skin{window->findChild<QPushButton*>("desktopTheme")};
+    auto* menu{window->findChild<QMenu*>("themeMenu")};
+    REQUIRE((skin && menu));
+    REQUIRE(QTest::qWaitForWindowExposed(window));
+    REQUIRE(QTest::qWaitForWindowFocused(window));
+    skin->setFocus();
+    QTest::keyClick(skin, Qt::Key_Space);
+    REQUIRE(wait_for([&] { return menu->isVisible(); }));
+    CHECK(menu->grab().toImage().pixelColor(menu->rect().center() * menu->devicePixelRatioF()).alpha() == 255);
+    REQUIRE(menu->window() == window);
+    REQUIRE(menu->isVisible());
+    REQUIRE(menu->actions().size() == 4);
+    CHECK(menu->activeAction() == menu->actions().first());
+    QTest::keyClick(menu, Qt::Key_Down);
+    QTest::keyClick(menu, Qt::Key_Return);
+    REQUIRE(wait_for([&] { return !menu->isVisible(); }));
+    REQUIRE(menu->actions().at(1)->isChecked());
+    REQUIRE(QTest::qWaitForWindowFocused(window));
+    QTest::keyClick(skin, Qt::Key_Space);
+    REQUIRE(wait_for([&] { return menu->isVisible(); }));
+    CHECK(menu->grab().toImage().pixelColor(menu->rect().center() * menu->devicePixelRatioF()).alpha() == 255);
+    REQUIRE(menu->window() == window);
+    REQUIRE(menu->isVisible());
+    CHECK(menu->activeAction() == menu->actions().at(1));
+    QTest::keyClick(menu, Qt::Key_Escape);
+    REQUIRE_FALSE(menu->isVisible());
+    CHECK(window->focusWidget() == skin);
+    CHECK(menu->actions().at(1)->isChecked());
+    QTest::mouseClick(window->windowHandle(), Qt::LeftButton, Qt::NoModifier,
+                      skin->mapTo(window, skin->rect().center()));
+    REQUIRE(menu->isVisible());
+    const auto card{menu->mask().boundingRect()};
+    REQUIRE(card.isValid());
+    CHECK(menu->mapTo(window, card.topRight()).x() == skin->mapTo(window, skin->rect().topRight()).x());
+    QTest::mouseClick(window->windowHandle(), Qt::LeftButton, Qt::NoModifier, window->rect().center());
+    CHECK_FALSE(menu->isVisible());
+    CHECK(menu->actions().at(1)->isChecked());
+    REQUIRE(shell.shutdown());
+}
+
 TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[desktop-settings]")
 {
     const QTemporaryDir directory;
@@ -5163,11 +5214,13 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
         /* en: Check the actual menu fill away from text, shadow and the active row.
            zh_CN: 避开文字、阴影和当前选中行，测量菜单实际底色。 */
         const auto row{menu->actionGeometry(menu->actions().first())};
+        const auto samplePoint{
+            QPoint{menu->width() - menu->contentsMargins().right() - 10, row.center().y()}
+        };
         REQUIRE(row.isValid());
         const auto matchesSurface{[&] {
-            const auto popup{menu->grab().toImage()};
-            return popup.pixelColor(QPoint{row.right() - 10, row.center().y()} * popup.devicePixelRatio()) ==
-                   QColor{surface};
+            const auto popup{window->grab(QRect{menu->mapTo(window, QPoint{}), menu->size()}).toImage()};
+            return popup.pixelColor(samplePoint * popup.devicePixelRatio()) == QColor{surface};
         }};
         CHECK(QTest::qWaitFor(matchesSurface, 500));
         const int inset{menu->contentsMargins().left()};
@@ -5183,12 +5236,12 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
                 REQUIRE(image.save(path + QStringLiteral("-menu-%1.png").arg(name)));
             const auto card{menu->rect().adjusted(inset, inset, -inset, -inset)};
             CHECK(menu->mask().boundingRect() == card);
-            CHECK(image.pixelColor(row.right() - 10, row.center().y()) == QColor{surface});
+            CHECK(image.pixelColor(samplePoint) == QColor{surface});
             for (auto* action : menu->actions())
                 CHECK(menu->mask().contains(menu->actionGeometry(action).center()));
             CHECK(image.pixelColor(QPoint{card.center().x(), card.bottom() + 2}).alpha() == 0);
         }
-        menu->close();
+        QTest::keyClick(menu, Qt::Key_Escape);
         /* en: Fluent widgets share base classes with native controls. Only explicit fallbacks
            should receive the window's type-specific style rules.
            zh_CN: Fluent 控件与原生控件共享基类，窗口中的类型样式只能命中明确保留的回退控件。 */
@@ -5723,7 +5776,7 @@ TEST_CASE("desktop settings scale Fluent text roles and restore the application 
                     QTest::qWait(220);
                     REQUIRE(menu->grab().save(frame + QStringLiteral("-menu.png")));
                 }
-                popup->close();
+                QTest::keyClick(popup, Qt::Key_Escape);
             }
             window->activateWindow();
             search->setFocus();
@@ -6015,7 +6068,8 @@ TEST_CASE("desktop without a signed source previews themes from both mouse entry
     REQUIRE(wait_for([&] { return menu->isVisible(); }));
     REQUIRE(menu->actions().size() == 4);
     auto* dark{menu->actions().at(2)};
-    QTest::mouseClick(menu->windowHandle(), Qt::LeftButton, Qt::NoModifier, menu->actionGeometry(dark).center());
+    QTest::mouseClick(window->windowHandle(), Qt::LeftButton, Qt::NoModifier,
+                      menu->mapTo(window, menu->actionGeometry(dark).center()));
     REQUIRE(wait_for([&] { return !menu->isVisible(); }));
     CHECK(dark->isChecked());
     CHECK(choices->checkedId() == 2);
