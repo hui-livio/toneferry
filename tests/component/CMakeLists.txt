@@ -169,4 +169,7 @@ if(TARGET toneferry_arch_pipewire_output)
     add_test(NAME toneferry.pipewire.lifecycle COMMAND dbus-run-session --
         "${PROJECT_SOURCE_DIR}/scripts/with_ci_audio.sh" $<TARGET_FILE:toneferry_pipewire_tests> "[pw-private]")
     set_tests_properties(toneferry.pipewire.lifecycle PROPERTIES TIMEOUT 30)
+    add_test(NAME toneferry.pipewire.fixed_route COMMAND bash
+        "${CMAKE_CURRENT_SOURCE_DIR}/pipewire_route.sh" $<TARGET_FILE:toneferry_pipewire_tests>)
+    set_tests_properties(toneferry.pipewire.fixed_route PROPERTIES TIMEOUT 35)
 endif()

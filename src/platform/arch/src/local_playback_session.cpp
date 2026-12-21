@@ -23,9 +23,9 @@ LocalPlaybackSession::Impl::Impl(std::unique_ptr<LocalServices> services, std::u
     services_.attach_storage(root_);
 }
 
-app::Status LocalPlaybackSession::Impl::start()
+app::Status LocalPlaybackSession::Impl::start(audio::DeviceSelection selection)
 {
-    auto started{root_.start({.sampleRate_ = 48000})};
+    auto started{root_.start({.sampleRate_ = 48000}, std::move(selection))};
     if (!started)
         return started;
     if (auto queue{services_.take_startup_queue()})
@@ -218,9 +218,9 @@ LocalPlaybackSession::~LocalPlaybackSession()
     }
 }
 
-app::Status LocalPlaybackSession::start()
+app::Status LocalPlaybackSession::start(audio::DeviceSelection selection)
 {
-    return impl_->start();
+    return impl_->start(std::move(selection));
 }
 
 const app::OpenAudioOutput* LocalPlaybackSession::opened_audio_output() const noexcept

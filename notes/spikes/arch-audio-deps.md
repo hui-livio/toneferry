@@ -87,3 +87,17 @@ python3 tools/check_runtime_dependencies.py "$prefix/bin" --playback "$prefix/li
 Clang Debug 安装版在私有虚拟输出上通过 MPRIS 用例及严格检查。链接和播放采样均有 libpipewire，未见 Qt Multimedia、Qt Network。Core 依赖审计通过。Clang 三轮、GCC 一轮通过[无服务和生命周期测试](../../tests/component/pipewire_audio_output.cpp)，覆盖立体声 F32、单声道 S16、短写、暂停保留、恢复排空、停止清空和重新打开。关闭后端开关的 Release 继续使用 Qt。配置缺少完整桌面时，显式开启会失败。
 
 当前只支持系统默认输出，按回调消费估算时钟。设备枚举为空，固定路由返回 Unsupported。前一轮的双虚拟设备移除实验仅针对独立探针。真实设备枚举、默认设备切换、固定耳机丢失暂停与重连、正式包动态加载仍需复验，D-032 保持发布阻塞。
+
+## 第四批 · 固定设备启动与移除
+
+2026-12-21，仍需启用第三批的原生输出选项。现在 [LocalPlaybackSession](../../src/platform/arch/local_playback_session.cppm) 和 [CompositionRoot](../../src/core/application/composition_root.cppm) 启动接受 DeviceSelection。默认调用保持原行为，Fixed 失败直接撤销启动，不改选系统默认。桌面入口尚未传入固定选择。
+
+[适配器](../../src/platform/arch/src/pipewire_audio_output.cpp)按 node.name 返回设备 ID，以 WirePlumber 的 default.audio.sink 标记默认设备。固定打开须唯一匹配，按本次 object.serial 连接并核对链接。名称在跨会话或设备配置变化后是否稳定仍需原生设备取证，不能作为永久硬件身份。
+
+复用第三批的构建与 CTest 命令，另需 pw-cli、pw-link、pw-dump、stdbuf 和 Python 3。[固定路由用例](../../tests/component/pipewire_route.sh)在私有服务上先固定默认扬声器，再新建同一服务中的耳机。首轮未固定默认值，WirePlumber 改选新设备，未满足实验前提。修正后按如下顺序验证。
+
+1. 枚举耳机并确认默认仍是扬声器，显式选耳机，等 PCM 消费推进再移除该节点。
+2. 计时返回 AudioDeviceUnavailable，写入返回 DeviceUnavailable。独立打开缺失目标失败。重建同名设备，旧流仍拒写和启动。
+3. 显式关闭并重新打开后消费恢复。监控期间未观察到流链接默认扬声器。Clang 连续五轮通过。
+
+这里验证的是适配器拒写和显式重开。会话层目前沿用输出失败收尾，尚未验证中断暂停、保留播放位置后恢复、默认设备自动重建或真实耳机无外放。AUDIO-07/08 与 LINUX-01 保持待验。
