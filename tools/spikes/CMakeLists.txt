@@ -56,7 +56,7 @@ endif()
 
 if(TONEFERRY_SPIKE_DESKTOP)
     find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets Test)
-    find_package(FluentQt 1.13.4 CONFIG REQUIRED)
+    find_package(FluentQt 1.13.5 CONFIG REQUIRED)
     find_package(QWindowKit 1.5.0 CONFIG REQUIRED COMPONENTS Widgets)
     add_executable(toneferry_desktop_spike desktop_shell.cpp)
     target_link_libraries(toneferry_desktop_spike PRIVATE Qt6::Widgets Qt6::Test FluentQt::FluentQt QWindowKit::Widgets)

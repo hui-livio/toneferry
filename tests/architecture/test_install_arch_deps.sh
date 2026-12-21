@@ -28,7 +28,7 @@ case ${0##*/} in
     sha256sum)
         read -r digest package
         [[ $1 == --check && -s $package ]] || exit 97
-        [[ $digest == 110369cf9425bb58da606a140d17c9a318944841c46a19577cc5d995cdf9ef06 ]] || exit 97
+        [[ $digest == a16834c55e981c1652a35a7047b991c6e4a212a9649d7b256ee47bb503e607ba ]] || exit 97
         echo "verified $package" >>"$trace" ;;
     curl) echo "curl $*" >>"$trace"; printf invalid >"${!#}" ;;
 esac
@@ -57,26 +57,26 @@ install_status=42 run 42
 [[ $(wc -l <"$trace") == 1 ]]
 run 0 --noconfirm --fluent
 grep -q '^-Syu --needed --noconfirm ' "$trace"
-[[ $(tail -1 "$trace") == '-T fluent-qt>=1.13.4' ]]
+[[ $(tail -1 "$trace") == '-T fluent-qt>=1.13.5' ]]
 query_status=1 run 1 --fluent
-[[ $(tail -1 "$trace") == '-T fluent-qt>=1.13.4' ]]
+[[ $(tail -1 "$trace") == '-T fluent-qt>=1.13.5' ]]
 query_status=127 run 1 --fluent
-grep -Fq 'releases/download/v1.13.4/fluent-qt-1.13.4-2-x86_64.pkg.tar.zst' "$trace"
+grep -Fq 'releases/download/v1.13.5/fluent-qt-1.13.5-2-x86_64.pkg.tar.zst' "$trace"
 TONEFERRY_CI_ARCH_UPGRADED=1 run 0 --noconfirm --fluent
 grep -q '^-Syu --needed --noconfirm ' "$trace"
 GITHUB_ACTIONS=true run 0 --noconfirm --fluent
 grep -q '^-Syu --needed --noconfirm ' "$trace"
 GITHUB_ACTIONS=true TONEFERRY_CI_ARCH_UPGRADED=1 run 0 --noconfirm --fluent
 grep -q '^-S --needed --noconfirm base-devel .* quickjs-ng ' "$trace"
-[[ $(tail -1 "$trace") == '-T fluent-qt=1.13.4-2' ]]
+[[ $(tail -1 "$trace") == '-T fluent-qt=1.13.5-2' ]]
 
 # Only the success case substitutes the verifier; the corrupt archive above uses real SHA-256.
 ln -sf mock "$tmp/sha256sum"
 GITHUB_ACTIONS=true query_status=127 run 0 --noconfirm --fluent
 package=$(sed -n 's/^verified //p' "$trace")
-[[ $package == */fluent-qt-1.13.4-2-x86_64.pkg.tar.zst ]]
+[[ $package == */fluent-qt-1.13.5-2-x86_64.pkg.tar.zst ]]
 grep -Fxq -- "-U --needed --noconfirm $package" "$trace"
-[[ $(tail -1 "$trace") == '-T fluent-qt=1.13.4-2' ]]
+[[ $(tail -1 "$trace") == '-T fluent-qt=1.13.5-2' ]]
 [[ ! -e $(dirname "$package") ]]
 
 # Exercise the workflow entry point with no real package or Python installations.
@@ -97,6 +97,6 @@ for profile in base full-desktop; do
         if grep -q 'qt6-base' "$trace"; then exit 1; fi
     else
         grep -q '^-S --needed --noconfirm base-devel .* qt6-base ' "$trace"
-        grep -qx -- '-T fluent-qt=1.13.4-2' "$trace"
+        grep -qx -- '-T fluent-qt=1.13.5-2' "$trace"
     fi
 done

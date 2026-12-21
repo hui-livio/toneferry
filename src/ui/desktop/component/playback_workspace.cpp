@@ -6,6 +6,7 @@ module;
 #include <QGraphicsOpacityEffect>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QInputMethodEvent>
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
@@ -123,6 +124,7 @@ private:
     std::vector<RowFill>    fills_;
     QGraphicsOpacityEffect* pageOpacity_{};
     QVariantAnimation       slide_{&indicator_};
+    std::uint64_t           transitionRevision_{};
     QPoint                  origin_{};
     QPoint                  destination_{};
     QPushButton*            selected_{};
@@ -237,6 +239,17 @@ public:
         connect(&fluent::MotionPolicy::instance(), &fluent::MotionPolicy::modeChanged, this,
                 [this] { finish_motion(); });
         setSuggestionModel(model_);
+        auto* shortcut{
+            new QShortcut{QKeySequence{Qt::CTRL | Qt::Key_K}, this}
+        };
+        connect(shortcut, &QShortcut::activated, this, [this] {
+            /* en: Selecting the query during preedit would replace it on the next IME commit.
+               zh_CN: 预编辑时全选查询词会使下一次输入法提交覆盖原有内容。 */
+            if (isInputMethodComposing())
+                return;
+            setFocus(Qt::ShortcutFocusReason);
+            selectAll();
+        });
         connect(this, &QLineEdit::textEdited, this, [this](const QString& value) {
             dismissed_ = false;
             query_     = value;
@@ -454,6 +467,19 @@ private:
                                                                               : view_detail::text("Search music"));
     }
 
+    void inputMethodEvent(QInputMethodEvent* event) override
+    {
+        /* en: Restore the query before Fluent closes its preview. Calling setText after
+           preedit starts would reset the input method and discard its candidate.
+           zh_CN: 在 Fluent 关闭预览前恢复查询词。预编辑开始后调用 setText 会重置输入法并丢弃候选。 */
+        if (preview_.isValid() && (!event->preeditString().isEmpty() || !event->commitString().isEmpty()))
+        {
+            preview_.clear();
+            setText(query_);
+        }
+        AutoSuggestBox::inputMethodEvent(event);
+    }
+
     void keyPressEvent(QKeyEvent* event) override
     {
         if (event->key() == Qt::Key_Escape && event->modifiers() == Qt::NoModifier && !isInputMethodComposing() &&
@@ -489,13 +515,6 @@ void WorkspaceView::setup_search()
     search->setTrailingText(QStringLiteral("Ctrl+K"));
     search->setQueryButtonPlacement(Search::QueryButtonPlacement::Left);
     search->setMaximumWidth(440);
-    auto* shortcut{
-        new QShortcut{QKeySequence{Qt::CTRL | Qt::Key_K}, search}
-    };
-    connect(shortcut, &QShortcut::activated, search, [search] {
-        search->setFocus(Qt::ShortcutFocusReason);
-        search->selectAll();
-    });
     connect(search, &QLineEdit::textEdited, this, [this] { refresh_search(); });
     connect(search, &QLineEdit::textChanged, this, [this](const QString& value) {
         if (value.isEmpty())
@@ -555,6 +574,7 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
     leading->setAttribute(Qt::WA_TransparentForMouseEvents);
     auto* left{new QHBoxLayout{leading}};
     left->setContentsMargins(0, 0, 0, 0);
+    left->setSpacing(10);
     left->addWidget(logo);
     left->addWidget(&brand_);
     left->addStretch();
@@ -563,7 +583,11 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
        zh_CN: 品牌区跨过窗口按钮的平衡列，大字号标题可占用原本的留白而不挤偏搜索框。 */
     header->addWidget(leading, 0, 0, 1, 2);
     header->setColumnStretch(0, 1);
-    header->setColumnStretch(2, 2);
+    /* en: Give search three quarters of the balanced space up to the 440 px design width.
+       Equal side weights keep it centered as the caption reservations change.
+       zh_CN: 搜索框分配平衡后空间的四分之三，最大为设计稿的 440 px。
+       两侧权重相同，窗口按钮预留空间变化时仍保持居中。 */
+    header->setColumnStretch(2, 6);
     header->setColumnStretch(3, 1);
     const auto alignSearch{[this, header] {
         const auto inset{window_.titleBar()->systemReservedTrailingWidth() -
@@ -633,6 +657,9 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
     slide_.setEndValue(1.0);
     connect(&slide_, &QVariantAnimation::valueChanged, this,
             [this](const QVariant& value) { render_transition(value.toReal()); });
+    /* en: Settle the layers even when the final tick brings no distinct interpolated value.
+       zh_CN: 即使末帧没有产生不同的插值，也要将各层明确置于终态。 */
+    connect(&slide_, &QVariantAnimation::finished, this, [this] { render_transition(1.0); });
     pageOpacity_ = new QGraphicsOpacityEffect{&pages_};
     pageOpacity_->setEnabled(false);
     pages_.setGraphicsEffect(pageOpacity_);
@@ -754,6 +781,11 @@ void WorkspaceView::position_indicator(bool animate)
 {
     /* en: Stop at the displayed position before retargeting. Old coordinates expire on reflow.
        zh_CN: 改换目标前停在当前显示位置。重排后旧坐标失效。 */
+    /* en: Layout and opacity changes can synchronously retarget the indicator. A superseded
+       frame must neither restart its clock nor re-enable the page effect after cancellation.
+       zh_CN: 布局和透明度变化可同步触发指示条重新定位。被取代的帧不得重启时钟，
+       也不得在取消后重新启用页面效果。 */
+    const auto revision{++transitionRevision_};
     slide_.stop();
     pageOpacity_->setEnabled(false);
     if (!selected_ || !selected_->isVisible())
@@ -781,7 +813,8 @@ void WorkspaceView::position_indicator(bool animate)
     }
     slide_.setDuration(duration);
     render_transition(0.0);
-    slide_.start();
+    if (revision == transitionRevision_)
+        slide_.start();
 }
 
 void WorkspaceView::render_transition(qreal progress)
@@ -789,14 +822,23 @@ void WorkspaceView::render_transition(qreal progress)
     /* en: A single clock drives all visual changes. Navigation has already committed; no
        completion callback can activate a stale page. Keep focused content fully legible.
        zh_CN: 同一时钟驱动所有视觉变化。路由已经提交，不由结束回调激活旧页面。聚焦内容保持清晰。 */
+    const auto revision{transitionRevision_};
     indicator_.move(origin_ + (destination_ - origin_) * progress);
     for (const auto& fill : fills_)
     {
+        if (revision != transitionRevision_)
+            return;
         const qreal opacity{std::lerp(fill.from_, fill.button_ == selected_ ? 1.0 : 0.0, progress)};
         fill.opacity_->setOpacity(opacity);
+        if (revision != transitionRevision_)
+            return;
         fill.layer_->setVisible(opacity > 0 && fill.button_->isVisible());
     }
+    if (revision != transitionRevision_)
+        return;
     pageOpacity_->setOpacity(0.8 + 0.2 * progress);
+    if (revision != transitionRevision_)
+        return;
     pageOpacity_->setEnabled(progress < 1.0 && appearance_.theme_ != domain::AppearanceTheme::HighContrast &&
                              !appearance_.accessibilityMode_ && !pages_.isAncestorOf(QApplication::focusWidget()));
 }

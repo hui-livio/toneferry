@@ -45,7 +45,7 @@ if(TONEFERRY_BUILD_QT_AUDIO_OUTPUT)
 endif()
 
 if(TONEFERRY_BUILD_FFMPEG_ADAPTER)
-    target_sources(toneferry_tests PRIVATE local_flac_decoder.cpp)
+    target_sources(toneferry_tests PRIVATE local_flac_decoder.cpp flac_unsupported.cpp)
     target_compile_definitions(toneferry_tests PRIVATE
         "TONE_FERRY_LOCAL_MEDIA_SAMPLE=\"${PROJECT_SOURCE_DIR}/assets/audio/sample.flac\""
         "TONE_FERRY_FLAC_FIXTURES=\"${PROJECT_SOURCE_DIR}/tests/fixtures\"")
@@ -90,6 +90,10 @@ if(TARGET toneferry_desktop_local_playback)
         toneferry_desktop_local_playback FluentQt::FluentQt toneferry_test_support toneferry_arch_qt_audio_output
         Qt6::Widgets Qt6::Test Qt6::MultimediaPrivate SQLite3::SQLite3 toneferry_arch_instance_lock Catch2::Catch2)
     add_dependencies(toneferry_desktop_local_playback_tests toneferry_desktop)
+    get_target_property(zh_catalog toneferry_desktop TONEFERRY_ZH_CATALOG)
+    if(zh_catalog)
+        target_compile_definitions(toneferry_desktop_local_playback_tests PRIVATE TONE_FERRY_ZH_CATALOG="${zh_catalog}")
+    endif()
     target_compile_definitions(toneferry_desktop_local_playback_tests PRIVATE
         "TONE_FERRY_DESKTOP_BINARY=\"$<TARGET_FILE:toneferry_desktop>\""
         "TONE_FERRY_SAMPLE=\"${PROJECT_SOURCE_DIR}/assets/audio/sample.flac\""

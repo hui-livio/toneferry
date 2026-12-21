@@ -156,7 +156,11 @@ void QueueView::setup_queue()
     });
     connect(&removeQueued_, &QPushButton::clicked, this, [this] {
         if (auto result{host_.queueVM_.remove_selected(queueList_.currentRow())})
+        {
+            if (*result && removeQueued_.hasFocus())
+                queueList_.setFocus();
             submit_queue(std::move(*result));
+        }
     });
 
     host_.previous_.hide();
@@ -219,6 +223,7 @@ void QueueView::change_options(domain::PlaybackOptionsPatch patch)
 void QueueView::render_queue_rows(QListWidget& list, std::optional<domain::QueueItemId> selected)
 {
     const QSignalBlocker blocker{list};
+    const int            previousRow{list.currentRow()};
     list.clear();
     int currentRow{-1};
     int selectedRow{-1};
@@ -236,6 +241,10 @@ void QueueView::render_queue_rows(QListWidget& list, std::optional<domain::Queue
             selectedRow = list.count();
         list.addItem(label);
     }
+    /* en: Keep a focused list on the successor or the new tail when its selected ID disappears.
+       zh_CN: 选中标识消失时，让持有焦点的列表停在后继行或新的末行。 */
+    if (selected && selectedRow < 0 && list.hasFocus())
+        selectedRow = std::min(previousRow, list.count() - 1);
     list.setCurrentRow(selectedRow >= 0 ? selectedRow : currentRow >= 0 ? currentRow : list.count() ? 0 : -1);
 }
 
@@ -271,14 +280,21 @@ void QueueView::refresh_queue(const arch::LocalQueueControls& controls, bool ite
         host_.refreshSearch_();
         render_queue_rows(queueList_, workspaceSelection);
         render_queue_rows(stageQueueList_, stageSelection);
+    }
+    update_stage_queue_actions();
+    if (rowsChanged)
+    {
         const auto count{stageQueueList_.count()};
         stageQueueCount_.setText(text("Queue (%1)").arg(count));
+        /* en: Resolve empty-state focus after refreshing enabled actions and before hiding the list.
+           zh_CN: 先刷新操作可用性，再在隐藏列表前确定空态焦点。 */
         if (count == 0 && stageQueueList_.hasFocus())
-            closeStageQueue_.setFocus();
+            focus_stage_queue();
+        if (count == 0 && queueList_.hasFocus() && addToQueue_.isEnabled())
+            addToQueue_.setFocus();
         stageQueueList_.setVisible(count != 0);
         stageQueueEmpty_.setVisible(count == 0);
     }
-    update_stage_queue_actions();
     playQueued_.setEnabled(host_.queueVM_.editable() && queueList_.currentRow() >= 0);
     removeQueued_.setEnabled(host_.queueVM_.editable() && queueList_.currentRow() >= 0);
     if (itemChanged || rowsChanged)
@@ -520,7 +536,11 @@ void QueueView::remove_stage_queue_row()
 {
     if (stageQueue_.isVisible() && stageQueueRemove_.isEnabled())
         if (auto result{host_.queueVM_.remove_selected(stageQueueList_.currentRow())})
+        {
+            if (*result && stageQueueRemove_.hasFocus())
+                stageQueueList_.setFocus();
             submit_queue(std::move(*result));
+        }
 }
 
 } /* namespace */

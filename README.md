@@ -66,7 +66,7 @@ Release 任务检查安装后的三个可执行文件。开发 CI 对桌面经 Q
 
 ## 运行 Fluent-Qt 主窗口
 
-完整桌面播放器依赖 Fluent-Qt，不再提供原生 Qt 控件回退。Fluent-Qt 以 Qt 6 为底层，不在 Arch 官方仓库。`--fluent` 优先复用已安装的 `fluent-qt` ≥ 1.13.4，GitHub Actions 固定使用与开发基线一致的 1.13.4-2。版本不满足时下载并校验上游 x86_64 SDK 1.13.4-2，通过 `pacman -U` 安装（[离线准备](notes/spikes/desktop-shell.md#离线准备d-035)）。
+完整桌面播放器依赖 Fluent-Qt，不再提供原生 Qt 控件回退。Fluent-Qt 以 Qt 6 为底层，不在 Arch 官方仓库。`--fluent` 优先复用已安装的 `fluent-qt` ≥ 1.13.5，GitHub Actions 固定使用与开发基线一致的 1.13.5-2。版本不满足时下载并校验上游 x86_64 SDK 1.13.5-2，通过 `pacman -U` 安装（[离线准备](notes/spikes/desktop-shell.md#离线准备d-035)）。
 
 ```sh
 ./scripts/install_arch_deps.sh --fluent

@@ -479,6 +479,51 @@ TEST_CASE("desktop lyrics intents handle synchronous rejection and ignore late s
     std::move(service.reads_.back())(document(first));
 }
 
+TEST_CASE("desktop lyrics survive stale receipts after a rapid A to B to A switch", "[desktop-playback-vm]")
+{
+    RecordingLyricsTransport service;
+    ui::PlaybackViewModel    vm{service};
+    const auto               selection{[] {
+        return arch::LocalLyricsSelection{domain::QueueItemId{domain::Uuid::random_v4()},
+                                          domain::TrackId{domain::Uuid::random_v4()},
+                                          domain::SourceId{domain::Uuid::random_v4()}};
+    }};
+    const auto               first{selection()};
+    const auto               second{selection()};
+    for (const auto& track : {first, second, first})
+    {
+        arch::LocalPlaybackSnapshot snapshot{
+            .state_ = Playing, .positionMs_ = 800, .durationMs_ = 1800, .lyricsSelection_ = track};
+        snapshot.queue_.playbackItem_ = track.item_;
+        vm.apply(snapshot, Enabled);
+        REQUIRE(vm.request_lyrics() == ui::LyricsSubmission::Admitted);
+    }
+    REQUIRE(service.reads_.size() == 3);
+    const auto& lyrics{vm.state().lyrics_};
+    const auto  revision{lyrics.revision_};
+    const auto  document{[&](std::string_view text) {
+        auto timeline{tone_ferry::core::application::LyricsTimeline::parse(text)};
+        REQUIRE(timeline);
+        return arch::LocalLyricsDocument{first.item_, first.track_, first.source_, std::move(*timeline), 0};
+    }};
+
+    /* en: Both A requests share all identifiers. Only the request revision distinguishes the old result.
+       zh_CN: 两次 A 请求的所有标识相同，只有请求版本能区分旧结果。 */
+    std::move(service.reads_[0])(document("obsolete"));
+    REQUIRE(lyrics.phase_ == ui::LyricsPhase::Loading);
+    CHECK_FALSE(lyrics.document_);
+    std::move(service.reads_[2])(document("[00:00.500]fresh"));
+    REQUIRE(lyrics.phase_ == ui::LyricsPhase::Ready);
+    REQUIRE(lyrics.currentLine_ == 0);
+    std::move(service.reads_[1])(std::unexpected(
+        domain::ServiceError{.code_ = domain::ErrorCode::NotFound, .messageKey_ = "test.lyrics", .safeDetails_ = {}}));
+    CHECK(lyrics.revision_ == revision);
+    CHECK(lyrics.phase_ == ui::LyricsPhase::Ready);
+    REQUIRE(lyrics.document_);
+    CHECK(lyrics.document_->item_ == first.item_);
+    CHECK(lyrics.currentLine_ == 0);
+}
+
 TEST_CASE("font and appearance share one settings write until rejection or completion", "[desktop-playback-vm]")
 {
     ui::SettingsViewModel settings;

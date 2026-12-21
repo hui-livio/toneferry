@@ -34,7 +34,7 @@ fi
 git submodule update --init third_party/iguana third_party/ormpp
 
 if [[ ${1:-} == --fluent ]]; then
-    sdk_version=1.13.4-2
+    sdk_version=1.13.5-2
     requirement="fluent-qt>=${sdk_version%-*}"
     if [[ ${GITHUB_ACTIONS:-} == true ]]; then
         requirement="fluent-qt=$sdk_version"
@@ -50,7 +50,7 @@ if [[ ${1:-} == --fluent ]]; then
     trap 'rm -rf "$tmp"' EXIT
     package="fluent-qt-${sdk_version}-x86_64.pkg.tar.zst"
     curl --retry 3 -fsSL "https://github.com/calvinhxx/Fluent-Qt/releases/download/v${sdk_version%-*}/$package" -o "$tmp/$package"
-    echo "110369cf9425bb58da606a140d17c9a318944841c46a19577cc5d995cdf9ef06  $tmp/$package" | sha256sum --check
+    echo "a16834c55e981c1652a35a7047b991c6e4a212a9649d7b256ee47bb503e607ba  $tmp/$package" | sha256sum --check
     "${pacman_cmd[@]}" -U --needed "${confirm[@]}" "$tmp/$package"
     pacman -T "$requirement"
 fi

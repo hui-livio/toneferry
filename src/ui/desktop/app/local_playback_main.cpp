@@ -2,8 +2,10 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QLocale>
 #include <QStandardPaths>
 #include <QTemporaryFile>
+#include <QTranslator>
 #include <QUrl>
 
 import std;
@@ -155,6 +157,9 @@ try
     int                qtCount{1};
     char*              qtArgs[]{argv[0], nullptr};
     const QApplication app{qtCount, qtArgs};
+    QTranslator        translator;
+    if (translator.load(QLocale::system(), QStringLiteral("toneferry"), QStringLiteral("_"), QStringLiteral(":/i18n")))
+        QCoreApplication::installTranslator(&translator);
     QApplication::setApplicationName(QStringLiteral("ToneFerry"));
     QApplication::setDesktopFileName(QString::fromUtf8(Bus::kApplicationId.data()));
     namespace plugin = tone_ferry::core::plugin;
