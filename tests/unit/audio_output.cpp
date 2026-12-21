@@ -122,6 +122,49 @@ TEST_CASE("audio.output.pump rejects unclassified media before submitting PCM", 
     }
 }
 
+TEST_CASE("RAL-AUDIO-01 full-track pump retains the unwritten suffix across a zero write", "[audio][mock][ring]")
+{
+    using namespace tone_ferry::core::domain;
+    constexpr std::array<std::int16_t, 4> kSamples{-32768, 123, -456, 32767};
+    constexpr std::array<std::int16_t, 2> kReplacement{17, 19};
+    const auto                            expected{std::as_bytes(std::span{kSamples})};
+    PcmRingBuffer                         ring{kMonoFormat, kSamples.size()};
+    MockAudioOutput                       output{
+        kSamples.size(), {2, 0, 2}
+    };
+    REQUIRE(output.open({}, kMonoFormat));
+    REQUIRE(output.start());
+    OutputPump pump{ring, output, MediaEdition{.extent_ = MediaExtent::FullTrack}, 0};
+    REQUIRE(ring.write({expected, kSamples.size()}).acceptedFrames_ == kSamples.size());
+
+    const auto first{pump.pump_once().write_};
+    REQUIRE(first.status_ == WriteStatus::WouldBlock);
+    REQUIRE(first.acceptedFrames_ == 2);
+    /* en: Refill the two released slots immediately. The device must own its prefix and the pump
+       must leave the two replacement frames queued behind the original suffix.
+       zh_CN: 立即复用刚释放的两个槽位。设备必须持有已接收前缀，泵须把替换帧留在原后缀之后。 */
+    REQUIRE(ring.write({std::as_bytes(std::span{kReplacement}), kReplacement.size()}).acceptedFrames_ == 2);
+    const auto blocked{pump.pump_once().write_};
+    REQUIRE(blocked.status_ == WriteStatus::WouldBlock);
+    REQUIRE(blocked.acceptedFrames_ == 0);
+    CHECK(ring.readable_frames() == kSamples.size());
+    CHECK(std::ranges::equal(output.captured_bytes(), expected.first(2 * kMonoFormat.bytes_per_frame())));
+
+    const auto resumed{pump.pump_once().write_};
+    REQUIRE((resumed.status_ == WriteStatus::WouldBlock || resumed.status_ == WriteStatus::Ok));
+    REQUIRE(resumed.acceptedFrames_ == 2);
+    CHECK(std::ranges::equal(output.captured_bytes(), expected));
+    REQUIRE(ring.readable_frames() == kReplacement.size());
+    for (const auto sample : kReplacement)
+    {
+        const auto queued{ring.peek()};
+        REQUIRE(queued.frameCount_ > 0);
+        CHECK(std::ranges::equal(queued.bytes_.first(kMonoFormat.bytes_per_frame()),
+                                 std::as_bytes(std::span{&sample, 1})));
+        REQUIRE(ring.consume(1));
+    }
+}
+
 TEST_CASE("audio.output.short_writes_and_timing", "[audio][mock]")
 {
     constexpr std::size_t kFrameCount     = 4;

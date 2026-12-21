@@ -413,7 +413,7 @@ TEST_CASE("local FLAC submits the complete resampled PCM through short writes", 
     constexpr std::size_t      kOutputFrames{86'400};
     constexpr audio::PcmFormat kFormat{
         .sampleRate_ = 48'000, .layout_ = audio::ChannelLayout::Mono, .sampleType_ = audio::SampleType::Float32};
-    const auto                   submit{[&](audio::test::MockAudioOutput& output) {
+    const auto                   submit{[&](audio::test::MockAudioOutput& output, bool limited) {
         audio::test::MockByteStream stream{
             std::vector<std::byte>{bytes.begin(), bytes.end()}
         };
@@ -432,6 +432,8 @@ TEST_CASE("local FLAC submits the complete resampled PCM through short writes", 
         })};
         CHECK(firstPcm == 1);
         CHECK(firstFrames > 0);
+        if (limited)
+            CHECK(firstFrames == 2);
         CHECK(firstFrames < kOutputFrames);
         INFO((result ? "Submitted PCM" : result.error().messageKey_));
         REQUIRE(result);
@@ -441,8 +443,8 @@ TEST_CASE("local FLAC submits the complete resampled PCM through short writes", 
     audio::test::MockAudioOutput shortWrites{
         kOutputFrames, {0, 2, 0, 7, 1, 0, 3}
     };
-    submit(uninterrupted);
-    submit(shortWrites);
+    submit(uninterrupted, false);
+    submit(shortWrites, true);
     REQUIRE_FALSE(uninterrupted.captured_bytes().empty());
     CHECK(std::ranges::any_of(uninterrupted.captured_bytes(), [](std::byte value) { return value != std::byte{}; }));
     CHECK(std::ranges::equal(uninterrupted.captured_bytes(), shortWrites.captured_bytes()));
@@ -457,11 +459,11 @@ TEST_CASE("local FLAC rejects a stalled output or an extreme rate ratio", "[audi
     audio::test::MockByteStream stream{
         std::vector<std::byte>{bytes.begin(), bytes.end()}
     };
-    audio::PcmFormat             format{.sampleRate_ = 44'100, .sampleType_ = audio::SampleType::Signed16};
-    constexpr std::size_t        kAcceptedFrames{2};
-    audio::test::MockAudioOutput output{kAcceptedFrames, {}};
-    bool                         unsupportedRatio{};
-    bool                         stalled{};
+    audio::PcmFormat      format{.sampleRate_ = 44'100, .sampleType_ = audio::SampleType::Signed16};
+    constexpr std::size_t kAcceptedFrames{2};
+    std::size_t           capacity{kAcceptedFrames};
+    bool                  unsupportedRatio{};
+    bool                  stalled{};
     SECTION("a permanently full output reaches the operation deadline")
     {
     }
@@ -469,11 +471,17 @@ TEST_CASE("local FLAC rejects a stalled output or an extreme rate ratio", "[audi
     {
         stalled = true;
     }
+    SECTION("zero progress from the start never announces a first frame")
+    {
+        capacity = 0;
+        stalled  = true;
+    }
     SECTION("an extreme negotiated rate is rejected before submitting frames")
     {
         format.sampleRate_ = 1;
         unsupportedRatio   = true;
     }
+    audio::test::MockAudioOutput output{capacity, {}};
     REQUIRE(output.open({}, format) == format);
     REQUIRE(output.start());
     const domain::OperationContext context{
@@ -484,10 +492,14 @@ TEST_CASE("local FLAC rejects a stalled output or an extreme rate ratio", "[audi
         .retryBudget_{},
     };
     const auto started{domain::SteadyTimePoint::clock::now()};
-    const auto result{submit_local_flac(stream, output, format, context)};
+    unsigned   starts{};
+    const auto result{submit_local_flac(stream, output, format, context, [&] { ++starts; })};
+    const auto elapsed{domain::SteadyTimePoint::clock::now() - started};
+    CHECK(starts == (unsupportedRatio || !capacity ? 0U : 1U));
     if (stalled)
     {
-        CHECK(domain::SteadyTimePoint::clock::now() - started < std::chrono::seconds{10});
+        CHECK(elapsed >= std::chrono::seconds{5});
+        CHECK(elapsed < std::chrono::seconds{10});
         REQUIRE_FALSE(result);
         CHECK(result.error().messageKey_ == "audio.local_output_stalled");
     }
@@ -495,7 +507,7 @@ TEST_CASE("local FLAC rejects a stalled output or an extreme rate ratio", "[audi
     CHECK(result.error().code_ ==
           (unsupportedRatio ? domain::ErrorCode::Unsupported : domain::ErrorCode::DeadlineExceeded));
     CHECK(result.error().operation_ == context.operationId_);
-    CHECK(output.captured_bytes().size() == (unsupportedRatio ? 0 : kAcceptedFrames * format.bytes_per_frame()));
+    CHECK(output.captured_bytes().size() == (unsupportedRatio ? 0 : capacity * format.bytes_per_frame()));
 }
 
 TEST_CASE("local FLAC rechecks operation after waiting for output control", "[audio][ffmpeg]")
