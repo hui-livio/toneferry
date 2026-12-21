@@ -25,15 +25,18 @@ TEST_CASE("Sign two test versions")
         std::string       canonical{fixture::kCanonicalManifest};
         raw.replace(raw.find("1.0.0"), 5, version);
         canonical.replace(canonical.find("1.0.0"), 5, version);
-        const std::string script{name == "broken"
-                                     ? "export default { async initialize() { await 0; throw Error(); }, "
-                                       "importLocal() {}, resolvePlayback() {} };"
-                                     : "export default { initialize() {}, importLocal() {}, resolvePlayback() {} };"};
-        fixture::Files    payload{
+        const std::string script{
+            name == "broken" ? "export default { async initialize() { await 0; throw Error(); }, "
+                               "importLocal() {}, resolvePlayback() {} };"
+                             : "export default { initialize() {}, importLocal() {}, resolvePlayback() {}, "
+                               "async getLyrics(ctx, {assetRef}) { return ctx.localMedia.getLyrics(assetRef); } };"};
+        fixture::Files payload{
             {"index.js", script}
         };
         const fixture::FixtureManifest manifest{raw, canonical};
-        const auto    archive{fixture::archive_bytes(fixture::sign_files(key, std::move(payload), manifest))};
+        const auto    archive{fixture::archive_bytes(name == "1.0.0"
+                                                         ? fixture::sign_lyrics_files(key, std::move(payload))
+                                                         : fixture::sign_files(key, std::move(payload), manifest))};
         std::ofstream output{destination / (name + ".zip"), std::ios::binary};
         output.write(reinterpret_cast<const char*>(archive.data()), static_cast<std::streamsize>(archive.size()));
         output.close();
