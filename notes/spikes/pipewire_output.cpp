@@ -17,6 +17,7 @@ struct Probe
     pw_stream*    stream{};
     unsigned      blocks{};
     bool          drained{};
+    bool          continuous{};
 };
 
 void process(void* data) noexcept
@@ -52,7 +53,11 @@ void process(void* data) noexcept
         pw_main_loop_quit(probe.loop);
         return;
     }
-    if (++probe.blocks == 8 && pw_stream_flush(probe.stream, true) < 0)
+    if (++probe.blocks != 8)
+        return;
+    if (probe.continuous)
+        std::fputs("ready for removal\n", stderr);
+    else if (pw_stream_flush(probe.stream, true) < 0)
         pw_main_loop_quit(probe.loop);
 }
 
@@ -67,14 +72,15 @@ void drained(void* data) noexcept
 int main(int argc, char** argv)
 {
     if (!std::getenv("TONEFERRY_TEST_PIPEWIRE_SOCKET") || argc > 2 ||
-        (argc == 2 && std::strcmp(argv[1], "--missing") != 0))
+        (argc == 2 && std::strcmp(argv[1], "--missing") != 0 && std::strcmp(argv[1], "--continuous") != 0))
         return 2;
     pw_init(nullptr, nullptr);
     const std::unique_ptr<pw_main_loop, decltype(&pw_main_loop_destroy)> loop{pw_main_loop_new(nullptr),
                                                                               pw_main_loop_destroy};
     if (!loop)
         return 1;
-    Probe            probe{loop.get()};
+    Probe probe{loop.get()};
+    probe.continuous = argc == 2 && std::strcmp(argv[1], "--continuous") == 0;
     pw_stream_events events{};
     events.version       = PW_VERSION_STREAM_EVENTS;
     events.state_changed = [](void* data, pw_stream_state, pw_stream_state state, const char* error) noexcept {
@@ -90,8 +96,8 @@ int main(int argc, char** argv)
     /* en: Keep callbacks on the main loop. Target only the CI sink and prohibit fallback.
        zh_CN: 回调限定在主循环，只指定 CI 虚拟输出并禁止回退。 */
     auto* props{pw_properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Playback", PW_KEY_TARGET_OBJECT,
-                                  argc == 2 ? "toneferry_missing" : "toneferry_ci", "node.dont-fallback", "true",
-                                  "node.dont-reconnect", "true", nullptr)};
+                                  argc == 2 && !probe.continuous ? "toneferry_missing" : "toneferry_ci",
+                                  "node.dont-fallback", "true", "node.dont-reconnect", "true", nullptr)};
     if (!props)
         return 1;
     const std::unique_ptr<pw_stream, decltype(&pw_stream_destroy)> stream{

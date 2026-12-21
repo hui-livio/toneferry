@@ -20,8 +20,8 @@ def connect(path):
     return db
 
 
-def switch(db, version, digest, *, expected, verified=True, key=KEY, crash=None):
-    if not verified or key != KEY:
+def switch(db, version, digest, *, expected, verified=True, key=KEY, pin=KEY, crash=None):
+    if not verified or key != pin:
         raise ValueError("rejected candidate")
     with db:
         db.execute("BEGIN IMMEDIATE")
