@@ -5,14 +5,18 @@ module;
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFrame>
+#include <QGraphicsOpacityEffect>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QPropertyAnimation>
 #include <QPushButton>
 #include <QShortcut>
 #include <QSlider>
 #include <QStyle>
 #include <QStyleOptionSlider>
 #include <FluentQt/components/basicinput/Button.h>
+#include <FluentQt/components/foundation/MotionPolicy.h>
+#include <FluentQt/design/Animation.h>
 
 module ToneFerry.UI.Desktop.PlaybackBar;
 
@@ -121,7 +125,7 @@ public:
     }
 
     QBoxLayout& setup() override;
-    void set_title(const QString& displayTitle) override;
+    void set_title(const QString& displayTitle, bool hasTrack) override;
     void arrange_player_columns() override;
 
     void set_stage_active(bool active) override
@@ -139,6 +143,8 @@ private:
                             event->type() == QEvent::FocusIn);
         return QObject::eventFilter(target, event);
     }
+
+    void finish_title_fade();
 
     static constexpr int kPlayerColumnGap{16};
     static constexpr int kPlayerRowGap{6};
@@ -158,16 +164,56 @@ private:
     StageEntryButton                   titleEntry_{&host_.window_};
     QString                            trackTitle_{text("No track playing")};
     QLabel                             title_{trackTitle_, &host_.window_};
+    QGraphicsOpacityEffect*            titleOpacity_{new QGraphicsOpacityEffect{&title_}};
+    QPropertyAnimation                 titleFade_{titleOpacity_, "opacity", &title_};
+    std::optional<domain::QueueItemId> titleItem_;
+    bool                               hasTrack_{};
     SeekSlider                         progress_{Qt::Horizontal, &host_.window_};
     std::optional<domain::QueueItemId> dragItem_;
     bool                               previewMoved_{};
 };
 
-void BarController::set_title(const QString& displayTitle)
+void BarController::set_title(const QString& displayTitle, bool hasTrack)
 {
+    /* en: A file open can preview its title under the old queue ID. Do not count its later
+     * confirmation as a second change. Distinct committed IDs can share a title.
+     * zh_CN: 打开文件时可能沿用旧队列 ID 预显曲名，随后确认不应重复淡入。不同已提交项也可能同名。 */
+    const auto item{host_.playback_.state().snapshot_.queue_.playbackItem_};
+    const bool renamed{displayTitle != trackTitle_};
+    const bool changed{hasTrack && hasTrack_ && (renamed || (titleItem_ && item && titleItem_ != item))};
+    titleItem_  = !hasTrack || (renamed && titleItem_ == item) ? std::nullopt : item;
+    hasTrack_   = hasTrack;
     trackTitle_ = displayTitle;
     titleEntry_.setAccessibleName(text("Open full-screen playback: %1").arg(trackTitle_));
     arrange_player_columns();
+    if (!hasTrack)
+        return finish_title_fade();
+    if (!changed)
+        return;
+
+    finish_title_fade();
+    const auto duration{fluent::MotionPolicy::instance().resolvedDuration(Animation::Duration::Fast)};
+    if (!duration || !title_.isVisible())
+        return;
+    /* en: The stage owns the frame fade. Avoid nested effects and keep the focus ring opaque.
+     * zh_CN: 舞台管理整栏淡出，避免嵌套效果，并保持按钮焦点环不透明。 */
+    if (auto* effect{frame_->graphicsEffect()})
+    {
+        if (effect->isEnabled())
+            return;
+        connect(effect, &QGraphicsEffect::enabledChanged, this, &BarController::finish_title_fade,
+                Qt::UniqueConnection);
+    }
+    titleFade_.setDuration(duration);
+    titleOpacity_->setEnabled(true);
+    titleFade_.start();
+}
+
+void BarController::finish_title_fade()
+{
+    titleFade_.stop();
+    titleOpacity_->setOpacity(1.0);
+    titleOpacity_->setEnabled(false);
 }
 
 QBoxLayout& BarController::setup()
@@ -240,6 +286,15 @@ QBoxLayout& BarController::setup()
     host_.status_.setMinimumWidth(130);
     host_.status_.setProperty("toneferryMuted", true);
     title_.setObjectName(QStringLiteral("playbackTitle"));
+    title_.setGraphicsEffect(titleOpacity_);
+    finish_title_fade();
+    titleFade_.setObjectName(QStringLiteral("playbackTitleFade"));
+    titleFade_.setStartValue(0.0);
+    titleFade_.setEndValue(1.0);
+    titleFade_.setEasingCurve(Animation::getEasing(Animation::EasingType::Decelerate));
+    connect(&titleFade_, &QPropertyAnimation::finished, this, &BarController::finish_title_fade);
+    connect(&fluent::MotionPolicy::instance(), &fluent::MotionPolicy::modeChanged, this,
+            &BarController::finish_title_fade);
     host_.status_.setObjectName(QStringLiteral("playbackStatus"));
     auto* titleEntryFrame{entryFrame(titleEntry_)};
     titleEntry_.setObjectName(QStringLiteral("openFullscreenFromTitle"));
