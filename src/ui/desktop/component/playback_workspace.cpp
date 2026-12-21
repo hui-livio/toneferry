@@ -555,6 +555,7 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
     leading->setAttribute(Qt::WA_TransparentForMouseEvents);
     auto* left{new QHBoxLayout{leading}};
     left->setContentsMargins(0, 0, 0, 0);
+    left->setSpacing(10);
     left->addWidget(logo);
     left->addWidget(&brand_);
     left->addStretch();
@@ -563,7 +564,11 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
        zh_CN: 品牌区跨过窗口按钮的平衡列，大字号标题可占用原本的留白而不挤偏搜索框。 */
     header->addWidget(leading, 0, 0, 1, 2);
     header->setColumnStretch(0, 1);
-    header->setColumnStretch(2, 2);
+    /* en: Give search three quarters of the balanced space up to the 440 px design width.
+       Equal side weights keep it centered as the caption reservations change.
+       zh_CN: 搜索框分配平衡后空间的四分之三，最大为设计稿的 440 px。
+       两侧权重相同，窗口按钮预留空间变化时仍保持居中。 */
+    header->setColumnStretch(2, 6);
     header->setColumnStretch(3, 1);
     const auto alignSearch{[this, header] {
         const auto inset{window_.titleBar()->systemReservedTrailingWidth() -
