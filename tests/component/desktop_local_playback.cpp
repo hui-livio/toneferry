@@ -29,6 +29,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSignalBlocker>
+#include <QSignalSpy>
 #include <QSlider>
 #include <QStyleHints>
 #include <QTabWidget>
@@ -2276,9 +2277,31 @@ TEST_CASE("fullscreen queue panel shares committed rows and separates focus from
     CHECK(device.starts_ == 0);
     REQUIRE(select_file(*add, first));
     REQUIRE(wait_for([&] { return list->isVisible() && list->count() == 1 && add->isEnabled(); }));
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    list->setFocus();
+    REQUIRE(list->hasFocus());
+    QTest::keyClick(list, Qt::Key_Delete);
+    REQUIRE(wait_for([&] { return empty->isVisible() && add->isEnabled(); }));
+    CHECK(add->hasFocus());
+    CHECK(workspaceList->count() == 0);
+    CHECK(device.starts_ == 0);
+    REQUIRE(select_file(*add, first));
+    REQUIRE(wait_for([&] { return list->isVisible() && list->count() == 1 && add->isEnabled(); }));
     REQUIRE(select_file(*add, second));
     REQUIRE(wait_for([&] { return list->count() == 2 && add->isEnabled(); }));
     CHECK(workspaceList->count() == 2);
+    REQUIRE(select_file(*add, first));
+    REQUIRE(wait_for([&] { return list->count() == 3 && add->isEnabled(); }));
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    list->setFocus();
+    list->setCurrentRow(2);
+    QTest::keyClick(list, Qt::Key_Delete);
+    REQUIRE(wait_for([&] { return list->count() == 2 && add->isEnabled(); }));
+    CHECK(list->hasFocus());
+    CHECK(list->currentRow() == 1);
+    list->setCurrentRow(0);
     CHECK(!playback.state().snapshot_.queue_.playbackItem_);
     CHECK(device.starts_ == 0);
     CHECK(device.writes_ == 0);
@@ -3712,17 +3735,55 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
         return false;
     }};
     CHECK_FALSE(hasFavorite());
+    auto* slide{widget(std::type_identity<QAbstractAnimation>{}, "routeSelectionMotion")};
+    if (slide->state() == QAbstractAnimation::Running)
+        slide->setCurrentTime(slide->duration());
+    auto*      fade{widget(std::type_identity<QAbstractAnimation>{}, "libraryFavoritesFade")};
+    QSignalSpy transitions{fade, &QAbstractAnimation::stateChanged};
+    const bool disabled{GENERATE(false, true)};
+    auto&      policy{fluent::MotionPolicy::instance()};
+    if (disabled)
+        policy.setMode(fluent::MotionPolicy::Mode::Disabled);
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    favorite->setFocus();
+    REQUIRE(window->focusWidget() == favorite);
     favorite->click();
     REQUIRE(wait_for([&] { return list->count() == 1 && history->isEnabled(); }));
     CHECK(hasFavorite());
+    CHECK_FALSE(favorite->isEnabled());
+    CHECK(window->focusWidget() == history);
+    if (disabled)
+    {
+        CHECK(transitions.isEmpty());
+        REQUIRE(list->viewport()->graphicsEffect());
+        CHECK_FALSE(list->viewport()->graphicsEffect()->isEnabled());
+        policy.setMode(fluent::MotionPolicy::Mode::Full);
+        REQUIRE(shell.shutdown());
+        return;
+    }
+    REQUIRE(fade->state() == QAbstractAnimation::Running);
+    CHECK(fade->duration() == 150);
+    fade->setCurrentTime(75);
+    auto* opacity{qobject_cast<QGraphicsOpacityEffect*>(list->viewport()->graphicsEffect())};
+    REQUIRE(opacity);
+    CHECK(opacity->isEnabled());
+    CHECK(opacity->opacity() > 0.);
+    CHECK(opacity->opacity() < 1.);
+    if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_LIBRARY_CAPTURE")}; !path.isEmpty())
+        REQUIRE(window->grab().save(path + QStringLiteral("-first.png")));
     pages->setCurrentIndex(0);
+    CHECK(fade->state() == QAbstractAnimation::Stopped);
+    CHECK_FALSE(opacity->isEnabled());
     REQUIRE(wait_for([&] { return recent->isVisible() && recent->model()->rowCount() == 1; }));
     CHECK(homeAction->isHidden());
     CHECK(button("playSample")->property("toneferryAccent").toBool());
     pages->setCurrentIndex(2);
     REQUIRE(wait_for([&] { return list->count() == 1 && history->isEnabled(); }));
+    CHECK(transitions.count() == 2);
     history->click();
     REQUIRE(wait_for([&] { return history->isEnabled() && !history->isChecked(); }));
+    CHECK(transitions.count() == 2);
     CHECK(suggestions->rowCount() == 0);
 
     /* en: Block the Database lane before two route reads, then leave Favorites before its receipt.
@@ -4248,6 +4309,7 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
         QApplication::processEvents();
         CHECK(std::abs(search->mapTo(window, search->rect().center()).x() - width / 2) <= 2);
         CHECK(search->isVisible());
+        CHECK(search->width() == 440);
         CHECK(skin->isVisible());
     }
     QTest::mouseClick(skin, Qt::LeftButton);
