@@ -16,6 +16,86 @@ namespace domain = tone_ferry::core::domain;
 using tone_ferry::platform::ffmpeg::decode_local_flac;
 using tone_ferry::platform::ffmpeg::submit_local_flac;
 
+TEST_CASE("RAL-DEC-01 compares native interleaved S16 against an external reference",
+          "[.][offline-acceptance][ral-dec-01]")
+{
+    const auto required = [](const char* name) {
+        const auto* value{std::getenv(name)};
+        CAPTURE(name);
+        REQUIRE(value);
+        REQUIRE(*value != '\0');
+        return std::string_view{value};
+    };
+    const auto number = [&](const char* name) {
+        const auto    text{required(name)};
+        std::uint32_t value{};
+        const auto [end, error]{std::from_chars(text.data(), text.data() + text.size(), value)};
+        REQUIRE(error == std::errc{});
+        REQUIRE(end == text.data() + text.size());
+        return value;
+    };
+    const auto rate{number("TONEFERRY_RAL_RATE")};
+    const auto channels{number("TONEFERRY_RAL_CHANNELS")};
+    REQUIRE(rate > 0);
+    REQUIRE((channels == 1 || channels == 2));
+    REQUIRE(std::endian::native == std::endian::little);
+    const audio::PcmFormat expected{rate, channels == 1 ? audio::ChannelLayout::Mono : audio::ChannelLayout::Stereo,
+                                    audio::SampleType::Signed16};
+    const auto             stride{expected.bytes_per_frame()};
+    const std::filesystem::path input{required("TONEFERRY_RAL_INPUT")};
+    const std::filesystem::path reference{required("TONEFERRY_RAL_REFERENCE")};
+    std::ifstream               source{input, std::ios::binary};
+    std::ifstream               oracle{reference, std::ios::binary};
+    REQUIRE(source);
+    REQUIRE(oracle);
+    const auto referenceBytes{std::filesystem::file_size(reference)};
+    REQUIRE(referenceBytes % stride == 0);
+    std::vector<std::byte> encoded(std::filesystem::file_size(input));
+    REQUIRE(source.read(reinterpret_cast<char*>(encoded.data()), static_cast<std::streamsize>(encoded.size())));
+    audio::test::MockByteStream stream{std::move(encoded)};
+    std::ofstream               output{std::filesystem::path{required("TONEFERRY_RAL_OUTPUT")},
+                                       std::ios::binary | std::ios::noreplace};
+    REQUIRE(output);
+
+    /* en: Compare borrowed bytes before returning. Continue past the first difference to retain the full
+       decoded stream and count. A missing suffix differs at channel zero of the first absent frame.
+       zh_CN: 在回调返回前比较借用的字节。首差后继续解码以保留完整输出和总帧数。
+       尾部缺失时，首差定位到首个缺失帧的零号声道。 */
+    std::vector<std::byte>     block;
+    std::size_t                frames{};
+    std::optional<std::size_t> firstByte;
+    const auto                 collect{[&](audio::PcmFormat format, audio::PcmView pcm) -> audio::Status {
+        REQUIRE(format == expected);
+        REQUIRE(pcm.bytes_.size() == pcm.frameCount_ * stride);
+        REQUIRE(output.write(reinterpret_cast<const char*>(pcm.bytes_.data()),
+                             static_cast<std::streamsize>(pcm.bytes_.size())));
+        if (!firstByte)
+        {
+            const auto offset{frames * stride};
+            block.resize(std::min(pcm.bytes_.size(), referenceBytes - offset));
+            REQUIRE(oracle.read(reinterpret_cast<char*>(block.data()), static_cast<std::streamsize>(block.size())));
+            const auto diff{std::ranges::mismatch(pcm.bytes_, block)};
+            if (diff.in1 != pcm.bytes_.end())
+                firstByte = offset + static_cast<std::size_t>(diff.in1 - pcm.bytes_.begin());
+        }
+        frames += pcm.frameCount_;
+        return {};
+    }};
+    const auto                 decoded{decode_local_flac(stream, {}, collect)};
+    output.close();
+    REQUIRE(output);
+    if (!firstByte && frames * stride < referenceBytes)
+        firstByte = frames * stride;
+    std::println(
+        "RAL-DEC-01 rate={} channels={} frames={} reference_frames={} first_diff_frame={} first_diff_channel={}", rate,
+        channels, frames, referenceBytes / stride, firstByte ? static_cast<std::int64_t>(*firstByte / stride) : -1,
+        firstByte ? static_cast<int>(*firstByte % stride / 2) : -1);
+    INFO((decoded ? "Decoded FLAC" : decoded.error().messageKey_));
+    REQUIRE(decoded);
+    REQUIRE(frames > 0);
+    CHECK_FALSE(firstByte);
+}
+
 TEST_CASE("local FLAC distinguishes short reads, EOF and stream errors", "[audio][ffmpeg]")
 {
     std::ifstream file{TONE_FERRY_LOCAL_MEDIA_SAMPLE, std::ios::binary};
