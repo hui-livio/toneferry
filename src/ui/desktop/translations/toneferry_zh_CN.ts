@@ -4,6 +4,34 @@
 <context>
     <name>LocalPlayback</name>
     <message>
+        <source>Playback unavailable</source>
+        <translation>暂时无法播放</translation>
+    </message>
+    <message>
+        <source>Check the local startup status in Diagnostics.</source>
+        <translation>请在诊断页查看本地服务的启动状态。</translation>
+    </message>
+    <message>
+        <source>View source settings</source>
+        <translation>查看音源设置</translation>
+    </message>
+    <message>
+        <source>View device settings</source>
+        <translation>查看设备设置</translation>
+    </message>
+    <message>
+        <source>View diagnostics</source>
+        <translation>查看诊断</translation>
+    </message>
+    <message>
+        <source>Local settings could not be opened. Check the data directory and restart ToneFerry.</source>
+        <translation>无法打开本地设置，请检查数据目录并重启 ToneFerry。</translation>
+    </message>
+    <message>
+        <source>Local playback could not start. Restart ToneFerry.</source>
+        <translation>本地播放启动失败，请重启 ToneFerry。</translation>
+    </message>
+    <message>
         <source>Application menu</source>
         <translation>应用菜单</translation>
     </message>

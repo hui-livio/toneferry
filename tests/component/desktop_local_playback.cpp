@@ -5897,7 +5897,36 @@ TEST_CASE("desktop settings apply committed Fluent motion to menus switches and 
     CHECK(policy.mode() == previous);
 }
 
-TEST_CASE("desktop without a signed source previews themes from both mouse entry points", "[desktop-settings]")
+TEST_CASE("home opens diagnostics when the data directory is a file", "[desktop-settings][desktop-startup-ux]")
+{
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    QFile blocked{directory.filePath(QStringLiteral("not-a-directory"))};
+    REQUIRE(blocked.open(QIODevice::WriteOnly));
+    blocked.close();
+    arch::LocalPlaybackSession session{
+        TONE_FERRY_WORKER, {}, std::nullopt, std::make_unique<RecordingOutput>(), blocked.fileName().toStdString()};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    const auto                 started{shell.start()};
+    REQUIRE_FALSE(started);
+    REQUIRE(started.error().messageKey_.starts_with("database."));
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* primary{window->findChild<QPushButton*>("homePrimaryAction")};
+    auto* storage{window->findChild<QLabel*>("diagnosticsStorageStatus")};
+    auto* open{window->findChild<QPushButton*>("openLocalFile")};
+    REQUIRE((primary && storage && open));
+    REQUIRE(primary->isVisible());
+    CHECK(primary->text() == QStringLiteral("View diagnostics"));
+    primary->click();
+    CHECK(storage->isVisible());
+    CHECK_FALSE(open->isEnabled());
+    REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("desktop without a signed source previews themes from both mouse entry points",
+          "[desktop-settings][desktop-startup-ux]")
 {
     const QTemporaryDir directory;
     REQUIRE(directory.isValid());
@@ -5926,9 +5955,18 @@ TEST_CASE("desktop without a signed source previews themes from both mouse entry
         REQUIRE((hit == target || target->isAncestorOf(hit)));
         QTest::mouseClick(window->windowHandle(), Qt::LeftButton, Qt::NoModifier, point);
     }};
-    for (auto* button : nav->findChildren<QPushButton*>())
-        if (button->accessibleName() == QStringLiteral("Settings"))
-            click(button);
+    auto*      primary{window->findChild<QPushButton*>("homePrimaryAction")};
+    REQUIRE(primary);
+    CHECK(primary->text() == QStringLiteral("View source settings"));
+    click(primary);
+    auto* source{window->findChild<QLabel*>("settingsSourceState")};
+    REQUIRE(source);
+    REQUIRE(wait_for([&] { return source->isVisible(); }));
+    CHECK(source->text().contains(QStringLiteral("restart ToneFerry")));
+    for (const auto& route : {QStringLiteral("Home"), QStringLiteral("Settings")})
+        for (auto* button : nav->findChildren<QPushButton*>())
+            if (button->accessibleName() == route)
+                click(button);
     REQUIRE(wait_for([&] { return pages->currentIndex() == 3; }));
     const auto category{[&](const QString& name, const char* field) {
         for (auto* button : pages->currentWidget()->findChildren<QPushButton*>())
@@ -6434,7 +6472,7 @@ TEST_CASE("desktop settings categories expose keyboard focus and accessible sele
 }
 
 TEST_CASE("desktop output settings distinguish startup failure, interrupted playback and closed output",
-          "[desktop-settings]")
+          "[desktop-settings][desktop-startup-ux]")
 {
     const bool noDevice{GENERATE(false, true)};
     CAPTURE(noDevice);
@@ -6497,6 +6535,17 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
         scale->setFocus();
         QTest::keyClick(scale, Qt::Key_End);
         REQUIRE(wait_for([&] { return session.font_scale() == 200 && scale->isEnabled(); }));
+    }
+    if (noDevice)
+    {
+        auto* primary{window->findChild<QPushButton*>("homePrimaryAction")};
+        REQUIRE(primary);
+        REQUIRE(primary->isVisible());
+        CHECK(primary->text() == QStringLiteral("View device settings"));
+        primary->setFocus();
+        REQUIRE(primary->hasFocus());
+        QTest::keyClick(primary, Qt::Key_Space);
+        REQUIRE(name->isVisible());
     }
     devices->click();
     REQUIRE(name->isVisible());

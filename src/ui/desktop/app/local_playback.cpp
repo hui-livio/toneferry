@@ -434,8 +434,12 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
                     transport_->begin_restored(playback_.state().snapshot_.positionMs_ != 0);
                 else if (mode == HomeAction::OpenQueue)
                     queue_->open_queue_page();
-                else if (mode == HomeAction::RepairSource && !toggle_.isEnabled())
-                    show_status(text("Repair the installed signed local provider package and restart ToneFerry."));
+                else if (mode == HomeAction::ViewSources)
+                    settings_->open_settings(1);
+                else if (mode == HomeAction::ViewDevices)
+                    settings_->open_settings(2);
+                else if (mode == HomeAction::ViewDiagnostics)
+                    settings_->open_settings(3);
                 else
                     toggle_.click();
             },
@@ -784,14 +788,18 @@ app::Status LocalPlaybackView::start()
     }
     if (!started)
     {
+        /* en: A failed session cannot accept source commands. Link to the matching settings page instead.
+           zh_CN: 启动失败的会话无法受理音源命令，首页改为进入对应的设置分类。 */
+        const auto& error{started.error()};
+        const bool  storage{error.messageKey_.starts_with("database.") || error.messageKey_.starts_with("settings.")};
+        const auto  mode{deviceStartupFailed_                                    ? HomeAction::ViewDevices
+                         : storage || error.code_ == domain::ErrorCode::Internal ? HomeAction::ViewDiagnostics
+                                                                                 : HomeAction::ViewSources};
+        home_->render(mode, {}, 0, false);
         status_.setText(
-            (started.error().code_ == domain::ErrorCode::AudioDeviceUnavailable ||
-             started.error().messageKey_.starts_with("audio."))
-                ? playback_error(domain::ErrorCode::AudioDeviceUnavailable)
-            : started.error().messageKey_.starts_with("database.") ||
-                    started.error().messageKey_.starts_with("settings.")
-                ? text("Local settings could not be opened. Check the data directory and restart ToneFerry.")
-            : started.error().code_ == domain::ErrorCode::Internal
+            deviceStartupFailed_ ? playback_error(domain::ErrorCode::AudioDeviceUnavailable)
+            : storage ? text("Local settings could not be opened. Check the data directory and restart ToneFerry.")
+            : error.code_ == domain::ErrorCode::Internal
                 ? text("Local playback could not start. Restart ToneFerry.")
                 : text("The signed local source is unavailable. Check the installed provider package."));
     }
@@ -817,10 +825,6 @@ app::Status LocalPlaybackView::start()
     }
     if (started && canEditScale)
         library_->load_page();
-    if (!started && started.error().code_ != domain::ErrorCode::AudioDeviceUnavailable &&
-        !started.error().messageKey_.starts_with("audio.") && !started.error().messageKey_.starts_with("database.") &&
-        !started.error().messageKey_.starts_with("settings."))
-        render_home();
     settings_->refresh_settings_source();
     settings_->refresh_device_settings();
     settings_->refresh_diagnostics();

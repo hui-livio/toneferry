@@ -181,19 +181,27 @@ public:
         /* en: Keep the introduction wrappable. A filename must not push actions down by growing
            the card indefinitely. Fluent elides the visible line and retains the full text for hover.
            zh_CN: 引导语允许换行。文件名不能让卡片无限增高并挤走操作，Fluent 省略可见行并保留悬停全文。 */
-        const auto heading{title.isNull() ? text("Listen on your terms") : title};
+        const bool startupError{mode == HomeAction::ViewSources || mode == HomeAction::ViewDevices ||
+                                mode == HomeAction::ViewDiagnostics};
+        const auto heading{startupError     ? text("Playback unavailable")
+                           : title.isNull() ? text("Listen on your terms")
+                                            : title};
         heroTitle_.setWordWrap(title.isNull());
         heroTitle_.setTextElideMode(title.isNull() ? Qt::ElideNone : Qt::ElideRight);
         heroTitle_.setAccessibleName(heading);
         heroTitle_.setText(heading);
-        heroDetail_.setText(mode == HomeAction::ContinueSaved
-                                ? text("Local source · Resume at %1").arg(playback_time(positionMs))
-                            : mode == HomeAction::OpenQueue    ? text("Your local queue is ready.")
-                            : mode == HomeAction::RetryDisable ? text("Could not disable local playback. Try again.")
-                            : mode == HomeAction::RepairSource ? text("Check the signed local source to start playing.")
-                            : mode == HomeAction::EnableSource
-                                ? text("Enable the local source to play files you choose.")
-                                : text("Open a FLAC file or try the bundled sample. No internet required."));
+        heroDetail_.setText(
+            mode == HomeAction::ContinueSaved  ? text("Local source · Resume at %1").arg(playback_time(positionMs))
+            : mode == HomeAction::OpenQueue    ? text("Your local queue is ready.")
+            : mode == HomeAction::RetryDisable ? text("Could not disable local playback. Try again.")
+            : mode == HomeAction::RepairSource ? text("Check the signed local source to start playing.")
+            : mode == HomeAction::ViewSources
+                ? text("The signed local source is unavailable. Check the installed provider package.")
+            : mode == HomeAction::ViewDevices     ? text("Could not open the default output")
+            : mode == HomeAction::ViewDiagnostics ? text("Check the local startup status in Diagnostics.")
+            : mode == HomeAction::EnableSource
+                ? text("Enable the local source to play files you choose.")
+                : text("Open a FLAC file or try the bundled sample. No internet required."));
 
         homeAction_.setEnabled(!pending);
         /* en: Keep one accent when a queue or source action takes precedence.
@@ -201,15 +209,25 @@ public:
            zh_CN: 队列或音源操作优先时只保留一个强调按钮。沿用样例按钮以保留键盘焦点和 Tab 顺序。 */
         const bool samplePrimary{mode == HomeAction::OpenFile};
         if (mode != homeMode_)
-            homeAction_.setIconGlyph(mode == HomeAction::ContinueSaved ? Typography::Icons::Play
-                                     : mode == HomeAction::OpenQueue   ? Typography::Icons::List
-                                                                       : QString{});
+            homeAction_.setIconGlyph(startupError                        ? Typography::Icons::Settings
+                                     : mode == HomeAction::ContinueSaved ? Typography::Icons::Play
+                                     : mode == HomeAction::OpenQueue     ? Typography::Icons::List
+                                                                         : QString{});
         if (samplePrimary != (homeMode_ == HomeAction::OpenFile))
             accent_button(playSample_, samplePrimary);
         homeMode_ = mode;
         homeAction_.setVisible(!samplePrimary);
         switch (mode)
         {
+        case HomeAction::ViewSources:
+            homeAction_.setText(text("View source settings"));
+            break;
+        case HomeAction::ViewDevices:
+            homeAction_.setText(text("View device settings"));
+            break;
+        case HomeAction::ViewDiagnostics:
+            homeAction_.setText(text("View diagnostics"));
+            break;
         case HomeAction::ContinueSaved:
             homeAction_.setText(text("Continue last playback"));
             break;

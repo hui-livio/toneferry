@@ -738,7 +738,9 @@ void SettingsView::refresh_settings_source()
                        : state == Enabling || state == Disabling ? text("Changing source state…")
                                                                  : text("Unavailable · Check the local provider")};
     host_.setSourceSummary_(summary);
-    settingsSourceState_.setText(summary);
+    settingsSourceState_.setText(!startupSucceeded_ && state == Unavailable
+                                     ? text("Repair the installed signed local provider package and restart ToneFerry.")
+                                     : summary);
     settingsSourceAction_.setText(host_.toggle_.isHidden() ? text("Local source unavailable") : host_.toggle_.text());
     const bool enabled{!closing_ && host_.toggle_.isEnabled() && !host_.toggle_.isHidden() && !host_.sourcePending_()};
     if (!enabled && settingsSourceAction_.hasFocus())
