@@ -87,24 +87,58 @@ TEST_CASE("PipeWire preserves paused frames and discards stopped frames", "[pw-p
     }
 }
 
+bool wait_for(auto predicate)
+{
+    const auto deadline{std::chrono::steady_clock::now() + 4s};
+    do
+    {
+        if (predicate())
+            return true;
+        std::this_thread::sleep_for(20ms);
+    }
+    while (std::chrono::steady_clock::now() < deadline);
+    return false;
+}
+
+TEST_CASE("PipeWire explicitly reopens on the new default after sink removal", "[pw-default]")
+{
+    REQUIRE(std::getenv("TONEFERRY_TEST_PIPEWIRE_SOCKET") != nullptr);
+    const auto                  output{make_pipewire_audio_output()};
+    const audio::PcmFormat      format{.sampleRate_ = 48000};
+    std::array<std::byte, 4096> silence{};
+    const audio::PcmView        pcm{silence, silence.size() / format.bytes_per_frame()};
+    for (const std::string_view id : {"toneferry_ci", "toneferry_headphones"})
+    {
+        CAPTURE(id);
+        audio::OptionalDevice device{};
+        REQUIRE(wait_for([&] {
+            device = output->default_device();
+            return device && device->deviceId_ == id;
+        }));
+        output->close();
+        REQUIRE(output->open({}, format));
+        REQUIRE(output->opened_device_name() == device->displayName_);
+        REQUIRE(output->start());
+        REQUIRE(output->submit_pcm(pcm).status_ == audio::WriteStatus::Ok);
+        REQUIRE(wait_for([&] {
+            const auto timing{output->query_timing()};
+            return timing && timing->renderedFrames_ > 0;
+        }));
+        /* en: Keep the stream open through removal. WirePlumber may move it before the caller rebuilds.
+           zh_CN: 移除时保持流打开，WirePlumber 可能在调用方重建之前迁移流。 */
+        if (id == "toneferry_ci")
+            std::ofstream{"default-playing"} << "ready";
+    }
+    output->close();
+}
+
 TEST_CASE("Fixed PipeWire output stays lost until explicitly reopened", "[pw-route]")
 {
     REQUIRE(std::getenv("TONEFERRY_TEST_PIPEWIRE_SOCKET") != nullptr);
     const auto                   output{make_pipewire_audio_output()};
     const audio::PcmFormat       format{.sampleRate_ = 48000};
     const audio::DeviceSelection fixed{audio::DeviceRouteMode::Fixed, "toneferry_headphones"};
-    const auto                   wait_for = [](auto predicate) {
-        const auto deadline{std::chrono::steady_clock::now() + 4s};
-        do
-        {
-            if (predicate())
-                return true;
-            std::this_thread::sleep_for(20ms);
-        }
-        while (std::chrono::steady_clock::now() < deadline);
-        return false;
-    };
-    const auto present = [&] {
+    const auto                   present = [&] {
         return std::ranges::contains(output->enumerate_devices(), fixed.deviceId_, &audio::OutputDeviceView::deviceId_);
     };
     REQUIRE(wait_for(present));
