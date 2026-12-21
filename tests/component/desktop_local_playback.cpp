@@ -4021,6 +4021,14 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
         REQUIRE(wait_for([&] { return device.starts_ == static_cast<unsigned>(count); }));
         REQUIRE(wait_for([&] { return home->model()->rowCount() == count; }));
     }
+    const bool readSpeech{qEnvironmentVariableIsSet("TONEFERRY_TEST_ORCA")};
+    if (readSpeech)
+    {
+        /* en: The recording sink never drains. Pause before speech waits can trigger a stall alert.
+           zh_CN: 录制替身不会排空，先暂停以免等待播报时触发播放超时提示。 */
+        REQUIRE(session.pause());
+        REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == arch::LocalPlaybackState::Paused; }));
+    }
     window->activateWindow();
     REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
     const auto item{playback.state().snapshot_.queue_.playbackItem_};
@@ -4040,7 +4048,9 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
         REQUIRE(view->model()->index(0, 0).data() != view->model()->index(1, 0).data());
         const auto navigate{[&](Qt::Key keyCode, int row) {
             QTest::keyClick(view, keyCode);
-            REQUIRE(view->currentIndex() == view->model()->index(row, 0));
+            /* en: An active screen reader may forward the key asynchronously over AT-SPI.
+               zh_CN: 读屏软件启用时，按键可能经 AT-SPI 异步转发。 */
+            REQUIRE(wait_for([&] { return view->currentIndex() == view->model()->index(row, 0); }));
             auto* entry{accessible->child(row)};
             REQUIRE(entry);
             const auto title{view->currentIndex().data().toString()};
@@ -4066,6 +4076,8 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
         navigate(Qt::Key_Down, 1);
         navigate(Qt::Key_Up, 0);
         CHECK(playback.state().snapshot_.queue_.playbackItem_ == item);
+        if (readSpeech)
+            CHECK(playback.state().snapshot_.state_ == arch::LocalPlaybackState::Paused);
         CHECK(device.starts_ == 2);
     }
     REQUIRE(shell.shutdown());
