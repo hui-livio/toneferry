@@ -2,6 +2,47 @@
 
 2026-12-21，TF-P002，稿件与代码审查基线 `7f05881`。按 [02 行为契约](../../docs/02-UI设计文档.md) 和 [页面稿](../../design/toneferry-page-set-v1.md) 对照。目前已取得首页故障态、测试包空库态与长曲名播放态，UX-01 保持进行中。
 
+## 第八批第八轮交互复验
+
+2026-12-21，沿用第七轮工作区，Clang Release、Fusion。日志位于本地 `build/ux-eighth/`，相关桌面及架构 CTest 13/13 通过。
+
+- UX-03 复查 `LocalPlaybackView::bind_picker`。选择器以主窗为父窗口，使用 WindowModal。第六轮 Wayland 跟踪中有 set_parent，选择器销毁后曾未收到主窗键盘进入事件。Fluent-Qt Window 的 requestForegroundActivation 仅能请求前台，未在生产代码中添加强制抢焦或重试。
+- UX-04 首版测试直接调用会话打开文件，绕过窗口启动轮询的命令路径，未等到预期历史记录。改为由窗口逐首打开样例和 keyboard_seek.flac，分别等待播放启动及历史回执。首页和资料库使用现有 Fluent ListView，验证 Home、下、上键的当前行、列表及两行的 QAccessible 名称、无选中状态、播放项与启动次数。离屏单例 97 条断言通过，尚未使用读屏软件。
+- UX-05 在真实 LocalPlaybackSession 上从纯文本切到同步歌词，再切回纯文本。每次切换前提交旧曲歌词读取，在下一次轮询前打开另一曲。两次读取分别返回 Cancelled，关停后各回调一次，原播放次数、当前行、样式和归顶断言保留。使用录制输出替身。
+- 主控按种子 `2858949179` 运行 `desktop recent plays expose*,desktop routes share*,desktop search*,desktop co-selects*,desktop lyrics survive*`，启用最近播放与搜索截图。对照环境通过本地解包并按 pacman 索引核对 SHA-256 的工具启动，未改系统安装或项目依赖。
+
+| 显示环境 | 通过数 | 日志 |
+|---|---|---|
+| WSLg 上嵌套 Weston，Wayland 后端，Pixman，1440×960 | 6/6 | `nested.log` |
+| 独立 Xvfb 与 Openbox，XCB，1440×960 | 6/6 | `xvfb.log` |
+| 直连 WSLg Wayland | 6/6 | `direct-wayland.log` |
+| 直连 WSLg XCB | 5/6 | `direct-xcb.log` |
+
+直连 XCB 在回车前预览第二项时，主窗不活跃、搜索框失焦、弹窗已关闭，模型仍有两行。隔离 XCB 通过，尚不能确定谁转移了焦点。P3 保持开放，下一步在原生桌面按同种子核对窗口管理器焦点事件。Wayland 单次通过不足以关闭此前间歇失败。
+
+`bash notes/spikes/capture_components.sh build/release` 的 9 项测试及截图文件检查通过。脚本新增中英文搜索中间帧、首页与资料库最近播放截图检查，见 `capture.log`。
+
+## 第八批第七轮交互复验
+
+2026-12-21，基线 `dev@a57ff00`，Clang Release，Fusion。三个 Codex 并行修改测试，主控统一构建、复审。本轮没有改动生产控件和播放逻辑。
+
+- UX-03 两次添加同名文件分别等待选择器获焦和主窗还焦。截图等待建议动效停止，仍要求弹窗打开且选中行正确。回车前验证输入焦点，回车后仍要求播放项匹配且添加按钮就绪，失败时分别输出行号、焦点、播放项是否匹配、按钮状态和启动次数。
+- UX-04 复核 Fluent-Qt 1.13.4 的 ListView 和 SelectionMode::None。首页与资料库最近播放各保留一行，按 Home 确认当前行，按 Return 检查无选中行、播放项未变、设备仍只启动一次，再用 Tab 离开、Shift+Tab 返回。保留移出释放及鼠标点击断言。
+- UX-05 在 PlaybackViewModel 的替身上依次请求 A、B、A。两次 A 的队列项、曲目和来源完全一致，旧 A 先成功不能结束新 A 的加载。新 A 成功后，迟到的 B 未找到错误不能替换文档或清除高亮。单例 15 条断言通过，验证请求版本隔离，未模拟设备切换耗时。
+
+### 第七轮主控复审
+
+复审时将弹窗视图查找移至动效停止之后，避免在事件循环处理期间保留旧视图指针。下列日志均在本地 `build/ux-seventh/`。截图专项使用种子 `2858949179`，按平台分别设置 `TONEFERRY_TEST_SEARCH_CAPTURE` 和 `TONEFERRY_TEST_RECENT_CAPTURE`，过滤器为 `desktop routes share*,desktop search*,desktop co-selects*,desktop lyrics survive*`。
+
+| 环境 | 结果 | 证据 |
+|---|---|---|
+| Release 桌面与架构 | 13/13 通过 | `review-ctest.log` |
+| 离屏截图专项 | 5/5 通过，1390 条断言 | `offscreen.log` |
+| WSLg Wayland | 3/5 通过。搜索首次添加文件和歌词选文件后均未等到主窗获焦 | `review-wayland.log` |
+| WSLg XCB | 4/5 通过。搜索预览第二条建议时，动效停止后列表已关闭，主窗未激活、搜索框失焦，模型仍有两行。尚未发出回车 | `review-xcb.log` |
+
+P3 继续跟踪。两组桌面专项首轮和复审均未全过。此前未修改的搜索基线跟踪（`baseline.log`）中可见选择器创建后未收到键盘进入即销毁，本轮要求完整焦点往返。XCB 本次失焦不能解释所有历史播放项等待超时。后续在原生桌面复验，跟踪选择器销毁、主窗激活和弹窗关闭次序，不以重试或跳过焦点断言替代验收。
+
 ## 第八批第六轮交互复验
 
 2026-12-21，基线 `dev@c961dc0`。Clang Release、WSLg Wayland、Fusion，沿用种子 `2858949179`。

@@ -307,7 +307,7 @@ QWidget* playback_window()
     return nullptr;
 }
 
-bool select_file(QPushButton& open, const QString& path, const QString& lyrics = {})
+bool select_file(QPushButton& open, const QString& path, const QString& lyrics = {}, bool waitForFocus = false)
 {
     open.click();
     auto* picker{open.window()->findChild<QFileDialog*>()};
@@ -315,10 +315,10 @@ bool select_file(QPushButton& open, const QString& path, const QString& lyrics =
     {
         return false;
     }
-    /* en: The lyrics keyboard test needs a real focus round trip. Closing the picker before it
+    /* en: Keyboard tests need a real focus round trip. Closing the picker before it
        receives focus can leave delayed compositor events targeting an already hidden dialog.
-       zh_CN: 歌词键盘测试需要完整的焦点往返。选择器获焦前关闭时，合成器的迟到事件可能指向已隐藏的对话框。 */
-    if (!lyrics.isEmpty() && !QTest::qWaitForWindowFocused(picker))
+       zh_CN: 键盘测试需要完整的焦点往返。选择器获焦前关闭时，合成器的迟到事件可能指向已隐藏的对话框。 */
+    if ((waitForFocus || !lyrics.isEmpty()) && !QTest::qWaitForWindowFocused(picker))
         return false;
     if (path.isEmpty())
     {
@@ -1080,6 +1080,7 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     device.manualDrain_ = true;
     std::optional<domain::Result<arch::LocalLyricsDocument>> old, current;
     std::optional<tone_ferry::core::application::Status>     lateSave;
+    int                                                      plainReceipts{}, syncedReceipts{};
     arch::LocalPlaybackSession session{TONE_FERRY_WORKER, std::move(archive), key.publicKey_, std::move(output),
                                        directory};
     desktop::PlaybackViewModel playback{session};
@@ -1506,6 +1507,16 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
 
     /* en: Equal row counts must not carry the current line or its styling into plain lyrics.
        zh_CN: 两首歌行数相同时，纯文本歌词也不能继承上一曲的当前行或样式。 */
+    /* en: Switch before the owner polls either outgoing read. Returning to the same file
+       must not revive its first request or leak the intermediate synchronized document.
+       zh_CN: 两次都在拥有者轮询旧读取前切歌。回到同一文件时，首个请求不能复活，中间的同步歌词不能串入。 */
+    old.reset();
+    current.reset();
+    REQUIRE(session.load_current_lyrics([&](auto&& result) noexcept {
+        ++plainReceipts;
+        old.emplace(std::move(result));
+    }));
+    REQUIRE_FALSE(old);
     const auto beforeReplay{device.starts_.load()};
     REQUIRE(session.open_file(music.toStdString(), song.toStdString(), arch::LocalFileLifetime::UserSelection,
                               std::filesystem::path{sidecar.toStdString()}));
@@ -1522,6 +1533,11 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     REQUIRE(lines->item(1)->background().style() != Qt::NoBrush);
     REQUIRE(scroll->maximum() > scroll->minimum());
     scroll->setValue(scroll->maximum());
+    REQUIRE(session.load_current_lyrics([&](auto&& result) noexcept {
+        ++syncedReceipts;
+        current.emplace(std::move(result));
+    }));
+    REQUIRE_FALSE(current);
     const auto beforePlain{device.starts_.load()};
     REQUIRE(session.open_file(plain.toStdString(), "Plain", arch::LocalFileLifetime::UserSelection,
                               std::filesystem::path{plainSidecar.toStdString()}));
@@ -1530,6 +1546,11 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
                playback.state().snapshot_.state_ == Playing &&
                lyricsStatus->text() == QStringLiteral("Unsynced lyrics") && lines->count() == 24;
     }));
+    REQUIRE(wait_for([&] { return old.has_value() && current.has_value(); }));
+    REQUIRE_FALSE(*old);
+    REQUIRE_FALSE(*current);
+    CHECK(old->error().code_ == domain::ErrorCode::Cancelled);
+    CHECK(current->error().code_ == domain::ErrorCode::Cancelled);
     CHECK(wait_for([&] { return scroll->value() == scroll->minimum(); }));
     CHECK(lines->currentRow() == -1);
     CHECK(lines->item(1)->text() == QStringLiteral("纯文本第2行"));
@@ -1546,6 +1567,8 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     }));
     CHECK(cached_files() == 0);
     REQUIRE(shell.shutdown());
+    CHECK(plainReceipts == 1);
+    CHECK(syncedReceipts == 1);
 }
 
 TEST_CASE("UI-14 home keeps a long title accessible on one line", "[desktop-fullscreen-controls]")
@@ -3864,6 +3887,79 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
     REQUIRE(session.shutdown());
 }
 
+TEST_CASE("desktop recent plays expose both keyboard rows without changing playback", "[desktop-local-library]")
+{
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const auto directory{std::filesystem::path{profile.path().toStdString()}};
+    const auto lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* home{window->findChild<fluent::collections::ListView*>("homeRecentPlays")};
+    auto* library{window->findChild<fluent::collections::ListView*>("localRecentPlays")};
+    auto* openLibrary{window->findChild<QPushButton*>("openLocalLibrary")};
+    auto* open{window->findChild<QPushButton*>("openLocalFile")};
+    REQUIRE((home && library && openLibrary && open));
+    /* en: Use the window command so it starts the session pump. Wait for each history receipt
+       before opening the next track to keep the first row observable.
+       zh_CN: 通过窗口命令启动会话轮询。逐曲等待历史回执，确保打开下一曲前能观察到首行。 */
+    for (int count : {1, 2})
+    {
+        CAPTURE(count);
+        const auto name{QStringLiteral("recent-%1.flac").arg(count)};
+        const auto path{profile.filePath(name)};
+        const auto source{count == 1 ? QStringLiteral(TONE_FERRY_SAMPLE)
+                                     : QStringLiteral(TONE_FERRY_SEEK_FIXTURES "/keyboard_seek.flac")};
+        REQUIRE(QFile::copy(source, path));
+        REQUIRE(wait_for([&] { return open->isEnabled(); }));
+        REQUIRE(select_file(*open, path));
+        REQUIRE(wait_for([&] { return device.starts_ == static_cast<unsigned>(count); }));
+        REQUIRE(wait_for([&] { return home->model()->rowCount() == count; }));
+    }
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    const auto item{playback.state().snapshot_.queue_.playbackItem_};
+    for (auto* view : {home, library})
+    {
+        if (view == library)
+            openLibrary->click();
+        REQUIRE(wait_for([&] { return view->isVisible() && view->model()->rowCount() == 2; }));
+        view->setFocus(Qt::TabFocusReason);
+        REQUIRE(wait_for([&] { return view->hasFocus(); }));
+        auto* accessible{QAccessible::queryAccessibleInterface(view)};
+        REQUIRE(accessible);
+        CHECK(accessible->text(QAccessible::Name) == QStringLiteral("Recent plays"));
+        REQUIRE(accessible->childCount() == 2);
+        CHECK(view->model()->index(0, 0).data() != view->model()->index(1, 0).data());
+        const auto navigate{[&](Qt::Key keyCode, int row) {
+            QTest::keyClick(view, keyCode);
+            REQUIRE(view->currentIndex() == view->model()->index(row, 0));
+            auto* entry{accessible->child(row)};
+            REQUIRE(entry);
+            CHECK(entry->text(QAccessible::Name) == view->currentIndex().data().toString());
+            CHECK_FALSE(entry->state().selected);
+            CHECK(view->selectionModel()->selectedIndexes().isEmpty());
+            CHECK(view->hasFocus());
+        }};
+        navigate(Qt::Key_Home, 0);
+        navigate(Qt::Key_Down, 1);
+        navigate(Qt::Key_Up, 0);
+        CHECK(playback.state().snapshot_.queue_.playbackItem_ == item);
+        CHECK(device.starts_ == 2);
+    }
+    REQUIRE(shell.shutdown());
+}
+
 TEST_CASE("desktop routes share playback and reselect an unavailable favorite without starting audio",
           "[desktop-local-library]")
 {
@@ -3992,7 +4088,23 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
         const auto row{view.visualRect(view.model()->index(0, 0)).center()};
         auto*      viewport{view.viewport()};
         REQUIRE(viewport->rect().contains(row));
-        view.setFocus();
+        /* en: A read-only row can be current for keyboard navigation without becoming selected or starting playback.
+           zh_CN: 只读行可作为键盘导航的当前行，但不能因此被选中或开始播放。 */
+        view.setFocus(Qt::TabFocusReason);
+        REQUIRE(view.hasFocus());
+        QTest::keyClick(&view, Qt::Key_Home);
+        REQUIRE(view.currentIndex() == view.model()->index(0, 0));
+        QTest::keyClick(&view, Qt::Key_Return);
+        CHECK(view.selectionModel()->selectedIndexes().isEmpty());
+        CHECK(state.queue_.playbackItem_ == item);
+        CHECK(device.starts_ == 1);
+        QTest::keyClick(&view, Qt::Key_Tab);
+        auto* next{window->focusWidget()};
+        REQUIRE(next);
+        REQUIRE(next != &view);
+        QTest::keyClick(next, Qt::Key_Tab, Qt::ShiftModifier);
+        REQUIRE(view.hasFocus());
+        CHECK(view.selectionModel()->selectedIndexes().isEmpty());
         QTest::mouseMove(viewport, row);
         QTest::mousePress(viewport, Qt::LeftButton, Qt::NoModifier, row);
         QTest::mouseRelease(viewport, Qt::LeftButton, Qt::NoModifier, QPoint{-2, -2});
@@ -4805,7 +4917,10 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
         REQUIRE(QDir{}.mkpath(folder));
         const auto path{folder + QStringLiteral("/same.flac")};
         REQUIRE(QFile::copy(QString::fromUtf8(TONE_FERRY_SAMPLE), path));
-        REQUIRE(select_file(*add, path));
+        CAPTURE(i);
+        REQUIRE(select_file(*add, path, {}, true));
+        window->activateWindow();
+        REQUIRE(QTest::qWaitForWindowFocused(window));
         REQUIRE(wait_for([&] { return list->count() == i && add->isEnabled(); }));
         CHECK(search->text() == QStringLiteral("SAME"));
         REQUIRE(suggestions().size() == i);
@@ -4962,6 +5077,7 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
         {
             for (int row : {1, 0})
             {
+                CAPTURE(row);
                 window->activateWindow();
                 search->setFocus();
                 REQUIRE(wait_for([&] { return search->hasFocus(); }));
@@ -4972,19 +5088,23 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
                 if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_SEARCH_CAPTURE")}; !path.isEmpty())
                 {
                     REQUIRE(wait_for([&] { return search->property("isSuggestionListOpen").toBool(); }));
+                    REQUIRE(wait_for([&] { return motion->state() == QAbstractAnimation::Stopped; }));
+                    CAPTURE(window->isActiveWindow(), search->hasFocus(), model->rowCount());
+                    REQUIRE(search->property("isSuggestionListOpen").toBool());
                     QAbstractItemView* popup{};
                     for (auto* view : window->findChildren<QAbstractItemView*>())
                         if (view->model() == model && view->isVisible())
                             popup = view;
                     REQUIRE(popup);
-                    QTest::qWait(300);
                     REQUIRE(popup->currentIndex() == model->index(row, 0));
                     REQUIRE(popup->grab().save(QStringLiteral("%1-selected-%2.png").arg(path).arg(row)));
                 }
+                REQUIRE(search->hasFocus());
                 QTest::keyClick(search, Qt::Key_Return);
-                REQUIRE(wait_for([&] {
-                    return playback.state().snapshot_.queue_.playbackItem_ == items[row].id_ && add->isEnabled();
-                }));
+                const auto selected{[&] { return playback.state().snapshot_.queue_.playbackItem_ == items[row].id_; }};
+                const bool ready{wait_for([&] { return selected() && add->isEnabled(); })};
+                CAPTURE(selected(), add->isEnabled(), search->hasFocus(), device.starts_.load());
+                REQUIRE(ready);
             }
             search->setFocus();
             search->selectAll();
