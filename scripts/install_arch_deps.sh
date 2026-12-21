@@ -21,7 +21,12 @@ pacman_cmd=(pacman)
 if (( EUID != 0 )); then
     pacman_cmd=(sudo pacman)
 fi
-"${pacman_cmd[@]}" -Syu --needed "${confirm[@]}" base-devel git cmake ninja clang llvm compiler-rt python \
+# CI has already upgraded this container to install Git before checkout.
+sync=-Syu
+if [[ ${GITHUB_ACTIONS:-} == true && ${TONEFERRY_CI_ARCH_UPGRADED:-} == 1 ]]; then
+    sync=-S
+fi
+"${pacman_cmd[@]}" "$sync" --needed "${confirm[@]}" base-devel git cmake ninja clang llvm compiler-rt python \
     pkgconf util-linux util-linux-libs sqlite catch2 libsodium libzip libarchive \
     dbus qt6-base qt6-multimedia qt6-multimedia-ffmpeg ffmpeg libpipewire quickjs-ng curl \
     noto-fonts noto-fonts-cjk

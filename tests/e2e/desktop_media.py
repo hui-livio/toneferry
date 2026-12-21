@@ -1,5 +1,6 @@
 """DESKTOP-03/04/10/12/13: control the installed, signed desktop over a private user bus."""
 
+import os
 from pathlib import Path
 import re
 import shutil
@@ -60,6 +61,11 @@ def exercise(launcher, sample, root):
             expect("CanSeek", "boolean true")
             check("int64 40000000" in get("Metadata"), "expected duration in microseconds")
             wait_for(primary, lambda: int(get("Position").split()[-1]) > 0, "position advances")
+            if report := os.getenv("TONEFERRY_CI_PLAYBACK_LIBRARIES"):
+                # Report library basenames only, never the profile or media paths.
+                maps = Path(f"/proc/{primary.pid}/maps").read_text()
+                libraries = {Path(path).name for path in re.findall(r" (/[^\n]+[.]so(?:[.][0-9]+)*)$", maps, re.M)}
+                Path(report).write_text("\n".join(sorted(libraries)) + "\n")
             play("Pause")
             expect("PlaybackStatus", 'string "Paused"')
             expect("CanSeek", "boolean true")

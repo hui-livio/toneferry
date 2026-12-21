@@ -1,0 +1,86 @@
+name: Extended CI
+
+on:
+  schedule:
+    - cron: '27 18 * * 1,4'
+  workflow_dispatch:
+    inputs:
+      offline:
+        description: Also run test-signed offline playback (requires user and network namespaces)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  gcc-desktop:
+    name: GCC Debug full desktop
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container: archlinux:base-devel
+    defaults: &defaults
+      run:
+        shell: bash
+    steps:
+      - &bootstrap
+        name: Upgrade Arch and install checkout prerequisites
+        run: |
+          pacman-key --init
+          pacman -Syu --needed --noconfirm git python
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - &checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - &desktop
+        name: Install desktop dependencies
+        run: ./scripts/ci_arch.sh full-desktop
+      - name: Build and verify the full GCC desktop
+        run: |
+          cmake --preset debug -B build/ci-gcc -DCMAKE_CXX_COMPILER=g++
+          cmake --build build/ci-gcc --parallel
+          python3 tools/check_ci_report.py full-desktop build/ci-gcc/ctest.xml --run --test-dir build/ci-gcc --parallel 2
+      - name: Preserve GCC results
+        if: "!cancelled()"
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gcc-desktop
+          retention-days: 7
+          if-no-files-found: ignore
+          path: build/ci-gcc/ctest.xml
+
+  offline:
+    name: Strict offline desktop
+    if: github.event_name == 'workflow_dispatch' && inputs.offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container: archlinux:base-devel
+    defaults: *defaults
+    steps:
+      - name: Require user and network namespaces before installing the toolchain
+        run: |
+          unshare --user --map-root-user --net -- true || {
+            echo "::error::Runner cannot isolate offline tests. See docs/07 for the native Arch procedure."
+            exit 1
+          }
+      - *bootstrap
+      - *checkout
+      - *desktop
+      - name: Verify isolated playback and installed dependencies
+        run: |
+          pacman -S --needed --noconfirm pipewire wireplumber
+          ./scripts/ci_offline.sh
+      - name: Preserve test evidence only
+        if: "!cancelled()"
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: strict-offline
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            build/ci-offline/ctest.xml
+            build/ci-offline/offline-acceptance-runner/results.xml
+            build/ci-offline/playback-libs.txt
+            build/ci-offline/runtime-libraries.txt
