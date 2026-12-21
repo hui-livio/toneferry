@@ -16,9 +16,9 @@ if(TONEFERRY_BUILD_DESKTOP)
 endif()
 
 if(TARGET toneferry_arch_local_playback_session)
-    find_package(FluentQt 1.13.4 CONFIG QUIET GLOBAL)
+    find_package(FluentQt 1.13.5 CONFIG QUIET GLOBAL)
     if(NOT TARGET FluentQt::FluentQt)
-        message(FATAL_ERROR "Fluent-Qt 1.13.4 SDK required. On Arch Linux run: ./scripts/install_arch_deps.sh --fluent")
+        message(FATAL_ERROR "Fluent-Qt 1.13.5 SDK required. On Arch Linux run: ./scripts/install_arch_deps.sh --fluent")
     endif()
     add_library(toneferry_desktop_models STATIC)
     target_sources(toneferry_desktop_models PUBLIC FILE_SET CXX_MODULES FILES
