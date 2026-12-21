@@ -1445,7 +1445,7 @@ TEST_CASE("UI-14 home keeps a long title accessible on one line", "[desktop-full
     REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
     auto* hero{window->findChild<fluent::textfields::Label*>(QStringLiteral("homeHeroTitle"))};
     auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
-    auto* action{window->findChild<QPushButton*>(QStringLiteral("homePrimaryAction"))};
+    auto* action{window->findChild<QPushButton*>(QStringLiteral("playSample"))};
     auto* scale{window->findChild<QComboBox*>(QStringLiteral("fontScale"))};
     REQUIRE((hero && open && action && scale));
     CHECK(hero->wordWrap());
@@ -1455,6 +1455,8 @@ TEST_CASE("UI-14 home keeps a long title accessible on one line", "[desktop-full
     REQUIRE(QFile::copy(QStringLiteral(TONE_FERRY_SEEK_FIXTURES "/keyboard_seek.flac"), file));
     REQUIRE(select_file(*open, file));
     REQUIRE(wait_for([&] { return hero->text() == name && action->isVisible(); }));
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow() && action->isEnabled(); }));
     for (const int percent : {100, 200})
     {
         if (percent == 200)
@@ -1471,6 +1473,10 @@ TEST_CASE("UI-14 home keeps a long title accessible on one line", "[desktop-full
             if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_BREAKPOINT_CAPTURE")}; !path.isEmpty())
                 REQUIRE(
                     window->grab().save(QStringLiteral("%1-home-title-%2-%3.png").arg(path).arg(percent).arg(width)));
+            REQUIRE(wait_for([&] {
+                return hero->height() >= hero->fontMetrics().height() &&
+                       action->height() >= action->minimumSizeHint().height();
+            }));
             CHECK_FALSE(hero->wordWrap());
             CHECK(hero->isTextElided());
             CHECK(hero->text() == name);

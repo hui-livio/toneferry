@@ -15,7 +15,11 @@ import ToneFerry.Platform.Arch.Mpris;
 import ToneFerry.Platform.Arch.MediaControl;
 import ToneFerry.Platform.Arch.LocalFileHost;
 import ToneFerry.UI.Desktop.LocalProviderPackage;
+#ifdef TONE_FERRY_DESKTOP_PIPEWIRE
+import ToneFerry.Platform.Arch.PipeWireAudioOutput;
+#else
 import ToneFerry.Platform.Arch.QtAudioOutput;
+#endif
 import ToneFerry.Platform.Arch.InstanceLock;
 import ToneFerry.Platform.Arch.LocalPlaybackSession;
 import ToneFerry.UI.Desktop.LocalPlayback;
@@ -199,7 +203,11 @@ try
     tone_ferry::platform::arch::LocalPlaybackSession session{QFile::encodeName(worker).constData(),
                                                              {},
                                                              publicKey,
+#ifdef TONE_FERRY_DESKTOP_PIPEWIRE
+                                                             arch::make_pipewire_audio_output(),
+#else
                                                              tone_ferry::platform::arch::make_qt_audio_output(),
+#endif
                                                              dataDirectory,
                                                              std::move(loadPackage)};
     tone_ferry::ui::desktop::PlaybackViewModel       playback{session};
