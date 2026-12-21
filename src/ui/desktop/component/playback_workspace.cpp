@@ -124,6 +124,7 @@ private:
     std::vector<RowFill>    fills_;
     QGraphicsOpacityEffect* pageOpacity_{};
     QVariantAnimation       slide_{&indicator_};
+    std::uint64_t           transitionRevision_{};
     QPoint                  origin_{};
     QPoint                  destination_{};
     QPushButton*            selected_{};
@@ -780,6 +781,11 @@ void WorkspaceView::position_indicator(bool animate)
 {
     /* en: Stop at the displayed position before retargeting. Old coordinates expire on reflow.
        zh_CN: 改换目标前停在当前显示位置。重排后旧坐标失效。 */
+    /* en: Layout and opacity changes can synchronously retarget the indicator. A superseded
+       frame must neither restart its clock nor re-enable the page effect after cancellation.
+       zh_CN: 布局和透明度变化可同步触发指示条重新定位。被取代的帧不得重启时钟，
+       也不得在取消后重新启用页面效果。 */
+    const auto revision{++transitionRevision_};
     slide_.stop();
     pageOpacity_->setEnabled(false);
     if (!selected_ || !selected_->isVisible())
@@ -807,7 +813,8 @@ void WorkspaceView::position_indicator(bool animate)
     }
     slide_.setDuration(duration);
     render_transition(0.0);
-    slide_.start();
+    if (revision == transitionRevision_)
+        slide_.start();
 }
 
 void WorkspaceView::render_transition(qreal progress)
@@ -815,14 +822,23 @@ void WorkspaceView::render_transition(qreal progress)
     /* en: A single clock drives all visual changes. Navigation has already committed; no
        completion callback can activate a stale page. Keep focused content fully legible.
        zh_CN: 同一时钟驱动所有视觉变化。路由已经提交，不由结束回调激活旧页面。聚焦内容保持清晰。 */
+    const auto revision{transitionRevision_};
     indicator_.move(origin_ + (destination_ - origin_) * progress);
     for (const auto& fill : fills_)
     {
+        if (revision != transitionRevision_)
+            return;
         const qreal opacity{std::lerp(fill.from_, fill.button_ == selected_ ? 1.0 : 0.0, progress)};
         fill.opacity_->setOpacity(opacity);
+        if (revision != transitionRevision_)
+            return;
         fill.layer_->setVisible(opacity > 0 && fill.button_->isVisible());
     }
+    if (revision != transitionRevision_)
+        return;
     pageOpacity_->setOpacity(0.8 + 0.2 * progress);
+    if (revision != transitionRevision_)
+        return;
     pageOpacity_->setEnabled(progress < 1.0 && appearance_.theme_ != domain::AppearanceTheme::HighContrast &&
                              !appearance_.accessibilityMode_ && !pages_.isAncestorOf(QApplication::focusWidget()));
 }

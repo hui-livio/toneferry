@@ -1207,7 +1207,9 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     REQUIRE(detail);
     REQUIRE(detail->state() == QAbstractAnimation::Running);
     CHECK(detail->duration() == 150);
+    QApplication::processEvents();
     detail->setCurrentTime(75);
+    CHECK_FALSE(offsetPanel->horizontalScrollBar()->isVisible());
     auto* layer{qobject_cast<QGraphicsOpacityEffect*>(offsetPanel->graphicsEffect())};
     REQUIRE(layer);
     CHECK(layer->opacity() > 0.);
@@ -1677,6 +1679,20 @@ TEST_CASE("UI-14 route indicator follows activation and retargets in flight", "[
     QTest::mouseClick(queue, Qt::LeftButton);
     REQUIRE(wait_for([&] { return aligned(queue) && motion->state() == QAbstractAnimation::Stopped; }));
     CHECK_FALSE(pages->graphicsEffect()->isEnabled());
+
+    /* en: A synchronous policy change during painting must win over the interrupted frame.
+       zh_CN: 绘制期间同步改变动效策略时，旧帧不得覆盖中断后的终态。 */
+    auto* effect{qobject_cast<QGraphicsOpacityEffect*>(pages->graphicsEffect())};
+    REQUIRE(effect);
+    QObject::connect(
+        effect, &QGraphicsOpacityEffect::opacityChanged, window, [&policy](qreal) { policy.setMode(Mode::Disabled); },
+        Qt::SingleShotConnection);
+    home->click();
+    CHECK(policy.mode() == Mode::Disabled);
+    CHECK(motion->state() == QAbstractAnimation::Stopped);
+    CHECK(aligned(home));
+    CHECK_FALSE(effect->isEnabled());
+    policy.setMode(Mode::Full);
     REQUIRE(shell.shutdown());
 }
 
