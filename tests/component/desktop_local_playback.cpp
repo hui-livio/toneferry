@@ -1757,6 +1757,52 @@ TEST_CASE("UI-14 route indicator follows activation and retargets in flight", "[
     }};
     REQUIRE(policy.mode() == Mode::Full);
     REQUIRE(wait_for([&] { return aligned(home); }));
+    if (const auto prefix{qEnvironmentVariable("TONEFERRY_TEST_ROUTE_TIMING")}; !prefix.isEmpty())
+    {
+        REQUIRE(window->width() == width);
+
+        /* en: Observe natural indicator paints separately from the manually stepped checks below.
+           Buffer timestamps until completion so file I/O cannot stall the animation. Paint delivery
+           measures the widget event loop, not compositor presentation.
+           zh_CN: 单独观察自然时钟下的指示条绘制，与下方手动推进分开。结束后再写时间戳，避免文件
+           操作阻塞动画。绘制事件只反映控件事件循环，不代表合成器呈现。 */
+        struct PaintTrace final : QObject
+        {
+            QElapsedTimer             timer_;
+            QList<QPair<qint64, int>> samples_;
+            qint64                    finishedNs_{};
+
+            bool eventFilter(QObject* object, QEvent* event) override
+            {
+                if (event->type() == QEvent::Paint)
+                    samples_.append({timer_.nsecsElapsed(), static_cast<QWidget*>(object)->geometry().center().y()});
+                return false;
+            }
+        } trace;
+
+        trace.samples_.reserve(32);
+        QObject::connect(
+            motion, &QAbstractAnimation::finished, &trace, [&] { trace.finishedNs_ = trace.timer_.nsecsElapsed(); },
+            Qt::SingleShotConnection);
+        marker->installEventFilter(&trace);
+        trace.timer_.start();
+        trace.samples_.append({0, y()});
+        QTest::mouseClick(queue, Qt::LeftButton);
+        REQUIRE(wait_for([&] { return aligned(queue) && motion->state() == QAbstractAnimation::Stopped; }));
+        REQUIRE(wait_for([&] { return trace.samples_.back().second == y(); }));
+        marker->removeEventFilter(&trace);
+        REQUIRE(trace.finishedNs_ > 0);
+        QFile file{QStringLiteral("%1-%2-%3.csv").arg(prefix).arg(width).arg(static_cast<int>(theme))};
+        REQUIRE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QByteArray rows{"elapsed_ns,center_y,finished_ns\n"};
+        for (const auto& [elapsed, center] : trace.samples_)
+            rows += QByteArray::number(elapsed) + ',' + QByteArray::number(center) + ',' +
+                    QByteArray::number(trace.finishedNs_) + '\n';
+        REQUIRE(file.write(rows) == rows.size());
+        REQUIRE(file.flush());
+        home->click();
+        REQUIRE(wait_for([&] { return aligned(home) && motion->state() == QAbstractAnimation::Stopped; }));
+    }
     CHECK(marker->testAttribute(Qt::WA_TransparentForMouseEvents));
     home->setFocus();
     QTest::keyClick(home, Qt::Key_Tab);
@@ -1829,6 +1875,7 @@ TEST_CASE("UI-14 route indicator follows activation and retargets in flight", "[
     }));
     CHECK(motion->state() == QAbstractAnimation::Stopped);
     capture("large");
+
     QTest::mouseClick(queue, Qt::LeftButton);
     REQUIRE(wait_for([&] { return aligned(queue) && motion->state() == QAbstractAnimation::Stopped; }));
     CHECK_FALSE(pages->graphicsEffect()->isEnabled());
