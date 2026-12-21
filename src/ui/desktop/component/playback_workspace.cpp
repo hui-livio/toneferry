@@ -10,12 +10,14 @@ module;
 #include <QLabel>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPropertyAnimation>
 #include <QShortcut>
 #include <QStandardItemModel>
 #include <QStyleHints>
 #include <QTabWidget>
 #include <QVBoxLayout>
 #include <FluentQt/components/basicinput/Button.h>
+#include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/layout/Divider.h>
 #include <FluentQt/components/menus_toolbars/Menu.h>
 #include <FluentQt/components/textfields/AutoSuggestBox.h>
@@ -45,6 +47,14 @@ class WorkspaceView final : public QObject, public Workspace, private WorkspaceH
 public:
     explicit WorkspaceView(WorkspaceHost host) : WorkspaceHost{std::move(host)}
     {
+    }
+
+    ~WorkspaceView() override
+    {
+        /* en: Navigation owns the buttons and can hide them after the marker has been destroyed.
+           zh_CN: 导航栏持有按钮，可能在指示条析构后才隐藏它们。 */
+        for (auto* button : {&navHome_, &navQueue_, &navFavorites_, &navSettings_, &navSourceSettings_})
+            button->removeEventFilter(this);
     }
 
     void setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget& library, QWidget& settings) override;
@@ -85,6 +95,8 @@ public:
 
 private:
     void setup_search();
+    void position_indicator(bool animate);
+    bool eventFilter(QObject* watched, QEvent* event) override;
     QFrame                    shellHeader_{&window_};
     fluent::textfields::Label brand_{QStringLiteral("ToneFerry"), &shellHeader_};
     QFrame                    navigation_{&workspace_};
@@ -93,6 +105,9 @@ private:
     QPushButton&              navFavorites_{*make_route_button(text("Favorites"), &navigation_)};
     QPushButton&              navSettings_{*make_route_button(text("Settings"), &navigation_)};
     QPushButton&              navSourceSettings_{*make_route_button(text("Manage sources"), &navigation_)};
+    QFrame                    indicator_{&navigation_};
+    QPropertyAnimation        slide_{&indicator_, "pos", &indicator_};
+    QPushButton*              selected_{};
     ShellButton               skin_{&shellHeader_};
     std::array<QAction*, 4>   themeActions_{};
     Qt::ColorScheme           systemScheme_{Qt::ColorScheme::Unknown};
@@ -475,6 +490,14 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
 
     workspace_.setObjectName(QStringLiteral("workspaceCanvas"));
     navigation_.setObjectName(QStringLiteral("workspaceNavigation"));
+    indicator_.setObjectName(QStringLiteral("routeSelectionIndicator"));
+    indicator_.setFixedSize(3, 20);
+    indicator_.setAttribute(Qt::WA_TransparentForMouseEvents);
+    indicator_.hide();
+    slide_.setObjectName(QStringLiteral("routeSelectionMotion"));
+    slide_.setEasingCurve(QEasingCurve::OutCubic);
+    connect(&fluent::MotionPolicy::instance(), &fluent::MotionPolicy::modeChanged, this,
+            [this] { position_indicator(false); });
     auto* nav{new QVBoxLayout{&navigation_}};
     nav->setContentsMargins(12, 18, 12, 16);
     nav->setSpacing(6);
@@ -506,6 +529,7 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
     nav->addWidget(&navSourceSettings_);
     for (auto* button : navigation_.findChildren<QPushButton*>())
     {
+        button->installEventFilter(this);
         button->setAccessibleName(button->text());
         button->setToolTip(button->text());
         button->setIconSize({20, 20});
@@ -533,6 +557,7 @@ void WorkspaceView::resize_navigation(int width)
     const bool compact{width < 1200};
     if (compact != navHome_.text().isEmpty())
     {
+        position_indicator(false);
         navigation_.setMinimumWidth(compact ? 64 : 0);
         navigation_.setMaximumWidth(compact ? 64 : QWIDGETSIZE_MAX);
         for (auto* button : navigation_.findChildren<QPushButton*>())
@@ -541,6 +566,62 @@ void WorkspaceView::resize_navigation(int width)
             button->setText(compact ? QString{} : button->accessibleName());
         }
     }
+}
+
+bool WorkspaceView::eventFilter(QObject* watched, QEvent* event)
+{
+    if (event->type() == QEvent::KeyPress)
+    {
+        const auto* key{static_cast<QKeyEvent*>(event)};
+        if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) &&
+            (key->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier)
+        {
+            if (!key->isAutoRepeat())
+                static_cast<QPushButton*>(watched)->click();
+            return true;
+        }
+    }
+    if (watched == selected_)
+    {
+        switch (event->type())
+        {
+        case QEvent::Move:
+        case QEvent::Resize:
+        case QEvent::FontChange:
+        case QEvent::Show:
+        case QEvent::Hide:
+            position_indicator(false);
+            break;
+        default:
+            break;
+        }
+    }
+    return false;
+}
+
+void WorkspaceView::position_indicator(bool animate)
+{
+    /* en: Stop at the displayed position before retargeting. Old coordinates expire on reflow.
+       zh_CN: 改换目标前停在当前显示位置。重排后旧坐标失效。 */
+    slide_.stop();
+    if (!selected_ || !selected_->isVisible())
+    {
+        indicator_.hide();
+        return;
+    }
+    const auto   row{selected_->geometry()};
+    const QPoint target{row.left() + 3, row.center().y() - indicator_.rect().center().y()};
+    const int    duration{fluent::MotionPolicy::instance().resolvedDuration(150, animate && indicator_.isVisible())};
+    if (duration == 0 || indicator_.pos() == target)
+    {
+        indicator_.move(target);
+        indicator_.show();
+        return;
+    }
+    slide_.setDuration(duration);
+    slide_.setStartValue(indicator_.pos());
+    slide_.setEndValue(target);
+    slide_.start();
 }
 
 void WorkspaceView::refresh_navigation()
@@ -558,6 +639,17 @@ void WorkspaceView::refresh_navigation()
     navSettings_.setChecked(active == settingsPage_);
     navQueue_.setVisible(pages_.isTabVisible(pages_.indexOf(queueSection_)));
     navFavorites_.setVisible(pages_.isTabVisible(pages_.indexOf(libraryPage_)));
+    /* en: Only committed page changes move the marker. Focus and data refreshes leave a running slide alone.
+       zh_CN: 仅已生效的页面切换移动指示条。焦点变化和数据刷新不打断滑动。 */
+    for (auto* button : {&navHome_, &navQueue_, &navFavorites_, &navSettings_})
+    {
+        if (button->isChecked() && selected_ != button)
+        {
+            selected_ = button;
+            position_indicator(true);
+            break;
+        }
+    }
 }
 
 } /* namespace */
