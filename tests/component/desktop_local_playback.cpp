@@ -4004,21 +4004,26 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
     REQUIRE((home && library && openLibrary && open));
     /* en: Only the suffix distinguishes the tracks. Keep the shared prefix wider than either
        viewport and compare accessible names against the files, independent of model truncation.
-       zh_CN: 仅后缀能区分两首歌。公共前缀宽于两个视口，用原文件名独立核对无障碍名称，防止模型也被截断。 */
+       zh_CN: 仅后缀能区分各首歌。公共前缀宽于两个视口，用原文件名独立核对无障碍名称，防止模型也被截断。 */
     window->resize(960, 600);
-    const auto        prefix{QStringLiteral("ToneFerry concert recording - ").repeated(7)};
-    const QStringList names{prefix + QStringLiteral("01.flac"), prefix + QStringLiteral("02.flac")};
+    const auto  prefix{QStringLiteral("ToneFerry concert recording - ").repeated(7)};
+    QStringList sources{QStringLiteral(TONE_FERRY_SAMPLE),
+                        QStringLiteral(TONE_FERRY_SEEK_FIXTURES "/keyboard_seek.flac")};
+    if (qEnvironmentVariableIsSet("TONEFERRY_TEST_LONG_HISTORY"))
+        sources.append({QStringLiteral(TONE_FERRY_SEEK_FIXTURES "/last_sample.flac"),
+                        QStringLiteral(TONE_FERRY_SEEK_FIXTURES "/between_samples.flac"),
+                        QStringLiteral(TONE_FERRY_SEEK_FIXTURES "/offline_local.flac")});
+    const int   total{static_cast<int>(sources.size())};
+    QStringList names;
     /* en: Use the window command so it starts the session pump. Wait for each history receipt
        before opening the next track to keep the first row observable.
        zh_CN: 通过窗口命令启动会话轮询。逐曲等待历史回执，确保打开下一曲前能观察到首行。 */
-    for (int count : {1, 2})
+    for (int count{1}; count <= total; ++count)
     {
         CAPTURE(count);
-        const auto& name{names.at(count - 1)};
-        const auto  path{profile.filePath(name)};
-        const auto  source{count == 1 ? QStringLiteral(TONE_FERRY_SAMPLE)
-                                      : QStringLiteral(TONE_FERRY_SEEK_FIXTURES "/keyboard_seek.flac")};
-        REQUIRE(QFile::copy(source, path));
+        names.append(prefix + QStringLiteral("0%1.flac").arg(count));
+        const auto path{profile.filePath(names.back())};
+        REQUIRE(QFile::copy(sources.at(count - 1), path));
         REQUIRE(wait_for([&] { return open->isEnabled(); }));
         REQUIRE(select_file(*open, path));
         REQUIRE(wait_for([&] { return device.starts_ == static_cast<unsigned>(count); }));
@@ -4039,12 +4044,12 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
     {
         if (view == library)
             openLibrary->click();
-        REQUIRE(wait_for([&] { return view->isVisible() && view->model()->rowCount() == 2; }));
+        REQUIRE(wait_for([&] { return view->isVisible() && view->model()->rowCount() == total; }));
         view->setFocus(Qt::TabFocusReason);
         REQUIRE(wait_for([&] { return view->hasFocus(); }));
-        /* en: Both rows must fit vertically before navigation. Scrolling to the second item
+        /* en: The first two rows must fit vertically before navigation. Scrolling to the second item
            afterwards would mask an initial undercount by screen readers.
-           zh_CN: 导航前两行必须在垂直方向完整可见。滚动到第二行后再检查会掩盖读屏初始少报。 */
+           zh_CN: 导航前，最前面两行必须在垂直方向完整可见。滚动到第二行后再检查会掩盖读屏初始少报。 */
         for (int row : {0, 1})
         {
             CAPTURE(view->objectName().toStdString(), row);
@@ -4057,7 +4062,7 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
         auto* accessible{QAccessible::queryAccessibleInterface(view)};
         REQUIRE(accessible);
         CHECK(accessible->text(QAccessible::Name) == QStringLiteral("Recent plays"));
-        REQUIRE(accessible->childCount() == 2);
+        REQUIRE(accessible->childCount() == total);
         REQUIRE(view->viewport()->width() > 0);
         REQUIRE(view->fontMetrics().horizontalAdvance(prefix) > view->viewport()->width());
         REQUIRE(view->model()->index(0, 0).data() != view->model()->index(1, 0).data());
@@ -4071,15 +4076,18 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
             const auto title{view->currentIndex().data().toString()};
             REQUIRE(names.contains(title));
             CHECK(entry->text(QAccessible::Name) == title);
-            /* en: Pump the UI while the external reader queries Qt over D-Bus.
-               zh_CN: 外部读取器通过 D-Bus 查询 Qt 时，保持界面事件循环运转。 */
             if (const auto probe{qEnvironmentVariable("TONEFERRY_TEST_ATSPI_PROBE")}; !probe.isEmpty())
             {
                 QProcess reader;
                 reader.setProcessChannelMode(QProcess::ForwardedChannels);
                 reader.start(probe, {QString::number(QCoreApplication::applicationPid()), title, QString::number(row)});
                 REQUIRE(reader.waitForStarted());
-                REQUIRE(wait_for([&] { return reader.state() == QProcess::NotRunning; }));
+                /* en: The first read follows all file dialogs. Let Orca drain their pending events
+                   without blocking incoming accessibility calls on the UI thread.
+                   zh_CN: 首次读取紧随多次选文件操作，等待 Orca 处理积压事件，同时响应界面线程的无障碍查询。 */
+                QSignalSpy finished{&reader, &QProcess::finished};
+                if (reader.state() != QProcess::NotRunning)
+                    REQUIRE(finished.wait(7s));
                 REQUIRE(reader.exitStatus() == QProcess::NormalExit);
                 REQUIRE(reader.exitCode() == 0);
             }
@@ -4090,10 +4098,12 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
         navigate(Qt::Key_Home, 0);
         navigate(Qt::Key_Down, 1);
         navigate(Qt::Key_Up, 0);
+        if (total > 2)
+            navigate(Qt::Key_End, total - 1);
         CHECK(playback.state().snapshot_.queue_.playbackItem_ == item);
         if (readSpeech)
             CHECK(playback.state().snapshot_.state_ == arch::LocalPlaybackState::Paused);
-        CHECK(device.starts_ == 2);
+        CHECK(device.starts_ == static_cast<unsigned>(total));
     }
     REQUIRE(shell.shutdown());
 }

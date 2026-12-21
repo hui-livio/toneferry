@@ -3,6 +3,11 @@
 #include <atspi/atspi.h>
 #include <stdio.h>
 
+static int expected_rows(void)
+{
+    return g_getenv("TONEFERRY_TEST_LONG_HISTORY") ? 5 : 2;
+}
+
 static gboolean match(AtspiAccessible *node, const char *expected, int row)
 {
     g_autofree char *name = atspi_accessible_get_name(node, NULL);
@@ -16,16 +21,34 @@ static gboolean match(AtspiAccessible *node, const char *expected, int row)
             return FALSE;
         gboolean showing = atspi_state_set_contains(states, ATSPI_STATE_SHOWING);
         g_object_unref(states);
-        if (!showing || atspi_accessible_get_child_count(node, NULL) != 2)
+        const int total = atspi_accessible_get_child_count(node, NULL);
+        if (!showing || total != expected_rows())
             return FALSE;
-        AtspiAccessible *item = atspi_accessible_get_child_at_index(node, row, NULL);
-        if (!item)
-            return FALSE;
-        g_autofree char *title = atspi_accessible_get_name(item, NULL);
-        AtspiRole role = atspi_accessible_get_role(item, NULL);
-        g_object_unref(item);
-        printf("row=%d role=%d title=%s\n", row, role, title ? title : "(null)");
-        return role == ATSPI_ROLE_LIST_ITEM && g_strcmp0(title, expected) == 0;
+        /* en: Keep object paths to correlate stale references with the live page and its rows.
+           zh_CN: 记录对象路径，以核对失效引用是否指向当前页面的列表或行。 */
+        int visible = 0;
+        gboolean matched = FALSE;
+        for (int i = 0; i < total; ++i)
+        {
+            AtspiAccessible *item = atspi_accessible_get_child_at_index(node, i, NULL);
+            if (!item)
+                return FALSE;
+            AtspiStateSet *state = atspi_accessible_get_state_set(item);
+            gboolean shown = state && atspi_state_set_contains(state, ATSPI_STATE_SHOWING);
+            g_clear_object(&state);
+            visible += shown;
+            printf("index=%d showing=%d path=%s\n", i, shown, ATSPI_OBJECT(item)->path);
+            if (i == row)
+            {
+                g_autofree char *title = atspi_accessible_get_name(item, NULL);
+                AtspiRole role = atspi_accessible_get_role(item, NULL);
+                matched = shown && role == ATSPI_ROLE_LIST_ITEM && g_strcmp0(title, expected) == 0;
+                printf("row=%d role=%d title=%s\n", row, role, title ? title : "(null)");
+            }
+            g_object_unref(item);
+        }
+        printf("list=%s total=%d showing=%d\n", ATSPI_OBJECT(node)->path, total, visible);
+        return matched;
     }
     if (row < 0 && g_strcmp0(name, "搜索本地音乐") == 0)
     {
@@ -63,7 +86,7 @@ int main(int argc, char **argv)
     int row = -1;
     if (argc == 4)
     {
-        if (!g_str_equal(argv[3], "0") && !g_str_equal(argv[3], "1"))
+        if (argv[3][0] < '0' || argv[3][0] >= '0' + expected_rows() || argv[3][1])
             return 2;
         row = argv[3][0] - '0';
     }

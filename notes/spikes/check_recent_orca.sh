@@ -3,13 +3,21 @@
 # zh_CN: 从仓库根目录运行，使用无语音后端的 Orca 51。采集播报文本，不采集用户输入。
 set -euo pipefail
 self=$(realpath "$0")
+steps=3
+if [[ -v TONEFERRY_TEST_LONG_HISTORY ]]; then steps=4; fi
 if [[ $# == 3 && $1 =~ ^[0-9]+$ ]]; then
     # en: The component starts one probe per key. Home may announce only the list.
     # zh_CN: 组件每次按键启动一个探针。Home 可能只播报列表。
-    "$ORCA_ROW_PROBE" "$@"
     step=$(wc -l <"$ORCA_RUN/rows")
+    "$ORCA_ROW_PROBE" "$@" | tee "$ORCA_RUN/step-$step"
     expected="$2'"
-    if (( step % 3 == 0 )); then expected="Recent plays List with 2 items'"; fi
+    if (( step % steps == 0 )); then
+        # en: For long histories compare speech with the showing subset and retain the real total.
+        # zh_CN: 长列表按可见子集核对播报，同时保留实际总数。
+        showing=$(sed -n 's/^list=.* showing=//p' "$ORCA_RUN/step-$step")
+        (( showing >= 2 ))
+        expected="Recent plays List with $showing items'"
+    fi
     start=$(cat "$ORCA_RUN/offset")
     for _ in {1..100}; do
         if tail -c +"$start" "$ORCA_RUN/debug" | grep -F "SPEECH OUTPUT: '$expected" >/dev/null; then
@@ -30,7 +38,7 @@ if [[ ${1:-} == 'desktop recent plays expose*' ]]; then
         kill -0 "$reader"
         if grep -q 'Starting Atspi main event loop' "$ORCA_RUN/debug" 2>/dev/null; then
             "$ORCA_TEST_BIN" "$1"
-            test "$(wc -l <"$ORCA_RUN/rows")" -eq 6
+            test "$(wc -l <"$ORCA_RUN/rows")" -eq "$((steps * 2))"
             exit 0
         fi
         sleep .1
