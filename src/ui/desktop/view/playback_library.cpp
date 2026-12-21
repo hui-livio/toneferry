@@ -2,10 +2,12 @@ module;
 
 #include <QAccessible>
 #include <QCheckBox>
+#include <QGraphicsOpacityEffect>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
 #include <QPointer>
+#include <QPropertyAnimation>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
@@ -17,8 +19,10 @@ module;
 #include <FluentQt/components/basicinput/CheckBox.h>
 #include <FluentQt/components/collections/ListView.h>
 #include <FluentQt/components/dialogs_flyouts/ContentDialog.h>
+#include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/scrolling/ScrollBar.h>
 #include <FluentQt/components/textfields/Label.h>
+#include <FluentQt/design/Animation.h>
 
 module ToneFerry.UI.Desktop.LibraryPage;
 
@@ -66,6 +70,7 @@ public:
 
     void shutdown() override
     {
+        finish_favorites_fade();
         libraryPump_.stop();
         libraryRequests_.invalidate();
     }
@@ -78,6 +83,8 @@ public:
 
 private:
     void update_library();
+    void fade_favorites();
+    void finish_favorites_fade();
     void use_favorite(bool play);
     void change_favorite(domain::TrackId track, bool favorite);
     void request_library(const LocalLibraryCommand& command);
@@ -88,6 +95,8 @@ private:
     FavoritesViewModel            favoritesVM_;
     QWidget                       libraryControls_{this};
     QListWidget                   favorites_{&libraryControls_};
+    QGraphicsOpacityEffect*       favoritesOpacity_{new QGraphicsOpacityEffect{favorites_.viewport()}};
+    QPropertyAnimation            favoritesFade_{favoritesOpacity_, "opacity", this};
     QStringListModel              recentRows_;
     fluent::collections::ListView recentPlays_{&libraryControls_};
     QLabel                        recentLabel_{text("&Recent plays"), &libraryControls_};
@@ -144,6 +153,15 @@ void LibraryView::setup_library()
     favoritesLabel->setBuddy(&favorites_);
     favorites_.setAccessibleName(text("Favorites"));
     favorites_.setObjectName(QStringLiteral("localFavorites"));
+    favorites_.viewport()->setGraphicsEffect(favoritesOpacity_);
+    finish_favorites_fade();
+    favoritesFade_.setObjectName(QStringLiteral("libraryFavoritesFade"));
+    favoritesFade_.setStartValue(0.0);
+    favoritesFade_.setEndValue(1.0);
+    favoritesFade_.setEasingCurve(Animation::getEasing(Animation::EasingType::Decelerate));
+    connect(&favoritesFade_, &QPropertyAnimation::finished, this, &LibraryView::finish_favorites_fade);
+    connect(&fluent::MotionPolicy::instance(), &fluent::MotionPolicy::modeChanged, this,
+            &LibraryView::finish_favorites_fade);
     controls->addWidget(favoritesLabel);
     controls->addWidget(&favorites_);
     addFavorite_.setObjectName(QStringLiteral("addLocalFavorite"));
@@ -246,8 +264,37 @@ void LibraryView::setup_library()
     });
 }
 
+void LibraryView::finish_favorites_fade()
+{
+    favoritesFade_.stop();
+    favoritesOpacity_->setOpacity(1.0);
+    favoritesOpacity_->setEnabled(false);
+}
+
+void LibraryView::fade_favorites()
+{
+    const auto duration{fluent::MotionPolicy::instance().resolvedDuration(Animation::Duration::Fast)};
+    const auto appearance{host_.session_.appearance()};
+    if (!duration || !favorites_.isVisible() || !appearance || appearance->accessibilityMode_ ||
+        appearance->theme_ == domain::AppearanceTheme::HighContrast)
+        return;
+    /* en: Route transitions own the outer opacity. Never composite two fades on the same rows.
+       zh_CN: 路由切换控制外层透明度，同一组行不叠加两层淡入。 */
+    if (auto* effect{host_.pages_.graphicsEffect()})
+    {
+        if (effect->isEnabled())
+            return;
+        connect(effect, &QGraphicsEffect::enabledChanged, this, &LibraryView::finish_favorites_fade,
+                Qt::UniqueConnection);
+    }
+    favoritesFade_.setDuration(duration);
+    favoritesOpacity_->setEnabled(true);
+    favoritesFade_.start();
+}
+
 void LibraryView::update_library()
 {
+    finish_favorites_fade();
     favorites_.clear();
     recentRows_.setStringList({});
     libraryControls_.setEnabled(favoritesVM_.snapshot_.has_value());
@@ -332,9 +379,15 @@ void LibraryView::request_library(const LocalLibraryCommand& command)
             }
             return;
         }
+        /* en: Only a committed empty list counts. Route changes also clear rows while loading.
+           zh_CN: 仅已提交的空列表算作空态，切换路由加载时也会临时清空行。 */
+        const bool firstFavorite{result && page->favoritesVM_.snapshot_ &&
+                                 page->favoritesVM_.snapshot_->favorites_.empty() && !result->favorites_.empty()};
         if (result)
             page->favoritesVM_.snapshot_ = std::move(*result);
         page->update_library();
+        if (firstFavorite)
+            page->fade_favorites();
         page->libraryStatus_.clear();
         if (!result)
         {
