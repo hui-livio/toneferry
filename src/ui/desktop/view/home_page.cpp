@@ -97,6 +97,9 @@ public:
         homeRecentLabel_.setProperty("toneferryHeadingScale", 1.3);
         homeRecent_.setModel(&homeRows_);
         homeRecent_.setEditTriggers(QAbstractItemView::NoEditTriggers);
+        /* en: Recent plays are read-only. Keep Fluent hover and press feedback without a persistent selection.
+           zh_CN: 最近播放只供浏览。保留 Fluent 悬停与按压反馈，不留下持久选中状态。 */
+        homeRecent_.setSelectionMode(fluent::collections::SelectionMode::None);
         homeRecent_.setObjectName(QStringLiteral("homeRecentPlays"));
         homeRecent_.setAccessibleName(text("Recent plays"));
         homeRecent_.setMaximumHeight(160);

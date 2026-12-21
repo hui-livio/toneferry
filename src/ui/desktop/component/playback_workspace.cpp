@@ -6,6 +6,7 @@ module;
 #include <QGraphicsOpacityEffect>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QInputMethodEvent>
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
@@ -237,6 +238,17 @@ public:
         connect(&fluent::MotionPolicy::instance(), &fluent::MotionPolicy::modeChanged, this,
                 [this] { finish_motion(); });
         setSuggestionModel(model_);
+        auto* shortcut{
+            new QShortcut{QKeySequence{Qt::CTRL | Qt::Key_K}, this}
+        };
+        connect(shortcut, &QShortcut::activated, this, [this] {
+            /* en: Selecting the query during preedit would replace it on the next IME commit.
+               zh_CN: 预编辑时全选查询词会使下一次输入法提交覆盖原有内容。 */
+            if (isInputMethodComposing())
+                return;
+            setFocus(Qt::ShortcutFocusReason);
+            selectAll();
+        });
         connect(this, &QLineEdit::textEdited, this, [this](const QString& value) {
             dismissed_ = false;
             query_     = value;
@@ -454,6 +466,19 @@ private:
                                                                               : view_detail::text("Search music"));
     }
 
+    void inputMethodEvent(QInputMethodEvent* event) override
+    {
+        /* en: Restore the query before Fluent closes its preview. Calling setText after
+           preedit starts would reset the input method and discard its candidate.
+           zh_CN: 在 Fluent 关闭预览前恢复查询词。预编辑开始后调用 setText 会重置输入法并丢弃候选。 */
+        if (preview_.isValid() && (!event->preeditString().isEmpty() || !event->commitString().isEmpty()))
+        {
+            preview_.clear();
+            setText(query_);
+        }
+        AutoSuggestBox::inputMethodEvent(event);
+    }
+
     void keyPressEvent(QKeyEvent* event) override
     {
         if (event->key() == Qt::Key_Escape && event->modifiers() == Qt::NoModifier && !isInputMethodComposing() &&
@@ -489,13 +514,6 @@ void WorkspaceView::setup_search()
     search->setTrailingText(QStringLiteral("Ctrl+K"));
     search->setQueryButtonPlacement(Search::QueryButtonPlacement::Left);
     search->setMaximumWidth(440);
-    auto* shortcut{
-        new QShortcut{QKeySequence{Qt::CTRL | Qt::Key_K}, search}
-    };
-    connect(shortcut, &QShortcut::activated, search, [search] {
-        search->setFocus(Qt::ShortcutFocusReason);
-        search->selectAll();
-    });
     connect(search, &QLineEdit::textEdited, this, [this] { refresh_search(); });
     connect(search, &QLineEdit::textChanged, this, [this](const QString& value) {
         if (value.isEmpty())

@@ -170,6 +170,9 @@ void LibraryView::setup_library()
     controls->addWidget(&removeFavorite_);
     recentPlays_.setModel(&recentRows_);
     recentPlays_.setEditTriggers(QAbstractItemView::NoEditTriggers);
+    /* en: Recent plays are read-only. Keep Fluent hover and press feedback without a persistent selection.
+       zh_CN: 最近播放只供浏览。保留 Fluent 悬停与按压反馈，不留下持久选中状态。 */
+    recentPlays_.setSelectionMode(fluent::collections::SelectionMode::None);
     recentLabel_.setBuddy(&recentPlays_);
     recentPlays_.setAccessibleName(text("Recent plays"));
     recentPlays_.setObjectName(QStringLiteral("localRecentPlays"));
