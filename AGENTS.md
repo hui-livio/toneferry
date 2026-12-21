@@ -90,4 +90,22 @@ C++ 注释统一遵循“非单行日志不使用 `//`”。`//` 仅用于单行
 
 正文说明为什么改、影响了什么，必要时补充验证结果。类型名、API、命令及其他技术专名保留原文。
 
-在 Git 工作副本中首次配置顶层 CMake 构建目录时，CMake 自动调用 [启用脚本](scripts/enable_git_hooks.sh)。也可在仓库根运行 `sh scripts/enable_git_hooks.sh`。普通克隆会启用[项目提交检查](.githooks/commit-msg)。已有自定义 hooks 路径或自己的 commit-msg 时保留现状，按脚本提示接入；默认 hooks 目录仅有其他活动脚本时，会在原目录添加转发入口。
+## 提交前格式化
+
+首次配置顶层 CMake 构建目录时，CMake 自动调用[启用脚本](scripts/enable_git_hooks.sh)。也可在仓库根运行 `sh scripts/enable_git_hooks.sh`。普通克隆会启用[提交前格式化](.githooks/pre-commit)和[提交信息检查](.githooks/commit-msg)。已有自定义 hooks 路径或同名脚本时，按提示在对应入口调用项目 Hook，并传递原参数。默认 hooks 目录有其他活动脚本时，仅补充缺失的转发入口。
+
+每次提交由 pre-commit 调用一次 `./scripts/format.sh --staged`。使用自定义流程且未接入该 Hook 时，提交前手动执行同一命令。脚本按暂存的 `.clang-format` 格式化 `src/`、`tests/`、`tools/` 下本次暂存的 C/C++ 普通文件。工作区内容与暂存版本一致时同步更新（含 Git 检出时的 CRLF 转换），部分暂存时保留工作区原文，因此 `git diff` 可能显示反向格式差异。检查差异时保留原有暂存边界，不要直接重新暂存整个文件。
+
+指定路径提交（如 `git commit --only -- src/example.cpp`）时，Git 会使用临时索引。目标文件需要格式化时，Hook 在写入前停止。先用项目指定版本的 clang-format 单独格式化目标文件，核对改动后再重试。普通提交中，若格式化消除了全部暂存差异，Hook 会停止提交。合并提交和原本就没有暂存差异的显式空提交不受此限制。
+
+脚本在索引所在文件系统用硬链接独占获取索引锁，写入前和返回前核对暂存区。若无法获取锁或检测到并发变更，检查 `git diff --cached` 后重试。最后一次核对到 Git 完成提交之间仍有时间窗口，提交期间请避免并行暂存。
+
+Git 的 pre-commit 入口无法可靠区分普通提交和 `--amend`。若格式化消除了全部暂存差异，修订提交信息时可直接重试原 `git commit --amend` 命令，也可事先运行 `./scripts/format.sh --staged` 完成格式化。
+
+没有匹配文件时跳过 clang-format。脚本从暂存区读取 [CI 指定版本](scripts/clang-format.version)。实际工具版本不符或格式化失败时停止提交。可通过 `CLANG_FORMAT` 指定可执行文件，或在仓库根执行以下命令安装仓库专用版本，脚本会优先于系统 PATH 使用它。
+
+```sh
+venv="$(git rev-parse --git-common-dir)/toneferry-format"
+python3 -m venv "$venv"
+"$venv/bin/pip" install --only-binary=:all: "clang-format==$(cat scripts/clang-format.version)"
+```

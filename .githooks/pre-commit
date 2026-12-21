@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+export TONEFERRY_PRE_COMMIT=1
+exec ./scripts/format.sh --staged
