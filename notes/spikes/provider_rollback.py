@@ -20,7 +20,7 @@ def connect(path):
     return db
 
 
-def switch(db, version, digest, *, verified=True, key=KEY, crash=None):
+def switch(db, version, digest, *, expected, verified=True, key=KEY, crash=None):
     if not verified or key != KEY:
         raise ValueError("rejected candidate")
     with db:
@@ -39,6 +39,8 @@ def switch(db, version, digest, *, verified=True, key=KEY, crash=None):
             raise ValueError("version conflict")
         if row[1] == version:
             return
+        if row[1] != expected:
+            raise ValueError("stale active version")
         if not stored:
             db.execute(
                 """INSERT INTO plugin_versions
@@ -73,7 +75,7 @@ class Rollback(unittest.TestCase):
                 (PLUGIN, KEY),
             )
             db.commit()
-            switch(db, "A", "a")
+            switch(db, "A", "a", expected=None)
 
     def check_slots(self, active, previous, state="enabled"):
         with closing(connect(self.path)) as db:
@@ -91,20 +93,27 @@ class Rollback(unittest.TestCase):
         with closing(connect(self.path)) as db:
             for options in ({"verified": False}, {"key": bytes(32)}):
                 with self.assertRaises(ValueError):
-                    switch(db, "B", "b", **options)
+                    switch(db, "B", "b", expected="A", **options)
             with self.assertRaises(ValueError):
-                switch(db, "A", "changed")
+                switch(db, "A", "changed", expected="A")
         self.check_slots("A", None)
 
     def test_disable_upgrade_retry_and_rollback(self):
         with closing(connect(self.path)) as db:
             with db:
                 db.execute("UPDATE plugins SET state='disabled'")
-            switch(db, "B", "b")
-            switch(db, "B", "b")
+            switch(db, "B", "b", expected="A")
+            switch(db, "B", "b", expected="A")
             self.check_slots("B", "A", "disabled")
-            switch(db, "A", "a")
+            switch(db, "A", "a", expected="B")
         self.check_slots("A", "B", "disabled")
+
+    def test_stale_request(self):
+        with closing(connect(self.path)) as db:
+            switch(db, "B", "b", expected="A")
+            with self.assertRaisesRegex(ValueError, "stale"):
+                switch(db, "C", "c", expected="A")
+        self.check_slots("B", "A")
 
     def test_process_exit(self):
         for stage, code, slots in [("before", 71, ("A", None)), ("after", 72, ("B", "A"))]:
@@ -117,6 +126,6 @@ class Rollback(unittest.TestCase):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--child"]:
-        switch(connect(sys.argv[2]), "B", "b", crash=sys.argv[3])
+        switch(connect(sys.argv[2]), "B", "b", expected="A", crash=sys.argv[3])
     else:
         unittest.main()

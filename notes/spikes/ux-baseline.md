@@ -1,6 +1,6 @@
 # UX-01 桌面取证清单
 
-2026-12-21，TF-P002，稿件与代码审查基线 `7f05881`。按 [02 行为契约](../../docs/02-UI设计文档.md) 和 [页面稿](../../design/toneferry-page-set-v1.md) 对照。当前只取得首页故障态，UX-01 保持进行中。
+2026-12-21，TF-P002，稿件与代码审查基线 `7f05881`。按 [02 行为契约](../../docs/02-UI设计文档.md) 和 [页面稿](../../design/toneferry-page-set-v1.md) 对照。目前已取得首页故障态与测试包空库态，UX-01 保持进行中。
 
 ## 已采集的生产 Qt 窗口
 
@@ -28,3 +28,15 @@ sh notes/spikes/capture-ux-home.sh build/release/toneferry_desktop
 | UX-05 | immersive-2d-v2、settings-v1、appearance-v1 | 播放中进出全屏，核对歌词和进度连续；切主题、调字号并重启，核对持久化及保存失败反馈 |
 
 以上 [SVG](../../design/svg/) 文件以 toneferry- 开头，画布 1440×900。先在同尺寸对稿，再按 1280×800、1200/1199、1100/1099、1024/1023 和 960×600 核对响应行为。断点对保持高度 800。UX-06 补浅色、深色、跟随系统，中英文，100% 和 200% 字号及键盘、读屏。逐项登记前后帧路径、预期、实际、影响、严重级别、负责人及复验结果。
+
+## 集成复验 · 测试签名空库态
+
+已有离线构建含测试签名 ZIP。使用新安装前缀和私有 PipeWire 虚拟输出，其他截图参数同上。直接隔离 HOME 而不提供音频服务会得到 AudioDeviceUnavailable，不能用作正常空库基线。
+
+```sh
+prefix=$(mktemp -d "$PWD/build/ux-installed.XXXXXXXX")
+cmake --install build/ci-offline --prefix "$prefix" --component ToneFerryDesktop
+dbus-run-session -- scripts/with_ci_audio.sh sh notes/spikes/capture-ux-home.sh "$prefix/bin/toneferry_desktop"
+```
+
+主控复验 host.start 为 Ok。960×600 首页可见 Play sample、Open file 和底栏音量滑块，未播放。测试包 ZIP SHA-256 为 `777c6e2a90d02a8650afc7a8955f41e8b2031061039cd3b036b1c56bb0a3916d`，安装程序二进制为 `98861f8421c14bf0474064306dc3a90993836bc75cf28fd5ba4eae57c949bf4d`，末帧为 `80b59d257d908061abc7e73db5c85808f34ca8c673e4bbbd6a085c41d0b27560`。这是既有产物的采集验证，未确认源码提交。正式签名、播放态、原生设备另验。
