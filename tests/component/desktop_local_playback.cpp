@@ -4327,6 +4327,18 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
             QTest::keyClicks(search, "same");
             for (int i{}; i <= row; ++i)
                 QTest::keyClick(search, Qt::Key_Down);
+            if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_SEARCH_CAPTURE")}; !path.isEmpty())
+            {
+                REQUIRE(wait_for([&] { return search->property("isSuggestionListOpen").toBool(); }));
+                QAbstractItemView* popup{};
+                for (auto* view : window->findChildren<QAbstractItemView*>())
+                    if (view->model() == model && view->isVisible())
+                        popup = view;
+                REQUIRE(popup);
+                QTest::qWait(300);
+                REQUIRE(popup->currentIndex() == model->index(row, 0));
+                REQUIRE(popup->grab().save(QStringLiteral("%1-selected-%2.png").arg(path).arg(row)));
+            }
             QTest::keyClick(search, Qt::Key_Return);
             REQUIRE(wait_for(
                 [&] { return playback.state().snapshot_.queue_.playbackItem_ == items[row].id_ && add->isEnabled(); }));
