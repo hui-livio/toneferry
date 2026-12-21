@@ -102,9 +102,10 @@ public:
     {
         if (failTiming_)
         {
-            return std::unexpected(domain::ServiceError{.code_        = domain::ErrorCode::AudioDeviceUnavailable,
-                                                        .messageKey_  = "test.device_lost",
-                                                        .safeDetails_ = {}});
+            return std::unexpected(domain::ServiceError{
+                .code_        = timingError_,
+                .messageKey_  = timingError_ == domain::ErrorCode::Internal ? "test.timing_error" : "test.device_lost",
+                .safeDetails_ = {}});
         }
         if (manualDrain_)
         {
@@ -201,6 +202,7 @@ public:
     std::atomic<unsigned>            writes_{};
     std::atomic<float>               gain_{-1.0F}, startGain_{-1.0F};
     std::atomic<bool>                failWrites_{};
+    domain::ErrorCode                timingError_{domain::ErrorCode::AudioDeviceUnavailable};
     std::atomic<bool>                failTiming_{};
     std::shared_future<void>         stopGate_;
     std::atomic<bool>                failStop_{};
@@ -6316,6 +6318,9 @@ TEST_CASE("fixed output timing loss reports the interruption and never restarts 
     const fixture::FixtureKey key{1};
     auto                      output{std::make_unique<RecordingOutput>()};
     auto&                     device{*output};
+    const auto                error{GENERATE(domain::ErrorCode::AudioDeviceUnavailable, domain::ErrorCode::Internal)};
+    CAPTURE(error);
+    device.timingError_ = error;
     device.manualDrain_ = true;
     arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output)};
     REQUIRE(session.start({audio::DeviceRouteMode::Fixed, "mock-default"}));
@@ -6324,11 +6329,16 @@ TEST_CASE("fixed output timing loss reports the interruption and never restarts 
     device.consume_ = 48'000;
     REQUIRE(wait_for([&] { return session.poll().positionMs_ == 1000; }));
     device.failTiming_ = true;
-    REQUIRE(wait_for([&] { return session.poll().error_ == domain::ErrorCode::AudioDeviceUnavailable; }));
+    REQUIRE(wait_for([&] { return session.poll().error_ == error; }));
     const auto interrupted{session.poll()};
     /* en: Run the pending AUDIO-08 contract explicitly until session recovery ships.
      * zh_CN: 会话恢复交付前，显式运行待满足的 AUDIO-08 契约。 */
-    if (qEnvironmentVariableIsSet("TONEFERRY_TEST_AUDIO_08"))
+    if (error == domain::ErrorCode::Internal)
+    {
+        REQUIRE(interrupted.state_ == State::Failed);
+        CHECK(interrupted.messageKey_ == "test.timing_error");
+    }
+    else if (qEnvironmentVariableIsSet("TONEFERRY_TEST_AUDIO_08"))
     {
         CHECK(interrupted.state_ == State::Paused);
         CHECK(interrupted.positionMs_ == 1000);
