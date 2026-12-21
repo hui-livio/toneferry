@@ -2945,6 +2945,18 @@ TEST_CASE("desktop edits the ordered queue, advances at EOF and switches silentl
     REQUIRE(wait_for([&] { return list->count() == 1 && play->isEnabled(); }));
     CHECK(state(Idle));
     CHECK_FALSE(session.queue().front().current_);
+    CHECK(title->text() == QStringLiteral("No track selected"));
+    if (GENERATE(false, true))
+    {
+        list->setCurrentRow(0);
+        REQUIRE(remove->isEnabled());
+        remove->click();
+        REQUIRE(wait_for([&] { return list->count() == 0; }));
+        CHECK(title->text() == QStringLiteral("No track playing"));
+        CHECK(device.starts_ == 0);
+        REQUIRE(shell.shutdown());
+        return;
+    }
     CHECK(device.starts_ == 0);
     CHECK(device.writes_ == 0);
 

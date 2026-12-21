@@ -131,6 +131,7 @@ private:
     QWidget                                    homePage_{this};
     ShellButton                                openDevices_{text("Output"), this};
     bool                                       deviceStartupFailed_{};
+    bool                                       hasPlaybackTitle_{};
     domain::AppearancePreferences              appearance_{};
     HomeViewModel                              homeVM_;
     SearchViewModel                            searchVM_;
@@ -626,9 +627,12 @@ void LocalPlaybackView::bind_picker()
 
 void LocalPlaybackView::set_playback_title(const QString& title)
 {
-    const auto display{title.isEmpty() ? text("No track playing") : title};
-    bar_->set_title(display, !title.isEmpty());
-    stage_->set_title(display, !title.isEmpty());
+    hasPlaybackTitle_ = !title.isEmpty();
+    const auto display{hasPlaybackTitle_         ? title
+                       : queueVM_.rows().empty() ? text("No track playing")
+                                                 : text("No track selected")};
+    bar_->set_title(display, hasPlaybackTitle_);
+    stage_->set_title(display, hasPlaybackTitle_);
 }
 
 const arch::LocalPlaybackSnapshot& LocalPlaybackView::poll_snapshot(bool startup)
@@ -644,7 +648,13 @@ const arch::LocalPlaybackSnapshot& LocalPlaybackView::poll_snapshot(bool startup
     stageControls_->keep_for_status(snapshot.error_.has_value() || snapshot.state_ == Opening ||
                                     snapshot.state_ == Seeking || snapshot.state_ == Pausing ||
                                     snapshot.state_ == Resuming || snapshot.state_ == Stopping);
+    const bool wasEmpty{queueVM_.rows().empty()};
     queue_->refresh_queue(snapshot.queue_, previousItem != snapshot.queue_.playbackItem_);
+    /* en: A queue edit can change the placeholder without changing the current ID. Preserve
+       sample and pending file titles even when neither has a committed queue ID.
+       zh_CN: 队列编辑可能只改变占位文案。样例和待确认文件即使没有已提交的队列 ID 也要保留曲名。 */
+    if (!hasPlaybackTitle_ && wasEmpty != queueVM_.rows().empty() && previousItem == snapshot.queue_.playbackItem_)
+        set_playback_title();
     settings_->refresh_device_settings();
 
     if (stage_->widget().isVisible())
