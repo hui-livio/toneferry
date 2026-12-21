@@ -2,6 +2,41 @@
 
 2026-12-21，TF-P002，稿件与代码审查基线 `7f05881`。按 [02 行为契约](../../docs/02-UI设计文档.md) 和 [页面稿](../../design/toneferry-page-set-v1.md) 对照。目前已取得首页故障态、测试包空库态与长曲名播放态，UX-01 保持进行中。
 
+## 第八批第十轮交互复验
+
+2026-12-21，延续第九轮源码，日志在本地 `build/ux-tenth/`。本轮只增加测试和取证工具，未更换生产控件。真实输入法与跨进程无障碍使用第九轮测试签名安装目录、私有 PipeWire 空输出、Xvfb 和 Openbox。
+
+### UX-03 同名建议与候选
+
+按第九轮命令执行更新后的 [输入法脚本](check_search_ime.sh)。在两个目录各放一份 same.flac，启动时加入队列。主机 LC_ALL 曾覆盖 LANG，脚本现为应用显式指定中文区域。预览第二项后读回「same.flac — 队列 2」。重新预览后使用 Rime 输入 yinyue，Esc 恢复 same，空格提交得到 same音乐。检查 `final-ime.log` 和其首行目录中的预览、两次预编辑与两张结果图。脚本要求私有音频环境，避免测试文件通过用户音响播放。
+
+### UX-06 跨进程无障碍
+
+安装 AT-SPI 开发库与 GLib 后从仓库根运行，另需第九轮的隔离桌面和音频工具。独立进程按应用 PID 读取 AT-SPI 导出的中文搜索框，Ctrl+K 后、键入 seed 后及清空后的名称均为「搜索本地音乐」，文本依次为空、seed、空，三次均有焦点。见 `a11y/final.log`。未启动语音服务，实际读屏播报仍待验证。
+
+```sh
+mkdir -p build/ux-tenth/a11y
+cc -Wall -Wextra -Werror notes/spikes/check_search_atspi.c -o build/ux-tenth/a11y/probe \
+  $(pkg-config --cflags --libs atspi-2 gobject-2.0)
+dbus-run-session -- bash scripts/with_ci_audio.sh bash notes/spikes/check_search_atspi.sh \
+  build/ux-ninth/install/bin/toneferry_desktop build/ux-tenth/a11y/probe
+```
+
+### UI-14 导航计时
+
+Clang Release，Xvfb 1440×960、Openbox、XCB、Fusion、英文、100% 字号，新建空资料库，未播放。每轮新进程，宽 960 和 1280、高 600，浅色、深色和高对比各测一次。设置下列变量后在隔离桌面运行，分别将 x1 改为 x2、x3。时间戳只在显式启用计时时记录。
+
+```sh
+p="$PWD/build/ux-tenth/x1"
+QT_QPA_PLATFORM=xcb QT_STYLE_OVERRIDE=Fusion TONEFERRY_TEST_ROUTE_TIMING="$p" \
+TONEFERRY_TEST_MOTION_CAPTURE="$p" build/release/toneferry_desktop_local_playback_tests \
+  'UI-14 route indicator*' --rng-seed 2858949179
+```
+
+初版在换宽及字号调整后采样，部分过渡被中断，没有自然完成信号。现于换宽前独立测首页到队列，返回首页后继续原有手动时钟、中断和禁用检查。CSV 首行数据为点击前位置，其余为指示条 Paint 事件到达时的单调时钟读数和中心纵坐标，finished_ns 为点击到动画完成信号的间隔。截图来自独立手动推进阶段，不用于推算时长。
+
+三轮每轮 548 条断言通过。18 次过渡均观察到中间位置且纵坐标未回退，完成耗时 107.1～156.2 ms，中位数 125.3 ms，未超过 [07 的 200 ms 上限](../../docs/07-测试与验收文档.md)。150 个相邻绘制事件间隔为 2.8～19.1 ms，中位数 15.3 ms。该指标不含合成器实际呈现时间，不能据此判定显示器帧率或关闭 UX-06。
+
 ## 第八批第九轮交互复验
 
 2026-12-21，`dev@038338e`。本地日志位于 `build/ux-ninth/`。Release 桌面与架构 13/13 通过（`ctest.log`），重建 PipeWire 桌面及测试目标后 4/4 通过（`audio/current.log`）。
