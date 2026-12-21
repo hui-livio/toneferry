@@ -4385,9 +4385,13 @@ TEST_CASE("desktop settings scale Fluent text roles and restore the application 
         REQUIRE(wait_for([&] { return session.queue().size() == 1 && add->isEnabled(); }));
         pages->setCurrentWidget(settings);
         const auto capture{qEnvironmentVariable("TONEFERRY_TEST_FLUENT_FONT_CAPTURE")};
+        int        pass{};
         for (int percent : {100, 125, 150, 175, 200, 100, 200})
         {
             CAPTURE(percent);
+            /* en: The closing sweep repeats scales after a theme change. Keep both observations.
+               zh_CN: 末轮换肤后重复验证字号，保留两轮画面。 */
+            const auto frame{QStringLiteral("%1-%2-%3").arg(capture).arg(++pass).arg(percent)};
             window->activateWindow();
             scale->setFocus();
             REQUIRE(wait_for([&] { return scale->hasFocus(); }));
@@ -4401,6 +4405,15 @@ TEST_CASE("desktop settings scale Fluent text roles and restore the application 
             CHECK(window->size() == QSize(960, 600));
             const auto expected{qRound(Typography::FontSize::Body * percent / 100.0)};
             CHECK(qFuzzyCompare(registry.fontScale(), percent / 100.0));
+            for (const auto* name : {"settingsFontStatus", "settingsAppearanceStatus", "settingsSourceState"})
+            {
+                CAPTURE(name);
+                auto* status{settings->findChild<fluent::textfields::Label*>(QString::fromLatin1(name))};
+                REQUIRE(status);
+                CHECK(status->wordWrap());
+                CHECK(status->textFormat() == Qt::PlainText);
+                CHECK(status->font().pixelSize() == expected);
+            }
             CHECK(animations->font().pixelSize() == expected);
             CHECK(follow->font().pixelSize() == expected);
             CHECK(search->font().pixelSize() == expected);
@@ -4435,7 +4448,7 @@ TEST_CASE("desktop settings scale Fluent text roles and restore the application 
             REQUIRE(toggleReady);
             CHECK(toggle->font().pixelSize() == expected);
             if (!capture.isEmpty())
-                REQUIRE(window->grab().save(QStringLiteral("%1-%2.png").arg(capture).arg(percent)));
+                REQUIRE(window->grab().save(frame + QStringLiteral("-appearance.png")));
             for (auto* popup : {menu, appMenu})
             {
                 (popup == menu ? skin : more)->click();
@@ -4452,7 +4465,7 @@ TEST_CASE("desktop settings scale Fluent text roles and restore the application 
                 if (!capture.isEmpty() && popup == menu)
                 {
                     QTest::qWait(220);
-                    REQUIRE(menu->grab().save(QStringLiteral("%1-menu-%2.png").arg(capture).arg(percent)));
+                    REQUIRE(menu->grab().save(frame + QStringLiteral("-menu.png")));
                 }
                 popup->close();
             }
@@ -4474,7 +4487,10 @@ TEST_CASE("desktop settings scale Fluent text roles and restore the application 
             if (!capture.isEmpty())
             {
                 QTest::qWait(220);
-                REQUIRE(window->grab().save(QStringLiteral("%1-search-%2.png").arg(capture).arg(percent)));
+                REQUIRE(suggestions->isVisible());
+                REQUIRE(suggestions->viewport()->rect().contains(suggestions->visualRect(model->index(0, 0))));
+                REQUIRE(window->grab().save(frame + QStringLiteral("-search.png")));
+                REQUIRE(suggestions->grab().save(frame + QStringLiteral("-suggestions.png")));
             }
             QTest::keyClick(search, Qt::Key_Escape);
             QTest::keyClick(search, Qt::Key_Escape);
@@ -5045,6 +5061,8 @@ TEST_CASE("desktop settings categories expose keyboard focus and accessible sele
         CHECK(accessible->state().checked);
         auto* content{page->findChild<QWidget*>(field)};
         REQUIRE((content && content->isVisible()));
+        if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_FLUENT_FONT_CAPTURE")}; !path.isEmpty() && !narrow)
+            REQUIRE(window->grab().save(path + QStringLiteral("-category-") + name + QStringLiteral(".png")));
         return button;
     }};
 

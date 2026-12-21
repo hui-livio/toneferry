@@ -68,3 +68,13 @@ TF-P002 使用 Fluent-Qt 1.13.4 的 `textfields::Label`，按 TitleLarge 角色�
 组件用例 `UI-14 home keeps a long title accessible on one line` 使用与安装版相同的长文件名，按 100% 和 200% 字号分别调整到 960 → 1280 → 960，检查省略状态、完整名称及主操作获取焦点后的可见区域。组件采集脚本输出 `window-home-title-字号-宽度.png`。主控复验 89 条断言通过。焦点断言不覆盖实际读屏发音或完整 Tab 顺序。
 
 集成时发现 OpenFile 模式隐藏 homePrimaryAction，改为检查实际可用的 Play sample。关闭文件选择框后重新激活测试窗口。队列出现时保留布局最小尺寸，防止标题与操作被压扁；200% 字号下让滚动区显示获得焦点的操作。安装版 960×600、100% 字号长曲名截图显示单行省略及两个完整操作，UX-04 本项 P2 关闭。
+
+### UX-01／UX-05 · 搜索建议与设置分类
+
+TF-P002 对照 [搜索下拉](../../design/svg/toneferry-search-dropdown-v1.svg)、[外观](../../design/svg/toneferry-appearance-v1.svg) 和 [本地设置切片](../../docs/02-UI设计文档.md#统一设置页面)。原有字号保存、外观保存及音源状态文字跟随 Qt 窗口字体，和同卡的 Fluent 正文采用不同缩放基准。本轮统一使用 Fluent-Qt 1.13.4 的 Label 正文和 Primary 文字色，保留换行、焦点接收和保存后归还逻辑。未新增控件回退。
+
+运行上节组件采集脚本后逐项复核，保留换肤前后重复字号的独立帧。
+
+- `settings-category-{Appearance,Sources,Devices,Diagnostics}.png` 对应 Ctrl+, 后按 Tab 和空格切换四个本地分类。检查分类选中、键盘焦点及右侧内容一致。独立播放设置页尚未提供，设备页不能作为该稿验收。
+- `settings-轮次-字号-{appearance,menu,search,suggestions}.png` 按 100、125、150、175、200、100、200 顺序采集 960×600 窗口。第 4 轮后显式切换深色。检查无障碍开关可见、设置反馈字体与 Body 一致、搜索框居中。查询 flac，核对 Été-音乐.flac 所在建议行是否完整。Fluent AutoSuggestBox 建议列表单独取帧，窗口截图可能不含独立弹层。
+- 脚本要求上述 32 个新文件均非空。此处仅覆盖本地已入队歌曲的建议，最近查询、独立结果页和原生读屏仍待验证。跨字号以相同状态比较，不能把窄窗直接与 1440×900 稿做像素差分。
