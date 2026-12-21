@@ -95,6 +95,12 @@ public:
 
     domain::Result<audio::PcmFormat> open(audio::DeviceSelection route, audio::PcmFormat format) override
     {
+        ++opens_;
+        if (missing_ ||
+            (requireFixed_ && (route.mode_ != audio::DeviceRouteMode::Fixed || route.deviceId_ != "mock-default")))
+            return std::unexpected(domain::ServiceError{.code_        = domain::ErrorCode::AudioDeviceUnavailable,
+                                                        .messageKey_  = "test.device_missing",
+                                                        .safeDetails_ = {}});
         return mock_.open(std::move(route), format);
     }
 
@@ -102,9 +108,10 @@ public:
     {
         if (failTiming_)
         {
-            return std::unexpected(domain::ServiceError{.code_        = domain::ErrorCode::AudioDeviceUnavailable,
-                                                        .messageKey_  = "test.device_lost",
-                                                        .safeDetails_ = {}});
+            return std::unexpected(domain::ServiceError{
+                .code_        = timingError_,
+                .messageKey_  = timingError_ == domain::ErrorCode::Internal ? "test.timing_error" : "test.device_lost",
+                .safeDetails_ = {}});
         }
         if (manualDrain_)
         {
@@ -201,6 +208,10 @@ public:
     std::atomic<unsigned>            writes_{};
     std::atomic<float>               gain_{-1.0F}, startGain_{-1.0F};
     std::atomic<bool>                failWrites_{};
+    bool                             requireFixed_{};
+    std::atomic<bool>                missing_{};
+    std::atomic<unsigned>            opens_{};
+    domain::ErrorCode                timingError_{domain::ErrorCode::AudioDeviceUnavailable};
     std::atomic<bool>                failTiming_{};
     std::shared_future<void>         stopGate_;
     std::atomic<bool>                failStop_{};
@@ -6316,27 +6327,72 @@ TEST_CASE("fixed output timing loss reports the interruption and never restarts 
     const fixture::FixtureKey key{1};
     auto                      output{std::make_unique<RecordingOutput>()};
     auto&                     device{*output};
-    device.manualDrain_ = true;
-    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output)};
+    const auto                error{GENERATE(domain::ErrorCode::AudioDeviceUnavailable, domain::ErrorCode::Internal)};
+    const auto                queued{GENERATE(false, true)};
+    CAPTURE(error, queued);
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    device.requireFixed_ = true;
+    device.timingError_  = error;
+    device.manualDrain_  = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       profile.path().toStdString()};
     REQUIRE(session.start({audio::DeviceRouteMode::Fixed, "mock-default"}));
-    REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "Sample"));
+    REQUIRE(
+        session.open_file(TONE_FERRY_SAMPLE, "Sample",
+                          queued ? arch::LocalFileLifetime::UserSelection : arch::LocalFileLifetime::TemporarySample));
     REQUIRE(wait_for([&] { return session.poll().state_ == State::Playing && device.frames_ >= 48'000; }));
     device.consume_ = 48'000;
     REQUIRE(wait_for([&] { return session.poll().positionMs_ == 1000; }));
+    device.failStop_   = queued && error == domain::ErrorCode::AudioDeviceUnavailable;
     device.failTiming_ = true;
-    REQUIRE(wait_for([&] { return session.poll().error_ == domain::ErrorCode::AudioDeviceUnavailable; }));
+    REQUIRE(wait_for([&] { return session.poll().error_ == error; }));
     const auto interrupted{session.poll()};
-    /* en: Run the pending AUDIO-08 contract explicitly until session recovery ships.
-     * zh_CN: 会话恢复交付前，显式运行待满足的 AUDIO-08 契约。 */
-    if (qEnvironmentVariableIsSet("TONEFERRY_TEST_AUDIO_08"))
+    if (error == domain::ErrorCode::Internal)
     {
-        CHECK(interrupted.state_ == State::Paused);
-        CHECK(interrupted.positionMs_ == 1000);
+        REQUIRE(interrupted.state_ == State::Failed);
+        CHECK(interrupted.messageKey_ == "test.timing_error");
+        CHECK(device.stops_ == 1);
+        return;
     }
+    REQUIRE(interrupted.state_ == State::Paused);
+    REQUIRE(interrupted.positionMs_ == 1000);
+    CHECK(session.media_snapshot().playback_.canPlay_);
+    CHECK(device.stopAttempts_ == 1);
     device.failTiming_ = false;
-    CHECK(session.poll().state_ == interrupted.state_);
-    CHECK(device.starts_ == 1);
-    CHECK(device.stops_ == 1);
+    device.failStop_   = false;
+    device.missing_    = true;
+    REQUIRE(session.resume());
+    REQUIRE(wait_for([&] { return session.poll().state_ == State::Paused && device.opens_ == 2; }));
+    CHECK(session.poll().error_ == error);
+    CHECK(session.poll().positionMs_ == 1000);
+    SECTION("shutdown while disconnected skips the already closed output")
+    {
+        REQUIRE(session.shutdown());
+        CHECK(device.stopAttempts_ == 1);
+        if (queued)
+        {
+            arch::LocalPlaybackSession restored{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
+                                                std::make_unique<RecordingOutput>(), profile.path().toStdString()};
+            REQUIRE(restored.start());
+            REQUIRE(restored.poll().state_ == State::Paused);
+            CHECK(restored.poll().positionMs_ == 1000);
+        }
+    }
+    SECTION("only explicit resume may start the reconnected fixed device")
+    {
+        device.missing_ = false;
+        CHECK(session.poll().state_ == State::Paused);
+        CHECK(device.starts_ == 1);
+        REQUIRE(session.resume());
+        REQUIRE(wait_for([&] { return session.poll().state_ == State::Playing; }));
+        CHECK(device.opens_ == 3);
+        CHECK(device.starts_ == 2);
+        CHECK_FALSE(session.poll().error_);
+        CHECK(session.poll().positionMs_ == 1000);
+        device.consume_ = 4800;
+        REQUIRE(wait_for([&] { return session.poll().positionMs_ == 1100; }));
+    }
 }
 
 TEST_CASE("local file replacement waits for the outgoing attempt and ignores its terminal result")

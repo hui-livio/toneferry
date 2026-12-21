@@ -377,6 +377,7 @@ private:
     std::optional<domain::PlaybackGeneration>    lastSeekGeneration_;
     std::uint64_t                                seekSerial_{};
     bool                                         finished_{};
+    bool                                         fixedOutput_{};
     bool                                         closing_{};
 };
 

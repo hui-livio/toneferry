@@ -119,10 +119,14 @@ TEST_CASE("PipeWire explicitly reopens on the new default after sink removal", "
         REQUIRE(output->open({}, format));
         REQUIRE(output->opened_device_name() == device->displayName_);
         REQUIRE(output->start());
+        const auto initial{output->query_timing()};
+        REQUIRE(initial);
+        REQUIRE(initial->renderedFrames_ == 0);
+        REQUIRE(initial->queuedFrames_ == 0);
         REQUIRE(output->submit_pcm(pcm).status_ == audio::WriteStatus::Ok);
         REQUIRE(wait_for([&] {
             const auto timing{output->query_timing()};
-            return timing && timing->renderedFrames_ > 0;
+            return timing && timing->renderedFrames_ == pcm.frameCount_ && timing->queuedFrames_ == 0;
         }));
         /* en: Keep the stream open through removal. WirePlumber may move it before the caller rebuilds.
            zh_CN: 移除时保持流打开，WirePlumber 可能在调用方重建之前迁移流。 */
@@ -174,10 +178,14 @@ TEST_CASE("Fixed PipeWire output stays lost until explicitly reopened", "[pw-rou
     output->close();
     REQUIRE(output->open(fixed, format));
     REQUIRE(output->start());
+    const auto initial{output->query_timing()};
+    REQUIRE(initial);
+    REQUIRE(initial->renderedFrames_ == 0);
+    REQUIRE(initial->queuedFrames_ == 0);
     REQUIRE(output->submit_pcm(pcm).status_ == audio::WriteStatus::Ok);
     REQUIRE(wait_for([&] {
         const auto timing{output->query_timing()};
-        return timing && timing->renderedFrames_ > 0;
+        return timing && timing->renderedFrames_ == pcm.frameCount_ && timing->queuedFrames_ == 0;
     }));
     output->close();
 }

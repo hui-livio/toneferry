@@ -130,6 +130,16 @@ app::Status LocalPlaybackSession::Impl::resume()
             releasedTrack_.reset();
             return {};
         }
+        if (releasedTrack_ && releasedTrack_->interrupted_)
+        {
+            /* en: Bind the seek to the released timeline before resuming. A direct file need not have a queue row.
+             * zh_CN: 恢复前先将定位绑定到已释放的时间线。直接打开的文件可能没有队列记录。 */
+            if (auto opened{player_.handle(app::ReopenPausedCommand{})}; !opened)
+                return std::unexpected{opened.error().error_};
+            if (auto resumed{player_.handle(app::ResumeCommand{})}; !resumed)
+                return std::unexpected{resumed.error().error_};
+            return restart_track(std::exchange(releasedTrack_, {}), snapshot.positionMs_);
+        }
         const auto* saved{find_queue_item(snapshot.currentItem_)};
         if (!saved)
             return failure(domain::ErrorCode::InvalidState, "local_playback.saved_item_unavailable");
@@ -174,6 +184,8 @@ app::Status LocalPlaybackSession::Impl::restart_track(std::shared_ptr<Track> tra
     track->startReady_ = false;
     track->checkpoint_.reset();
     track->preciseDrain_ = false;
+    track->interrupted_  = false;
+    track->appliedGain_  = -1.0F;
     track->clockSample_.reset();
     track->nextWrite_ = domain::SteadyTimePoint::max();
     track->lastQueuedPosition_.reset();
@@ -557,6 +569,15 @@ app::Status LocalPlaybackSession::Impl::submit(std::shared_ptr<Track>           
                         audio::IAudioOutput& output, audio::PcmFormat format, const domain::OperationContext& current,
                         std::stop_token stop) { return play_track(*track, *stream, output, format, current, stop); },
                     [this, track](domain::OperationId, app::Status result) noexcept {
+                        if (fixedOutput_ && !result &&
+                            result.error().code_ == domain::ErrorCode::AudioDeviceUnavailable)
+                        {
+                            /* en: A lost sink may also reject stop. A stop failure alone remains terminal.
+                             * zh_CN: 断开的设备也可能拒绝停止。仅停止失败时仍保留终止错误。 */
+                            if (track->interrupted_)
+                                track->stopError_.reset();
+                            track->interrupted_ = !track->stopError_;
+                        }
                         finish(*track, std::move(result));
                     })};
                 if (!queued)
@@ -740,6 +761,28 @@ void LocalPlaybackSession::Impl::finish(Track& track, app::Status result) noexce
  * zh_CN: 停止命令已使本代失效；完成回执只确认底层输出收尾。
  */
         return;
+    }
+    /* en: Only an actual fixed-output loss may release a live clock. A failed retry has no new
+     * frames, so Core keeps the previous recovery point. Stop-only and decoder failures stay terminal.
+     * zh_CN: 仅固定输出实际中断时释放在用时钟。重试失败没有新帧，Core 沿用原断点。
+     * 单独停止失败和解码失败仍按终止错误处理。 */
+    if (!result && fixedOutput_ && track.interrupted_ && !track.itemSaveError_ &&
+        (track.checkpoint_ || track.targetMs_))
+    {
+        const auto paused{
+            player_.handle(app::PlaybackPaused{track.attempt_,
+                                               std::nullopt,
+                                               {app::ReleasedOutput{track.checkpoint_},
+                                                app::DeviceInterruption{1, player_.snapshot().resumeEpoch_}}}
+            )
+        };
+        if (paused && paused->state_ == app::PlaybackState::Paused && !paused->session_)
+        {
+            releasedTrack_ = selected;
+            if (track.can_checkpoint())
+                save_terminal_checkpoint(app::PlaybackCheckpoint::capture(player_), *track.queueRevision_);
+            return;
+        }
     }
     if (result)
         complete_track(selected);
