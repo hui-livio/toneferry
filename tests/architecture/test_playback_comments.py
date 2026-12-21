@@ -12,7 +12,7 @@ INTERFACES = {
     ),
     "platform/arch/local_playback_session.cppm": (
         "enum class LocalPlaybackState", "struct LocalPlaybackSnapshot", "class LocalPlaybackSession",
-        "LocalPlaybackSession(std::filesystem", "~LocalPlaybackSession();", "Status start();",
+        "LocalPlaybackSession(std::filesystem", "~LocalPlaybackSession();", "Status start(core::audio::DeviceSelection selection = {});",
         "PluginApplicationService& plugins() noexcept;", "Status open_file(", "Status pause();", "Status seek(", "Status resume();", "Status stop();", "LocalPlaybackSnapshot poll();", "Status shutdown();",
     ),
     "platform/arch/qt_audio_output.cppm": ("make_qt_audio_output();",),

@@ -24,7 +24,7 @@ class LocalPlaybackSession::Impl final : public app::PluginApplicationService
 public:
     Impl(std::unique_ptr<LocalServices> services, std::unique_ptr<audio::IAudioOutput> output);
 
-    app::Status start();
+    app::Status start(audio::DeviceSelection selection);
 
     const app::OpenAudioOutput* opened_audio_output() const noexcept;
 

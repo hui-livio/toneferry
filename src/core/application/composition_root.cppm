@@ -92,7 +92,11 @@ public:
      */
     ~CompositionRoot();
 
-    [[nodiscard]] Status start(audio::PcmFormat format);
+    /** en: Start once on the owner thread. Audio opens the selected output before admission.
+     * A fixed route never falls back. Open failure unwinds startup and returns the backend error.
+     * zh_CN: 由拥有者线程启动一次，Audio 在准入前打开指定输出。固定设备不回退，
+     * 打开失败时回收启动资源并返回后端错误。 */
+    [[nodiscard]] Status start(audio::PcmFormat format, audio::DeviceSelection selection = {});
     [[nodiscard]] bool accepts_commands() const noexcept;
 
     /** en: On the owner thread, borrow the device and format captured at successful startup. Null unless

@@ -12,7 +12,7 @@ using tone_ferry::core::domain::ErrorCode;
 using tone_ferry::platform::arch::make_pipewire_audio_output;
 using namespace std::chrono_literals;
 
-TEST_CASE("PipeWire refuses fixed routes and unavailable servers", "[pw-offline]")
+TEST_CASE("PipeWire rejects empty fixed routes and unavailable servers", "[pw-offline]")
 {
     const auto             output{make_pipewire_audio_output()};
     const audio::PcmFormat format{.sampleRate_ = 48000};
@@ -22,9 +22,9 @@ TEST_CASE("PipeWire refuses fixed routes and unavailable servers", "[pw-offline]
     const auto invalid{output->open({}, {})};
     REQUIRE_FALSE(invalid);
     CHECK(invalid.error().code_ == ErrorCode::InvalidArgument);
-    const auto fixed{output->open({audio::DeviceRouteMode::Fixed, "missing"}, format)};
+    const auto fixed{output->open({audio::DeviceRouteMode::Fixed, ""}, format)};
     REQUIRE_FALSE(fixed);
-    CHECK(fixed.error().code_ == ErrorCode::Unsupported);
+    CHECK(fixed.error().code_ == ErrorCode::InvalidArgument);
     const auto missing{output->open({}, format)};
     REQUIRE_FALSE(missing);
     CHECK(missing.error().code_ == ErrorCode::AudioDeviceUnavailable);
@@ -85,5 +85,66 @@ TEST_CASE("PipeWire preserves paused frames and discards stopped frames", "[pw-p
         output->close();
         CHECK_FALSE(output->query_timing());
     }
+}
+
+TEST_CASE("Fixed PipeWire output stays lost until explicitly reopened", "[pw-route]")
+{
+    REQUIRE(std::getenv("TONEFERRY_TEST_PIPEWIRE_SOCKET") != nullptr);
+    const auto                   output{make_pipewire_audio_output()};
+    const audio::PcmFormat       format{.sampleRate_ = 48000};
+    const audio::DeviceSelection fixed{audio::DeviceRouteMode::Fixed, "toneferry_headphones"};
+    const auto                   wait_for = [](auto predicate) {
+        const auto deadline{std::chrono::steady_clock::now() + 4s};
+        do
+        {
+            if (predicate())
+                return true;
+            std::this_thread::sleep_for(20ms);
+        }
+        while (std::chrono::steady_clock::now() < deadline);
+        return false;
+    };
+    const auto present = [&] {
+        return std::ranges::contains(output->enumerate_devices(), fixed.deviceId_, &audio::OutputDeviceView::deviceId_);
+    };
+    REQUIRE(wait_for(present));
+    const auto primary{output->default_device()};
+    REQUIRE(primary);
+    CHECK(primary->deviceId_ == "toneferry_ci");
+    CHECK(primary->isSystemDefault_);
+    REQUIRE(output->open(fixed, format));
+    CHECK_FALSE(output->opened_device_name().empty());
+    REQUIRE(output->start());
+    std::array<std::byte, 4096> silence{};
+    const audio::PcmView        pcm{silence, silence.size() / format.bytes_per_frame()};
+    REQUIRE(output->submit_pcm(pcm).status_ == audio::WriteStatus::Ok);
+    REQUIRE(wait_for([&] {
+        const auto timing{output->query_timing()};
+        return timing && timing->renderedFrames_ > 0;
+    }));
+    /* en: The private fixture removes only the linked sink. A live default must never receive its stream.
+       zh_CN: 私有夹具只移除已连接的设备，现存默认输出不得接管这条流。 */
+    std::ofstream{"playing"} << "ready";
+    REQUIRE(wait_for([&] {
+        const auto timing{output->query_timing()};
+        return !timing && timing.error().code_ == ErrorCode::AudioDeviceUnavailable;
+    }));
+    CHECK(output->submit_pcm(pcm).status_ == audio::WriteStatus::DeviceUnavailable);
+    const auto missing{make_pipewire_audio_output()->open(fixed, format)};
+    REQUIRE_FALSE(missing);
+    CHECK(missing.error().code_ == ErrorCode::AudioDeviceUnavailable);
+    std::ofstream{"detached"} << "ready";
+    REQUIRE(wait_for(present));
+    CHECK(output->submit_pcm(pcm).status_ == audio::WriteStatus::DeviceUnavailable);
+    CHECK_FALSE(output->start());
+    output->close();
+    REQUIRE(output->open(fixed, format));
+    REQUIRE(output->start());
+    REQUIRE(output->submit_pcm(pcm).status_ == audio::WriteStatus::Ok);
+    REQUIRE(wait_for([&] {
+        const auto timing{output->query_timing()};
+        return timing && timing->renderedFrames_ > 0;
+    }));
+    output->close();
 }
 } /* namespace */

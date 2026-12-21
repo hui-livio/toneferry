@@ -51,7 +51,7 @@ CompositionRoot::~CompositionRoot()
     abandon();
 }
 
-Status CompositionRoot::start(audio::PcmFormat format)
+Status CompositionRoot::start(audio::PcmFormat format, audio::DeviceSelection selection)
 {
     if (state_ != State::Created)
     {
@@ -80,7 +80,7 @@ Status CompositionRoot::start(audio::PcmFormat format)
         audioAttempted_ = true;
         if (auto opened{workers_.run_lifecycle(WorkerDomain::Audio,
                                                [&] -> Status {
-                                                   auto negotiated{output_->open(audio::DeviceSelection{}, format)};
+                                                   auto negotiated{output_->open(std::move(selection), format)};
                                                    if (!negotiated)
                                                    {
                                                        return std::unexpected(std::move(negotiated.error()));

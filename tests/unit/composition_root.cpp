@@ -501,6 +501,15 @@ TEST_CASE("composition_root.partial_startup_unwinds", "[core][lifecycle]")
                                        Step::StopPlugin,  Step::CloseStorage, Step::ReleasePlatform};
         REQUIRE(std::ranges::equal(fixture.state_.trace_.view(), kExpected));
     }
+    SECTION("a missing fixed route never opens the available default device")
+    {
+        const auto result{fixture.root_.start(kFormat, {audio::DeviceRouteMode::Fixed, "missing"})};
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code_ == domain::ErrorCode::AudioDeviceUnavailable);
+        CHECK(fixture.state_.openAudioOn_ != std::this_thread::get_id());
+        CHECK(fixture.state_.closeAudioOn_ == fixture.state_.openAudioOn_);
+        CHECK(std::ranges::count(fixture.state_.trace_.view(), Step::OpenAudio) == 1);
+    }
     SECTION("failed audio open closes the attempted audio backend")
     {
         const auto result = fixture.root_.start(audio::PcmFormat{});

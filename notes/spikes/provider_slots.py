@@ -9,6 +9,7 @@ import unittest
 import zipfile
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 from provider_rollback import PLUGIN, SCHEMA, connect, switch
 
@@ -27,6 +28,15 @@ def sync(path):
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def enabled(root, pin):
+    with closing(connect(root / "test.db")) as db:
+        row = db.execute("SELECT state FROM plugins WHERE plugin_id=? AND pinned_signer_public_key=?",
+                         (PLUGIN, bytes.fromhex(pin))).fetchone()
+    if not row or row[0] not in ("enabled", "disabled"):
+        raise ValueError("missing or invalid activation")
+    return row[0] == "enabled"
 
 
 def stage(root, source, expected, crash=None):
@@ -52,7 +62,8 @@ def stage(root, source, expected, crash=None):
             sync(directory.parent)
             if crash == "published":
                 os._exit(73)
-        preflight(directory / "provider.zip", pin)
+        if enabled(root, pin):
+            preflight(directory / "provider.zip", pin)
         with closing(connect(root / "test.db")) as db:
             switch(db, version, digest, expected=expected, key=bytes.fromhex(pin),
                    pin=bytes.fromhex(pin), crash=crash)
@@ -87,7 +98,22 @@ class Slots(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=self.root) as tmp:
             subprocess.run([TOOL, archive, self.pin, tmp], check=True, timeout=10)
             self.assertEqual(os.readlink(Path(tmp) / "distributed"), active)
-        preflight(archive, self.pin)
+        if enabled(self.root, self.pin):
+            preflight(archive, self.pin)
+
+    def test_disabled_switch_never_starts_worker(self):
+        with closing(connect(self.root / "test.db")) as db:
+            with db:
+                db.execute("UPDATE plugins SET state='disabled' WHERE plugin_id=?", (PLUGIN,))
+            with patch(__name__ + ".preflight", side_effect=AssertionError("disabled worker")):
+                stage(self.root, self.candidate, A)
+                self.recover(B, A)
+                stage(self.root, self.root / "versions" / A / "provider.zip", B)
+                self.recover(A, B)
+            self.assertFalse(enabled(self.root, self.pin))
+            with db:
+                db.execute("UPDATE plugins SET state='enabled' WHERE plugin_id=?", (PLUGIN,))
+            self.recover(A, B)
 
     def test_interruption(self):
         for point, status in (("staged", 70), ("published", 73), ("before", 71), ("after", 72)):

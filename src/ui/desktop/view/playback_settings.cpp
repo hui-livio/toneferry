@@ -896,6 +896,10 @@ void SettingsView::update_settings_fonts()
     for (auto* label : findChildren<QLabel*>())
         if (label->metaObject() == &QLabel::staticMetaObject)
             label->setFont(current);
+    /* en: Hidden feedback may miss the theme refresh until shown. Resolve its Fluent role now.
+       zh_CN: 隐藏的反馈可能到显示时才刷新主题，此处同步解析其 Fluent 字体角色。 */
+    for (auto* status : {&settingsFontStatus_, &appearanceStatus_, &settingsSourceState_})
+        status->setFont(status->themeFont(status->fluentTypography()).toQFont());
     settingsFontScale_.setChevronGlyph(QStringLiteral("▾"));
     settingsFontScale_.setFont(current);
     for (auto* button : themeChoices_->buttons())

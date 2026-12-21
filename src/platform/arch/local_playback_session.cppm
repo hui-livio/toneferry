@@ -141,15 +141,17 @@ public:
     LocalPlaybackSession(const LocalPlaybackSession&)            = delete;
     LocalPlaybackSession& operator=(const LocalPlaybackSession&) = delete;
 
-    /** en: Restores provider intent and opens the default output before accepting work. A disabled source
+    /** en: Restores provider intent and opens the selected output on Audio before accepting work.
+     * Call once on the owner thread. Fixed route errors abort startup without fallback. A disabled source
      * skips loading and Worker startup until explicitly enabled. A saved current item
      * restores as Paused with a valid checkpoint position or zero, without opening media or starting the output.
      * No current item leaves playback Idle.
-     * zh_CN: 恢复音源意图并打开默认输出，然后才接受工作。停用的音源须显式启用才加载包并启动 Worker。
+     * zh_CN: 由拥有者线程启动一次，恢复音源意图并在 Audio 打开所选输出后才接受工作。
+     * 固定路由失败则中止启动，不回退。停用的音源须显式启用才加载包并启动 Worker。
      * 已保存的当前项恢复为 Paused，位置来自有效检查点
      * 或归零，不打开媒体或启动输出。没有当前项则保持 Idle。
      */
-    [[nodiscard]] core::application::Status start();
+    [[nodiscard]] core::application::Status start(core::audio::DeviceSelection selection = {});
     /** en: Borrow the startup output details on the owner thread; null if the session or output is closed.
      * A playback error can mean the last bound device has been lost. No I/O is performed here.
      * zh_CN: 在拥有者线程借用启动时的输出详情；会话或输出已关闭则为空。播放错误可能表示已失去原设备。
