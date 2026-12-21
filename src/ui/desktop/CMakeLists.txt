@@ -66,6 +66,15 @@ if(TONEFERRY_BUILD_DESKTOP)
         set_target_properties(toneferry_desktop_provider PROPERTIES AUTOMOC OFF AUTOUIC OFF)
 
         qt_add_executable(toneferry_desktop app/local_playback_main.cpp)
+        find_package(Qt6LinguistTools QUIET)
+        if(TARGET Qt6::lrelease)
+            qt_add_translations(toneferry_desktop
+                TS_FILES translations/toneferry_zh_CN.ts
+                RESOURCE_PREFIX "/i18n"
+                IMMEDIATE)
+            set_property(TARGET toneferry_desktop PROPERTY TONEFERRY_ZH_CATALOG
+                "${CMAKE_CURRENT_BINARY_DIR}/toneferry_zh_CN.qm")
+        endif()
         target_link_libraries(toneferry_desktop PRIVATE
             toneferry_desktop_local_playback toneferry_desktop_provider toneferry_arch_instance_lock
             toneferry_arch_instance_bus toneferry_arch_local_file_host toneferry_arch_media_control Qt6::Widgets)

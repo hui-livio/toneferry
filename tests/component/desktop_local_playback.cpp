@@ -23,6 +23,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QLocale>
 #include <QMenu>
 #include <QProcess>
 #include <QProxyStyle>
@@ -1519,6 +1520,8 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     REQUIRE(wait_for([&] { return lines->count() == 24 && lines->item(1)->font().bold(); }));
     REQUIRE(lines->item(1)->foreground().style() != Qt::NoBrush);
     REQUIRE(lines->item(1)->background().style() != Qt::NoBrush);
+    REQUIRE(scroll->maximum() > scroll->minimum());
+    scroll->setValue(scroll->maximum());
     const auto beforePlain{device.starts_.load()};
     REQUIRE(session.open_file(plain.toStdString(), "Plain", arch::LocalFileLifetime::UserSelection,
                               std::filesystem::path{plainSidecar.toStdString()}));
@@ -1527,6 +1530,8 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
                playback.state().snapshot_.state_ == Playing &&
                lyricsStatus->text() == QStringLiteral("Unsynced lyrics") && lines->count() == 24;
     }));
+    CHECK(wait_for([&] { return scroll->value() == scroll->minimum(); }));
+    CHECK(lines->currentRow() == -1);
     CHECK(lines->item(1)->text() == QStringLiteral("纯文本第2行"));
     CHECK_FALSE(lines->item(1)->font().bold());
     CHECK(lines->item(1)->foreground().style() == Qt::NoBrush);
@@ -1586,6 +1591,13 @@ TEST_CASE("UI-14 home keeps a long title accessible on one line", "[desktop-full
     auto* scroll{qobject_cast<QScrollArea*>(home->parentWidget()->parentWidget())};
     REQUIRE(scroll);
     REQUIRE(wait_for([&] { return action->isEnabled() && open->isEnabled(); }));
+    CHECK(scroll->verticalScrollBar()->value() == scroll->verticalScrollBar()->minimum());
+    CHECK(action->visibleRegion().boundingRect() == action->rect());
+    CHECK(open->visibleRegion().boundingRect() == open->rect());
+    auto* toggle{window->findChild<QPushButton*>("toggleLocalProvider")};
+    auto* library{window->findChild<QPushButton*>("openLocalLibrary")};
+    REQUIRE((toggle && library));
+    REQUIRE(wait_for([&] { return toggle->isEnabled() && library->isEnabled(); }));
     const auto tabBetweenActions{[&](bool scrollAway) {
         auto*      bar{scroll->verticalScrollBar()};
         const auto focusNext{[&](QWidget* from, QWidget* to, Qt::KeyboardModifiers modifiers) {
@@ -1602,6 +1614,15 @@ TEST_CASE("UI-14 home keeps a long title accessible on one line", "[desktop-full
         action->setFocus(Qt::TabFocusReason);
         REQUIRE(action->hasFocus());
         focusNext(action, open, Qt::NoModifier);
+        if (!scrollAway && recent->isHidden())
+        {
+            focusNext(open, toggle, Qt::NoModifier);
+            focusNext(toggle, scale, Qt::NoModifier);
+            focusNext(scale, library, Qt::NoModifier);
+            focusNext(library, scale, Qt::ShiftModifier);
+            focusNext(scale, toggle, Qt::ShiftModifier);
+            focusNext(toggle, open, Qt::ShiftModifier);
+        }
         focusNext(open, action, Qt::ShiftModifier);
     }};
     tabBetweenActions(false);
@@ -1621,6 +1642,7 @@ TEST_CASE("UI-14 home keeps a long title accessible on one line", "[desktop-full
     window->activateWindow();
     REQUIRE(wait_for([&] { return window->isActiveWindow() && action->isEnabled(); }));
     CHECK_FALSE(primary->isVisible());
+    tabBetweenActions(false);
     CHECK(action->property("toneferryAccent").toBool());
     for (const int percent : {100, 200})
     {
@@ -4711,9 +4733,12 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
 
 TEST_CASE("desktop search refreshes unchanged input and selects distinct same-name queue items", "[desktop-settings]")
 {
-    /* en: Limit the synthetic catalog to this section. Qt unregisters the stack translator
-       on destruction, including assertion failures, after the window has been destroyed.
-       zh_CN: 模拟翻译仅用于本分支。即使断言失败，窗口销毁后 Qt 也会在栈上翻译器析构时注销它。 */
+    bool chinese{};
+#ifdef TONE_FERRY_ZH_CATALOG
+    QTranslator translator;
+#else
+    /* en: Keep keyboard coverage on builds without Qt Linguist tools.
+       zh_CN: 缺少 Qt Linguist 工具时仍覆盖中文键盘交互。 */
     class SearchTranslator final : public QTranslator
     {
     public:
@@ -4734,10 +4759,13 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
             return {};
         }
     } translator;
-
-    bool chinese{};
+#endif
     SECTION("Chinese search exposes the field name and distinct keyboard previews")
     {
+#ifdef TONE_FERRY_ZH_CATALOG
+        REQUIRE(translator.load(QLocale{QStringLiteral("zh_CN")}, QStringLiteral("toneferry"), QStringLiteral("_"),
+                                QFileInfo{QStringLiteral(TONE_FERRY_ZH_CATALOG)}.absolutePath()));
+#endif
         REQUIRE(QCoreApplication::installTranslator(&translator));
         chinese = true;
     }
@@ -4816,7 +4844,7 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
     CHECK(motion->state() == QAbstractAnimation::Running);
     motion->setCurrentTime(75);
     if (const auto capture{qEnvironmentVariable("TONEFERRY_TEST_SEARCH_CAPTURE")}; !capture.isEmpty())
-        REQUIRE(window->grab().save(capture + "-mid.png"));
+        REQUIRE(window->grab().save(capture + (chinese ? "-zh_CN-mid.png" : "-en-mid.png")));
     QTest::keyClick(search, Qt::Key_Escape);
     CHECK_FALSE(search->property("isSuggestionListOpen").toBool());
     CHECK(motion->duration() == 100);

@@ -768,7 +768,11 @@ void StageView::refresh_fullscreen()
     refresh_lyrics_settings();
     if (shownLyricsRevision_ != lyrics.revision_ || (ready && lyricsList_.count() == 0))
     {
+        /* en: Equal-length documents can retain the previous pixel offset. Reset only on rebuild
+           so progress updates preserve manual reading within the same song.
+           zh_CN: 行数相同的文档可能沿用旧像素偏移。仅在重建时归顶，避免进度刷新打断同曲手动阅读。 */
         lyricsList_.clear();
+        lyricsList_.scrollToTop();
         shownLine_.reset();
         followLyrics_.stop();
         shownLyricsRevision_ = lyrics.revision_;
