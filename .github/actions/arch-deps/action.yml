@@ -1,0 +1,61 @@
+name: Arch dependencies
+description: Reuse verified toolchain downloads after the job's initial system upgrade.
+inputs:
+  profile:
+    description: Dependency profile for scripts/ci_arch.sh
+    required: true
+  populate:
+    description: Allow the default branch Debug job to populate the shared cache
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Identify exact toolchain archives
+      id: packages
+      shell: bash
+      run: |
+        set -euo pipefail
+        # Print only. The installer below still resolves and verifies all dependencies.
+        if files=$(pacman -Spdd --print-format '%h %f' clang clang-libs llvm llvm-libs compiler-rt) && [[ -n "$files" ]]; then
+          digest=$(printf '%s\n' "$files" | sort | sha256sum)
+          echo "key=arch-llvm-v1-${digest%% *}" >> "$GITHUB_OUTPUT"
+          {
+            echo 'paths<<END_ARCHIVES'
+            printf '%s\n' "$files" | cut -d' ' -f2 | sed 's|^|/var/cache/pacman/pkg/|'
+            echo 'END_ARCHIVES'
+          } >> "$GITHUB_OUTPUT"
+        fi
+    - name: Restore toolchain downloads
+      if: steps.packages.outputs.key != ''
+      id: downloads
+      continue-on-error: true
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        key: ${{ steps.packages.outputs.key }}
+        path: ${{ steps.packages.outputs.paths }}
+    - name: Install dependencies and pinned CMake
+      shell: bash
+      env:
+        PROFILE: ${{ inputs.profile }}
+        RESTORE: ${{ steps.downloads.outcome }}
+        HIT: ${{ steps.downloads.outputs.cache-hit }}
+      run: |
+        case "$RESTORE/$HIT" in
+          success/true) cache=hit ;;
+          success/*) cache=miss ;;
+          skipped/*) cache=unavailable ;;
+          *) cache=error ;;
+        esac
+        echo "TONEFERRY_TOOLCHAIN_CACHE=$cache" >> "$GITHUB_ENV"
+        echo "**LLVM package cache** · $cache" >> "$GITHUB_STEP_SUMMARY"
+        ./scripts/ci_arch.sh "$PROFILE"
+    - name: Save toolchain downloads
+      if: >-
+        inputs.populate == 'true' && github.event_name != 'pull_request' &&
+        github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+        steps.packages.outputs.key != '' && steps.downloads.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        key: ${{ steps.packages.outputs.key }}
+        path: ${{ steps.packages.outputs.paths }}
