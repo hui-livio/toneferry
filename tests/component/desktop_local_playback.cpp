@@ -909,6 +909,54 @@ TEST_CASE("RAL-DEC-02/03 desktop opens a real FLAC and recovers in the same sess
     REQUIRE(shell.shutdown());
 }
 
+TEST_CASE("RAL-PLAY-01 paused real FLAC resumes at the last committed seek", "[.][ral-play-01]")
+{
+    using enum arch::LocalPlaybackState;
+    const std::filesystem::path root{qgetenv("TONEFERRY_RAL_DATASET").toStdString()};
+    REQUIRE_FALSE(root.empty());
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output)};
+    REQUIRE(session.start());
+    REQUIRE(session.open_file(root / "audio/flac/filesamples-sample1.flac", "G"));
+    REQUIRE(wait_for([&] { return session.poll().state_ == Playing && device.frames_ >= 48'000; }));
+    device.consume_ = 48'000;
+    REQUIRE(wait_for([&] { return session.poll().positionMs_ == 1000; }));
+    REQUIRE(session.pause());
+    REQUIRE(wait_for([&] { return session.poll().state_ == Paused; }));
+    const auto accepted{device.frames_.load()};
+    /* en: Keep polling throughout the pause so a stalled event loop cannot hide clock drift.
+       zh_CN: 暂停期间持续轮询，避免事件循环停滞掩盖时钟漂移。 */
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 10'000)
+    {
+        QTest::qWait(50);
+        const auto snapshot{session.poll()};
+        REQUIRE(snapshot.state_ == Paused);
+        REQUIRE(snapshot.positionMs_ == 1000);
+        REQUIRE(device.frames_ == accepted);
+    }
+    for (const auto target : {60'000U, 0U, 120'000U})
+    {
+        CAPTURE(target);
+        REQUIRE(session.seek(target));
+        REQUIRE(wait_for([&] {
+            const auto snapshot{session.poll()};
+            return snapshot.state_ == Paused && snapshot.positionMs_ == target;
+        }));
+        REQUIRE(device.frames_ == accepted);
+    }
+    REQUIRE(session.resume());
+    REQUIRE(wait_for([&] { return session.poll().state_ == Playing && device.frames_ >= accepted + 24'000; }));
+    CHECK(session.poll().positionMs_ == 120'000);
+    device.consume_ = 24'000;
+    REQUIRE(wait_for([&] { return session.poll().positionMs_ == 120'500; }));
+    REQUIRE(session.shutdown());
+}
+
 TEST_CASE("RAL-AUDIO-02 desktop drains real tracks without advancing into silence", "[.][ral-audio-desktop]")
 {
     using enum arch::LocalPlaybackState;

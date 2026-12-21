@@ -225,6 +225,53 @@ TEST_CASE("local FLAC distinguishes short reads, EOF and stream errors", "[audio
     }
 }
 
+TEST_CASE("RAL-PLAY-02 real FLAC seeks match the complete PCM suffix", "[.][offline-acceptance][ral-play-02]")
+{
+    const auto* root{std::getenv("TONEFERRY_RAL_DATASET")};
+    REQUIRE(root);
+    REQUIRE(*root);
+    const auto    path{std::filesystem::path{root} / "audio/flac/filesamples-sample1.flac"};
+    std::ifstream file{path, std::ios::binary};
+    REQUIRE(file);
+    std::vector<std::byte> encoded(std::filesystem::file_size(path));
+    REQUIRE(file.read(reinterpret_cast<char*>(encoded.data()), static_cast<std::streamsize>(encoded.size())));
+    audio::test::MockByteStream stream{std::move(encoded)};
+    constexpr std::size_t       kFrames{5'384'326};
+    constexpr audio::PcmFormat  kFormat{44'100, audio::ChannelLayout::Stereo, audio::SampleType::Signed16};
+    const auto                  stride{kFormat.bytes_per_frame()};
+    std::vector<std::byte>      full;
+    full.reserve(kFrames * stride);
+    /* en: Reopen decoding from byte zero for each request. Fractional frame targets distinguish
+       rounding up from truncation, and comparing the entire suffix catches missing tail frames.
+       zh_CN: 每次从字节零重新解码。用非整数帧落点区分向上取整和截断，比较完整后缀以发现尾帧丢失。 */
+    for (const auto target : {0U, 60'001U, 120'007U, 10'003U})
+    {
+        CAPTURE(target);
+        REQUIRE(stream.seek({audio::SeekOrigin::Begin, 0}));
+        const auto  first{(target * 44'100ULL + 999) / 1000};
+        std::size_t frame{static_cast<std::size_t>(first)};
+        const auto  collect = [&](audio::PcmFormat format, audio::PcmView pcm) {
+            REQUIRE(format == kFormat);
+            REQUIRE(pcm.frameCount_ <= kFrames - frame);
+            REQUIRE(pcm.bytes_.size() == pcm.frameCount_ * stride);
+            if (target == 0)
+                full.insert(full.end(), pcm.bytes_.begin(), pcm.bytes_.end());
+            else
+            {
+                CAPTURE(frame);
+                REQUIRE(std::ranges::equal(pcm.bytes_, std::span{full}.subspan(frame * stride, pcm.bytes_.size())));
+            }
+            frame += pcm.frameCount_;
+            return audio::Status{};
+        };
+        const auto result{decode_local_flac(stream, {}, collect, domain::SteadyTimePoint::max(), {target, {}})};
+        INFO((result ? "decoded" : result.error().messageKey_));
+        REQUIRE(result);
+        REQUIRE(frame == kFrames);
+        std::println("RAL-PLAY-02 target_ms={} first_frame={} frames={}", target, first, frame - first);
+    }
+}
+
 TEST_CASE("local FLAC seeks to the first sample at or after the requested millisecond", "[audio][ffmpeg]")
 {
     std::ifstream           file{TONE_FERRY_LOCAL_MEDIA_SAMPLE, std::ios::binary};
