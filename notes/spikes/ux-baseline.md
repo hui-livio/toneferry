@@ -95,3 +95,11 @@ TF-P002 对照 [搜索下拉](../../design/svg/toneferry-search-dropdown-v1.svg)
 
 - 稿件四列主题、浅色选中。实图两列，跟随系统选中，浅色显示。字号、动画效果 On、跟随系统复选框及无障碍模式 Off 均可辨认。动效采用本地切片规定的正向开关。当前帧无曲目播放，稿件的播放态与强调色编辑不在本次验收范围。
 - 窄窗已滚动，顶部看不到外观分类选中项和主题标题，第一排主题边框部分移出视口。另查 `settings-category-Appearance.png`，该帧为 960×752，分类选中和主题组完整。用户在窄窗查看下方开关时缺少当前分类提示。UX-01 待复验同尺寸首次进入、Tab 到底再 Shift+Tab 返回分类时，焦点与选中项能否完整回到视口。仅凭两张不同高度的静帧无法判定焦点丢失。
+
+### UX-01 · 外观分类键盘回访（第七批）
+
+2026-12-21，`ed5fc07` 与第五批桌面生产源码相同。单独编译修改后的组件用例时 Clang 在读取模块时崩溃，改用第五批已有组件二进制和临时 Qt 探针。Qt offscreen、Fusion、英文浅色、字号 100%。在 `desktop settings categories expose keyboard focus and accessible selection` 的默认字号分支，Ctrl+, 打开设置，首次抓取 Appearance 分类时将窗口调整为 960×600。三次取帧均确认该尺寸。此路径覆盖打开后缩窗，未覆盖在窄窗内首次打开。
+
+1. 记录当前 Appearance 按钮，再用 QTest 对当前焦点控件连续发送 Tab，直到 `settingsAccessibilityMode` 获焦。随后发送 Shift+Tab 直到原按钮获焦。按键间隔 60 ms，每站等 300 ms 取帧。
+2. 起点、11 次 Tab 后、11 次 Shift+Tab 后，目标控件的 `hasFocus()` 均为真，`visibleRegion().boundingRect() == rect()` 均成立，Appearance 始终选中。下滚后分类移出视口，返回后分类选中标记、文字和 Theme 标题重新可见。未复现返回时焦点控件被裁切。
+3. 该用例原有 371 条断言通过。以上三站为额外探针观测，不计入断言数。原生键盘和读屏仍待复验。
