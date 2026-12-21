@@ -26,3 +26,19 @@ bash scripts/probe_arch_audio.sh build/release/toneferry_desktop
 两者的 `/usr/lib/libQt6Multimedia.so.6` 均直接需要 `libQt6Network.so.6`。当前 [Arch 输出目标](../../src/platform/arch/CMakeLists.txt)私有链接 Qt6::Multimedia，[输出实现](../../src/platform/arch/src/qt_audio_output.cpp)使用 QAudioSink。仅收紧链接可见性或加 --as-needed 无法解除上述传递依赖。后续探针应同时验证替代目标和完整桌面，避免遗漏其他链接路径。
 
 **D-002 待原生实测。** 当前内核 6.18.58.1-microsoft-standard-WSL2，XDG_SESSION_TYPE 未设置，/dev/snd 仅有 timer。枚举得到 1 个输出，伴随 VDPAU 缺少 libvdpau_nvidia.so 的警告。未启动播放，未证明真实设备可用。移交原生 Arch 后需按 LINUX-01 记录桌面、显示和音频会话，复验默认设备重建、固定耳机断开暂停且不外放、重连及媒体键。
+
+## 主控对照实验 · 直接使用 PipeWire
+
+使用仓库私有虚拟输出，要求 PipeWire、WirePlumber、wpctl、D-Bus 和 libpipewire 开发文件。在仓库根执行，最后一条预期返回 1 且 submitted=0，超时 124 视为失败。
+
+```sh
+mkdir -p build
+clang++ -std=c++23 notes/spikes/pipewire_output.cpp $(pkg-config --cflags --libs libpipewire-0.3) -o build/pw-probe
+ldd build/pw-probe
+dbus-run-session -- scripts/with_ci_audio.sh timeout 5 build/pw-probe
+dbus-run-session -- scripts/with_ci_audio.sh timeout 5 build/pw-probe --missing
+```
+
+PipeWire 1.6.12，使用本地临时前缀的 WirePlumber。Clang 和 GCC 各自编译的[探针](pipewire_output.cpp)均提交 8 块 48 kHz 双声道 S16 静音并收到 drained。目标不存在时均得到 defined target not found，提交 0 块。Clang 探针的 ldd 未发现 Qt。只设 node.dont-fallback 时曾在提交首块后丢失目标，本次同时指定 node.dont-reconnect 和 node.dont-fallback。仍需验证播放中移除目标，不能据此推断耳机断开后无外放。
+
+**建议先验证独立 PipeWire 适配器。** 现有 Arch 目标已经依赖 libpipewire。沿用 [IAudioOutput](../../src/core/audio/audio_output.cppm)，由[桌面入口](../../src/ui/desktop/app/local_playback_main.cpp)选择工厂，Core 不导入平台类型。先用 1～2 人日验证最小桌面链接、运行期加载和输出生命周期。比较路线包括继续使用系统 Qt（已复现阻塞）和单独维护 Qt 构建（需另验可构建性、插件兼容和更新成本）。若独立路线可行，再估算完整替换、设备时钟、短写、取消及关停成本。正式包须通过依赖与断网复验，本次未改变生产链接。

@@ -9,7 +9,12 @@ cd "$profile"
 printf 'Capture directory: %s\n' "$profile"
 sha256sum "$app" > binary.sha256
 status=0
-env -i PATH="$PATH" HOME="$PWD" XDG_RUNTIME_DIR="$PWD" LANG=C.UTF-8 \
+set --
+if [ -n "${TONEFERRY_TEST_PIPEWIRE_SOCKET:-}" ]; then
+    test -S "$TONEFERRY_TEST_PIPEWIRE_SOCKET" || exit 2
+    set -- "PIPEWIRE_REMOTE=$TONEFERRY_TEST_PIPEWIRE_SOCKET"
+fi
+env -i "$@" PATH="$PATH" HOME="$PWD" XDG_RUNTIME_DIR="$PWD" LANG=C.UTF-8 \
     QT_QPA_PLATFORM=minimal QT_DEBUG_BACKINGSTORE=1 QT_SCALE_FACTOR=1 \
     dbus-run-session -- timeout -k 2 3 "$app" > launch.log 2>&1 || status=$?
 if [ "$status" -ne 124 ]; then

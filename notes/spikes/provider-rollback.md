@@ -16,9 +16,10 @@
 
 ## DB-06 原型复验
 
-仓库根执行 `python3 notes/spikes/provider_rollback.py -v`。使用[生产初始迁移](../../src/core/data/migrations/0001_initial.sql)和独立临时 SQLite 库，三例通过。每次重开核对外键、版本记录、摘要、槽位和启停状态。
+仓库根执行 `python3 notes/spikes/provider_rollback.py -v`。使用[生产初始迁移](../../src/core/data/migrations/0001_initial.sql)和独立临时 SQLite 库，四例通过。每次重开核对外键、版本记录、摘要、槽位和启停状态。
 
 - 拒绝验签失败、不同公钥、同版不同摘要，A 不变。
+- B 已提交后，拒绝仍以 A 为预期活动版本的 C 请求，不写入 C。
 - 停用后升级到 B，重复请求不覆盖 previous，回滚至 A 后仍停用。
 - 子进程在提交前、提交后分别直接退出，父进程重开分别看到 A／空、B／A。
 
