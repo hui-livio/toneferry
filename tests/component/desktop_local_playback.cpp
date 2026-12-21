@@ -43,6 +43,7 @@
 #include <catch2/catch_session.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <FluentQt/components/basicinput/Button.h>
 #include <FluentQt/components/basicinput/ToggleSwitch.h>
 #include <FluentQt/components/collections/ListView.h>
 #include <FluentQt/components/dialogs_flyouts/ContentDialog.h>
@@ -5246,6 +5247,20 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
     auto* remove{window->findChild<QPushButton*>(QStringLiteral("removeQueuedItem"))};
     auto* list{window->findChild<QListWidget*>(QStringLiteral("localPlaybackQueue"))};
     REQUIRE((search && add && remove && list));
+#ifdef TONE_FERRY_ZH_CATALOG
+    if (chinese)
+    {
+        auto* sample{window->findChild<fluent::basicinput::Button*>("playSample")};
+        auto* open{window->findChild<fluent::basicinput::Button*>("openLocalFile")};
+        auto* heading{window->findChild<fluent::textfields::Label*>("homeHeroTitle")};
+        REQUIRE((sample && open && heading));
+        CHECK(sample->text() == QStringLiteral("播放样例"));
+        CHECK(open->text() == QStringLiteral("打开文件…"));
+        CHECK(heading->text() == QStringLiteral("听你喜欢的音乐"));
+        CHECK(sample->width() >= sample->minimumSizeHint().width());
+        CHECK(open->width() >= open->minimumSizeHint().width());
+    }
+#endif
     window->activateWindow();
     search->setFocus();
     REQUIRE(wait_for([&] { return search->hasFocus(); }));
@@ -5288,6 +5303,13 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
         auto* accessible{QAccessible::queryAccessibleInterface(search)};
         REQUIRE(accessible);
         CHECK(accessible->text(QAccessible::Name) == QStringLiteral("搜索本地音乐"));
+#ifdef TONE_FERRY_ZH_CATALOG
+        auto* title{window->findChild<QLabel*>("playbackTitle")};
+        REQUIRE(title);
+        CHECK(title->text() == QStringLiteral("尚未选择曲目"));
+        CHECK(list->accessibleName() == QStringLiteral("播放队列"));
+        CHECK(add->text() == QStringLiteral("添加到队列…"));
+#endif
         REQUIRE(suggestions().size() == 2);
         for (int row : {0, 1})
         {
