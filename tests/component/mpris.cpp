@@ -107,6 +107,8 @@ struct Fixture
     std::vector<MprisCommand> commands_;
     std::unique_ptr<Mpris>    service_;
 
+    bool outputMissing_{};
+
     void start()
     {
         auto server{Mpris::listen(
@@ -117,6 +119,10 @@ struct Fixture
                         .code_ = domain::ErrorCode::InvalidArgument, .messageKey_ = "secret", .safeDetails_ = {}});
                 if (command.uri_ == "throw")
                     throw std::runtime_error{"secret"};
+                if (outputMissing_ && (command.action_ == Play || command.action_ == PlayPause))
+                    return std::unexpected(domain::ServiceError{.code_ = domain::ErrorCode::AudioDeviceUnavailable,
+                                                                .messageKey_  = "secret",
+                                                                .safeDetails_ = {}});
                 commands_.push_back(std::move(command));
                 return {};
             })};
@@ -220,6 +226,47 @@ TEST_CASE("DESKTOP-03 DESKTOP-12 MPRIS hands off one action for each valid reque
         CHECK(error.type() == QDBusMessage::ErrorMessage);
         CHECK_FALSE(error.errorMessage().contains("secret"));
     }
+}
+
+TEST_CASE("AUDIO-08 MPRIS retains the interrupted position until resume is confirmed", "[mpris]")
+{
+    Fixture f;
+    f.start();
+    f.state_.status_     = MprisStatus::Paused;
+    f.state_.positionMs_ = 1000;
+    f.state_.canPause_   = false;
+    f.outputMissing_     = true;
+    f.service_->refresh();
+    const auto checkInterrupted = [] {
+        const auto view{properties(kPlayer)};
+        CHECK(view.value("PlaybackStatus").toString() == "Paused");
+        CHECK(view.value("Position").toLongLong() == 1000000);
+        CHECK(view.value("CanPlay").toBool());
+        CHECK_FALSE(view.value("CanPause").toBool());
+        const auto metadata{qdbus_cast<QVariantMap>(view.value("Metadata"))};
+        CHECK(metadata.value("mpris:trackid").value<QDBusObjectPath>().path() == kTrack);
+    };
+    checkInterrupted();
+    const auto denied{call(kPlayer, "Play")};
+    REQUIRE(denied.errorName().endsWith(".Failed"));
+    CHECK_FALSE(denied.errorMessage().contains("secret"));
+    checkInterrupted();
+
+    /* en: Device return and command admission cannot replace a confirmed playback snapshot.
+       zh_CN: 设备重现和命令受理均不能替代已确认的播放快照。 */
+    f.outputMissing_ = false;
+    f.service_->refresh();
+    CHECK(f.commands_.empty());
+    checkInterrupted();
+    REQUIRE(call(kPlayer, "PlayPause").type() == QDBusMessage::ReplyMessage);
+    REQUIRE(f.commands_.size() == 1);
+    CHECK(f.commands_.front().action_ == PlayPause);
+    checkInterrupted();
+    f.state_.status_   = MprisStatus::Playing;
+    f.state_.canPause_ = true;
+    f.service_->refresh();
+    CHECK(get("PlaybackStatus").toString() == "Playing");
+    CHECK(get("Position").toLongLong() == 1000000);
 }
 
 TEST_CASE("DESKTOP-13 MPRIS property writes preserve the committed state until delivery", "[mpris]")
