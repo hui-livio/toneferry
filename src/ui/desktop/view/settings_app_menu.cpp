@@ -1,10 +1,10 @@
 module;
 
 #include <QAction>
+#include <QMenu>
 #include <QPushButton>
 #include <FluentQt/components/basicinput/Button.h>
 #include <FluentQt/components/dialogs_flyouts/ContentDialog.h>
-#include <FluentQt/components/menus_toolbars/Menu.h>
 #include <FluentQt/components/textfields/Label.h>
 
 module ToneFerry.UI.Desktop.SettingsPage;
@@ -25,9 +25,12 @@ QPushButton* make_settings_menu(QWidget* content, QWidget& window, QPushButton& 
     more->setObjectName(QStringLiteral("settingsAppMenu"));
     more->setAccessibleName(text("Application menu"));
     more->setToolTip(more->accessibleName());
-    auto* menu{
-        new fluent::menus_toolbars::FluentMenu{more->accessibleName(), more}
-    };
+    auto* menu{make_anchored_menu(window, *more, [&open](QMenu& popup) {
+        const auto actions{popup.actions()};
+        actions.first()->setEnabled(open.isEnabled());
+        return open.isEnabled() ? actions.first() : actions.at(1);
+    })};
+    menu->setObjectName(QStringLiteral("settingsApplicationMenu"));
     menu->addAction(open.text(), &open, &QPushButton::click);
     menu->addAction(text("About ToneFerry"), &window, [&window] {
         auto* about{new fluent::dialogs_flyouts::ContentDialog{&window}};
@@ -41,10 +44,6 @@ QPushButton* make_settings_menu(QWidget* content, QWidget& window, QPushButton& 
     });
     menu->addSeparator();
     menu->addAction(text("Quit"), &window, &QWidget::close);
-    QObject::connect(more, &QPushButton::clicked, more, [more, menu, &open] {
-        menu->actions().first()->setEnabled(open.isEnabled());
-        menu->popup(more->mapToGlobal(more->rect().bottomLeft()));
-    });
     return more;
 }
 

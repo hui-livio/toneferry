@@ -5307,14 +5307,17 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
         REQUIRE(wait_for([&] { return (firstTile->y() == lastTile->y()) == (width == 1400); }));
         CHECK(choices->button(0)->hasFocus());
     }
-    auto* appMenu{more->findChild<QMenu*>()};
+    auto* appMenu{window->findChild<QMenu*>("settingsApplicationMenu")};
     REQUIRE(appMenu);
     more->click();
     REQUIRE(appMenu->isVisible());
     CHECK(appMenu->actions().last()->text() == QStringLiteral("Quit"));
-    appMenu->close();
+    CHECK(appMenu->window() == window);
+    CHECK(appMenu->activeAction() == appMenu->actions().first());
     REQUIRE(appMenu->actions().size() == 4);
-    appMenu->actions().at(1)->trigger();
+    QTest::mouseClick(window->windowHandle(), Qt::LeftButton, Qt::NoModifier,
+                      appMenu->mapTo(window, appMenu->actionGeometry(appMenu->actions().at(1)).center()));
+    CHECK_FALSE(appMenu->isVisible());
     using Dialog = fluent::dialogs_flyouts::ContentDialog;
     auto* about{window->findChild<Dialog*>()};
     REQUIRE(about);
@@ -5416,7 +5419,7 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
         REQUIRE((accessibility && more));
         CHECK(accessibility->accessibleName() == QStringLiteral("无障碍模式"));
         CHECK(more->accessibleName() == QStringLiteral("应用菜单"));
-        auto* appMenu{more->findChild<QMenu*>()};
+        auto* appMenu{window->findChild<QMenu*>("settingsApplicationMenu")};
         REQUIRE(appMenu);
         REQUIRE(appMenu->actions().size() == 4);
         CHECK(appMenu->actions().at(1)->text() == QStringLiteral("关于 ToneFerry"));
@@ -5685,7 +5688,7 @@ TEST_CASE("desktop settings scale Fluent text roles and restore the application 
         auto* more{window->findChild<QPushButton*>("settingsAppMenu")};
         auto* add{window->findChild<QPushButton*>("addLocalToQueue")};
         REQUIRE((pages && settings && scale && toggle && search && skin && menu && more && add));
-        auto* appMenu{more->findChild<QMenu*>()};
+        auto* appMenu{window->findChild<QMenu*>("settingsApplicationMenu")};
         auto* model{search->property("suggestionModel").value<QAbstractItemModel*>()};
         REQUIRE((appMenu && model));
         const auto path{directory.filePath(QStringLiteral("Été-音乐.flac"))};
@@ -6056,6 +6059,19 @@ TEST_CASE("desktop without a signed source previews themes from both mouse entry
     category(QStringLiteral("Devices"), "settingsOpenedOutput");
     category(QStringLiteral("Diagnostics"), "diagnosticsStorageStatus");
     category(QStringLiteral("Appearance"), "settingsFontScale");
+    auto* more{window->findChild<QPushButton*>("settingsAppMenu")};
+    auto* appMenu{window->findChild<QMenu*>("settingsApplicationMenu")};
+    REQUIRE((more && appMenu));
+    more->setFocus();
+    click(more);
+    REQUIRE(appMenu->isVisible());
+    REQUIRE(appMenu->window() == window);
+    REQUIRE(appMenu->actions().size() == 4);
+    CHECK_FALSE(appMenu->actions().first()->isEnabled());
+    CHECK(appMenu->activeAction() == appMenu->actions().at(1));
+    QTest::keyClick(appMenu, Qt::Key_Escape);
+    CHECK_FALSE(appMenu->isVisible());
+    CHECK(window->focusWidget() == more);
     auto* preview{window->findChild<QLabel*>("settingsAppearanceStatus")};
     auto* scale{window->findChild<QComboBox*>("settingsFontScale")};
     auto* accessibility{window->findChild<fluent::basicinput::ToggleSwitch*>("settingsAccessibilityMode")};
