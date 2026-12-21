@@ -42,3 +42,11 @@ dbus-run-session -- scripts/with_ci_audio.sh timeout 5 build/pw-probe --missing
 PipeWire 1.6.12，使用本地临时前缀的 WirePlumber。Clang 和 GCC 各自编译的[探针](pipewire_output.cpp)均提交 8 块 48 kHz 双声道 S16 静音并收到 drained。目标不存在时均得到 defined target not found，提交 0 块。Clang 探针的 ldd 未发现 Qt。只设 node.dont-fallback 时曾在提交首块后丢失目标，本次同时指定 node.dont-reconnect 和 node.dont-fallback。仍需验证播放中移除目标，不能据此推断耳机断开后无外放。
 
 **建议先验证独立 PipeWire 适配器。** 现有 Arch 目标已经依赖 libpipewire。沿用 [IAudioOutput](../../src/core/audio/audio_output.cppm)，由[桌面入口](../../src/ui/desktop/app/local_playback_main.cpp)选择工厂，Core 不导入平台类型。先用 1～2 人日验证最小桌面链接、运行期加载和输出生命周期。比较路线包括继续使用系统 Qt（已复现阻塞）和单独维护 Qt 构建（需另验可构建性、插件兼容和更新成本）。若独立路线可行，再估算完整替换、设备时钟、短写、取消及关停成本。正式包须通过依赖与断网复验，本次未改变生产链接。
+
+### TF-P003 播放中移除目标
+
+按上文重新编译探针，执行 `notes/spikes/pipewire_disconnect.sh build/pw-probe`。脚本自行创建私有会话，需 pw-cli 和 pw-link。确认原默认节点为 toneferry_ci 后创建第二个虚拟输出 toneferry_backup。探针以 --continuous 连续提交静音，至少提交 8 块、检测到目标链接和备用端口后，仅移除原目标。
+
+2026-12-21 复验，Clang、GCC 各连续运行三次通过。原链接撤销，流报告 defined target not found 并返回 1，备用输出成为默认。pw-link 事件未见备用输出建立链接。脚本要求以上条件全部成立才返回 0，超时作失败。两种编译器另验正常排空 8 块、启动时缺目标提交 0 块。
+
+该结果只覆盖私有会话策略和静音探针。生产播放器的暂停回执、真实耳机拔出无外放与重连仍须按 T10 和 D-002 实测。
