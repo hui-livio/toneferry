@@ -6298,6 +6298,35 @@ TEST_CASE("tail progress follows consumed media but not silence")
     REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
 }
 
+TEST_CASE("fixed output timing loss reports the interruption and never restarts implicitly")
+{
+    using State = arch::LocalPlaybackState;
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output)};
+    REQUIRE(session.start({audio::DeviceRouteMode::Fixed, "mock-default"}));
+    REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "Sample"));
+    REQUIRE(wait_for([&] { return session.poll().state_ == State::Playing && device.frames_ >= 48'000; }));
+    device.consume_ = 48'000;
+    REQUIRE(wait_for([&] { return session.poll().positionMs_ == 1000; }));
+    device.failTiming_ = true;
+    REQUIRE(wait_for([&] { return session.poll().error_ == domain::ErrorCode::AudioDeviceUnavailable; }));
+    const auto interrupted{session.poll()};
+    /* en: Run the pending AUDIO-08 contract explicitly until session recovery ships.
+     * zh_CN: 会话恢复交付前，显式运行待满足的 AUDIO-08 契约。 */
+    if (qEnvironmentVariableIsSet("TONEFERRY_TEST_AUDIO_08"))
+    {
+        CHECK(interrupted.state_ == State::Paused);
+        CHECK(interrupted.positionMs_ == 1000);
+    }
+    device.failTiming_ = false;
+    CHECK(session.poll().state_ == interrupted.state_);
+    CHECK(device.starts_ == 1);
+    CHECK(device.stops_ == 1);
+}
+
 TEST_CASE("local file replacement waits for the outgoing attempt and ignores its terminal result")
 {
     using State = arch::LocalPlaybackState;
