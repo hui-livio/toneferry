@@ -547,6 +547,7 @@ struct Track
     plugin::LocalMediaHost::ByteStream       stream_;
     std::optional<app::OutputCheckpoint>     checkpoint_{};
     bool                                     preciseDrain_{};
+    bool                                     interrupted_{};
     std::optional<domain::ErrorCode>         stopError_{};
     std::atomic<float>                       requestedGain_{1.0F};
     float                                    appliedGain_{-1.0F};
@@ -773,6 +774,7 @@ app::Status play_track(Track& track, audio::IByteStream& stream, audio::IAudioOu
     {
         played = failure(domain::ErrorCode::Internal, "local_playback.audio_task_failed", current.operationId_);
     }
+    track.interrupted_ = !played && played.error().code_ == domain::ErrorCode::AudioDeviceUnavailable;
     /* en: Stop before returning completion. If stop fails, close rather than leaving PCM queued.
  * zh_CN: 交付完成回执前先停止；若停止失败，关闭设备以免队列仍有 PCM。
  */

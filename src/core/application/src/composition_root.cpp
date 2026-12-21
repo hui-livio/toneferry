@@ -80,7 +80,7 @@ Status CompositionRoot::start(audio::PcmFormat format, audio::DeviceSelection se
         audioAttempted_ = true;
         if (auto opened{workers_.run_lifecycle(WorkerDomain::Audio,
                                                [&] -> Status {
-                                                   auto negotiated{output_->open(std::move(selection), format)};
+                                                   auto negotiated{output_->open(selection, format)};
                                                    if (!negotiated)
                                                    {
                                                        return std::unexpected(std::move(negotiated.error()));
@@ -88,6 +88,7 @@ Status CompositionRoot::start(audio::PcmFormat format, audio::DeviceSelection se
                                                    /* en: Capture the negotiated route on Audio before admission; the
                                                       owner never queries hardware to present these details.
                                                       zh_CN: 在准入前由 Audio 捕获协商后的路由；拥有者呈现时不查询硬件。 */
+                                                   route_       = std::move(selection);
                                                    openedAudio_ = {output_->opened_device_name(), *negotiated};
                                                    return {};
                                                })};
@@ -150,7 +151,27 @@ Status CompositionRoot::post_audio(domain::OperationContext context, AudioWork w
     return post(
         WorkerDomain::Audio, std::move(context),
         [this, work = std::move(work)](const domain::OperationContext& operation, std::stop_token stop) mutable {
-            return work(*output_, openedAudio_.format_, operation, stop);
+            /* en: The serial Audio worker owns reopen state. Never replay a failed task or let
+             * a newly negotiated format invalidate the startup PCM contract.
+             * zh_CN: 串行 Audio 工作线程持有重开状态。不重放失败任务，也不让新协商格式改变启动时的 PCM 契约。 */
+            if (reopenOutput_)
+            {
+                const auto opened{output_->open(route_, openedAudio_.format_)};
+                if (!opened || *opened != openedAudio_.format_)
+                {
+                    output_->close();
+                    return Status{error(domain::ErrorCode::AudioDeviceUnavailable, "audio.device_unavailable")};
+                }
+                reopenOutput_ = false;
+            }
+            auto result{work(*output_, openedAudio_.format_, operation, stop)};
+            if (!result && result.error().code_ == domain::ErrorCode::AudioDeviceUnavailable &&
+                route_.mode_ == audio::DeviceRouteMode::Fixed)
+            {
+                output_->close();
+                reopenOutput_ = true;
+            }
+            return result;
         },
         std::move(completion));
 }
@@ -229,7 +250,16 @@ Status CompositionRoot::shutdown(domain::SteadyTimePoint deadline)
             if (snapshotReady)
             {
                 audio::OutputTiming timing{};
+                bool                released{};
                 auto                sampled{workers_.run_lifecycle(WorkerDomain::Audio, [&] -> Status {
+                    /* en: A released fixed output has no clock to sample. Preserve the confirmed
+                     * checkpoint without reporting an expected absence as a new shutdown failure.
+                     * zh_CN: 已释放的固定输出没有可采样时钟。保留已确认断点，不把预期的缺失上报为新的关停故障。 */
+                    if (reopenOutput_)
+                    {
+                        released = true;
+                        return {};
+                    }
                     auto current{output_->query_timing()};
                     if (!current)
                     {
@@ -240,6 +270,8 @@ Status CompositionRoot::shutdown(domain::SteadyTimePoint deadline)
                 })};
                 auto                observation{std::move(sampled).transform([&] { return timing; })};
                 finishStage(observation ? Status{} : Status{std::unexpected(observation.error())}, "sample_audio");
+                if (released)
+                    observation = error(domain::ErrorCode::AudioDeviceUnavailable, "audio.device_unavailable");
                 auto checkpoint{services_->capture_playback_state(observation, deadline)};
                 if (checkpoint)
                 {
@@ -253,7 +285,9 @@ Status CompositionRoot::shutdown(domain::SteadyTimePoint deadline)
                     finishStage(std::unexpected(std::move(checkpoint.error())), "save");
                 }
             }
-            finishStage(workers_.run_lifecycle(WorkerDomain::Audio, [this] { return output_->stop(); }), "stop_audio");
+            finishStage(workers_.run_lifecycle(WorkerDomain::Audio,
+                                               [this] { return reopenOutput_ ? Status{} : output_->stop(); }),
+                        "stop_audio");
             close_output();
             finishStage({}, "close_audio");
             finishStage(

@@ -114,7 +114,10 @@ public:
                               DomainCompletion completion);
     using AudioWork = std::move_only_function<Status(audio::IAudioOutput&, audio::PcmFormat,
                                                      const domain::OperationContext&, std::stop_token)>;
-    /** Queues work against the opened output on Audio. The output and views must stay within the callback. */
+    /** en: Queue work on Audio. Borrow output and views only inside the callback. AudioDeviceUnavailable
+     * releases a fixed output. The next job must reopen the same route and format or fail before work runs.
+     * zh_CN: 在 Audio 域排队，仅在回调内借用输出和视图。设备不可用时释放固定输出，
+     * 下一任务须按原路由和格式重开，失败时不执行工作回调。 */
     [[nodiscard]] Status post_audio(domain::OperationContext context, AudioWork work, DomainCompletion completion);
     /** Owner thread only. Waits only while an accepted operation has an outstanding result. */
     [[nodiscard]] bool deliver_one(bool wait = false);
@@ -163,6 +166,8 @@ private:
     std::unique_ptr<audio::IAudioOutput>  output_;
     ExecutionWorkers                      workers_;
     OpenAudioOutput                       openedAudio_{};
+    audio::DeviceSelection                route_{};
+    bool                                  reopenOutput_{};
     std::optional<PendingSelection>       pendingSelection_{};
     domain::CancellationToken             cancellation_;
     Status                                shutdownResult_{};

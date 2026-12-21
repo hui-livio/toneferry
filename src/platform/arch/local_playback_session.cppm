@@ -333,9 +333,10 @@ public:
      * InvalidState，受理后轮询结果。 */
     [[nodiscard]] core::application::Status seek_by(std::int64_t offsetMs, core::domain::QueueItemId expectedItem);
     /** en: Continues a confirmed pause or explicitly starts a committed idle/stopped selection. If paused at confirmed
-     * EOF, advances without reopening the outgoing item. The owner polls for the resulting state.
+     * EOF, advances without reopening the outgoing item. After fixed output loss, success admits an asynchronous
+     * retry. Poll for Paused with AudioDeviceUnavailable if the same device cannot reopen.
      * zh_CN: 继续已确认的暂停，或显式启动空闲／停止时已提交的选曲。若暂停时已确认曲终，不重开旧项，按规则推进。
-     * 拥有者轮询后续状态。 */
+     * 固定输出中断后，成功表示受理异步重试。原设备无法重开时，轮询返回 Paused 和 AudioDeviceUnavailable。 */
     [[nodiscard]] core::application::Status resume();
     /** en: Requests cancellation without waiting. Poll for Stopped before submitting another file; OutputClosed cannot retry.
  * zh_CN: 请求取消，不等待收尾；轮询至 Stopped 后可提交下一文件，OutputClosed 则不可重试。

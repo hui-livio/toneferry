@@ -25,9 +25,11 @@ LocalPlaybackSession::Impl::Impl(std::unique_ptr<LocalServices> services, std::u
 
 app::Status LocalPlaybackSession::Impl::start(audio::DeviceSelection selection)
 {
-    auto started{root_.start({.sampleRate_ = 48000}, std::move(selection))};
+    const bool fixed{selection.mode_ == audio::DeviceRouteMode::Fixed};
+    auto       started{root_.start({.sampleRate_ = 48000}, std::move(selection))};
     if (!started)
         return started;
+    fixedOutput_ = fixed;
     if (auto queue{services_.take_startup_queue()})
     {
         commit_queue(std::move(*queue));
@@ -171,6 +173,9 @@ LocalPlaybackSnapshot LocalPlaybackSession::Impl::playback_view()
         return {.state_ = track_ ? LocalPlaybackState::Stopping : LocalPlaybackState::Idle};
     case app::PlaybackState::Paused:
         return {.state_      = LocalPlaybackState::Paused,
+                .error_      = releasedTrack_ && releasedTrack_->interrupted_
+                                   ? std::optional{domain::ErrorCode::AudioDeviceUnavailable}
+                                   : std::nullopt,
                 .positionMs_ = snapshot.positionMs_,
                 .durationMs_ = releasedTrack_ ? releasedTrack_->durationMs_.load() : snapshot.durationMs_.value_or(0)};
     case app::PlaybackState::Playing:
@@ -431,7 +436,8 @@ LocalMediaSnapshot LocalPlaybackSession::Impl::media_snapshot() const
     const bool editable{result.canControl_ && queue_ && !queue_busy()};
     state.canGoNext_     &= editable;
     state.canGoPrevious_ &= editable;
-    state.canPlay_       &= result.canControl_ && (state.session_.has_value() || item || state.canGoNext_);
+    state.canPlay_ &=
+        result.canControl_ && (state.session_.has_value() || item || (ready && releasedTrack_) || state.canGoNext_);
     result.canPause_ =
         result.canControl_ && ready && track_ &&
         (state.state_ == Playing || state.state_ == Paused ||
