@@ -22,6 +22,7 @@ module;
 #include <FluentQt/components/basicinput/Button.h>
 #include <FluentQt/components/dialogs_flyouts/Flyout.h>
 #include <FluentQt/components/foundation/MotionPolicy.h>
+#include <FluentQt/components/foundation/overlay/OverlayGeometry.h>
 #include <FluentQt/components/layout/Divider.h>
 #include <FluentQt/components/menus_toolbars/Menu.h>
 #include <FluentQt/components/textfields/AutoSuggestBox.h>
@@ -46,6 +47,36 @@ namespace
 {
 namespace domain  = core::domain;
 using ShellButton = fluent::basicinput::Button;
+
+class ThemeMenu final : public fluent::menus_toolbars::FluentMenu
+{
+public:
+    using FluentMenu::FluentMenu;
+
+private:
+    void update_card_mask()
+    {
+        /* en: FluentMenu reserves the horizontal margins for its painted shadow. Clip only
+           that outer area, keeping the SDK's item geometry and opaque-platform mask.
+           zh_CN: FluentMenu 将水平边距留给绘制阴影。仅裁掉卡片外围，保留 SDK 的菜单项布局和不透明平台遮罩。 */
+        const int inset{contentsMargins().left()};
+        if (inset > 0)
+            setMask(fluent::overlay::roundedRectRegion(fluent::overlay::visibleCardRect(rect(), inset),
+                                                       themeRadius().overlay));
+    }
+
+    void resizeEvent(QResizeEvent* event) override
+    {
+        FluentMenu::resizeEvent(event);
+        update_card_mask();
+    }
+
+    void showEvent(QShowEvent* event) override
+    {
+        FluentMenu::showEvent(event);
+        update_card_mask();
+    }
+};
 
 class WorkspaceView final : public QObject, public Workspace, private WorkspaceHost
 {
@@ -625,7 +656,7 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
     skin_.setFocusPolicy(Qt::StrongFocus);
     right->addWidget(&skin_);
     auto* menu{
-        new fluent::menus_toolbars::FluentMenu{skin_.accessibleName(), &skin_}
+        new ThemeMenu{skin_.accessibleName(), &skin_}
     };
     menu->setObjectName(QStringLiteral("themeMenu"));
     auto*            group{new QActionGroup{menu}};
@@ -640,7 +671,8 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
         connect(action, &QAction::triggered, this, [this, i] { chooseTheme_(static_cast<int>(i)); });
     }
     connect(&skin_, &QPushButton::clicked, this, [this, menu] {
-        menu->popup(skin_.mapToGlobal(QPoint{skin_.width() - menu->sizeHint().width(), skin_.height()}));
+        const int cardWidth{menu->sizeHint().width() - 2 * menu->contentsMargins().left()};
+        menu->popup(skin_.mapToGlobal(QPoint{skin_.width() - cardWidth, skin_.height()}));
         menu->setActiveAction(themeActions_[static_cast<int>(appearance_.theme_)]);
     });
     /* en: Keep the last system signal even while an explicit theme or stage is active,

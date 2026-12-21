@@ -5170,6 +5170,24 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
                    QColor{surface};
         }};
         CHECK(QTest::qWaitFor(matchesSurface, 500));
+        const int inset{menu->contentsMargins().left()};
+        if (inset > 0)
+        {
+            /* en: QWidget::grab ignores the window mask. Render with clipping to test the visible popup.
+               zh_CN: QWidget::grab 忽略窗口遮罩，按遮罩渲染以检查实际可见区域。 */
+            QImage image{menu->size(), QImage::Format_ARGB32_Premultiplied};
+            image.fill(Qt::transparent);
+            menu->render(&image, menu->mask().boundingRect().topLeft(), {},
+                         QWidget::DrawWindowBackground | QWidget::DrawChildren);
+            if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_HEADER_CAPTURE")}; !path.isEmpty())
+                REQUIRE(image.save(path + QStringLiteral("-menu-%1.png").arg(name)));
+            const auto card{menu->rect().adjusted(inset, inset, -inset, -inset)};
+            CHECK(menu->mask().boundingRect() == card);
+            CHECK(image.pixelColor(row.right() - 10, row.center().y()) == QColor{surface});
+            for (auto* action : menu->actions())
+                CHECK(menu->mask().contains(menu->actionGeometry(action).center()));
+            CHECK(image.pixelColor(QPoint{card.center().x(), card.bottom() + 2}).alpha() == 0);
+        }
         menu->close();
         /* en: Fluent widgets share base classes with native controls. Only explicit fallbacks
            should receive the window's type-specific style rules.
