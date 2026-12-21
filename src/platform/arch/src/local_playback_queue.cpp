@@ -215,6 +215,25 @@ app::Status LocalPlaybackSession::Impl::play_queued(domain::QueueItemId item)
     return select_queued(item, true);
 }
 
+app::Status LocalPlaybackSession::Impl::clear_queue(domain::AggregateRevision revision)
+{
+    if (auto ready{queue_ready()}; !ready)
+        return ready;
+    if (queue_->revision_ != revision)
+        return failure(domain::ErrorCode::Conflict, "queue.conflictRefreshed");
+    return write_queue(
+        operation(domain::SteadyTimePoint::clock::now() + 5s),
+        [this, revision](const domain::OperationContext& request) {
+            return services_.database().clear_local_queue(revision, request.deadline_, request.cancellation_.observe());
+        },
+        [this](const data::LocalQueueSnapshot&) {
+            /* en: Cancel only after commit. Clearing in one step avoids opening intermediate successors.
+             * zh_CN: 仅在提交后取消播放，一次清空避免依次启动中间后继项。 */
+            player_.clear_queue();
+            handoff_queued();
+        });
+}
+
 app::Status LocalPlaybackSession::Impl::remove_queued(domain::QueueItemId id)
 {
     if (auto ready{queue_ready()}; !ready)

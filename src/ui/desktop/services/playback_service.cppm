@@ -40,6 +40,7 @@ concept QueueTransport =
              std::optional<std::filesystem::path> lyrics) {
         { reader.queue() } -> std::same_as<std::vector<platform::arch::LocalQueueRowView>>;
         { service.play_queued(item) } -> std::same_as<core::application::Status>;
+        { service.clear_queue(core::domain::AggregateRevision{}) } -> std::same_as<core::application::Status>;
         { service.remove_queued(item) } -> std::same_as<core::application::Status>;
         {
             service.queue_file(std::move(path), std::move(title), insertion, std::move(lyrics))

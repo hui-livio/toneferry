@@ -111,7 +111,8 @@ if(TARGET toneferry_desktop_local_playback)
     set_tests_properties(toneferry.desktop.settings_focus_125 toneferry.desktop.theme_popup_125 PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_STYLE_OVERRIDE=Fusion;QT_FONT_DPI=96;QT_SCALE_FACTOR=1.25" TIMEOUT 20)
     add_test(NAME toneferry.desktop.playback_view_model COMMAND toneferry_desktop_local_playback_tests "[desktop-playback-vm]")
-    add_test(NAME toneferry.desktop.local_playback.restored COMMAND toneferry_desktop_local_playback_tests "[desktop-restored-play]")
+    add_test(NAME toneferry.desktop.local_playback.restored COMMAND toneferry_desktop_local_playback_tests "[desktop-restored-play]~[desktop-revalidate]")
+    add_test(NAME toneferry.desktop.local_playback.restored.revalidate COMMAND toneferry_desktop_local_playback_tests "[desktop-revalidate]")
     add_test(NAME toneferry.desktop.local_playback.queue_restart COMMAND toneferry_desktop_local_playback_tests "[desktop-queue-restart]")
     add_test(NAME toneferry.desktop.local_playback.queue_navigation COMMAND toneferry_desktop_local_playback_tests "[desktop-queue-navigation]")
     add_test(NAME toneferry.desktop.local_playback.library COMMAND toneferry_desktop_local_playback_tests "[desktop-local-library]")
@@ -119,6 +120,7 @@ if(TARGET toneferry_desktop_local_playback)
     add_test(NAME toneferry.desktop.local_playback.fullscreen_queue COMMAND toneferry_desktop_local_playback_tests "[desktop-fullscreen-queue]")
     add_test(NAME toneferry.desktop.local_playback.fullscreen_controls COMMAND toneferry_desktop_local_playback_tests "[desktop-fullscreen-controls]")
     set_tests_properties(toneferry.desktop.local_playback.signed_provider toneferry.desktop.playback_view_model toneferry.desktop.local_playback toneferry.desktop.local_playback.restored
+        toneferry.desktop.local_playback.restored.revalidate
         toneferry.desktop.local_playback.queue_restart toneferry.desktop.local_playback.queue_navigation
         toneferry.desktop.local_playback.library toneferry.desktop.local_playback.lyrics toneferry.desktop.local_playback.fullscreen_queue
         toneferry.desktop.local_playback.fullscreen_controls toneferry.desktop.local_playback.settings

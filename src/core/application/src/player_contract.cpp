@@ -151,19 +151,7 @@ PlayerResult PlayerService::handle(const PlayerCommand& command)
                         stop_playback();
                     return select_queued_item(*target);
                 }
-                stop_playback();
-                item_.reset();
-                requestedSource_.reset();
-                exactVariant_.reset();
-                auto idle{PlaybackSnapshot::idle()};
-                idle.revision_   = snapshot_.revision_;
-                idle.generation_ = snapshot_.generation_;
-                idle.volume_     = snapshot_.volume_;
-                idle.muted_      = snapshot_.muted_;
-                idle.repeat_     = snapshot_.repeat_;
-                idle.shuffle_    = snapshot_.shuffle_;
-                snapshot_        = std::move(idle);
-                commit_change();
+                clear_queue();
                 return snapshot_;
             }
             else if constexpr (std::same_as<Command, PauseCommand>)
@@ -294,6 +282,24 @@ PlayerResult PlayerService::load_item(const PlaybackItem& item, PlaybackState in
     operationDeadline_          = domain::SteadyTimePoint::max();
     commit_change();
     return snapshot_;
+}
+
+void PlayerService::clear_queue() noexcept
+{
+    queue_.clear();
+    stop_playback();
+    item_.reset();
+    requestedSource_.reset();
+    exactVariant_.reset();
+    auto idle{PlaybackSnapshot::idle()};
+    idle.revision_   = snapshot_.revision_;
+    idle.generation_ = snapshot_.generation_;
+    idle.volume_     = snapshot_.volume_;
+    idle.muted_      = snapshot_.muted_;
+    idle.repeat_     = snapshot_.repeat_;
+    idle.shuffle_    = snapshot_.shuffle_;
+    snapshot_        = std::move(idle);
+    commit_change();
 }
 
 void PlayerService::set_queue(std::vector<PlaybackQueueEntry> entries, domain::PlaybackOptions options) noexcept

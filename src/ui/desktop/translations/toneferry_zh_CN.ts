@@ -549,6 +549,18 @@
         <translation>队列为空。</translation>
     </message>
     <message>
+        <source>Clear queue…</source>
+        <translation>清空队列…</translation>
+    </message>
+    <message>
+        <source>Clear queue</source>
+        <translation>清空队列</translation>
+    </message>
+    <message>
+        <source>Stop playback and remove all tracks from the queue?</source>
+        <translation>停止播放并移除队列中的所有曲目？</translation>
+    </message>
+    <message>
         <source>Remove selected</source>
         <translation>移除所选曲目</translation>
     </message>

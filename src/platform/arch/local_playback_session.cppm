@@ -287,6 +287,11 @@ public:
      * zh_CN: 删除指定的已知队列项。删除当前项时按顺序导航规则替换；写入被拒时保留最后已提交视图。 */
     [[nodiscard]] core::application::Status remove_queued(core::domain::QueueItemId item);
 
+    /** en: On the owner thread, submit a clear for the confirmed revision. Poll for commit or failure.
+     * A rejected transaction leaves playback untouched.
+     * zh_CN: 在拥有者线程按已确认修订号提交清空，轮询获取提交结果。事务遭拒时保留播放。 */
+    [[nodiscard]] core::application::Status clear_queue(core::domain::AggregateRevision revision);
+
     /** en: On the owner thread, posts a revision-checked options edit. Only poll publishes the committed result or error;
      * changing gain never starts output. Persistent queue required.
      * zh_CN: 在拥有者线程提交带修订检查的设置编辑；仅由轮询发布已提交结果或错误。增益变更不开启输出，须有持久队列。 */

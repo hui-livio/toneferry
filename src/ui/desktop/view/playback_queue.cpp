@@ -17,6 +17,7 @@ module;
 #include <QVBoxLayout>
 #include <QVariantAnimation>
 #include <FluentQt/components/basicinput/Button.h>
+#include <FluentQt/components/dialogs_flyouts/ContentDialog.h>
 #include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/scrolling/ScrollBar.h>
 #include <FluentQt/components/textfields/Label.h>
@@ -108,6 +109,7 @@ private:
     ShellButton               addToQueue_{text("Add to queue…"), this};
     ShellButton               playNext_{text("Play next…"), this};
     ShellButton               playQueued_{text("Play selected"), this};
+    ShellButton               clearQueue_{text("Clear queue…"), this};
     ShellButton               removeQueued_{text("Remove selected"), this};
     QLabel                    queueStatus_{&host_.owner_};
     QShortcut                 queueShortcut_{QKeySequence{Qt::CTRL | Qt::Key_L}, &host_.owner_};
@@ -133,7 +135,11 @@ void QueueView::setup_queue()
     auto* layout{new QVBoxLayout{this}};
     heading_.setObjectName(QStringLiteral("queueHeading"));
     heading_.setFluentTypography(Typography::FontRole::Subtitle);
-    layout->addWidget(&heading_);
+    auto* header{new QHBoxLayout{}};
+    header->addWidget(&heading_, 1);
+    clearQueue_.setObjectName(QStringLiteral("clearQueue"));
+    header->addWidget(&clearQueue_);
+    layout->addLayout(header);
     empty_.setObjectName(QStringLiteral("queueEmpty"));
     layout->addWidget(&emptyPanel_, 1);
     auto* panel{new QVBoxLayout{&emptyPanel_}};
@@ -187,6 +193,48 @@ void QueueView::setup_queue()
         }
     });
 
+    connect(&clearQueue_, &QPushButton::clicked, this, [this] {
+        using Dialog = fluent::dialogs_flyouts::ContentDialog;
+        /* en: A closing dialog remains owned until deferred deletion. Reject repeated activations
+           throughout that interval and submit only an explicit destructive choice.
+           zh_CN: 关闭中的对话框要等延迟删除后才释放。此期间拒绝重复触发，仅显式确认后提交清空。 */
+        const auto revision{host_.queueVM_.revision()};
+        if (!revision || host_.closing_ || host_.owner_.findChild<Dialog*>(QStringLiteral("queueConfirmation")))
+            return;
+        auto* confirm{new Dialog{&host_.owner_}};
+        confirm->setObjectName(QStringLiteral("queueConfirmation"));
+        confirm->setAttribute(Qt::WA_DeleteOnClose);
+        confirm->setTitle(text("Clear queue"));
+        confirm->setContent(
+            new fluent::textfields::Label{text("Stop playback and remove all tracks from the queue?"), confirm});
+        confirm->setPrimaryButtonText(text("Clear queue"));
+        confirm->setCloseButtonText(text("Cancel"));
+        confirm->setDefaultButton(Dialog::Close);
+        connect(confirm, &QDialog::finished, this, [this, revision](int answer) {
+            if (host_.closing_)
+                return;
+            if (answer == Dialog::ResultPrimary)
+            {
+                queueList_.setFocus();
+                submit_queue(host_.queueVM_.clear(*revision));
+            }
+            else if (clearQueue_.isVisible())
+                clearQueue_.setFocus();
+        });
+        confirm->open();
+        /* en: Fluent highlights the default action but Qt routes Return to the focused button.
+           Keep keyboard activation non-destructive until the user moves focus explicitly.
+           zh_CN: Fluent 高亮默认操作，Qt 则将回车交给焦点按钮。用户主动移焦前应默认取消。 */
+        for (auto* button : confirm->findChildren<QPushButton*>())
+        {
+            const bool cancel{button->text() == confirm->closeButtonText()};
+            button->setAutoDefault(false);
+            button->setDefault(cancel);
+            if (cancel)
+                button->setFocus();
+        }
+    });
+
     host_.previous_.hide();
     host_.next_.hide();
     setup_stage_queue();
@@ -201,6 +249,7 @@ void QueueView::update_workspace_queue()
     emptyPanel_.setVisible(count == 0);
     playQueued_.setVisible(count != 0);
     removeQueued_.setVisible(count != 0);
+    clearQueue_.setVisible(count != 0);
 }
 
 void QueueView::submit_queue(app::Status result)
@@ -307,6 +356,7 @@ void QueueView::refresh_queue(const arch::LocalQueueControls& controls, bool ite
     const bool rowsChanged{host_.queueVM_.apply(controls)};
     host_.updateFavoriteActions_();
     addToQueue_.setEnabled(host_.queueVM_.editable());
+    clearQueue_.setEnabled(host_.queueVM_.editable());
     playNext_.setEnabled(host_.queueVM_.editable());
     host_.previous_.setEnabled(controls.canPrevious_);
     host_.next_.setEnabled(controls.canNext_);

@@ -3555,6 +3555,163 @@ TEST_CASE("desktop edits the ordered queue, advances at EOF and switches silentl
     REQUIRE(reopened.shutdown());
 }
 
+TEST_CASE("RAL-QUEUE-05 natural advance skips unavailable successors", "[.][ral-queue-unavailable]")
+{
+    using enum arch::LocalPlaybackState;
+    using enum tone_ferry::core::application::QueueInsertion;
+    const std::filesystem::path root{qgetenv("TONEFERRY_RAL_DATASET").toStdString()};
+    REQUIRE_FALSE(root.empty());
+    const auto          base{root / "audio/flac"};
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    const bool                allMissing{GENERATE(false, true)};
+    CAPTURE(allMissing);
+    {
+        arch::LocalPlaybackSession seed{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
+                                        std::make_unique<RecordingOutput>(), directory};
+        REQUIRE(seed.start());
+        std::size_t count{};
+        for (const auto* file : {"samplelib-3s.flac", "samplelib-6s.flac", "star-spangled-banner.flac"})
+        {
+            REQUIRE(seed.queue_file(base / file, file, Append));
+            ++count;
+            REQUIRE(wait_for([&] { return !seed.poll().queue_.pending_ && seed.queue().size() == count; }));
+        }
+        REQUIRE(seed.shutdown());
+    }
+    /* en: Inject known unavailability in the isolated profile before reopening. Leave real assets untouched.
+       zh_CN: 重开前只在隔离配置中注入已知失效标记，保留真实音频文件。 */
+    {
+        const auto db{open_queue_probe(directory)};
+        const auto sql{allMissing ? "UPDATE queue_items SET unavailable=1 WHERE position>0"
+                                  : "UPDATE queue_items SET unavailable=1 WHERE position=1"};
+        REQUIRE(sqlite3_exec(db.get(), sql, nullptr, nullptr, nullptr) == SQLITE_OK);
+    }
+    auto  output{std::make_unique<RecordingOutput>(250'000)};
+    auto& device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    const auto rows{session.queue()};
+    REQUIRE(rows.size() == 3);
+    REQUIRE(rows[1].unavailable_);
+    REQUIRE(rows[2].unavailable_ == allMissing);
+    const auto& state{playback.state().snapshot_};
+    REQUIRE(session.play_queued(rows[0].id_));
+    shell.media_command_accepted(false);
+    REQUIRE(wait_for([&] { return state.state_ == Playing && device.frames_ == 201'392; }));
+    device.consume_ = 201'392;
+    if (allMissing)
+    {
+        REQUIRE(wait_for([&] { return state.state_ == Finished; }));
+        REQUIRE(playback_window());
+        auto* status{playback_window()->findChild<QLabel*>("queueStatus")};
+        REQUIRE(status);
+        CHECK(status->text() == QStringLiteral("The remaining queue items are unavailable."));
+        CHECK_FALSE(state.queue_.canNext_);
+        CHECK(session.queue().front().current_);
+        CHECK(device.starts_ == 1);
+    }
+    else
+    {
+        REQUIRE(wait_for([&] { return state.state_ == Playing && state.queue_.playbackItem_ == rows[2].id_; }));
+        CHECK(device.starts_ == 2);
+    }
+    REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("RAL-QUEUE-05 clear requires confirmation and resets playback", "[desktop-queue-navigation]")
+{
+    using Dialog = fluent::dialogs_flyouts::ContentDialog;
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* clear{window->findChild<QPushButton*>("clearQueue")};
+    auto* title{window->findChild<QLabel*>("playbackTitle")};
+    auto* add{window->findChild<QPushButton*>("addLocalToQueue")};
+    REQUIRE((clear && title && add));
+    REQUIRE(shell.open_files({TONE_FERRY_SAMPLE, TONE_FERRY_SEEK_FIXTURES "/last_sample.flac"}));
+    const auto& state{playback.state().snapshot_};
+    REQUIRE(wait_for([&] { return state.state_ == arch::LocalPlaybackState::Playing && state.queue_.canNext_; }));
+    window->activateWindow();
+    QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
+    REQUIRE(wait_for([&] { return clear->isVisible() && clear->isEnabled(); }));
+    const auto saved{session.queue()};
+    const auto revision{state.queue_.revision_};
+    const auto dialog = [&] { return window->findChild<Dialog*>("queueConfirmation"); };
+    clear->click();
+    REQUIRE(dialog());
+    REQUIRE(wait_for([&] { return dialog()->focusWidget(); }));
+    auto* cancel{qobject_cast<QPushButton*>(dialog()->focusWidget())};
+    REQUIRE(cancel);
+    REQUIRE(cancel->text() == dialog()->closeButtonText());
+    QTest::keyClick(cancel, Qt::Key_Return);
+    REQUIRE(wait_for([&] { return !dialog(); }));
+    CHECK(session.queue() == saved);
+    CHECK(state.queue_.revision_ == revision);
+    CHECK(device.stops_ == 0);
+    REQUIRE(revision);
+    const auto stale{session.clear_queue(*revision - 1)};
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code_ == domain::ErrorCode::Conflict);
+    {
+        const auto db{open_queue_probe(directory)};
+        REQUIRE(sqlite3_exec(db.get(),
+                             "CREATE TRIGGER block_clear BEFORE DELETE ON queue_items "
+                             "BEGIN SELECT RAISE(ABORT,'blocked'); END",
+                             nullptr, nullptr, nullptr) == SQLITE_OK);
+        REQUIRE(session.clear_queue(*revision));
+        shell.media_command_accepted(false);
+        auto* status{window->findChild<QLabel*>("queueStatus")};
+        REQUIRE(status);
+        REQUIRE(wait_for([&] { return !state.queue_.pending_ && !status->text().isEmpty() && clear->isEnabled(); }));
+        CHECK(session.queue() == saved);
+        CHECK(state.state_ == arch::LocalPlaybackState::Playing);
+        CHECK(device.stops_ == 0);
+        REQUIRE(sqlite3_exec(db.get(), "DROP TRIGGER block_clear", nullptr, nullptr, nullptr) == SQLITE_OK);
+    }
+    clear->click();
+    REQUIRE(dialog());
+    QPushButton* accept{};
+    for (auto* button : dialog()->findChildren<QPushButton*>())
+        if (button->text() == dialog()->primaryButtonText())
+            accept = button;
+    REQUIRE(accept);
+    accept->click();
+    REQUIRE(wait_for(
+        [&] { return !dialog() && session.queue().empty() && state.state_ == arch::LocalPlaybackState::Idle; }));
+    CHECK_FALSE(state.queue_.playbackItem_);
+    CHECK_FALSE(state.lyricsSelection_);
+    CHECK(title->text() == QStringLiteral("No track playing"));
+    CHECK_FALSE(clear->isVisible());
+    CHECK(device.starts_ == 1);
+    REQUIRE(wait_for([&] { return device.stops_ == 1; }));
+    REQUIRE(shell.shutdown());
+    const auto probe{open_queue_probe(directory)};
+    CHECK_FALSE(has_queue_row(probe.get(), "SELECT 1 FROM queue_items"));
+    CHECK_FALSE(has_queue_row(probe.get(), "SELECT 1 FROM queue_resume_checkpoint"));
+}
+
 TEST_CASE("failed queue commits leave the active playback and committed view unchanged", "[desktop-queue-navigation]")
 {
     using enum arch::LocalPlaybackState;
@@ -3987,7 +4144,8 @@ TEST_CASE("a local FLAC without a seekable duration restores only the selection"
     REQUIRE(reopened.shutdown());
 }
 
-TEST_CASE("desktop explicitly starts a saved local item only after revalidation", "[desktop-restored-play]")
+TEST_CASE("desktop explicitly starts a saved local item only after revalidation",
+          "[desktop-restored-play][desktop-revalidate]")
 {
     const QTemporaryDir profile;
     REQUIRE(profile.isValid());

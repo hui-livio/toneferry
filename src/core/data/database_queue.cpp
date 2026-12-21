@@ -359,6 +359,41 @@ DatabaseService::insert_local_playback(const LocalQueueItem& item, domain::Local
     });
 }
 
+Result<LocalQueueSnapshot> DatabaseService::clear_local_queue(domain::AggregateRevision expectedRevision,
+                                                              domain::SteadyTimePoint   deadline,
+                                                              domain::CancellationView  cancellation)
+{
+    if (auto active{check_queue_write(deadline, cancellation)}; !active)
+        return std::unexpected{std::move(active.error())};
+    return transact(impl_->db_, TransactionMode::Write, [&](sqlite3* db) -> Result<LocalQueueSnapshot> {
+        if (expectedRevision >= std::numeric_limits<std::int64_t>::max())
+            return failure(ErrorCode::StorageFailure, "queue.revisionOverflow");
+        /* en: Guard the whole deletion with the confirmed revision before touching any rows.
+         * zh_CN: 在删除任何行之前，先用用户确认的修订号保护整次清空。 */
+        if (auto updated = edit_local_queue(
+                db, "UPDATE queue_state SET revision=revision+1,updated_at=?2 WHERE queue_id=?1 AND revision=?3",
+                wall_time_ms(), expectedRevision);
+            !updated)
+            return std::unexpected{std::move(updated.error())};
+        if (sqlite3_changes(db) != 1)
+            return failure(ErrorCode::Conflict, "queue.conflict");
+        for (const auto sql : {"DELETE FROM queue_resume_checkpoint WHERE queue_id=?1",
+                               "UPDATE queue_state SET current_item_id=NULL WHERE queue_id=?1",
+                               "DELETE FROM queue_items WHERE queue_id=?1"})
+            if (auto result{edit_local_queue(db, sql)}; !result)
+                return std::unexpected{std::move(result.error())};
+        auto saved{read_local_queue(db)};
+        if (!saved)
+            return std::unexpected{std::move(saved.error())};
+        if (saved->snapshot_.revision_ != expectedRevision + 1 || saved->snapshot_.current_ ||
+            !saved->snapshot_.items_.empty())
+            return failure(ErrorCode::StorageFailure, "queue.write");
+        if (auto active{check_queue_write(deadline, cancellation)}; !active)
+            return std::unexpected{std::move(active.error())};
+        return std::move(saved->snapshot_);
+    });
+}
+
 Result<LocalQueueSnapshot> DatabaseService::edit_local_queue_selection(std::optional<domain::QueueItemId> current,
                                                                        std::optional<domain::QueueItemId> removed,
                                                                        domain::AggregateRevision expectedRevision,
