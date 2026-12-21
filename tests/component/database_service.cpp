@@ -718,6 +718,45 @@ void seed_installed_versions(Probe& db)
 }
 } /* namespace */
 
+TEST_CASE("T12.3 imports the first package into an activation-only database", "[database][slots]")
+{
+    const DatabaseDirectory      files;
+    const domain::PluginId       id{"toneferry.local-file"};
+    const data::PluginActivation intent{{42}, GENERATE(true, false)};
+    const auto&                  pin{intent.pinnedKey_};
+    const data::PluginVersion    first{"1.0.0", "digest-a", "signer", "fingerprint", "{}"};
+    {
+        /* en: T12.2 used the same schema but wrote only the binding and intent. Seed that row
+         * independently of today's activation writer to catch compatibility regressions.
+         * zh_CN: T12.2 使用同一表结构，但只保存绑定和启停意图。独立于当前写入逻辑构造旧记录，检查兼容性。 */
+        REQUIRE(data::DatabaseService::open(files.data_directory()));
+        Probe db{files.database_path()};
+        db.execute("INSERT INTO plugins(plugin_id,pinned_signer_public_key,state,manifest_json,installed_at,updated_at)"
+                   " VALUES('toneferry.local-file',x'2a00000000000000000000000000000000000000000000000000000000000000',"
+                   "'disabled','{}',1,1)");
+        if (intent.enabled_)
+            db.execute("UPDATE plugins SET state='enabled'");
+    }
+    {
+        auto service{data::DatabaseService::open(files.data_directory())};
+        REQUIRE(service);
+        REQUIRE((*service)->load_plugin_activation(id).value() == intent);
+        REQUIRE((*service)->load_plugin_slots(id, pin).value() == data::PluginSlots{});
+        Probe db{files.database_path()};
+        db.execute("CREATE TRIGGER reject_first BEFORE UPDATE ON plugins BEGIN SELECT RAISE(ABORT,'reject'); END");
+        REQUIRE_FALSE((*service)->switch_plugin_version(id, pin, {}, first));
+        CHECK(db.scalar("SELECT count(*) FROM plugin_versions") == "0");
+        CHECK((*service)->load_plugin_activation(id).value() == intent);
+        db.execute("DROP TRIGGER reject_first");
+        REQUIRE((*service)->switch_plugin_version(id, pin, {}, first));
+    }
+    auto service{data::DatabaseService::open(files.data_directory())};
+    REQUIRE(service);
+    CHECK((*service)->load_plugin_activation(id).value() == intent);
+    CHECK((*service)->load_plugin_slots(id, pin).value() == data::PluginSlots{first, std::nullopt});
+    CHECK((*service)->get_plugin_storage({id, first.version_, 100, 10}, "key").has_value() == intent.enabled_);
+}
+
 TEST_CASE("T12.3 publishes immutable plugin slots and preserves intent across rollback", "[database][slots]")
 {
     const DatabaseDirectory files;
