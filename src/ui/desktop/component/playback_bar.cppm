@@ -64,9 +64,9 @@ public:
     /** en: Borrow the mounted transport frame after setup.
      * zh_CN: 装配后借用播放控制框架。 */
     virtual QWidget& frame() = 0;
-    /** en: Copy the complete display title including the caller's empty-state fallback.
-     * zh_CN: 保存完整显示标题，空闲时由调用者提供占位文字。 */
-    virtual void set_title(const QString& displayTitle) = 0;
+    /** en: Copy the full title. Pass false for a placeholder so the first track appears immediately.
+     * zh_CN: 复制完整标题。使用占位文字时传入 false，确保首曲立即显示。 */
+    virtual void set_title(const QString& displayTitle, bool hasTrack) = 0;
     /** en: Reflow the current controls without recreating a pending seek gesture.
      * zh_CN: 原地重排现有控件，保留进行中的定位手势。 */
     virtual void arrange_player_columns() = 0;
