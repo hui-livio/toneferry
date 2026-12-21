@@ -3,6 +3,7 @@ module;
 #include <QActionGroup>
 #include <QApplication>
 #include <QFrame>
+#include <QGraphicsOpacityEffect>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QJsonObject>
@@ -10,18 +11,23 @@ module;
 #include <QLabel>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPointer>
 #include <QShortcut>
 #include <QStandardItemModel>
 #include <QStyleHints>
 #include <QTabWidget>
 #include <QVBoxLayout>
+#include <QVariantAnimation>
 #include <FluentQt/components/basicinput/Button.h>
+#include <FluentQt/components/dialogs_flyouts/Flyout.h>
+#include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/layout/Divider.h>
 #include <FluentQt/components/menus_toolbars/Menu.h>
 #include <FluentQt/components/textfields/AutoSuggestBox.h>
 #include <FluentQt/components/textfields/Label.h>
 #include <FluentQt/components/windowing/TitleBar.h>
 #include <FluentQt/components/windowing/Window.h>
+#include <FluentQt/design/Animation.h>
 #include <FluentQt/design/IconCatalog.h>
 
 module ToneFerry.UI.Desktop.Workspace;
@@ -45,6 +51,14 @@ class WorkspaceView final : public QObject, public Workspace, private WorkspaceH
 public:
     explicit WorkspaceView(WorkspaceHost host) : WorkspaceHost{std::move(host)}
     {
+    }
+
+    ~WorkspaceView() override
+    {
+        /* en: Navigation owns the buttons and can hide them after the marker has been destroyed.
+           zh_CN: 导航栏持有按钮，可能在指示条析构后才隐藏它们。 */
+        for (auto* button : {&navHome_, &navQueue_, &navFavorites_, &navSettings_, &navSourceSettings_})
+            button->removeEventFilter(this);
     }
 
     void setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget& library, QWidget& settings) override;
@@ -85,6 +99,9 @@ public:
 
 private:
     void setup_search();
+    void position_indicator(bool animate);
+    void render_transition(qreal progress);
+    bool eventFilter(QObject* watched, QEvent* event) override;
     QFrame                    shellHeader_{&window_};
     fluent::textfields::Label brand_{QStringLiteral("ToneFerry"), &shellHeader_};
     QFrame                    navigation_{&workspace_};
@@ -93,13 +110,29 @@ private:
     QPushButton&              navFavorites_{*make_route_button(text("Favorites"), &navigation_)};
     QPushButton&              navSettings_{*make_route_button(text("Settings"), &navigation_)};
     QPushButton&              navSourceSettings_{*make_route_button(text("Manage sources"), &navigation_)};
-    ShellButton               skin_{&shellHeader_};
-    std::array<QAction*, 4>   themeActions_{};
-    Qt::ColorScheme           systemScheme_{Qt::ColorScheme::Unknown};
-    QLineEdit*                searchField_{};
-    QWidget*                  queueSection_{};
-    QWidget*                  libraryPage_{};
-    QWidget*                  settingsPage_{};
+    QFrame                    indicator_{&navigation_};
+
+    struct RowFill
+    {
+        QPushButton*            button_;
+        QFrame*                 layer_;
+        QGraphicsOpacityEffect* opacity_;
+        qreal                   from_{};
+    };
+
+    std::vector<RowFill>    fills_;
+    QGraphicsOpacityEffect* pageOpacity_{};
+    QVariantAnimation       slide_{&indicator_};
+    QPoint                  origin_{};
+    QPoint                  destination_{};
+    QPushButton*            selected_{};
+    ShellButton             skin_{&shellHeader_};
+    std::array<QAction*, 4> themeActions_{};
+    Qt::ColorScheme         systemScheme_{Qt::ColorScheme::Unknown};
+    QLineEdit*              searchField_{};
+    QWidget*                queueSection_{};
+    QWidget*                libraryPage_{};
+    QWidget*                settingsPage_{};
 };
 
 void WorkspaceView::update_fonts()
@@ -195,28 +228,47 @@ public:
        zh_CN: 父控件在 UI 线程拥有输入框和模型。只有编辑改变查询词，Fluent 方向键预览只改变显示文字。 */
     explicit LocalSearch(QWidget* parent) : AutoSuggestBox{parent}
     {
+        motion_.setObjectName(QStringLiteral("searchSuggestionMotion"));
+        motion_.setStartValue(0.);
+        motion_.setEndValue(1.);
+        connect(&motion_, &QVariantAnimation::valueChanged, this,
+                [this](const QVariant& value) { render_motion(value.toReal()); });
+        connect(&motion_, &QVariantAnimation::finished, this, [this] { finish_motion(); });
+        connect(&fluent::MotionPolicy::instance(), &fluent::MotionPolicy::modeChanged, this,
+                [this] { finish_motion(); });
         setSuggestionModel(model_);
         connect(this, &QLineEdit::textEdited, this, [this](const QString& value) {
-            query_ = value;
+            dismissed_ = false;
+            query_     = value;
             preview_.clear();
         });
         connect(this, &QLineEdit::textChanged, this, [this](const QString& value) {
             if (value.isEmpty())
             {
+                dismissed_ = false;
                 query_.clear();
                 preview_.clear();
             }
         });
         connect(this, &AutoSuggestBox::suggestionChosen, this, [this](const QVariant& key) { preview_ = key; });
         connect(this, &AutoSuggestBox::suggestionListOpenChanged, this, [this](bool open) {
+            if (open)
+            {
+                reveal();
+                return;
+            }
+            if (!exit_)
+                finish_motion();
             /* en: Fluent consumes the first Escape in its popup filter, before keyPressEvent.
                Restore the actual input on dismissal; submission carries its own stable key.
                zh_CN: Fluent 弹层在 keyPressEvent 前消费首次 Esc。关闭时恢复用户输入，提交另带稳定键。 */
-            if (!open && preview_.isValid())
+            if (preview_.isValid())
             {
                 preview_.clear();
                 setText(query_);
             }
+            if (dismissed_)
+                model_->clear();
         });
     }
 
@@ -232,6 +284,10 @@ public:
        zh_CN: 同步刷新借用的匹配项。仅当稳定标识仍存在时保留高亮索引，否则 Enter 不能激活相邻项。 */
     void present(std::span<const SearchViewModel::Match> matches)
     {
+        /* en: A late queue receipt must not restore dismissed rows. Only a new edit resumes suggestions.
+           zh_CN: 迟到的队列回执不得恢复已关闭的建议。仅在再次编辑后恢复建议。 */
+        if (dismissed_)
+            return;
         QStandardItem* retained{};
         if (preview_.isValid() && isSuggestionListOpen())
         {
@@ -289,6 +345,91 @@ public:
     }
 
 private:
+    using Flyout = fluent::dialogs_flyouts::Flyout;
+
+    void render_motion(qreal progress)
+    {
+        if (exit_)
+            exitOpacity_->setOpacity(exitStart_ * (1. - progress));
+        else if (popup_ && popup_->isOpen())
+        {
+            popup_->setAnchorOffset(offset_ - qRound(4 * (1. - progress)));
+            popup_->setPopupProgress(progress);
+        }
+    }
+
+    void finish_motion()
+    {
+        motion_.stop();
+        if (exit_)
+        {
+            exit_->hide();
+            exit_->deleteLater();
+            exit_.clear();
+        }
+        if (popup_)
+        {
+            popup_->setAnchorOffset(offset_);
+            if (popup_->isOpen())
+                popup_->setPopupProgress(1.);
+        }
+    }
+
+    void reveal()
+    {
+        finish_motion();
+        /* en: AutoSuggestBox owns the popup. Bind only its anchored Flyout, never a sibling menu.
+           zh_CN: AutoSuggestBox 持有弹层。仅绑定锚定在本输入框的 Flyout，不影响其他菜单。 */
+        for (auto* flyout : window()->findChildren<Flyout*>())
+        {
+            if (flyout->anchor() != this || !flyout->isOpen())
+                continue;
+            if (popup_ != flyout)
+            {
+                popup_  = flyout;
+                offset_ = flyout->anchorOffset();
+                connect(flyout, &Flyout::closing, this, [this, flyout](Flyout::CloseReason reason) {
+                    if (flyout == popup_ && reason == Flyout::Escape)
+                        dismiss();
+                });
+            }
+            const int duration{fluent::MotionPolicy::instance().resolvedDuration(::Animation::Duration::Fast)};
+            if (duration > 0)
+            {
+                motion_.setDuration(duration);
+                motion_.setEasingCurve(::Animation::getEasing(::Animation::EasingType::Decelerate));
+                render_motion(0.);
+                motion_.start();
+            }
+            break;
+        }
+    }
+
+    void dismiss()
+    {
+        dismissed_ = true;
+        motion_.stop();
+        const int duration{fluent::MotionPolicy::instance().resolvedDuration(100)};
+        if (!duration)
+            return;
+        /* en: Fluent hides the list synchronously. Fade only an inert copy so old rows cannot receive input.
+           zh_CN: Fluent 同步隐藏列表。仅淡出不可交互的副本，避免旧建议继续接收输入。 */
+        exitStart_ = popup_->popupProgress();
+        exit_      = new QLabel{popup_->parentWidget()};
+        exit_->setObjectName(QStringLiteral("searchSuggestionExit"));
+        exit_->setAttribute(Qt::WA_TransparentForMouseEvents);
+        exit_->setGeometry(popup_->geometry());
+        exit_->setPixmap(popup_->grab());
+        exitOpacity_ = new QGraphicsOpacityEffect{exit_};
+        exit_->setGraphicsEffect(exitOpacity_);
+        connect(this, &QObject::destroyed, exit_, &QObject::deleteLater);
+        motion_.setDuration(duration);
+        motion_.setEasingCurve(::Animation::getEasing(::Animation::EasingType::Accelerate));
+        render_motion(0.);
+        exit_->show();
+        motion_.start();
+    }
+
     void resizeEvent(QResizeEvent* event) override
     {
         AutoSuggestBox::resizeEvent(event);
@@ -325,6 +466,13 @@ private:
         AutoSuggestBox::keyPressEvent(event);
     }
 
+    QVariantAnimation         motion_{this};
+    QPointer<Flyout>          popup_;
+    QPointer<QLabel>          exit_;
+    QGraphicsOpacityEffect*   exitOpacity_{};
+    qreal                     exitStart_{};
+    int                       offset_{};
+    bool                      dismissed_{};
     QStandardItemModel* const model_{new QStandardItemModel{this}};
     QString                   query_;
     QVariant                  preview_;
@@ -475,6 +623,21 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
 
     workspace_.setObjectName(QStringLiteral("workspaceCanvas"));
     navigation_.setObjectName(QStringLiteral("workspaceNavigation"));
+    indicator_.setObjectName(QStringLiteral("routeSelectionIndicator"));
+    indicator_.setFixedSize(3, 20);
+    indicator_.setAttribute(Qt::WA_TransparentForMouseEvents);
+    indicator_.hide();
+    slide_.setObjectName(QStringLiteral("routeSelectionMotion"));
+    slide_.setEasingCurve(Animation::getEasing(Animation::EasingType::Decelerate));
+    slide_.setStartValue(0.0);
+    slide_.setEndValue(1.0);
+    connect(&slide_, &QVariantAnimation::valueChanged, this,
+            [this](const QVariant& value) { render_transition(value.toReal()); });
+    pageOpacity_ = new QGraphicsOpacityEffect{&pages_};
+    pageOpacity_->setEnabled(false);
+    pages_.setGraphicsEffect(pageOpacity_);
+    connect(&fluent::MotionPolicy::instance(), &fluent::MotionPolicy::modeChanged, this,
+            [this] { position_indicator(false); });
     auto* nav{new QVBoxLayout{&navigation_}};
     nav->setContentsMargins(12, 18, 12, 16);
     nav->setSpacing(6);
@@ -488,6 +651,17 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
     {
         button->setProperty("toneferryRoute", true);
         button->setCheckable(true);
+        /* en: Animate the fill behind the row, leaving the icon, focus ring and input target intact.
+           zh_CN: 仅过渡行后方的底色层，图标、焦点框和输入目标保持不变。 */
+        auto* fill{new QFrame{&navigation_}};
+        fill->setObjectName(QStringLiteral("routeSelectionFill"));
+        fill->setAttribute(Qt::WA_TransparentForMouseEvents);
+        fill->lower();
+        fill->hide();
+        auto* opacity{new QGraphicsOpacityEffect{fill}};
+        opacity->setOpacity(0.0);
+        fill->setGraphicsEffect(opacity);
+        fills_.push_back({button, fill, opacity});
         /* en: Auto-exclusive buttons share one Tab stop. Let the current route own selection
            so each visible destination remains independently reachable by keyboard.
            zh_CN: 自动互斥按钮共用一个 Tab 停靠点。由当前路由决定选中状态，让每个可见入口都能独立聚焦。 */
@@ -506,6 +680,7 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
     nav->addWidget(&navSourceSettings_);
     for (auto* button : navigation_.findChildren<QPushButton*>())
     {
+        button->installEventFilter(this);
         button->setAccessibleName(button->text());
         button->setToolTip(button->text());
         button->setIconSize({20, 20});
@@ -533,6 +708,7 @@ void WorkspaceView::resize_navigation(int width)
     const bool compact{width < 1200};
     if (compact != navHome_.text().isEmpty())
     {
+        position_indicator(false);
         navigation_.setMinimumWidth(compact ? 64 : 0);
         navigation_.setMaximumWidth(compact ? 64 : QWIDGETSIZE_MAX);
         for (auto* button : navigation_.findChildren<QPushButton*>())
@@ -541,6 +717,88 @@ void WorkspaceView::resize_navigation(int width)
             button->setText(compact ? QString{} : button->accessibleName());
         }
     }
+}
+
+bool WorkspaceView::eventFilter(QObject* watched, QEvent* event)
+{
+    if (event->type() == QEvent::KeyPress)
+    {
+        const auto* key{static_cast<QKeyEvent*>(event)};
+        if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) &&
+            (key->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier)
+        {
+            if (!key->isAutoRepeat())
+                static_cast<QPushButton*>(watched)->click();
+            return true;
+        }
+    }
+    if (watched == selected_)
+    {
+        switch (event->type())
+        {
+        case QEvent::Move:
+        case QEvent::Resize:
+        case QEvent::FontChange:
+        case QEvent::Show:
+        case QEvent::Hide:
+            position_indicator(false);
+            break;
+        default:
+            break;
+        }
+    }
+    return false;
+}
+
+void WorkspaceView::position_indicator(bool animate)
+{
+    /* en: Stop at the displayed position before retargeting. Old coordinates expire on reflow.
+       zh_CN: 改换目标前停在当前显示位置。重排后旧坐标失效。 */
+    slide_.stop();
+    pageOpacity_->setEnabled(false);
+    if (!selected_ || !selected_->isVisible())
+    {
+        indicator_.hide();
+        for (const auto& fill : fills_)
+            fill.layer_->hide();
+        return;
+    }
+    for (auto& fill : fills_)
+    {
+        fill.from_ = fill.opacity_->opacity();
+        fill.layer_->setGeometry(fill.button_->geometry());
+    }
+    const auto row{selected_->geometry()};
+    origin_      = indicator_.pos();
+    destination_ = QPoint{row.left() + 3, row.center().y() - indicator_.rect().center().y()};
+    const int duration{fluent::MotionPolicy::instance().resolvedDuration(Animation::Duration::Fast,
+                                                                         animate && indicator_.isVisible())};
+    if (duration == 0 || origin_ == destination_)
+    {
+        render_transition(1.0);
+        indicator_.show();
+        return;
+    }
+    slide_.setDuration(duration);
+    render_transition(0.0);
+    slide_.start();
+}
+
+void WorkspaceView::render_transition(qreal progress)
+{
+    /* en: A single clock drives all visual changes. Navigation has already committed; no
+       completion callback can activate a stale page. Keep focused content fully legible.
+       zh_CN: 同一时钟驱动所有视觉变化。路由已经提交，不由结束回调激活旧页面。聚焦内容保持清晰。 */
+    indicator_.move(origin_ + (destination_ - origin_) * progress);
+    for (const auto& fill : fills_)
+    {
+        const qreal opacity{std::lerp(fill.from_, fill.button_ == selected_ ? 1.0 : 0.0, progress)};
+        fill.opacity_->setOpacity(opacity);
+        fill.layer_->setVisible(opacity > 0 && fill.button_->isVisible());
+    }
+    pageOpacity_->setOpacity(0.8 + 0.2 * progress);
+    pageOpacity_->setEnabled(progress < 1.0 && appearance_.theme_ != domain::AppearanceTheme::HighContrast &&
+                             !appearance_.accessibilityMode_ && !pages_.isAncestorOf(QApplication::focusWidget()));
 }
 
 void WorkspaceView::refresh_navigation()
@@ -558,6 +816,17 @@ void WorkspaceView::refresh_navigation()
     navSettings_.setChecked(active == settingsPage_);
     navQueue_.setVisible(pages_.isTabVisible(pages_.indexOf(queueSection_)));
     navFavorites_.setVisible(pages_.isTabVisible(pages_.indexOf(libraryPage_)));
+    /* en: Only committed page changes move the marker. Focus and data refreshes leave a running slide alone.
+       zh_CN: 仅已生效的页面切换移动指示条。焦点变化和数据刷新不打断滑动。 */
+    for (auto* button : {&navHome_, &navQueue_, &navFavorites_, &navSettings_})
+    {
+        if (button->isChecked() && selected_ != button)
+        {
+            selected_ = button;
+            position_indicator(true);
+            break;
+        }
+    }
 }
 
 } /* namespace */

@@ -2,6 +2,19 @@
 
 2026-12-21，TF-P002，稿件与代码审查基线 `7f05881`。按 [02 行为契约](../../docs/02-UI设计文档.md) 和 [页面稿](../../design/toneferry-page-set-v1.md) 对照。目前已取得首页故障态、测试包空库态与长曲名播放态，UX-01 保持进行中。
 
+## 第八批第二轮交互复验
+
+2026-12-21，Clang Release，英文离屏。对照 `49ebd4c`，在 `8030dfe` 复跑以下命令。5 项 5847 条断言通过。首页 960×600、200% 回顶后两个操作完整可见。搜索、队列在入场 75 ms 取帧，另验同名结果高亮和播放态。离屏截图不证明原生帧率或读屏效果。
+
+```sh
+d="$PWD/build/ux-motion/after"
+mkdir -p "$d"
+QT_QPA_PLATFORM=offscreen QT_STYLE_OVERRIDE=Fusion \
+TONEFERRY_TEST_QUEUE_CAPTURE="$d/queue.png" TONEFERRY_TEST_SEARCH_CAPTURE="$d/search" \
+TONEFERRY_TEST_BREAKPOINT_CAPTURE="$d/home" build/release/toneferry_desktop_local_playback_tests \
+  'UI-14 keeps navigation*,UI-14 home keeps*,fullscreen queue panel*,desktop search refreshes*,UI-18 preserves*'
+```
+
 ## 已采集的生产 Qt 窗口
 
 在仓库根运行，参数可指向其他工作树已有的 Release 文件。
@@ -95,3 +108,34 @@ TF-P002 对照 [搜索下拉](../../design/svg/toneferry-search-dropdown-v1.svg)
 
 - 稿件四列主题、浅色选中。实图两列，跟随系统选中，浅色显示。字号、动画效果 On、跟随系统复选框及无障碍模式 Off 均可辨认。动效采用本地切片规定的正向开关。当前帧无曲目播放，稿件的播放态与强调色编辑不在本次验收范围。
 - 窄窗已滚动，顶部看不到外观分类选中项和主题标题，第一排主题边框部分移出视口。另查 `settings-category-Appearance.png`，该帧为 960×752，分类选中和主题组完整。用户在窄窗查看下方开关时缺少当前分类提示。UX-01 待复验同尺寸首次进入、Tab 到底再 Shift+Tab 返回分类时，焦点与选中项能否完整回到视口。仅凭两张不同高度的静帧无法判定焦点丢失。
+
+### UX-01 · 外观分类键盘回访（第七批）
+
+2026-12-21，`ed5fc07` 与第五批桌面生产源码相同。单独编译修改后的组件用例时 Clang 在读取模块时崩溃，改用第五批已有组件二进制和临时 Qt 探针。Qt offscreen、Fusion、英文浅色、字号 100%。在 `desktop settings categories expose keyboard focus and accessible selection` 的默认字号分支，Ctrl+, 打开设置，首次抓取 Appearance 分类时将窗口调整为 960×600。三次取帧均确认该尺寸。此路径覆盖打开后缩窗，未覆盖在窄窗内首次打开。
+
+1. 记录当前 Appearance 按钮，再用 QTest 对当前焦点控件连续发送 Tab，直到 `settingsAccessibilityMode` 获焦。随后发送 Shift+Tab 直到原按钮获焦。按键间隔 60 ms，每站等 300 ms 取帧。
+2. 起点、11 次 Tab 后、11 次 Shift+Tab 后，目标控件的 `hasFocus()` 均为真，`visibleRegion().boundingRect() == rect()` 均成立，Appearance 始终选中。下滚后分类移出视口，返回后分类选中标记、文字和 Theme 标题重新可见。未复现返回时焦点控件被裁切。
+3. 该用例原有 371 条断言通过。以上三站为额外探针观测，不计入断言数。原生键盘和读屏仍待复验。
+
+### UX-02／03／04 · 第八批首轮
+
+2026-12-21，从 `80971d6` 的本地主窗口出发，参照 [shell-v1](../../design/svg/toneferry-shell-v1.svg) 和 [02 侧栏交互](../../docs/02-UI设计文档.md#侧栏选中动效)。Qt offscreen、Fusion、英文，Clang Release 和 Fluent-Qt 1.13.4-2。下列结果只覆盖这次变更的交互。
+
+| 位置 | 改前 | 改后与证据 |
+|---|---|---|
+| 侧栏 | 左边框跟随 checked 瞬时跳变。新增测试在两个宽度均找不到滑动条 | 选中状态同步生效。通过 45 ms 中间帧验证位置和两行底色，未完成时点击设置，从当前位置重新起步。禁用动画、跨断点和字号变化时直接对齐 |
+| 首页 | 只入队后 Open queue 与 Play sample 同时使用强调色，新增断言失败 | 只强调 Open queue，实际开始播放后样例恢复强调。既有按钮和 Tab 顺序不变 |
+| 底栏 | 换曲直接刷新标题 | 首曲直接显示，换曲仅标题淡入。外部媒体命令切歌时检查焦点仍在搜索框，禁用后结束当前动画且下次切换不再启动 |
+
+在仓库根复验，截图写入本地构建目录。导航文件名中的宽度为初始宽度，主题 1／2／3 分别对应浅色、深色和高对比。home、mid、settings 为 100% 字号起始、45 ms 以及改选终态。large 为切换到另一宽度后的 200% 字号。检查三主题时应区分焦点底色与实际选中条。
+
+```sh
+mkdir -p build/ux-eight/after
+export QT_QPA_PLATFORM=offscreen QT_STYLE_OVERRIDE=Fusion
+TONEFERRY_TEST_MOTION_CAPTURE="$PWD/build/ux-eight/after/motion" \
+    build/release/toneferry_desktop_local_playback_tests 'UI-14 route indicator*,desktop routes share*,external media commands*'
+TONEFERRY_TEST_BREAKPOINT_CAPTURE="$PWD/build/ux-eight/after/home" \
+    build/release/toneferry_desktop_local_playback_tests 'UI-14 keeps navigation*,UI-14 home keeps*'
+```
+
+待验项包括原生键盘和读屏、中文界面、实际帧耗时及连续换曲的动态取证。960×600、200% 字号下首页空库引导占用较多纵向空间，后续 UX-04 对照初始滚动位置和主操作可达性，不以静帧推断按钮不可达。

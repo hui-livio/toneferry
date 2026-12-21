@@ -2,12 +2,14 @@ module;
 
 #include <QApplication>
 #include <QComboBox>
+#include <QEvent>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QStringListModel>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <FluentQt/components/basicinput/Button.h>
 #include <FluentQt/components/collections/ListView.h>
@@ -51,7 +53,8 @@ public:
         home->setSizeConstraint(QLayout::SetMinimumSize);
         home->setContentsMargins(28, 22, 28, 22);
         home->setSpacing(16);
-        home->addWidget(section_title(text("Home"), homeContent, true));
+        pageTitle_ = section_title(text("Home"), homeContent, true);
+        home->addWidget(pageTitle_);
         auto* hero{card(homeContent)};
         auto* heroRow{new QHBoxLayout{hero}};
         heroRow->setContentsMargins(24, 22, 24, 22);
@@ -77,14 +80,16 @@ public:
         heroActions->addStretch(1);
         intro->addLayout(heroActions);
         accent_button(homeAction_);
+        accent_button(playSample_);
 
-        auto* heroArtwork{new QLabel{hero}};
-        heroArtwork->setPixmap(QPixmap{QStringLiteral(":/toneferry/assets/branding/toneferry-icon-preview.png")}.scaled(
-            96, 96, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-        heroArtwork->setAlignment(Qt::AlignCenter);
-        heroArtwork->setProperty("toneferryHeroArtwork", true);
-        heroArtwork->setFixedSize(144, 144);
-        heroRow->addWidget(heroArtwork);
+        heroArtwork_ = new QLabel{hero};
+        heroArtwork_->setPixmap(
+            QPixmap{QStringLiteral(":/toneferry/assets/branding/toneferry-icon-preview.png")}.scaled(
+                96, 96, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        heroArtwork_->setAlignment(Qt::AlignCenter);
+        heroArtwork_->setProperty("toneferryHeroArtwork", true);
+        heroArtwork_->setFixedSize(144, 144);
+        heroRow->addWidget(heroArtwork_);
         home->addWidget(hero);
         homeAction_.setObjectName(QStringLiteral("homePrimaryAction"));
         homeAction_.hide();
@@ -138,6 +143,8 @@ public:
         fontScaleStatus_.setFocusPolicy(Qt::ClickFocus);
         fontScaleStatus_.hide();
         home->addStretch();
+        scroll_ = scroll;
+        scroll->viewport()->installEventFilter(this);
     }
 
     void show_recent(const HomeViewModel& model) override
@@ -157,7 +164,6 @@ public:
 
     void render(HomeAction mode, const QString& title, bool pending) override
     {
-        homeMode_ = mode;
         heroKicker_.setText(title.isNull() ? text("YOUR LOCAL MUSIC") : text("CURRENT QUEUE"));
         /* en: Keep the introduction wrappable. A filename must not push actions down by growing
            the card indefinitely. Fluent elides the visible line and retains the full text for hover.
@@ -176,7 +182,14 @@ public:
                                 : text("Open a FLAC file or try the bundled sample. No internet required."));
 
         homeAction_.setEnabled(!pending);
-        homeAction_.setVisible(mode != HomeAction::OpenFile);
+        /* en: Keep one accent when a queue or source action takes precedence.
+           Restyle the existing sample button to preserve keyboard focus and tab order.
+           zh_CN: 队列或音源操作优先时只保留一个强调按钮。沿用样例按钮以保留键盘焦点和 Tab 顺序。 */
+        const bool samplePrimary{mode == HomeAction::OpenFile};
+        if (samplePrimary != (homeMode_ == HomeAction::OpenFile))
+            accent_button(playSample_, samplePrimary);
+        homeMode_ = mode;
+        homeAction_.setVisible(!samplePrimary);
         switch (mode)
         {
         case HomeAction::ContinueSaved:
@@ -200,6 +213,39 @@ public:
     }
 
 private:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (event->type() == QEvent::Resize)
+        {
+            /* en: Measure the viewport after the persistent player has taken its share. In a short
+               viewport, keep the action row above the fold by dropping duplicate branding and
+               using a smaller Fluent heading role that still follows the global font scale.
+               zh_CN: 按常驻播放栏布局后的实际视口判断。空间不足时收起重复的页名与品牌图，
+               切换到仍跟随全局字号的 Fluent 副标题，让首屏能显示操作行。 */
+            constexpr int kFullHeaderHeight{320};
+            const bool    compact{static_cast<QWidget*>(watched)->height() < kFullHeaderHeight};
+            if (compact != pageTitle_->isHidden())
+            {
+                pageTitle_->setVisible(!compact);
+                heroArtwork_->setVisible(!compact);
+                heroTitle_.setFluentTypography(compact ? Typography::FontRole::Subtitle
+                                                       : Typography::FontRole::TitleLarge);
+            }
+            /* en: Reflow can move an already focused action without emitting focusChanged.
+               Check the current focus after the viewport has applied its new layout.
+               zh_CN: 重排可能移动已聚焦的操作而不触发焦点变化。等视口应用新布局后再检查当前焦点。 */
+            QTimer::singleShot(0, scroll_, [scroll = scroll_] {
+                auto* focus{QApplication::focusWidget()};
+                if (focus && scroll->widget()->isAncestorOf(focus))
+                    scroll->ensureWidgetVisible(focus, 0, 8);
+            });
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+    QScrollArea*                  scroll_{};
+    QLabel*                       pageTitle_{};
+    QLabel*                       heroArtwork_{};
     HomeAction                    homeMode_{HomeAction::OpenFile};
     fluent::basicinput::Button    homeAction_{&page_};
     QLabel                        heroKicker_{&page_};

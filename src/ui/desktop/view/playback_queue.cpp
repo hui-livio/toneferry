@@ -4,6 +4,7 @@ module;
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFrame>
+#include <QGraphicsOpacityEffect>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
@@ -14,8 +15,11 @@ module;
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QVariantAnimation>
 #include <FluentQt/components/basicinput/Button.h>
+#include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/scrolling/ScrollBar.h>
+#include <FluentQt/design/Animation.h>
 
 module ToneFerry.UI.Desktop.QueuePage;
 
@@ -80,6 +84,9 @@ public:
 
 private:
     void setup_stage_queue();
+    void render_motion(double progress);
+    void settle_motion();
+    bool eventFilter(QObject* target, QEvent* event) override;
     void show_queue_error(const domain::ServiceError& error);
     void show_options();
     void render_queue_rows(QListWidget& list, std::optional<domain::QueueItemId> selected);
@@ -98,6 +105,12 @@ private:
     QLabel      queueStatus_{&host_.owner_};
     QShortcut   queueShortcut_{QKeySequence{Qt::CTRL | Qt::Key_L}, &host_.owner_};
     QFrame      stageQueue_{&host_.stage_};
+
+    QLabel                  queueExit_{&host_.stage_};
+    QGraphicsOpacityEffect* queueOpacity_{new QGraphicsOpacityEffect{&stageQueue_}};
+    QGraphicsOpacityEffect* exitOpacity_{new QGraphicsOpacityEffect{&queueExit_}};
+    QVariantAnimation       motion_{&stageQueue_};
+
     QLabel      stageQueueCount_{text("Queue (0)"), &stageQueue_};
     QLabel      stageQueueEmpty_{text("Queue is empty."), &stageQueue_};
     ShellButton closeStageQueue_{text("Close queue"), &stageQueue_};
@@ -304,6 +317,19 @@ void QueueView::setup_stage_queue()
     stageQueue_.setAccessibleName(text("Playback queue panel"));
     stageQueue_.setFrameShape(QFrame::StyledPanel);
     stageQueue_.setMinimumWidth(240);
+    stageQueue_.setGraphicsEffect(queueOpacity_);
+    queueOpacity_->setOpacity(1.0);
+    queueOpacity_->setEnabled(false);
+    queueExit_.setObjectName(QStringLiteral("fullscreenQueueExit"));
+    queueExit_.setAttribute(Qt::WA_TransparentForMouseEvents);
+    queueExit_.setGraphicsEffect(exitOpacity_);
+    queueExit_.hide();
+    host_.stage_.installEventFilter(this);
+    motion_.setObjectName(QStringLiteral("fullscreenQueueMotion"));
+    connect(&motion_, &QVariantAnimation::valueChanged, this,
+            [this](const QVariant& value) { render_motion(value.toDouble()); });
+    connect(&motion_, &QVariantAnimation::finished, this, &QueueView::settle_motion);
+    connect(&fluent::MotionPolicy::instance(), &fluent::MotionPolicy::modeChanged, this, &QueueView::settle_motion);
     closeStageQueue_.setObjectName(QStringLiteral("closeFullscreenQueue"));
     stageQueueList_.setObjectName(QStringLiteral("fullscreenQueueList"));
     stageQueueList_.setAccessibleName(text("Playback queue"));
@@ -393,13 +419,63 @@ void QueueView::focus_stage_queue()
         closeStageQueue_.setFocus();
 }
 
+bool QueueView::eventFilter(QObject* target, QEvent* event)
+{
+    if (target == &host_.stage_ && (event->type() == QEvent::Resize || event->type() == QEvent::Hide))
+        settle_motion();
+    return QWidget::eventFilter(target, event);
+}
+
+void QueueView::render_motion(double progress)
+{
+    const bool entering{!stageQueue_.isHidden()};
+    QWidget&   panel{entering ? static_cast<QWidget&>(stageQueue_) : queueExit_};
+    auto*      opacity{entering ? queueOpacity_ : exitOpacity_};
+    opacity->setOpacity(progress);
+    /* en: Recompute from the stage edge so layout passes never accumulate offsets.
+     * zh_CN: 每帧按舞台右边缘重新定位，避免布局重排累积偏移。 */
+    const int edge{panel.parentWidget()->contentsRect().right() + 1};
+    panel.move(edge - panel.width() + qRound(12 * (1 - progress)), panel.y());
+}
+
+void QueueView::settle_motion()
+{
+    motion_.stop();
+    queueExit_.hide();
+    queueExit_.clear();
+    if (queueOpacity_->isEnabled())
+    {
+        if (!stageQueue_.isHidden())
+            render_motion(1.0);
+        queueOpacity_->setEnabled(false);
+    }
+}
+
 void QueueView::show_stage_queue(bool visible, bool restoreFocus)
 {
+    if (!visible && !restoreFocus)
+        settle_motion();
     if (host_.closing_ || stageQueue_.isHidden() != visible ||
         (visible && (!host_.stage_.isVisible() || !host_.openQueue_.isEnabled())))
         return;
-    /* en: Only one auxiliary panel is open. Showing the drawer changes focus, never the queue or playback.
-       zh_CN: 同时只打开一个辅助面板；显示队列浮层只改焦点，不改队列或播放。 */
+
+    /* en: Reverse from the current frame. On close, immediately remove the real list from focus,
+     * hit testing and accessibility. Only a noninteractive image may outlive it for the exit.
+     * zh_CN: 从当前帧反向过渡。关闭时立即让真实列表退出焦点、命中与无障碍树的可见范围，
+     * 退场期间只保留不可交互的图像。 */
+    const double from{motion_.state() == QAbstractAnimation::Stopped ? (visible ? 0.0 : 1.0)
+                                                                     : motion_.currentValue().toDouble()};
+    settle_motion();
+    const int duration{fluent::MotionPolicy::instance().resolvedDuration(
+        visible ? Animation::Duration::Fast : 100, (visible || restoreFocus) && !QAccessible::isActive())};
+    if (!visible && duration && from > 0.0)
+    {
+        queueExit_.setParent(stageQueue_.parentWidget());
+        queueExit_.setGeometry(stageQueue_.geometry());
+        queueExit_.setPixmap(stageQueue_.grab());
+        queueExit_.show();
+        queueExit_.raise();
+    }
     host_.queueOverlay_(visible);
     stageQueue_.setVisible(visible);
     if (visible)
@@ -409,6 +485,18 @@ void QueueView::show_stage_queue(bool visible, bool restoreFocus)
     }
     else if (restoreFocus)
         host_.openQueue_.setFocus();
+
+    const double to{visible ? 1.0 : 0.0};
+    if (!duration || from == to)
+        return;
+    motion_.setDuration(duration);
+    motion_.setEasingCurve(
+        Animation::getEasing(visible ? Animation::EasingType::Decelerate : Animation::EasingType::Accelerate));
+    motion_.setStartValue(from);
+    motion_.setEndValue(to);
+    queueOpacity_->setEnabled(visible);
+    render_motion(from);
+    motion_.start();
 }
 
 void QueueView::update_stage_queue_actions()

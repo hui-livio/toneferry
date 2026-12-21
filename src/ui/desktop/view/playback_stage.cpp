@@ -552,8 +552,12 @@ void StageView::show_stage_source(bool visible, bool restoreFocus)
 {
     if (stageSource_.isHidden() != visible)
         return;
-    if (visible && lyricsSettingsPanel_.isVisible())
-        close_lyrics_settings();
+    if (visible)
+    {
+        host_.showStageQueue_(false, false);
+        if (lyricsSettingsPanel_.isVisible())
+            close_lyrics_settings();
+    }
     stageSource_.setVisible(visible);
     stageLyrics_.setEnabled(!visible);
     if (visible)

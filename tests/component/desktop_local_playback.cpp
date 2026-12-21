@@ -47,6 +47,7 @@
 #include <FluentQt/components/layout/Card.h>
 #include <FluentQt/components/layout/Divider.h>
 #include <FluentQt/components/layout/SettingGroup.h>
+#include <FluentQt/components/status_info/ToolTip.h>
 #include <FluentQt/components/textfields/Label.h>
 #include <cerrno>
 #include <csignal>
@@ -852,11 +853,25 @@ TEST_CASE("external media commands update both playback views through one UI pum
     REQUIRE(wait_for([&] { return deliveries && volume->value() == 25 && mute->isChecked(); }));
     CHECK(search->hasFocus());
     CHECK(device.starts_ == 0);
+    auto* fade{title->findChild<QAbstractAnimation*>("playbackTitleFade")};
+    REQUIRE(fade);
+    auto* opacity{qobject_cast<QGraphicsOpacityEffect*>(title->graphicsEffect())};
+    REQUIRE(opacity);
+    unsigned   fadeStarts{};
+    QObject    observer;
+    const auto connection{QObject::connect(fade, &QAbstractAnimation::stateChanged, &observer,
+                                           [&](QAbstractAnimation::State current, QAbstractAnimation::State previous) {
+                                               if (current == QAbstractAnimation::Running &&
+                                                   previous == QAbstractAnimation::Stopped)
+                                                   ++fadeStarts;
+                                           })};
     REQUIRE(shell.open_files({first, second}));
     REQUIRE(wait_for([&] { return snapshot.state_ == Playing && snapshot.queue_.canNext_; }));
     REQUIRE(observed);
     const auto original{observed};
     CHECK(title->text() == QStringLiteral("first.flac"));
+    CHECK(fadeStarts == 0);
+    CHECK_FALSE(opacity->isEnabled());
     REQUIRE(device.starts_ == 1);
     expand->click();
     back->setFocus();
@@ -892,11 +907,25 @@ TEST_CASE("external media commands update both playback views through one UI pum
     CHECK(title->text() == QStringLiteral("second.flac"));
     search->setFocus();
     REQUIRE(wait_for([&] { return search->hasFocus(); }));
+    const auto priorFades{fadeStarts};
     REQUIRE(session.previous());
     shell.media_command_accepted(false);
     REQUIRE(wait_for([&] { return snapshot.state_ == Playing && observed == original; }));
     CHECK(title->text() == QStringLiteral("first.flac"));
     CHECK(search->hasFocus());
+    REQUIRE(fadeStarts == priorFades + 1);
+    CHECK(fade->duration() == 150);
+    fluent::MotionPolicy::instance().setMode(fluent::MotionPolicy::Mode::Disabled);
+    CHECK(fade->state() == QAbstractAnimation::Stopped);
+    CHECK_FALSE(opacity->isEnabled());
+    CHECK(opacity->opacity() == 1.0);
+    REQUIRE(session.next());
+    shell.media_command_accepted(false);
+    REQUIRE(wait_for([&] { return snapshot.state_ == Playing && title->text() == QStringLiteral("second.flac"); }));
+    CHECK(fadeStarts == priorFades + 1);
+    CHECK(search->hasFocus());
+    QObject::disconnect(connection);
+    fluent::MotionPolicy::instance().setMode(fluent::MotionPolicy::Mode::Full);
     REQUIRE(shell.open_files({second}));
     REQUIRE(session.stop());
     shell.media_command_accepted(true);
@@ -1502,6 +1531,132 @@ TEST_CASE("UI-14 home keeps a long title accessible on one line", "[desktop-full
     REQUIRE(shell.shutdown());
 }
 
+TEST_CASE("UI-14 route indicator follows activation and retargets in flight", "[desktop-fullscreen-controls]")
+{
+    using Mode = fluent::MotionPolicy::Mode;
+    auto&     policy{fluent::MotionPolicy::instance()};
+    const int width{GENERATE(960, 1280)};
+    using Theme = domain::AppearanceTheme;
+    const auto theme{GENERATE(Theme::Light, Theme::Dark, Theme::HighContrast)};
+    CAPTURE(width, theme);
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const fixture::FixtureKey  key{1};
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
+                                       std::make_unique<RecordingOutput>(), profile.path().toStdString()};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    window->resize(width, 600);
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    auto* menu{window->findChild<QMenu*>("themeMenu")};
+    REQUIRE(menu);
+    menu->actions().at(static_cast<int>(theme))->trigger();
+    REQUIRE(wait_for([&] { return session.appearance() && session.appearance()->theme_ == theme; }));
+    auto* nav{window->findChild<QFrame*>("workspaceNavigation")};
+    auto* pages{window->findChild<QTabWidget*>("localRoutes")};
+    REQUIRE((nav && pages));
+    const auto links{nav->findChildren<QPushButton*>()};
+    REQUIRE(links.size() == 5);
+    auto* home{links.at(0)};
+    auto* queue{links.at(1)};
+    auto* settings{links.at(3)};
+    auto* marker{nav->findChild<QWidget*>("routeSelectionIndicator")};
+    auto* motion{nav->findChild<QAbstractAnimation*>("routeSelectionMotion")};
+    REQUIRE((marker && motion));
+    const auto y{[&] { return marker->geometry().center().y(); }};
+    const auto aligned{[&](QPushButton* link) {
+        return link->isChecked() && marker->isVisible() && std::abs(y() - link->geometry().center().y()) <= 1 &&
+               std::ranges::count_if(links, [](auto* button) { return button->isChecked(); }) == 1;
+    }};
+    const auto capture{[&](const QString& name) {
+        if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_MOTION_CAPTURE")}; !path.isEmpty())
+            REQUIRE(nav->grab().save(
+                QStringLiteral("%1-%2-%3-%4.png").arg(path).arg(width).arg(static_cast<int>(theme)).arg(name)));
+    }};
+    REQUIRE(policy.mode() == Mode::Full);
+    REQUIRE(wait_for([&] { return aligned(home); }));
+    CHECK(marker->testAttribute(Qt::WA_TransparentForMouseEvents));
+    home->setFocus();
+    QTest::keyClick(home, Qt::Key_Tab);
+    REQUIRE(queue->hasFocus());
+    CHECK(aligned(home));
+    capture("home");
+    QTest::mousePress(queue, Qt::LeftButton);
+    QTest::mouseRelease(queue, Qt::LeftButton, Qt::NoModifier, QPoint{-2, -2});
+    CHECK(aligned(home));
+    CHECK(motion->state() == QAbstractAnimation::Stopped);
+    QTest::keyClick(queue, Qt::Key_Return);
+    REQUIRE(pages->currentIndex() == 1);
+    REQUIRE(queue->isChecked());
+    REQUIRE(motion->state() == QAbstractAnimation::Running);
+    REQUIRE(motion->duration() == 150);
+    /* en: Drive the animation clock directly so a slow runner cannot miss the intermediate frame.
+     * zh_CN: 直接推进动画时钟，避免运行环境较慢时错过中间帧。 */
+    motion->setCurrentTime(45);
+    const int midway{y()};
+    CHECK(midway > home->geometry().center().y());
+    CHECK(midway < queue->geometry().center().y());
+    const auto fills{nav->findChildren<QFrame*>("routeSelectionFill")};
+    CHECK(std::ranges::count_if(fills, [](const auto* layer) {
+              const auto* effect{qobject_cast<QGraphicsOpacityEffect*>(layer->graphicsEffect())};
+              return layer->isVisible() && effect && effect->opacity() > 0 && effect->opacity() < 1;
+          }) == 2);
+    REQUIRE(pages->graphicsEffect());
+    if (theme == Theme::HighContrast)
+        CHECK_FALSE(pages->graphicsEffect()->isEnabled());
+    capture("mid");
+    QTest::mouseClick(settings, Qt::LeftButton);
+    REQUIRE(settings->isChecked());
+    CHECK(y() == midway);
+    REQUIRE(motion->state() == QAbstractAnimation::Running);
+    motion->setCurrentTime(motion->duration());
+    CHECK(aligned(settings));
+    CHECK_FALSE(pages->graphicsEffect()->isEnabled());
+    CHECK(std::ranges::count_if(fills, [](const auto* layer) { return layer->isVisible(); }) == 1);
+    capture("settings");
+    settings->click();
+    CHECK(motion->state() == QAbstractAnimation::Stopped);
+    home->setFocus();
+    QTest::keyClick(home, Qt::Key_Space);
+    REQUIRE(home->isChecked());
+    REQUIRE(motion->state() == QAbstractAnimation::Running);
+    policy.setMode(Mode::Disabled);
+    CHECK(motion->state() == QAbstractAnimation::Stopped);
+    CHECK(aligned(home));
+    queue->click();
+    CHECK(aligned(queue));
+    CHECK(motion->state() == QAbstractAnimation::Stopped);
+    policy.setMode(Mode::Full);
+    QTest::keyClick(window, Qt::Key_Comma, Qt::ControlModifier);
+    REQUIRE(settings->isChecked());
+    window->resize(width == 960 ? 1280 : 960, 600);
+    QApplication::processEvents();
+    CHECK(aligned(settings));
+    CHECK(motion->state() == QAbstractAnimation::Stopped);
+    home->click();
+    auto* scale{window->findChild<QComboBox*>("fontScale")};
+    REQUIRE(scale);
+    scale->setFocus();
+    QTest::keyClick(scale, Qt::Key_End);
+    /* en: Font persistence may finish before the expanded rail receives its new size hint.
+       zh_CN: 字号保存完成时，展开侧栏可能尚未按新的尺寸提示完成重排。 */
+    REQUIRE(wait_for([&] {
+        const auto* source{links.back()};
+        return session.font_scale() == 200 && scale->isEnabled() && aligned(home) &&
+               (source->text().isEmpty() || source->width() >= source->minimumSizeHint().width());
+    }));
+    CHECK(motion->state() == QAbstractAnimation::Stopped);
+    capture("large");
+    QTest::mouseClick(queue, Qt::LeftButton);
+    REQUIRE(wait_for([&] { return aligned(queue) && motion->state() == QAbstractAnimation::Stopped; }));
+    CHECK_FALSE(pages->graphicsEffect()->isEnabled());
+    REQUIRE(shell.shutdown());
+}
+
 TEST_CASE("UI-14 keeps navigation and inline volume usable across desktop breakpoints", "[desktop-fullscreen-controls]")
 {
     const QTemporaryDir profile;
@@ -1576,6 +1731,21 @@ TEST_CASE("UI-14 keeps navigation and inline volume usable across desktop breakp
             CAPTURE(percent, width, size.height());
             window->resize(size);
             QApplication::processEvents();
+            if (size == QSize{960, 600})
+            {
+                auto* home{window->findChild<QWidget*>("homeContent")};
+                REQUIRE(home);
+                auto* scroll{qobject_cast<QScrollArea*>(home->parentWidget()->parentWidget())};
+                REQUIRE(scroll);
+                scroll->verticalScrollBar()->setValue(0);
+                QApplication::processEvents();
+                for (const auto* name : {"playSample", "openLocalFile"})
+                {
+                    auto* action{home->findChild<QPushButton*>(name)};
+                    REQUIRE(action);
+                    CHECK(action->visibleRegion().boundingRect() == action->rect());
+                }
+            }
             if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_BREAKPOINT_CAPTURE")}; !path.isEmpty())
             {
                 const auto suffix{size.height() == 600 ? QString{} : QStringLiteral("x%1").arg(size.height())};
@@ -1731,11 +1901,16 @@ TEST_CASE("UI-18 preserves inline volume and mute across fullscreen transitions"
         const auto position{state.positionMs_};
         device.consume_ = 4800;
         REQUIRE(wait_for([&] { return state.positionMs_ > position; }));
+        auto* bubble{volume->findChild<fluent::status_info::ToolTip*>("volumePreview")};
+        REQUIRE(bubble);
+        CHECK(bubble->isVisible());
+        CHECK(bubble->text() == QString::number(preview) + "%");
         CHECK(volume->sliderPosition() == preview);
         CHECK(state.options_.volume_ == committed);
         CHECK(device.gain_ == committed);
         CHECK_FALSE(state.queue_.pending_);
         QTest::mouseRelease(volume, Qt::LeftButton, Qt::NoModifier, {to, y});
+        CHECK_FALSE(bubble->isVisible());
         const auto expected{static_cast<float>(preview) / 100.0F};
         REQUIRE(wait_for([&] {
             return volume->isEnabled() && volume->value() == preview && state.options_.volume_ == expected &&
@@ -2064,6 +2239,36 @@ TEST_CASE("fullscreen queue panel shares committed rows and separates focus from
     CHECK_FALSE(source->isVisible());
     QTest::keyClick(openQueue, Qt::Key_L, Qt::ControlModifier);
     REQUIRE(panel->isVisible());
+    auto* motion{panel->findChild<QAbstractAnimation*>("fullscreenQueueMotion")};
+    REQUIRE(motion);
+    REQUIRE(motion->state() == QAbstractAnimation::Running);
+    CHECK(motion->duration() == 150);
+    motion->setCurrentTime(75);
+    auto* opacity{qobject_cast<QGraphicsOpacityEffect*>(panel->graphicsEffect())};
+    REQUIRE(opacity);
+    CHECK(opacity->opacity() > 0.);
+    CHECK(opacity->opacity() < 1.);
+    if (const auto capture{qEnvironmentVariable("TONEFERRY_TEST_QUEUE_CAPTURE")}; !capture.isEmpty())
+        REQUIRE(window->grab().save(capture + ".mid.png"));
+    QTest::keyClick(add, Qt::Key_Escape);
+    CHECK_FALSE(panel->isVisible());
+    CHECK(window->focusWidget() == openQueue);
+    CHECK(motion->duration() == 100);
+    auto* exitLayer{window->findChild<QWidget*>("fullscreenQueueExit")};
+    REQUIRE(exitLayer);
+    CHECK(exitLayer->isVisible());
+    QTest::keyClick(openQueue, Qt::Key_L, Qt::ControlModifier);
+    REQUIRE(panel->isVisible());
+    CHECK_FALSE(exitLayer->isVisible());
+    using Mode = fluent::MotionPolicy::Mode;
+    auto& policy{fluent::MotionPolicy::instance()};
+    policy.setMode(Mode::Disabled);
+    CHECK(motion->state() == QAbstractAnimation::Stopped);
+    QTest::keyClick(add, Qt::Key_Escape);
+    CHECK_FALSE(exitLayer->isVisible());
+    QTest::keyClick(openQueue, Qt::Key_L, Qt::ControlModifier);
+    CHECK(motion->state() == QAbstractAnimation::Stopped);
+    policy.setMode(Mode::Full);
     CHECK(empty->isVisible());
     CHECK_FALSE(list->isVisible());
     CHECK_FALSE(play->isEnabled());
@@ -3461,6 +3666,7 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
     auto*      homeAction{button("homePrimaryAction")};
     CHECK_FALSE(homeAction->isVisible());
     CHECK(button("playSample")->isVisible());
+    CHECK(button("playSample")->property("toneferryAccent").toBool());
     REQUIRE(pages->isTabVisible(1));
     pages->setCurrentIndex(1);
     REQUIRE(select_file(*button("addLocalToQueue"), QString::fromStdString(original.string())));
@@ -3468,6 +3674,15 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
     pages->setCurrentIndex(0);
     REQUIRE(homeAction->isVisible());
     CHECK(homeAction->text() == QStringLiteral("Open queue"));
+    if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_MOTION_CAPTURE")}; !path.isEmpty())
+    {
+        auto* slide{window->findChild<QAbstractAnimation*>("routeSelectionMotion")};
+        if (slide)
+            slide->setCurrentTime(slide->duration());
+        REQUIRE(window->grab().save(path + QStringLiteral("-queued.png")));
+    }
+    CHECK(homeAction->property("toneferryAccent").toBool());
+    CHECK_FALSE(button("playSample")->property("toneferryAccent").toBool());
     homeAction->click();
     REQUIRE(pages->currentIndex() == 1);
     CHECK(device.writes_ == 0);
@@ -3502,6 +3717,8 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
     CHECK(hasFavorite());
     pages->setCurrentIndex(0);
     REQUIRE(wait_for([&] { return recent->isVisible() && recent->model()->rowCount() == 1; }));
+    CHECK(homeAction->isHidden());
+    CHECK(button("playSample")->property("toneferryAccent").toBool());
     pages->setCurrentIndex(2);
     REQUIRE(wait_for([&] { return list->count() == 1 && history->isEnabled(); }));
     history->click();
@@ -4275,95 +4492,130 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
     QTest::keyClicks(search, "SaMe");
     QTest::keyClick(search, Qt::Key_Down);
     REQUIRE(search->property("isSuggestionListOpen").toBool());
+    auto* motion{search->findChild<QAbstractAnimation*>("searchSuggestionMotion")};
+    REQUIRE(motion);
+    CHECK(motion->duration() == 150);
+    CHECK(motion->state() == QAbstractAnimation::Running);
+    motion->setCurrentTime(75);
+    if (const auto capture{qEnvironmentVariable("TONEFERRY_TEST_SEARCH_CAPTURE")}; !capture.isEmpty())
+        REQUIRE(window->grab().save(capture + "-mid.png"));
     QTest::keyClick(search, Qt::Key_Escape);
     CHECK_FALSE(search->property("isSuggestionListOpen").toBool());
-    CHECK(search->text() == QStringLiteral("SaMe"));
-    QTest::keyClick(search, Qt::Key_Escape);
-    CHECK(search->text().isEmpty());
+    CHECK(motion->duration() == 100);
     CHECK(model->rowCount() == 0);
-    CHECK(device.starts_ == 0);
+    SECTION("dismissed matches stay closed across queue receipts until the next edit")
+    {
+        using Mode = fluent::MotionPolicy::Mode;
+        auto& policy{fluent::MotionPolicy::instance()};
+        policy.setMode(Mode::Disabled);
+        CHECK(motion->state() == QAbstractAnimation::Stopped);
+        list->setCurrentRow(0);
+        remove->click();
+        REQUIRE(wait_for([&] { return list->count() == 1 && add->isEnabled(); }));
+        CHECK_FALSE(search->property("isSuggestionListOpen").toBool());
+        CHECK(model->rowCount() == 0);
+        CHECK(search->text() == QStringLiteral("SaMe"));
+        search->setFocus();
+        QTest::keyClick(search, Qt::Key_Backspace);
+        QTest::keyClick(search, Qt::Key_Down);
+        CHECK(search->property("isSuggestionListOpen").toBool());
+        CHECK(model->rowCount() == 1);
+        CHECK(motion->state() == QAbstractAnimation::Stopped);
+        policy.setMode(Mode::Full);
+        CHECK(device.starts_ == 0);
+    }
+    SECTION("a second Escape clears the query and permits a fresh selection")
+    {
+        motion->setCurrentTime(100);
+        CHECK(search->text() == QStringLiteral("SaMe"));
+        QTest::keyClick(search, Qt::Key_Escape);
+        CHECK(search->text().isEmpty());
+        CHECK(model->rowCount() == 0);
+        CHECK(device.starts_ == 0);
 
-    SECTION("a queue receipt moves the previewed item before Enter")
-    {
-        search->selectAll();
-        QTest::keyClicks(search, "same");
-        list->setCurrentRow(0);
-        remove->click();
-        QTest::keyClick(search, Qt::Key_Down);
-        QTest::keyClick(search, Qt::Key_Down);
-        REQUIRE(wait_for([&] { return list->count() == 1 && add->isEnabled(); }));
-        REQUIRE(model->rowCount() == 1);
-        CHECK(search->text() == suggestions().first());
-        CHECK(device.starts_ == 0);
-        QTest::keyClick(search, Qt::Key_Return);
-        REQUIRE(wait_for([&] { return playback.state().snapshot_.queue_.playbackItem_ == items[1].id_; }));
-    }
-    SECTION("removing a preview must not select its successor")
-    {
-        search->selectAll();
-        QTest::keyClicks(search, "same");
-        list->setCurrentRow(0);
-        remove->click();
-        QTest::keyClick(search, Qt::Key_Down);
-        REQUIRE(wait_for([&] { return list->count() == 1 && add->isEnabled(); }));
-        REQUIRE(model->rowCount() == 1);
-        CHECK(search->text() == QStringLiteral("same"));
-        QTest::keyClick(search, Qt::Key_Return);
-        const auto afterEnter{session.poll()};
-        CHECK(afterEnter.queue_.editable_);
-        CHECK_FALSE(afterEnter.queue_.playbackItem_);
-        CHECK(device.starts_ == 0);
-    }
-    SECTION("an unrelated removal keeps the first suggestion selected")
-    {
-        search->selectAll();
-        QTest::keyClicks(search, "same");
-        list->setCurrentRow(1);
-        remove->click();
-        QTest::keyClick(search, Qt::Key_Down);
-        REQUIRE(wait_for([&] { return list->count() == 1 && add->isEnabled(); }));
-        REQUIRE(model->rowCount() == 1);
-        CHECK(device.starts_ == 0);
-        QTest::keyClick(search, Qt::Key_Return);
-        REQUIRE(wait_for([&] { return playback.state().snapshot_.queue_.playbackItem_ == items[0].id_; }));
-    }
-    SECTION("both same-name entries play and editing remains live")
-    {
-        for (int row : {1, 0})
+        SECTION("a queue receipt moves the previewed item before Enter")
         {
-            window->activateWindow();
-            search->setFocus();
-            REQUIRE(wait_for([&] { return search->hasFocus(); }));
             search->selectAll();
             QTest::keyClicks(search, "same");
-            for (int i{}; i <= row; ++i)
-                QTest::keyClick(search, Qt::Key_Down);
-            if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_SEARCH_CAPTURE")}; !path.isEmpty())
-            {
-                REQUIRE(wait_for([&] { return search->property("isSuggestionListOpen").toBool(); }));
-                QAbstractItemView* popup{};
-                for (auto* view : window->findChildren<QAbstractItemView*>())
-                    if (view->model() == model && view->isVisible())
-                        popup = view;
-                REQUIRE(popup);
-                QTest::qWait(300);
-                REQUIRE(popup->currentIndex() == model->index(row, 0));
-                REQUIRE(popup->grab().save(QStringLiteral("%1-selected-%2.png").arg(path).arg(row)));
-            }
+            list->setCurrentRow(0);
+            remove->click();
+            QTest::keyClick(search, Qt::Key_Down);
+            QTest::keyClick(search, Qt::Key_Down);
+            REQUIRE(wait_for([&] { return list->count() == 1 && add->isEnabled(); }));
+            REQUIRE(model->rowCount() == 1);
+            CHECK(search->text() == suggestions().first());
+            CHECK(device.starts_ == 0);
             QTest::keyClick(search, Qt::Key_Return);
-            REQUIRE(wait_for(
-                [&] { return playback.state().snapshot_.queue_.playbackItem_ == items[row].id_ && add->isEnabled(); }));
+            REQUIRE(wait_for([&] { return playback.state().snapshot_.queue_.playbackItem_ == items[1].id_; }));
         }
-        search->setFocus();
-        search->selectAll();
-        QTest::keyClicks(search, "same");
-        list->setCurrentRow(1);
-        remove->click();
-        REQUIRE(wait_for([&] { return list->count() == 1; }));
-        CHECK(search->text() == QStringLiteral("same"));
-        CHECK(suggestions().filter(QStringLiteral("Queue")).size() == 1);
+        SECTION("removing a preview must not select its successor")
+        {
+            search->selectAll();
+            QTest::keyClicks(search, "same");
+            list->setCurrentRow(0);
+            remove->click();
+            QTest::keyClick(search, Qt::Key_Down);
+            REQUIRE(wait_for([&] { return list->count() == 1 && add->isEnabled(); }));
+            REQUIRE(model->rowCount() == 1);
+            CHECK(search->text() == QStringLiteral("same"));
+            QTest::keyClick(search, Qt::Key_Return);
+            const auto afterEnter{session.poll()};
+            CHECK(afterEnter.queue_.editable_);
+            CHECK_FALSE(afterEnter.queue_.playbackItem_);
+            CHECK(device.starts_ == 0);
+        }
+        SECTION("an unrelated removal keeps the first suggestion selected")
+        {
+            search->selectAll();
+            QTest::keyClicks(search, "same");
+            list->setCurrentRow(1);
+            remove->click();
+            QTest::keyClick(search, Qt::Key_Down);
+            REQUIRE(wait_for([&] { return list->count() == 1 && add->isEnabled(); }));
+            REQUIRE(model->rowCount() == 1);
+            CHECK(device.starts_ == 0);
+            QTest::keyClick(search, Qt::Key_Return);
+            REQUIRE(wait_for([&] { return playback.state().snapshot_.queue_.playbackItem_ == items[0].id_; }));
+        }
+        SECTION("both same-name entries play and editing remains live")
+        {
+            for (int row : {1, 0})
+            {
+                window->activateWindow();
+                search->setFocus();
+                REQUIRE(wait_for([&] { return search->hasFocus(); }));
+                search->selectAll();
+                QTest::keyClicks(search, "same");
+                for (int i{}; i <= row; ++i)
+                    QTest::keyClick(search, Qt::Key_Down);
+                if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_SEARCH_CAPTURE")}; !path.isEmpty())
+                {
+                    REQUIRE(wait_for([&] { return search->property("isSuggestionListOpen").toBool(); }));
+                    QAbstractItemView* popup{};
+                    for (auto* view : window->findChildren<QAbstractItemView*>())
+                        if (view->model() == model && view->isVisible())
+                            popup = view;
+                    REQUIRE(popup);
+                    QTest::qWait(300);
+                    REQUIRE(popup->currentIndex() == model->index(row, 0));
+                    REQUIRE(popup->grab().save(QStringLiteral("%1-selected-%2.png").arg(path).arg(row)));
+                }
+                QTest::keyClick(search, Qt::Key_Return);
+                REQUIRE(wait_for([&] {
+                    return playback.state().snapshot_.queue_.playbackItem_ == items[row].id_ && add->isEnabled();
+                }));
+            }
+            search->setFocus();
+            search->selectAll();
+            QTest::keyClicks(search, "same");
+            list->setCurrentRow(1);
+            remove->click();
+            REQUIRE(wait_for([&] { return list->count() == 1; }));
+            CHECK(search->text() == QStringLiteral("same"));
+            CHECK(suggestions().filter(QStringLiteral("Queue")).size() == 1);
+        }
+        REQUIRE(shell.shutdown());
     }
-    REQUIRE(shell.shutdown());
 }
 
 TEST_CASE("desktop settings scale Fluent text roles and restore the application font", "[desktop-settings]")
@@ -6344,6 +6596,22 @@ TEST_CASE("fixed output timing loss reports the interruption and never restarts 
     REQUIRE(wait_for([&] { return session.poll().state_ == State::Playing && device.frames_ >= 48'000; }));
     device.consume_ = 48'000;
     REQUIRE(wait_for([&] { return session.poll().positionMs_ == 1000; }));
+    if (queued && error == domain::ErrorCode::AudioDeviceUnavailable && GENERATE(false, true))
+    {
+        /* en: Wait for physical teardown without polling. Shutdown must deliver the pending
+         * interruption and save the confirmed clock before the database closes.
+         * zh_CN: 等待物理输出停止，期间不轮询。关停须在数据库关闭前交付中断并保存已确认的时钟。 */
+        device.failTiming_ = true;
+        REQUIRE(wait_for([&] { return device.stops_ == 1; }));
+        REQUIRE(session.shutdown());
+        arch::LocalPlaybackSession restored{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
+                                            std::make_unique<RecordingOutput>(), profile.path().toStdString()};
+        REQUIRE(restored.start());
+        const auto saved{restored.poll()};
+        REQUIRE(saved.state_ == State::Paused);
+        CHECK(saved.positionMs_ == 1000);
+        return;
+    }
     device.failStop_   = queued && error == domain::ErrorCode::AudioDeviceUnavailable;
     device.failTiming_ = true;
     REQUIRE(wait_for([&] { return session.poll().error_ == error; }));

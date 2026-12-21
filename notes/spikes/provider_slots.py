@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import select
 import subprocess
 import sys
 import tempfile
@@ -133,6 +134,24 @@ class Slots(unittest.TestCase):
         self.assertEqual(rejected.exception.cmd[0], PROBE)
         self.assertEqual(rejected.exception.stderr.strip(), b"plugin.runtime_initialize_failed")
         self.assertTrue((self.root / "versions" / B / "provider.zip").is_file())
+        self.recover(A, None)
+
+    def test_live_session_survives_failed_candidate(self):
+        active = self.root / "versions" / A / "provider.zip"
+        with subprocess.Popen([PROBE, WORKER, active, self.pin, "--live"],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as session:
+            try:
+                self.assertTrue(select.select([session.stdout], [], [], 10)[0])
+                self.assertEqual(session.stdout.readline(), b"ready\n")
+                with self.assertRaises(subprocess.CalledProcessError) as rejected:
+                    stage(self.root, self.root / "broken.zip", A)
+                self.assertEqual(rejected.exception.cmd[0], PROBE)
+                self.assertEqual(rejected.exception.stderr.strip(), b"plugin.runtime_initialize_failed")
+                session.communicate(b"retry\n", timeout=12)
+                self.assertEqual(session.returncode, 0)
+            finally:
+                if session.poll() is None:
+                    session.kill()
         self.recover(A, None)
 
     def test_invalid_archive(self):

@@ -684,6 +684,31 @@ void LocalPlaybackSession::Impl::finish(Track& track, app::Status result) noexce
     }
     auto selected{std::move(track_)};
     auto selection{std::exchange(pendingFile_, std::nullopt)};
+    /* en: Quiesce may deliver the loss before the next poll. Settle only the current output;
+     * a retry without a new clock may retain its offset but must not replace the final save on shutdown.
+     * zh_CN: 关停可能先于下次轮询交付设备中断。仅结算当前输出；重试未取得新时钟时可保留原位置，
+     * 但关停时不得覆盖最终断点。 */
+    const bool currentOutput{selected.get() == &track && !selection && !pendingSeek_ && !pendingQueued_ &&
+                             !track.attempt_.cancellation_.is_cancelled()};
+    const bool deviceLost{!result && fixedOutput_ && track.interrupted_ && !track.itemSaveError_ && !track.stopError_};
+    if (currentOutput && deviceLost && (track.checkpoint_ || (!closing_ && track.targetMs_)))
+    {
+        const auto paused{
+            player_.handle(app::PlaybackPaused{track.attempt_,
+                                               std::nullopt,
+                                               {app::ReleasedOutput{track.checkpoint_},
+                                                app::DeviceInterruption{1, player_.snapshot().resumeEpoch_}}}
+            )
+        };
+        if (paused && paused->state_ == app::PlaybackState::Paused && !paused->session_)
+        {
+            if (!closing_)
+                releasedTrack_ = selected;
+            if (track.can_checkpoint())
+                save_terminal_checkpoint(app::PlaybackCheckpoint::capture(player_), *track.queueRevision_);
+            return;
+        }
+    }
     if (closing_)
     {
         if (!selection && !pendingSeek_ && !track.stopError_ && track.can_checkpoint() &&
@@ -761,28 +786,6 @@ void LocalPlaybackSession::Impl::finish(Track& track, app::Status result) noexce
  * zh_CN: 停止命令已使本代失效；完成回执只确认底层输出收尾。
  */
         return;
-    }
-    /* en: Only an actual fixed-output loss may release a live clock. A failed retry has no new
-     * frames, so Core keeps the previous recovery point. Stop-only and decoder failures stay terminal.
-     * zh_CN: 仅固定输出实际中断时释放在用时钟。重试失败没有新帧，Core 沿用原断点。
-     * 单独停止失败和解码失败仍按终止错误处理。 */
-    if (!result && fixedOutput_ && track.interrupted_ && !track.itemSaveError_ &&
-        (track.checkpoint_ || track.targetMs_))
-    {
-        const auto paused{
-            player_.handle(app::PlaybackPaused{track.attempt_,
-                                               std::nullopt,
-                                               {app::ReleasedOutput{track.checkpoint_},
-                                                app::DeviceInterruption{1, player_.snapshot().resumeEpoch_}}}
-            )
-        };
-        if (paused && paused->state_ == app::PlaybackState::Paused && !paused->session_)
-        {
-            releasedTrack_ = selected;
-            if (track.can_checkpoint())
-                save_terminal_checkpoint(app::PlaybackCheckpoint::capture(player_), *track.queueRevision_);
-            return;
-        }
     }
     if (result)
         complete_track(selected);
