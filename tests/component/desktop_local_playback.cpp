@@ -4656,6 +4656,10 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
     auto* addFavorite{library->findChild<QPushButton*>(QStringLiteral("addLocalFavorite"))};
     auto* removeFavorite{library->findChild<QPushButton*>(QStringLiteral("removeLocalFavorite"))};
     auto* favorites{library->findChild<QListWidget*>(QStringLiteral("localFavorites"))};
+    auto* heading{library->findChild<fluent::textfields::Label*>("favoritesHeading")};
+    auto* empty{library->findChild<fluent::textfields::Label*>("favoritesEmpty")};
+    auto* hint{library->findChild<fluent::textfields::Label*>("favoritesHint")};
+    REQUIRE((heading && empty && hint));
     auto* recent{library->findChild<fluent::collections::ListView*>(QStringLiteral("localRecentPlays"))};
     auto* record{library->findChild<QCheckBox*>(QStringLiteral("recordPlayHistory"))};
     auto* clear{library->findChild<QPushButton*>(QStringLiteral("clearPlayHistory"))};
@@ -4670,6 +4674,11 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
         REQUIRE(wait_for([&] { return library->isVisible() && record->isEnabled(); }));
         CHECK(recent->model()->rowCount() == 0);
         CHECK_FALSE(addFavorite->isEnabled());
+        CHECK(heading->text().contains(QStringLiteral("(0)")));
+        CHECK(empty->isVisible());
+        CHECK(hint->isVisible());
+        CHECK_FALSE(favorites->isVisible());
+        CHECK_FALSE(removeFavorite->isVisible());
         pages->setCurrentIndex(0);
 
         REQUIRE(select_file(*openFile, QString::fromUtf8(TONE_FERRY_SAMPLE)));
@@ -4677,8 +4686,14 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
         QTest::mouseClick(openLibrary, Qt::LeftButton);
         REQUIRE(wait_for([&] { return library->isVisible() && addFavorite->isEnabled(); }));
         REQUIRE(recent->model()->rowCount() == 1);
+        CHECK(empty->isVisible());
+        CHECK_FALSE(hint->isVisible());
         QTest::mouseClick(addFavorite, Qt::LeftButton);
         REQUIRE(wait_for([&] { return favorites->count() == 1 && record->isEnabled(); }));
+        CHECK(heading->text().contains(QStringLiteral("(1)")));
+        CHECK_FALSE(empty->isVisible());
+        CHECK(favorites->isVisible());
+        CHECK(removeFavorite->isVisible());
         CHECK(favorites->item(0)->text() == recent->model()->index(0, 0).data().toString());
         CHECK_FALSE(addFavorite->isEnabled());
         REQUIRE(record->isChecked());
@@ -4701,6 +4716,8 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
         REQUIRE(wait_for([&] { return library->isVisible() && record->isEnabled(); }));
         CHECK(recent->model()->rowCount() == 1);
 
+        favorites->setCurrentRow(0);
+        REQUIRE(removeFavorite->isEnabled());
         QTest::mouseClick(clear, Qt::LeftButton);
         using Dialog = fluent::dialogs_flyouts::ContentDialog;
         auto* confirmation{window->findChild<Dialog*>("historyConfirmation")};
@@ -4734,10 +4751,13 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
         REQUIRE(wait_for([&] { return !clear->isEnabled() && record->isEnabled(); }));
         CHECK(recent->model()->rowCount() == 0);
         REQUIRE(favorites->count() == 1);
-        favorites->setCurrentRow(0);
+        CHECK(favorites->currentRow() == 0);
         REQUIRE(removeFavorite->isEnabled());
         QTest::mouseClick(removeFavorite, Qt::LeftButton);
         REQUIRE(wait_for([&] { return favorites->count() == 0 && record->isEnabled(); }));
+        CHECK(empty->isVisible());
+        CHECK(favorites->currentRow() == -1);
+        CHECK_FALSE(removeFavorite->isVisible());
         const auto db{open_queue_probe(profile)};
         CHECK(has_queue_row(db.get(), "SELECT 1 FROM queue_state WHERE current_item_id IS NOT NULL"));
         QTest::keyClick(record, Qt::Key_Space);

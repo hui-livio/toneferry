@@ -528,5 +528,77 @@
         <source>Wait for the current queue operation.</source>
         <translation>请等待当前队列操作完成。</translation>
     </message>
+    <message>
+        <source>&amp;Favorites (%1)</source>
+        <translation>收藏(&amp;F)（%1）</translation>
+    </message>
+    <message>
+        <source>No favorites yet.</source>
+        <translation>还没有收藏的歌曲。</translation>
+    </message>
+    <message>
+        <source>Press Ctrl+O to open a local file, then add the current track to favorites.</source>
+        <translation>按 Ctrl+O 打开本地文件，再选择「收藏当前曲目」。</translation>
+    </message>
+    <message>
+        <source>&amp;Recent plays</source>
+        <translation>最近播放(&amp;R)</translation>
+    </message>
+    <message>
+        <source>Add current track to favorites</source>
+        <translation>收藏当前曲目</translation>
+    </message>
+    <message>
+        <source>Remove selected favorite</source>
+        <translation>取消收藏所选曲目</translation>
+    </message>
+    <message>
+        <source>Record playback history</source>
+        <translation>记录播放历史</translation>
+    </message>
+    <message>
+        <source>Clear playback history…</source>
+        <translation>清空播放历史…</translation>
+    </message>
+    <message>
+        <source>Play selected favorite</source>
+        <translation>播放所选收藏曲目</translation>
+    </message>
+    <message>
+        <source>Add favorite to queue</source>
+        <translation>将收藏曲目加入队列</translation>
+    </message>
+    <message>
+        <source>Choose replacement file…</source>
+        <translation>重新选择文件…</translation>
+    </message>
+    <message>
+        <source>Clear playback history</source>
+        <translation>清空播放历史</translation>
+    </message>
+    <message>
+        <source>Delete all playback history?</source>
+        <translation>确定要删除全部播放历史吗？</translation>
+    </message>
+    <message>
+        <source>Clear history</source>
+        <translation>清空历史</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>取消</translation>
+    </message>
+    <message>
+        <source>Reading local library…</source>
+        <translation>正在读取本地资料库…</translation>
+    </message>
+    <message>
+        <source>Settings changed. Reopen this window and try again.</source>
+        <translation>设置已更改，请重新打开此窗口后重试。</translation>
+    </message>
+    <message>
+        <source>Favorites and recent plays could not be updated.</source>
+        <translation>无法更新收藏和最近播放。</translation>
+    </message>
 </context>
 </TS>
