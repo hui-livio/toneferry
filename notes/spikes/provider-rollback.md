@@ -1,0 +1,25 @@
+# TF-P004 · T12.3 本地音源版本切换预研
+
+2026-12-21，基线 `7f05881`。供主控复审的方案与数据库原型，生产加载路径保持原状。
+
+## D-004 供给条件
+
+[桌面构建](../../src/ui/desktop/CMakeLists.txt)默认将 `TONEFERRY_LOCAL_PROVIDER_ARCHIVE` 和 `TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY` 留空，配置时须同时提供正式 ZIP 和 64 位十六进制公钥。当前工作树的跟踪文件中没有 ZIP、.pub 或 PKGBUILD。外部正式包、发布者及独立核对公钥的渠道均待主控确认。T12.1 正式安装与 T14 继续受阻。签名私钥不进入客户端。
+
+## 建议的切换顺序
+
+1. 在实例锁内，由 [LocalServices](../../src/platform/arch/detail/local_playback_services.cppm) 先读启停意图和绑定。现有 [启停写入](../../src/core/data/database_provider_storage.cpp) 允许只有绑定、版本槽为空。无活动版本时从只读安装包首次导入 A。必须在系统升级前保留 A 的已验签副本。若旧构建从未保留 A 且系统已覆盖它，明确报告无可回滚版本。
+2. 在用户数据目录 `plugins/toneferry.local-file/versions/<version>/provider.zip` 保存不可变副本。验证官方预置公钥、已绑定公钥、ID、签名、权限和运行时兼容性。版本必须为安全单段，拒绝链接越界和同版不同摘要。先同盘暂存、同步文件和目录，再原子改名并同步父目录。只在明确升级时接受 B，回滚后重启不能因系统仍带 B 自动切回。
+3. 串行化启停与切换。关闭入口，停止旧 Context，丢弃旧代回调。启用时隔离预检候选 Worker，禁止提前发布或写入活动存储。停用时只验包，不启动 Worker。Database 域短事务重核绑定与预期旧槽，登记版本、迁移及元数据，把旧 active 移到 previous 并切换 active，保留当下的 `plugins.state`。事务内不调用 JS。提交成功且仍启用才发布新会话。失败时释放候选，按已提交槽重新验签恢复。
+4. 以 [数据库槽](../../docs/12-数据访问与持久化详细设计.md#插件事务) 为唯一选择依据。提交前中断仍选 A，提交后中断选 B。重启从库重建目录链接和 state.json，孤立目录不能自动激活。读取失败或选中包损坏时拒绝启动并诊断，禁止静默改读系统包。显式回滚时重验 previous 并交换两槽，保留各版存储。仅在确认无引用后清理多余版本。
+5. 停用重启跳过 Worker，显式启用重读选中包并重新验签，沿用启用落库成功后才发布的约束。[存储访问](../../src/core/data/plugin_storage_rows.cppm) 仍要求活动版本、启用和 Trusted 同时成立。
+
+## DB-06 原型复验
+
+仓库根执行 `python3 notes/spikes/provider_rollback.py -v`。使用[生产初始迁移](../../src/core/data/migrations/0001_initial.sql)和独立临时 SQLite 库，三例通过。每次重开核对外键、版本记录、摘要、槽位和启停状态。
+
+- 拒绝验签失败、不同公钥、同版不同摘要，A 不变。
+- 停用后升级到 B，重复请求不覆盖 previous，回滚至 A 后仍停用。
+- 子进程在提交前、提交后分别直接退出，父进程重开分别看到 A／空、B／A。
+
+首轮夹具插入与切换嵌套事务导致失败，分开提交后复测通过。原型使用固定验签结果与模拟元数据。T12.3 仍需真实签名 A/B、文件落盘故障、Worker 失败、存储迁移与安装版重启验证。现有 create_provider 每次重读安装包，接入时必须将加载来源改成经复核的活动槽。
