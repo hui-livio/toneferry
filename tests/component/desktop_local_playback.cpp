@@ -3584,6 +3584,10 @@ TEST_CASE("desktop explicitly starts a saved local item only after revalidation"
     REQUIRE(homeAction);
     CHECK(homeAction->isVisible());
     CHECK(homeAction->text() == QStringLiteral("Continue last playback"));
+    auto* detail{window->findChild<QLabel*>(QStringLiteral("homeHeroDetail"))};
+    REQUIRE(detail);
+    CHECK(detail->text() == (savedPosition == 1800 ? QStringLiteral("Local source · Resume at 0:01")
+                                                   : QStringLiteral("Local source · Resume at 0:00")));
     auto* resume{window->findChild<QPushButton*>(QStringLiteral("resumeSavedPlayback"))};
     REQUIRE(resume);
     REQUIRE(resume->isVisible());
@@ -4325,6 +4329,8 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
     const auto button{[&](const char* name) { return widget(std::type_identity<QPushButton>{}, name); }};
     auto*      pages{widget(std::type_identity<QTabWidget>{}, "localRoutes")};
     auto*      homeAction{button("homePrimaryAction")};
+    auto*      viewQueue{button("homeViewQueue")};
+    CHECK(viewQueue->isHidden());
     CHECK_FALSE(homeAction->isVisible());
     CHECK(button("playSample")->isVisible());
     CHECK(button("playSample")->property("toneferryAccent").toBool());
@@ -4453,6 +4459,13 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
     checkRecent(*recent);
     CHECK(homeAction->isHidden());
     CHECK(button("playSample")->property("toneferryAccent").toBool());
+    REQUIRE(viewQueue->isVisible());
+    QTest::keyClick(recent, Qt::Key_Tab, Qt::ShiftModifier);
+    REQUIRE(viewQueue->hasFocus());
+    QTest::keyClick(viewQueue, Qt::Key_Space);
+    REQUIRE(pages->currentIndex() == 1);
+    CHECK(state.queue_.playbackItem_ == item);
+    CHECK(device.starts_ == 1);
     pages->setCurrentIndex(2);
     REQUIRE(wait_for([&] { return list->count() == 1 && history->isEnabled(); }));
     CHECK(transitions.count() == 2);
@@ -4481,6 +4494,7 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
     CHECK(pages->currentIndex() == 0);
     CHECK(window->focusWidget() == progress);
     CHECK_FALSE(recent->isVisible());
+    CHECK_FALSE(viewQueue->isVisible());
     CHECK(list->count() == 0);
     CHECK(state.queue_.playbackItem_ == item);
     CHECK(state.state_ == Playing);

@@ -564,6 +564,8 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
 void LocalPlaybackView::bind_picker()
 {
     open_.setObjectName(QStringLiteral("openLocalFile"));
+    open_.setIconGlyph(Typography::Icons::Folder);
+    playSample_.setIconGlyph(Typography::Icons::Play);
     playSample_.setObjectName(QStringLiteral("playSample"));
     picker_.setWindowModality(Qt::WindowModal);
     picker_.setFileMode(QFileDialog::ExistingFiles);
@@ -676,7 +678,7 @@ void LocalPlaybackView::render_home()
     const auto id{playback_.state().snapshot_.queue_.playbackItem_};
     const auto item{std::ranges::find(queueVM_.rows(), id, &arch::LocalQueueRowView::id_)};
     home_->render(mode, item == queueVM_.rows().end() ? QString{} : QString::fromUtf8(item->title_),
-                  sourceRequest_.has_value());
+                  playback_.state().snapshot_.positionMs_, sourceRequest_.has_value());
     settings_->refresh_settings_source();
 }
 

@@ -29,14 +29,14 @@ class HomePage
 {
 public:
     virtual ~HomePage() = default;
-    /** en: Reflect the current action and title without starting playback.
-    zh_CN: 呈现当前操作和标题，不发起播放。 */
-    virtual void render(HomeAction mode, const QString& title, bool pending) = 0;
+    /** en: Show the action, title and saved position in milliseconds without starting playback.
+    zh_CN: 呈现当前操作、标题和保存位置（毫秒），不发起播放。 */
+    virtual void render(HomeAction mode, const QString& title, std::uint32_t positionMs, bool pending) = 0;
     /** en: Set the source description shared with settings.
     zh_CN: 设置与设置页共享的音源说明。 */
     virtual void set_source(const QString& summary) = 0;
-    /** en: Copy the committed history projection. An empty snapshot hides both caption and list.
-     * zh_CN: 复制已提交的历史投影，空快照同时隐藏标题与列表。 */
+    /** en: Copy the committed history projection. An empty snapshot hides the caption, queue link and list.
+     * zh_CN: 复制已提交的历史投影，空快照同时隐藏标题、队列入口和列表。 */
     virtual void show_recent(const HomeViewModel& model) = 0;
 };
 
