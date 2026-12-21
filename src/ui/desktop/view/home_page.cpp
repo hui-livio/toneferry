@@ -2,6 +2,7 @@ module;
 
 #include <QApplication>
 #include <QComboBox>
+#include <QEvent>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -51,7 +52,8 @@ public:
         home->setSizeConstraint(QLayout::SetMinimumSize);
         home->setContentsMargins(28, 22, 28, 22);
         home->setSpacing(16);
-        home->addWidget(section_title(text("Home"), homeContent, true));
+        pageTitle_ = section_title(text("Home"), homeContent, true);
+        home->addWidget(pageTitle_);
         auto* hero{card(homeContent)};
         auto* heroRow{new QHBoxLayout{hero}};
         heroRow->setContentsMargins(24, 22, 24, 22);
@@ -79,13 +81,14 @@ public:
         accent_button(homeAction_);
         accent_button(playSample_);
 
-        auto* heroArtwork{new QLabel{hero}};
-        heroArtwork->setPixmap(QPixmap{QStringLiteral(":/toneferry/assets/branding/toneferry-icon-preview.png")}.scaled(
-            96, 96, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-        heroArtwork->setAlignment(Qt::AlignCenter);
-        heroArtwork->setProperty("toneferryHeroArtwork", true);
-        heroArtwork->setFixedSize(144, 144);
-        heroRow->addWidget(heroArtwork);
+        heroArtwork_ = new QLabel{hero};
+        heroArtwork_->setPixmap(
+            QPixmap{QStringLiteral(":/toneferry/assets/branding/toneferry-icon-preview.png")}.scaled(
+                96, 96, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        heroArtwork_->setAlignment(Qt::AlignCenter);
+        heroArtwork_->setProperty("toneferryHeroArtwork", true);
+        heroArtwork_->setFixedSize(144, 144);
+        heroRow->addWidget(heroArtwork_);
         home->addWidget(hero);
         homeAction_.setObjectName(QStringLiteral("homePrimaryAction"));
         homeAction_.hide();
@@ -139,6 +142,7 @@ public:
         fontScaleStatus_.setFocusPolicy(Qt::ClickFocus);
         fontScaleStatus_.hide();
         home->addStretch();
+        scroll->viewport()->installEventFilter(this);
     }
 
     void show_recent(const HomeViewModel& model) override
@@ -207,6 +211,30 @@ public:
     }
 
 private:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (event->type() == QEvent::Resize)
+        {
+            /* en: Measure the viewport after the persistent player has taken its share. In a short
+               viewport, keep the action row above the fold by dropping duplicate branding and
+               using a smaller Fluent heading role that still follows the global font scale.
+               zh_CN: 按常驻播放栏布局后的实际视口判断。空间不足时收起重复的页名与品牌图，
+               切换到仍跟随全局字号的 Fluent 副标题，让首屏能显示操作行。 */
+            constexpr int kFullHeaderHeight{320};
+            const bool    compact{static_cast<QWidget*>(watched)->height() < kFullHeaderHeight};
+            if (compact != pageTitle_->isHidden())
+            {
+                pageTitle_->setVisible(!compact);
+                heroArtwork_->setVisible(!compact);
+                heroTitle_.setFluentTypography(compact ? Typography::FontRole::Subtitle
+                                                       : Typography::FontRole::TitleLarge);
+            }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+    QLabel*                       pageTitle_{};
+    QLabel*                       heroArtwork_{};
     HomeAction                    homeMode_{HomeAction::OpenFile};
     fluent::basicinput::Button    homeAction_{&page_};
     QLabel                        heroKicker_{&page_};
