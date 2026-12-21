@@ -1831,8 +1831,11 @@ TEST_CASE("UI-14 route indicator follows activation and retargets in flight", "[
             REQUIRE(state.positionMs_ > before);
             REQUIRE(progress->isVisible());
             REQUIRE(progress->value() == static_cast<int>(state.positionMs_));
-            std::println("route width={} theme={} before_ms={} after_ms={} slider_ms={} finished_ns={}", width,
-                         static_cast<int>(theme), before, state.positionMs_, progress->value(), trace.finishedNs_);
+            std::println(
+                "route width={} theme={} before_ms={} after_ms={} slider_ms={} finished_ns={} start_mono_ms={}", width,
+                static_cast<int>(theme), before, state.positionMs_, progress->value(), trace.finishedNs_,
+                trace.timer_.msecsSinceReference());
+            std::fflush(stdout);
         }
         QFile file{QStringLiteral("%1-%2-%3.csv").arg(prefix).arg(width).arg(static_cast<int>(theme))};
         REQUIRE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
