@@ -16,6 +16,7 @@
 #include <QFileInfo>
 #include <QFrame>
 #include <QGraphicsEffect>
+#include <QInputMethodEvent>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
@@ -1202,6 +1203,19 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     QTest::keyClick(timing, Qt::Key_Space);
     REQUIRE(offsetPanel->isVisible());
     REQUIRE(size->hasFocus());
+    auto* detail{window->findChild<QAbstractAnimation*>("fullscreenDetailMotion")};
+    REQUIRE(detail);
+    REQUIRE(detail->state() == QAbstractAnimation::Running);
+    CHECK(detail->duration() == 150);
+    detail->setCurrentTime(75);
+    auto* layer{qobject_cast<QGraphicsOpacityEffect*>(offsetPanel->graphicsEffect())};
+    REQUIRE(layer);
+    CHECK(layer->opacity() > 0.);
+    CHECK(layer->opacity() < 1.);
+    if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_TIMING_CAPTURE")}; !path.isEmpty())
+        REQUIRE(window->grab().save(path + ".mid.png"));
+    detail->setCurrentTime(detail->duration());
+    CHECK_FALSE(layer->isEnabled());
     CHECK_FALSE(size->accessibleName().isEmpty());
     REQUIRE(size->count() == 3);
     REQUIRE(size->currentIndex() == 1);
@@ -1290,6 +1304,7 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     CHECK(offsetPanel->isVisible());
     openQueue->click();
     CHECK(queuePanel->isVisible());
+    CHECK(detail->state() == QAbstractAnimation::Stopped);
     CHECK_FALSE(offsetPanel->isVisible());
     QTest::keyClick(queueRows, Qt::Key_Escape);
     CHECK_FALSE(queuePanel->isVisible());
@@ -1330,6 +1345,8 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     REQUIRE(wait_for([&] { return timing->isVisible() && lines->count() == 24; }));
     timing->click();
     REQUIRE(wait_for([&] { return size->hasFocus(); }));
+    if (detail->state() == QAbstractAnimation::Running)
+        detail->setCurrentTime(detail->duration());
     auto* earlier{window->findChild<QPushButton*>(QStringLiteral("fullscreenLyricsEarlier"))};
     auto* heading{window->findChild<QLabel*>(QStringLiteral("fullscreenTrackTitle"))};
     REQUIRE((earlier && heading));
@@ -2354,6 +2371,34 @@ TEST_CASE("fullscreen queue panel shares committed rows and separates focus from
     source->setFocus();
     QTest::keyClick(source, Qt::Key_Space);
     REQUIRE(sources->isVisible());
+    auto* detail{window->findChild<QAbstractAnimation*>("fullscreenDetailMotion")};
+    auto* outgoing{window->findChild<QWidget*>("fullscreenDetailExit")};
+    auto* sourceLayer{qobject_cast<QGraphicsOpacityEffect*>(sources->graphicsEffect())};
+    REQUIRE((detail && outgoing && sourceLayer));
+    REQUIRE(detail->state() == QAbstractAnimation::Running);
+    CHECK(detail->duration() == 150);
+    const auto edge{sources->parentWidget()->contentsRect().right()};
+    CHECK(sources->geometry().right() == edge + 12);
+    detail->setCurrentTime(75);
+    CHECK(sources->geometry().right() > edge);
+    CHECK(sources->geometry().right() < edge + 12);
+    CHECK(sourceLayer->opacity() > 0.);
+    CHECK(sourceLayer->opacity() < 1.);
+    if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_SOURCE_CAPTURE")}; !path.isEmpty())
+        REQUIRE(window->grab().save(path + ".mid.png"));
+    QTest::keyClick(closeSource, Qt::Key_Escape);
+    CHECK_FALSE(sources->isVisible());
+    CHECK(source->hasFocus());
+    REQUIRE(outgoing->isVisible());
+    CHECK(outgoing->testAttribute(Qt::WA_TransparentForMouseEvents));
+    CHECK(detail->duration() == 100);
+    detail->setCurrentTime(40);
+    const auto previous{outgoing->pos()};
+    source->click();
+    CHECK_FALSE(outgoing->isVisible());
+    CHECK(sources->pos() == previous);
+    detail->setCurrentTime(detail->duration());
+    CHECK_FALSE(sourceLayer->isEnabled());
     CHECK(sources->geometry().right() == sources->parentWidget()->contentsRect().right());
     CHECK(closeSource->hasFocus());
     CHECK(source->isEnabled());
@@ -2367,7 +2412,13 @@ TEST_CASE("fullscreen queue panel shares committed rows and separates focus from
     CHECK_FALSE(sources->isVisible());
     QTest::keyClick(list, Qt::Key_Escape);
     source->click();
+    detail->setCurrentTime(75);
+    policy.setMode(Mode::Disabled);
+    CHECK(detail->state() == QAbstractAnimation::Stopped);
+    CHECK(sources->geometry().right() == edge);
     QTest::keyClick(closeSource, Qt::Key_Escape);
+    CHECK_FALSE(outgoing->isVisible());
+    policy.setMode(Mode::Full);
     CHECK_FALSE(sources->isVisible());
     CHECK(source->hasFocus());
     CHECK(stage->isVisible());
@@ -3788,11 +3839,33 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
     CHECK(fade->state() == QAbstractAnimation::Stopped);
     CHECK_FALSE(opacity->isEnabled());
     REQUIRE(wait_for([&] { return recent->isVisible() && recent->model()->rowCount() == 1; }));
+    const auto checkRecent{[&](QAbstractItemView& view) {
+        if (slide->state() == QAbstractAnimation::Running)
+            slide->setCurrentTime(slide->duration());
+        REQUIRE(view.model()->rowCount() == 1);
+        const auto row{view.visualRect(view.model()->index(0, 0)).center()};
+        auto*      viewport{view.viewport()};
+        REQUIRE(viewport->rect().contains(row));
+        view.setFocus();
+        QTest::mouseMove(viewport, row);
+        QTest::mousePress(viewport, Qt::LeftButton, Qt::NoModifier, row);
+        QTest::mouseRelease(viewport, Qt::LeftButton, Qt::NoModifier, QPoint{-2, -2});
+        CHECK(view.selectionModel()->selectedIndexes().isEmpty());
+        QTest::mouseClick(viewport, Qt::LeftButton, Qt::NoModifier, row);
+        QTest::mouseMove(viewport, QPoint{-2, -2});
+        CHECK(view.selectionModel()->selectedIndexes().isEmpty());
+        CHECK(window->focusWidget() == &view);
+        CHECK(device.starts_ == 1);
+        if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_RECENT_CAPTURE")}; !path.isEmpty())
+            REQUIRE(window->grab().save(path + view.objectName() + ".png"));
+    }};
+    checkRecent(*recent);
     CHECK(homeAction->isHidden());
     CHECK(button("playSample")->property("toneferryAccent").toBool());
     pages->setCurrentIndex(2);
     REQUIRE(wait_for([&] { return list->count() == 1 && history->isEnabled(); }));
     CHECK(transitions.count() == 2);
+    checkRecent(*widget(std::type_identity<fluent::collections::ListView>{}, "localRecentPlays"));
     history->click();
     REQUIRE(wait_for([&] { return history->isEnabled() && !history->isChecked(); }));
     CHECK(transitions.count() == 2);
@@ -4607,6 +4680,26 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
         CHECK(model->rowCount() == 0);
         CHECK(device.starts_ == 0);
 
+        SECTION("Chinese composition replaces a suggestion preview without activating a result")
+        {
+            QTest::keyClicks(search, "same");
+            QTest::keyClick(search, Qt::Key_Down);
+            REQUIRE(search->property("isSuggestionListOpen").toBool());
+            QInputMethodEvent preedit{QStringLiteral("yin"), {}};
+            QApplication::sendEvent(search, &preedit);
+            CHECK(search->text() == QStringLiteral("same"));
+            CHECK_FALSE(search->property("isSuggestionListOpen").toBool());
+            QTest::keyClick(search, Qt::Key_K, Qt::ControlModifier);
+            CHECK_FALSE(search->hasSelectedText());
+            QInputMethodEvent commit;
+            commit.setCommitString(QStringLiteral("音"));
+            QApplication::sendEvent(search, &commit);
+            CHECK(search->text() == QStringLiteral("same音"));
+            CHECK(model->rowCount() == 0);
+            QTest::keyClick(search, Qt::Key_K, Qt::ControlModifier);
+            CHECK(search->selectedText() == QStringLiteral("same音"));
+            CHECK(device.starts_ == 0);
+        }
         SECTION("a queue receipt moves the previewed item before Enter")
         {
             search->selectAll();
