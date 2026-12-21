@@ -430,19 +430,24 @@ void QueueView::setup_stage_queue()
     connect(&stageQueueList_, &QListWidget::currentRowChanged, this, [this] { update_stage_queue_actions(); });
     connect(&stageQueuePlay_, &QPushButton::clicked, this, [this] { play_stage_queue_row(); });
     connect(&stageQueueRemove_, &QPushButton::clicked, this, [this] { remove_stage_queue_row(); });
-    /* en: Explicit keys avoid style-dependent single-click activation when merely selecting a row.
-       zh_CN: 使用明确的按键，避免某些样式在单击选行时同时激活条目。 */
-    const auto listShortcut{[this](Qt::Key key, auto action) {
+    /* en: Route keys through the enabled actions of the focused list only. Holding Delete
+       must not remove the successor after a queue refresh.
+       zh_CN: 按键只触发当前焦点列表中可用的操作。按住 Delete 不能在刷新后继续移除下一项。 */
+    const auto listShortcut{[](QListWidget& list, Qt::Key key, QPushButton& action) {
         auto* shortcut{
-            new QShortcut{QKeySequence{key}, &stageQueueList_}
+            new QShortcut{QKeySequence{key}, &list}
         };
         shortcut->setContext(Qt::WidgetShortcut);
         shortcut->setAutoRepeat(false);
-        connect(shortcut, &QShortcut::activated, this, action);
+        connect(shortcut, &QShortcut::activated, &action, &QPushButton::click);
     }};
-    listShortcut(Qt::Key_Return, [this] { play_stage_queue_row(); });
-    listShortcut(Qt::Key_Enter, [this] { play_stage_queue_row(); });
-    listShortcut(Qt::Key_Delete, [this] { remove_stage_queue_row(); });
+    for (auto key : {Qt::Key_Return, Qt::Key_Enter})
+    {
+        listShortcut(queueList_, key, playQueued_);
+        listShortcut(stageQueueList_, key, stageQueuePlay_);
+    }
+    listShortcut(queueList_, Qt::Key_Delete, removeQueued_);
+    listShortcut(stageQueueList_, Qt::Key_Delete, stageQueueRemove_);
 }
 
 void QueueView::open_queue_page()

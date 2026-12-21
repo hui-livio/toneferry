@@ -2979,9 +2979,33 @@ TEST_CASE("desktop edits the ordered queue, advances at EOF and switches silentl
         CHECK(heading->text().contains(QStringLiteral("(1)")));
         list->setCurrentRow(0);
         REQUIRE(remove->isEnabled());
-        remove->setFocus(Qt::TabFocusReason);
-        REQUIRE(remove->hasFocus());
-        QTest::keyClick(remove, Qt::Key_Space);
+        const auto key{GENERATE(Qt::Key_Return, Qt::Key_Enter, Qt::Key_Delete, Qt::Key_Space)};
+        CAPTURE(key);
+        add->setFocus();
+        REQUIRE(add->hasFocus());
+        QTest::keyClick(add, Qt::Key_Delete);
+        CHECK_FALSE(session.poll().queue_.pending_);
+        CHECK(list->count() == 1);
+        if (key == Qt::Key_Space)
+        {
+            remove->setFocus(Qt::TabFocusReason);
+            REQUIRE(remove->hasFocus());
+            QTest::keyClick(remove, key);
+        }
+        else
+        {
+            list->setFocus();
+            REQUIRE(list->hasFocus());
+            QTest::keyClick(list, key);
+            if (key != Qt::Key_Delete)
+            {
+                REQUIRE(wait_for([&] { return state(Playing) && session.queue().front().current_; }));
+                CHECK(device.starts_ == 1);
+                CHECK(list->hasFocus());
+                REQUIRE(shell.shutdown());
+                return;
+            }
+        }
         REQUIRE(wait_for([&] { return list->count() == 0 && empty->isVisible() && add->hasFocus(); }));
         CHECK(openFile->isVisible());
         CHECK(goSearch->isVisible());
