@@ -638,6 +638,9 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
     slide_.setEndValue(1.0);
     connect(&slide_, &QVariantAnimation::valueChanged, this,
             [this](const QVariant& value) { render_transition(value.toReal()); });
+    /* en: Settle the layers even when the final tick brings no distinct interpolated value.
+       zh_CN: 即使末帧没有产生不同的插值，也要将各层明确置于终态。 */
+    connect(&slide_, &QVariantAnimation::finished, this, [this] { render_transition(1.0); });
     pageOpacity_ = new QGraphicsOpacityEffect{&pages_};
     pageOpacity_->setEnabled(false);
     pages_.setGraphicsEffect(pageOpacity_);
