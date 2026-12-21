@@ -55,14 +55,17 @@ jobs:
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $archive" | sha256sum --check
           tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
+          shellcheck .githooks/pre-commit scripts/enable_git_hooks.sh scripts/format.sh
           shellcheck --severity=warning scripts/ci_*.sh scripts/with_ci_audio.sh scripts/install_arch_deps.sh tests/architecture/test_ci_offline_sandbox.sh
 
       - name: Check formatting before starting the build matrix
         if: steps.scope.outputs.docs_only == 'false'
         run: |
           python3 -m venv "$RUNNER_TEMP/format"
-          "$RUNNER_TEMP/format/bin/pip" install --only-binary=:all: clang-format==23.1.5
-          CLANG_FORMAT="$RUNNER_TEMP/format/bin/clang-format" ./scripts/format.sh --check
+          "$RUNNER_TEMP/format/bin/pip" install --only-binary=:all: "clang-format==$(cat scripts/clang-format.version)"
+          export CLANG_FORMAT="$RUNNER_TEMP/format/bin/clang-format"
+          ./scripts/format.sh --check
+          python3 tests/architecture/test_format_hook.py
 
   build-and-test:
     needs: checks
