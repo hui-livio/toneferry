@@ -718,6 +718,65 @@ void seed_installed_versions(Probe& db)
 }
 } /* namespace */
 
+TEST_CASE("T12.3 publishes immutable plugin slots and preserves intent across rollback", "[database][slots]")
+{
+    const DatabaseDirectory files;
+    auto                    service{data::DatabaseService::open(files.data_directory())};
+    REQUIRE(service);
+    Probe                        db{files.database_path()};
+    const domain::PluginId       id{"toneferry.local-file"};
+    const data::PluginActivation disabled{{42}, false};
+    const auto&                  pin{disabled.pinnedKey_};
+    const data::PluginVersion    first{"1.0.0", "digest-a", "signer", "fingerprint", "{\"version\":1}"};
+    const data::PluginVersion    second{"2.0.0", "digest-b", "signer", "fingerprint", "{\"version\":2}"};
+    const data::PluginSlots      installed{first, std::nullopt};
+    const data::PluginSlots      updated{second, first};
+    REQUIRE_FALSE((*service)->load_plugin_slots(id, pin));
+    REQUIRE((*service)->set_plugin_activation(id, disabled));
+    REQUIRE((*service)->load_plugin_slots(id, pin).value() == data::PluginSlots{});
+    CHECK_FALSE((*service)->switch_plugin_version(id, {}, {}, first));
+    auto invalid{first};
+    invalid.version_ = "../unsafe";
+    CHECK_FALSE((*service)->switch_plugin_version(id, pin, {}, invalid));
+    REQUIRE((*service)->switch_plugin_version(id, pin, {}, first));
+    REQUIRE((*service)->load_plugin_slots(id, pin).value() == installed);
+    SECTION("disabled upgrade and rollback survive restart")
+    {
+        REQUIRE((*service)->switch_plugin_version(id, pin, installed, second));
+        service->reset();
+        service = data::DatabaseService::open(files.data_directory());
+        REQUIRE(service);
+        REQUIRE((*service)->load_plugin_slots(id, pin).value() == updated);
+        CHECK_FALSE((*service)->get_plugin_storage({id, second.version_, 100, 10}, "key"));
+        REQUIRE((*service)->switch_plugin_version(id, pin, updated, first));
+        const data::PluginSlots rolledBack{first, second};
+        CHECK((*service)->load_plugin_slots(id, pin).value() == rolledBack);
+        CHECK((*service)->load_plugin_activation(id).value() == disabled);
+        REQUIRE((*service)->set_plugin_activation(id, {pin, true}));
+        CHECK((*service)->get_plugin_storage({id, first.version_, 100, 10}, "key"));
+        CHECK_FALSE((*service)->get_plugin_storage({id, second.version_, 100, 10}, "key"));
+    }
+    SECTION("stale requests, collisions and ignored writes leave no new rows")
+    {
+        const auto stale{(*service)->switch_plugin_version(id, pin, {}, second)};
+        REQUIRE_FALSE(stale);
+        CHECK(stale.error().code_ == domain::ErrorCode::Conflict);
+        auto collision{first};
+        collision.packageDigest_ = "other";
+        CHECK_FALSE((*service)->switch_plugin_version(id, pin, installed, collision));
+        db.execute("CREATE TRIGGER ignore_slot BEFORE UPDATE ON plugins BEGIN SELECT RAISE(IGNORE); END");
+        CHECK_FALSE((*service)->switch_plugin_version(id, pin, installed, second));
+        CHECK((*service)->load_plugin_slots(id, pin).value() == installed);
+        CHECK(db.scalar("SELECT count(*) FROM plugin_versions") == "1");
+    }
+    SECTION("a stored package cannot redirect loading")
+    {
+        db.execute("UPDATE plugin_versions SET package_path='../other'");
+        CHECK_FALSE((*service)->load_plugin_slots(id, pin));
+        CHECK_FALSE((*service)->switch_plugin_version(id, pin, installed, second));
+    }
+}
+
 TEST_CASE("T12.2 persists plugin activation without granting storage or rotating the signer", "[database][activation]")
 {
     const DatabaseDirectory files;
