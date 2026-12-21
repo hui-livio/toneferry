@@ -1,0 +1,120 @@
+"""Exercise signed archive publication in private temporary directories on Linux."""
+
+import hashlib
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+from contextlib import closing
+from pathlib import Path
+
+from provider_rollback import PLUGIN, SCHEMA, connect, switch
+
+A, B = "1.0.0", "2.0.0"
+TOOL = Path(sys.argv.pop(1)).resolve()
+
+
+def sync(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def stage(root, source, expected, crash=None):
+    pin = (root / "pin").read_text().strip()
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        subprocess.run([TOOL, source, pin, tmp], check=True, timeout=10, capture_output=True)
+        version = os.readlink(Path(tmp) / "distributed")
+        if version not in (A, B):
+            raise ValueError("unexpected fixture")
+        verified = Path(tmp) / version / "local-provider.zip"
+        digest = hashlib.sha256(verified.read_bytes()).hexdigest()
+        directory = root / "versions" / version
+        if directory.exists():
+            if (directory / "provider.zip").read_bytes() != verified.read_bytes():
+                raise ValueError("different bytes")
+        else:
+            archive = verified.rename(verified.with_name("provider.zip"))
+            sync(archive)
+            sync(archive.parent)
+            if crash == "staged":
+                os._exit(70)
+            archive.parent.rename(directory)
+            sync(directory.parent)
+            if crash == "published":
+                os._exit(73)
+        if crash == "preflight":
+            raise RuntimeError("injected Worker rejection")
+        with closing(connect(root / "test.db")) as db:
+            switch(db, version, digest, expected=expected, key=bytes.fromhex(pin),
+                   pin=bytes.fromhex(pin), crash=crash)
+
+
+class Slots(unittest.TestCase):
+    def setUp(self):
+        base = tempfile.TemporaryDirectory()
+        self.addCleanup(base.cleanup)
+        self.root = Path(base.name)
+        (self.root / "versions").mkdir()
+        subprocess.run([SIGN], env=dict(os.environ, SLOT_FIXTURES=base.name), check=True, timeout=10,
+                       stdout=subprocess.DEVNULL)
+        self.pin = (self.root / "pin").read_text().strip()
+        with closing(connect(self.root / "test.db")) as db, db:
+            db.executescript(SCHEMA.read_text())
+            db.execute("""INSERT INTO plugins
+                (plugin_id, pinned_signer_public_key, state, manifest_json, installed_at, updated_at)
+                VALUES (?, ?, 'enabled', '{}', 0, 0)""", (PLUGIN, bytes.fromhex(self.pin)))
+        stage(self.root, self.root / f"{A}.zip", None)
+        self.candidate = self.root / f"{B}.zip"
+
+    def recover(self, active, previous):
+        with closing(connect(self.root / "test.db")) as db:
+            row = db.execute("""SELECT p.active_version, p.previous_version, v.package_path,
+                p.package_digest, v.package_digest FROM plugins p JOIN plugin_versions v
+                ON p.plugin_id=v.plugin_id AND p.active_version=v.version""").fetchone()
+        self.assertEqual(row[:2], (active, previous))
+        archive = self.root / row[2]
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        self.assertEqual(row[3:], (digest, digest))
+        with tempfile.TemporaryDirectory(dir=self.root) as tmp:
+            subprocess.run([TOOL, archive, self.pin, tmp], check=True, timeout=10)
+            self.assertEqual(os.readlink(Path(tmp) / "distributed"), active)
+
+    def test_interruption(self):
+        for point, status in (("staged", 70), ("published", 73), ("before", 71), ("after", 72)):
+            child = subprocess.run([sys.executable, __file__, TOOL, "--child", self.root, point], timeout=15)
+            self.assertEqual(child.returncode, status)
+            self.assertEqual((self.root / "versions" / B).exists(), point != "staged")
+            self.recover(*((B, A) if point == "after" else (A, None)))
+        stage(self.root, self.root / "versions" / A / "provider.zip", B)
+        self.recover(A, B)
+
+    def test_failed_preflight(self):
+        with self.assertRaisesRegex(RuntimeError, "Worker"):
+            stage(self.root, self.candidate, A, "preflight")
+        self.recover(A, None)
+
+    def test_invalid_archive(self):
+        with zipfile.ZipFile(self.candidate) as archive:
+            files = {name: archive.read(name) for name in archive.namelist()}
+        files["index.js"] += b"// modified"
+        with zipfile.ZipFile(self.candidate, "w") as archive:
+            for name, data in files.items():
+                archive.writestr(name, data)
+        with self.assertRaises(subprocess.CalledProcessError):
+            stage(self.root, self.candidate, A)
+        self.assertFalse((self.root / "versions" / B).exists())
+        self.recover(A, None)
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "--child":
+        root = Path(sys.argv[2])
+        stage(root, root / f"{B}.zip", A, sys.argv[3])
+    else:
+        SIGN = Path(sys.argv.pop(1)).resolve()
+        unittest.main()
