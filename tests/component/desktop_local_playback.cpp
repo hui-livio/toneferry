@@ -56,6 +56,7 @@
 #include <cerrno>
 #include <csignal>
 #include <sqlite3.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 
 import std;
@@ -83,6 +84,15 @@ using namespace std::chrono_literals;
 class RecordingOutput final : public audio::IAudioOutput
 {
 public:
+    /** en: Bound the retained PCM history in frames per track, including frames already consumed.
+     * zh_CN: 按帧限制每曲保留的 PCM 历史，包含已消费的帧。 */
+    explicit RecordingOutput(std::size_t captureLimit = 200'000)
+        : mock_{
+              captureLimit, {2, 0, 7}
+    }
+    {
+    }
+
     audio::DeviceList enumerate_devices() const override
     {
         return mock_.enumerate_devices();
@@ -223,9 +233,7 @@ public:
     std::atomic<bool>                closed_{};
 
 private:
-    mutable audio::test::MockAudioOutput mock_{
-        200'000, {2, 0, 7}
-    };
+    mutable audio::test::MockAudioOutput mock_;
 };
 
 bool wait_for(const auto& predicate)
@@ -811,6 +819,92 @@ bool run(bool realDevice, bool failStop = false)
 TEST_CASE("desktop opens a selected FLAC and the bundled sample through the signed provider")
 {
     REQUIRE(run(qEnvironmentVariableIsSet("TONEFERRY_TEST_DESKTOP_DEVICE")));
+}
+
+TEST_CASE("RAL-DEC-02/03 desktop opens a real FLAC and recovers in the same session", "[.][ral-desktop]")
+{
+    using enum arch::LocalPlaybackState;
+    const std::filesystem::path input{qgetenv("TONEFERRY_RAL_INPUT").toStdString()};
+    const std::filesystem::path recovery{qgetenv("TONEFERRY_RAL_RECOVERY").toStdString()};
+    const auto                  expectation{qgetenv("TONEFERRY_RAL_EXPECT")};
+    REQUIRE((expectation == "supported" || expectation == "unsupported"));
+    REQUIRE(std::filesystem::is_regular_file(input));
+    REQUIRE(std::filesystem::is_regular_file(recovery));
+    REQUIRE_FALSE(std::filesystem::equivalent(input, recovery));
+
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    /* en: B lasts 6.39 s. Retain eight seconds at the 48 kHz output rate without blocking.
+       zh_CN: B 时长 6.39 秒，按 48 kHz 输出率保留八秒，避免捕获上限阻塞写入。 */
+    auto                       output{std::make_unique<RecordingOutput>(8 * 48'000)};
+    auto&                      device{*output};
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* status{window->findChild<QLabel*>("playbackStatus")};
+    auto* title{window->findChild<QLabel*>("playbackTitle")};
+    REQUIRE((status && title));
+    const auto& snapshot{playback.state().snapshot_};
+    for (const bool recovering : {false, true})
+    {
+        CAPTURE(recovering);
+        const auto&   path{recovering ? recovery : input};
+        const bool    supported{recovering || expectation == "supported"};
+        const auto    before{device.frames_.load()};
+        const auto    starts{device.starts_.load()};
+        QElapsedTimer elapsed;
+        elapsed.start();
+        REQUIRE(shell.open_files({path}));
+        /* en: Only the window polls the session. Ignore stale Failed/Finished snapshots on recovery.
+           Measure the UI thread's first observation of accepted frames.
+           zh_CN: 仅由窗口轮询会话，恢复时忽略上一曲的失败或结束快照。记录界面线程首次观察到已接收帧的时刻。 */
+        qint64     firstObservedMs{-1};
+        const bool completed{QTest::qWaitFor(
+            [&] {
+                if (firstObservedMs < 0 && device.frames_ > before)
+                    firstObservedMs = elapsed.elapsed();
+                return (!recovering && snapshot.state_ == Failed) ||
+                       (firstObservedMs >= 0 && snapshot.state_ == Finished &&
+                        title->text() == QString::fromStdString(path.filename().string()));
+            },
+            30000)};
+        rusage     usage{};
+        REQUIRE(getrusage(RUSAGE_SELF, &usage) == 0);
+        std::println("ral_desktop recovery={} first_observed_ms={} elapsed_ms={} frames={} peak_rss_kib={} reason={}",
+                     recovering, firstObservedMs, elapsed.elapsed(), device.frames_.load() - before, usage.ru_maxrss,
+                     snapshot.messageKey_);
+        std::fflush(stdout);
+        CAPTURE(snapshot.messageKey_, status->text().toStdString());
+        REQUIRE(completed);
+        if (supported)
+        {
+            REQUIRE(snapshot.state_ == Finished);
+            CHECK_FALSE(snapshot.error_);
+            CHECK(firstObservedMs >= 0);
+            CHECK(device.starts_ == starts + 1);
+            CHECK(title->text() == QString::fromStdString(path.filename().string()));
+            CHECK(status->text() == QStringLiteral("Playback finished."));
+        }
+        else
+        {
+            CHECK(snapshot.state_ == Failed);
+            CHECK(snapshot.error_ == domain::ErrorCode::Unsupported);
+            CHECK(snapshot.messageKey_ == "audio.flac_pcm_format_unsupported");
+            CHECK(device.frames_ == before);
+            CHECK(session.queue().empty());
+            CHECK(status->text() ==
+                  QStringLiteral("The file could not be played. Choose a readable, supported FLAC file."));
+        }
+    }
+    REQUIRE(shell.shutdown());
 }
 
 TEST_CASE("external media commands update both playback views through one UI pump", "[desktop-queue-navigation]")
