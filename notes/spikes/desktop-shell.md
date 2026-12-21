@@ -4,25 +4,25 @@
 
 ## 离线准备（D-035）
 
-2026-12-16 更新：下表与命令保留 U0 独立探针的历史环境。完整播放器已使用 SettingGroup，需 Fluent-Qt ≥ 1.13.3。CI 使用 [v1.13.3](https://github.com/calvinhxx/Fluent-Qt/releases/tag/v1.13.3) 的 `fluent-qt-1.13.3-2-x86_64.pkg.tar.zst`，下载地址与 SHA-256 见[安装脚本](../../scripts/install_arch_deps.sh)。
+2026-12-21 更新：下表保留 U0 独立探针的历史环境。当前离线命令适用于新版 SDK，完整播放器和独立探针均需 Fluent-Qt ≥ 1.13.4。CI 使用 [v1.13.4](https://github.com/calvinhxx/Fluent-Qt/releases/tag/v1.13.4) 的 `fluent-qt-1.13.4-2-x86_64.pkg.tar.zst`，下载地址与 SHA-256 见[安装脚本](../../scripts/install_arch_deps.sh)。
 
 | 依赖 | 实测版本与来源 | 许可 |
 |---|---|---|
 | Fluent-Qt | [calvinhxx/Fluent-Qt v1.13.1](https://github.com/calvinhxx/Fluent-Qt/releases/tag/v1.13.1)，提交 `03682c2f3afbac93227e194a68881d2cfceef52d`。使用上游发布的 Arch SDK 包 `fluent-qt-1.13.1-2-x86_64.pkg.tar.zst`，不需要 Gallery。 | MIT；内含 Inter 衍生字体（OFL-1.1）及 Fluent UI System Icons（MIT），分发时保留上游 `THIRD_PARTY_NOTICES.md` 与相应许可。 |
 | QWindowKit | [stdware/qwindowkit 1.5.0](https://github.com/stdware/qwindowkit/tree/35e88f3655720ed0537c7dd1dde243bf4a70c94c)，提交 `35e88f3655720ed0537c7dd1dde243bf4a70c94c`。[Arch extra 的构建配方](https://gitlab.archlinux.org/archlinux/packaging/packages/qwindowkit/-/blob/1.5.0-1/PKGBUILD)对应 `qwindowkit-1.5.0-1-x86_64.pkg.tar.zst`。 | Apache-2.0。 |
 
-优先使用已安装的上述包。无管理员权限时，可在联网准备阶段缓存两个包和 Arch 包的 `.sig`；用上游 Release 摘要核对 SDK，用 Arch keyring 核验 QWindowKit 签名。以下在仓库根目录执行，假设包位于 `build/u0-deps/`，系统已提供所需 Qt 6 Widgets／Test、C++23 工具链、CMake 和 Ninja：
+优先使用已安装的 Fluent-Qt ≥ 1.13.4 和 QWindowKit。无管理员权限时，可在联网准备阶段缓存两个包和 Arch 包的 `.sig`；用上游 Release 摘要核对 SDK，用 Arch keyring 核验 QWindowKit 签名。以下在仓库根目录执行，假设包位于 `build/u0-deps/`，系统已提供所需 Qt 6 Widgets／Test、C++23 工具链、CMake 和 Ninja：
 
 ```sh
 (cd build/u0-deps && set -e
  sha256sum -c <<'SUMS'
-4559fd23b53a9853e8f3aab0f5c98a44119e6f08881a43a72a84bb98beb76de1  fluent-qt-1.13.1-2-x86_64.pkg.tar.zst
+110369cf9425bb58da606a140d17c9a318944841c46a19577cc5d995cdf9ef06  fluent-qt-1.13.4-2-x86_64.pkg.tar.zst
 e8934c9d509278fac4398ec98e8e1b82f9a85ab5b6b9579c7200d8462bfd5b25  qwindowkit-1.5.0-1-x86_64.pkg.tar.zst
 SUMS
  qwk=qwindowkit-1.5.0-1-x86_64.pkg.tar.zst
  pacman-key --verify "$qwk.sig" "$qwk"
  mkdir -p fluent-qt qwindowkit
- bsdtar -xf fluent-qt-1.13.1-2-x86_64.pkg.tar.zst -C fluent-qt
+ bsdtar -xf fluent-qt-1.13.4-2-x86_64.pkg.tar.zst -C fluent-qt
  bsdtar -xf "$qwk" -C qwindowkit)
 ```
 
