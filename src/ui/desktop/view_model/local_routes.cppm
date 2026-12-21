@@ -86,7 +86,10 @@ enum class HomeAction
     OpenQueue,
     EnableSource,
     RepairSource,
-    RetryDisable
+    RetryDisable,
+    ViewSources,
+    ViewDevices,
+    ViewDiagnostics
 };
 
 /** en: One owner-thread Home projection; recent rows are present only while history is enabled.

@@ -131,6 +131,7 @@ private:
     QWidget                                    homePage_{this};
     ShellButton                                openDevices_{text("Output"), this};
     bool                                       deviceStartupFailed_{};
+    bool                                       hasPlaybackTitle_{};
     domain::AppearancePreferences              appearance_{};
     HomeViewModel                              homeVM_;
     SearchViewModel                            searchVM_;
@@ -402,12 +403,14 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
         .previous_              = previous_,
         .next_                  = next_,
         .openQueue_             = openQueue_,
+        .openFile_              = open_,
         .resumeSaved_           = resumeSaved_,
         .time_                  = time_,
         .refreshNavigation_     = [this] { routes_->refresh_navigation(); },
         .arrangePlayerColumns_  = arrange,
         .updateFavoriteActions_ = [this] { library_->update_favorite_actions(); },
         .refreshSearch_         = refreshSearch,
+        .focusSearch_           = [this] { routes_->focus_search(); },
         .chooseFile_ =
             [this](app::QueueInsertion insertion) {
                 queueInsertion_ = insertion;
@@ -431,8 +434,12 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
                     transport_->begin_restored(playback_.state().snapshot_.positionMs_ != 0);
                 else if (mode == HomeAction::OpenQueue)
                     queue_->open_queue_page();
-                else if (mode == HomeAction::RepairSource && !toggle_.isEnabled())
-                    show_status(text("Repair the installed signed local provider package and restart ToneFerry."));
+                else if (mode == HomeAction::ViewSources)
+                    settings_->open_settings(1);
+                else if (mode == HomeAction::ViewDevices)
+                    settings_->open_settings(2);
+                else if (mode == HomeAction::ViewDiagnostics)
+                    settings_->open_settings(3);
                 else
                     toggle_.click();
             },
@@ -563,6 +570,8 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
 void LocalPlaybackView::bind_picker()
 {
     open_.setObjectName(QStringLiteral("openLocalFile"));
+    open_.setIconGlyph(Typography::Icons::Folder);
+    playSample_.setIconGlyph(Typography::Icons::Play);
     playSample_.setObjectName(QStringLiteral("playSample"));
     picker_.setWindowModality(Qt::WindowModal);
     picker_.setFileMode(QFileDialog::ExistingFiles);
@@ -626,9 +635,12 @@ void LocalPlaybackView::bind_picker()
 
 void LocalPlaybackView::set_playback_title(const QString& title)
 {
-    const auto display{title.isEmpty() ? text("No track playing") : title};
-    bar_->set_title(display, !title.isEmpty());
-    stage_->set_title(display, !title.isEmpty());
+    hasPlaybackTitle_ = !title.isEmpty();
+    const auto display{hasPlaybackTitle_         ? title
+                       : queueVM_.rows().empty() ? text("No track playing")
+                                                 : text("No track selected")};
+    bar_->set_title(display, hasPlaybackTitle_);
+    stage_->set_title(display, hasPlaybackTitle_);
 }
 
 const arch::LocalPlaybackSnapshot& LocalPlaybackView::poll_snapshot(bool startup)
@@ -644,7 +656,13 @@ const arch::LocalPlaybackSnapshot& LocalPlaybackView::poll_snapshot(bool startup
     stageControls_->keep_for_status(snapshot.error_.has_value() || snapshot.state_ == Opening ||
                                     snapshot.state_ == Seeking || snapshot.state_ == Pausing ||
                                     snapshot.state_ == Resuming || snapshot.state_ == Stopping);
+    const bool wasEmpty{queueVM_.rows().empty()};
     queue_->refresh_queue(snapshot.queue_, previousItem != snapshot.queue_.playbackItem_);
+    /* en: A queue edit can change the placeholder without changing the current ID. Preserve
+       sample and pending file titles even when neither has a committed queue ID.
+       zh_CN: 队列编辑可能只改变占位文案。样例和待确认文件即使没有已提交的队列 ID 也要保留曲名。 */
+    if (!hasPlaybackTitle_ && wasEmpty != queueVM_.rows().empty() && previousItem == snapshot.queue_.playbackItem_)
+        set_playback_title();
     settings_->refresh_device_settings();
 
     if (stage_->widget().isVisible())
@@ -666,7 +684,7 @@ void LocalPlaybackView::render_home()
     const auto id{playback_.state().snapshot_.queue_.playbackItem_};
     const auto item{std::ranges::find(queueVM_.rows(), id, &arch::LocalQueueRowView::id_)};
     home_->render(mode, item == queueVM_.rows().end() ? QString{} : QString::fromUtf8(item->title_),
-                  sourceRequest_.has_value());
+                  playback_.state().snapshot_.positionMs_, sourceRequest_.has_value());
     settings_->refresh_settings_source();
 }
 
@@ -770,14 +788,18 @@ app::Status LocalPlaybackView::start()
     }
     if (!started)
     {
+        /* en: A failed session cannot accept source commands. Link to the matching settings page instead.
+           zh_CN: 启动失败的会话无法受理音源命令，首页改为进入对应的设置分类。 */
+        const auto& error{started.error()};
+        const bool  storage{error.messageKey_.starts_with("database.") || error.messageKey_.starts_with("settings.")};
+        const auto  mode{deviceStartupFailed_                                    ? HomeAction::ViewDevices
+                         : storage || error.code_ == domain::ErrorCode::Internal ? HomeAction::ViewDiagnostics
+                                                                                 : HomeAction::ViewSources};
+        home_->render(mode, {}, 0, false);
         status_.setText(
-            (started.error().code_ == domain::ErrorCode::AudioDeviceUnavailable ||
-             started.error().messageKey_.starts_with("audio."))
-                ? playback_error(domain::ErrorCode::AudioDeviceUnavailable)
-            : started.error().messageKey_.starts_with("database.") ||
-                    started.error().messageKey_.starts_with("settings.")
-                ? text("Local settings could not be opened. Check the data directory and restart ToneFerry.")
-            : started.error().code_ == domain::ErrorCode::Internal
+            deviceStartupFailed_ ? playback_error(domain::ErrorCode::AudioDeviceUnavailable)
+            : storage ? text("Local settings could not be opened. Check the data directory and restart ToneFerry.")
+            : error.code_ == domain::ErrorCode::Internal
                 ? text("Local playback could not start. Restart ToneFerry.")
                 : text("The signed local source is unavailable. Check the installed provider package."));
     }
@@ -803,10 +825,6 @@ app::Status LocalPlaybackView::start()
     }
     if (started && canEditScale)
         library_->load_page();
-    if (!started && started.error().code_ != domain::ErrorCode::AudioDeviceUnavailable &&
-        !started.error().messageKey_.starts_with("audio.") && !started.error().messageKey_.starts_with("database.") &&
-        !started.error().messageKey_.starts_with("settings."))
-        render_home();
     settings_->refresh_settings_source();
     settings_->refresh_device_settings();
     settings_->refresh_diagnostics();

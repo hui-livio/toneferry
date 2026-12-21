@@ -466,9 +466,13 @@ void BarController::arrange_player_columns()
        wrapped lines in the narrow first column.
        zh_CN: 摘要忽略首选宽度；长曲名改用整行，避免在狭窄首列裁掉换行后的文字。 */
     const auto metrics{title_.fontMetrics()};
+    /* en: Use the same layout rounding for both heights. At high scale two rendered lines
+       can exceed twice the rounded font spacing.
+       zh_CN: 两个高度使用相同的排版取整方式。高缩放下两行实际高度可能超过取整行距的两倍。 */
+    const int  twoLines{metrics.boundingRect(0, 0, 0, 0, Qt::AlignLeft, QStringLiteral("M\nM")).height()};
     const auto fits{[&](int width) {
         const auto bounds{metrics.boundingRect(0, 0, width, 0, Qt::TextWordWrap, trackTitle_)};
-        return bounds.width() <= width && bounds.height() <= 2 * metrics.lineSpacing();
+        return bounds.width() <= width && bounds.height() <= twoLines;
     }};
     const int  columnWidth{title_.minimumWidth() + extra * weights.front() / 10};
     const bool stacked{extra < 0 || !fits(columnWidth)};

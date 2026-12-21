@@ -105,12 +105,13 @@ public:
      * zh_CN: 窗口字体变化后重新计算控件字号。 */
     virtual void update_settings_fonts() = 0;
 
-    /** en: Restore a committed 100–200 percent scale without posting a write.
-     * zh_CN: 恢复已提交的 100 至 200 百分比字号，不提交写请求。 */
+    /** en: Apply a saved or preview scale of 100–200 percent without posting a write.
+     * zh_CN: 应用已保存或预览的 100 至 200 百分比字号，不提交写请求。 */
     virtual void apply_font_scale(int percent) = 0;
 
-    /** en: Save a scale from the host's selector and report errors on the initiating surface.
-     * zh_CN: 保存宿主下拉框选中的字号，在发起操作的界面报告失败。 */
+    /** en: Save the selected scale and report errors on the initiating surface.
+     * After a failed startup, only preview the scale for the lifetime of this window.
+     * zh_CN: 保存选中的字号，在发起操作的界面报告失败。启动失败后仅在当前窗口内预览字号。 */
     virtual void save_font_scale(int percent) = 0;
 };
 

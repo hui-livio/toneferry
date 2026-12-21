@@ -43,6 +43,7 @@
 #include <catch2/catch_session.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <FluentQt/components/basicinput/Button.h>
 #include <FluentQt/components/basicinput/ToggleSwitch.h>
 #include <FluentQt/components/collections/ListView.h>
 #include <FluentQt/components/dialogs_flyouts/ContentDialog.h>
@@ -2941,10 +2942,85 @@ TEST_CASE("desktop edits the ordered queue, advances at EOF and switches silentl
     auto* title{window->findChild<QLabel*>(QStringLiteral("playbackTitle"))};
     REQUIRE((list && add && playNext && play && next && previous && remove && title));
     const auto state{[&](arch::LocalPlaybackState expected) { return session.poll().state_ == expected; }};
-    REQUIRE(select_file(*add, profile.filePath(QStringLiteral("first.flac"))));
+    const bool removeLast{GENERATE(false, true)};
+    auto*      empty{window->findChild<fluent::textfields::Label*>("queueEmpty")};
+    auto*      heading{window->findChild<fluent::textfields::Label*>("queueHeading")};
+    auto*      openFile{window->findChild<QPushButton*>("queueOpenFile")};
+    auto*      goSearch{window->findChild<QPushButton*>("queueGoSearch")};
+    auto*      search{window->findChild<QLineEdit*>("desktopSearch")};
+    if (removeLast)
+    {
+        REQUIRE((empty && heading && openFile && goSearch && search));
+        window->activateWindow();
+        REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+        QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
+        REQUIRE(wait_for([&] { return add->hasFocus() && empty->isVisible(); }));
+        CHECK(empty->text() == QStringLiteral("Queue is empty."));
+        CHECK(openFile->isVisible());
+        CHECK(openFile->isEnabled());
+        REQUIRE(goSearch->isVisible());
+        QTest::mouseClick(goSearch, Qt::LeftButton);
+        REQUIRE(wait_for([&] { return search->hasFocus(); }));
+        QTest::keyClick(search, Qt::Key_Escape);
+    }
+    REQUIRE(select_file(*add, profile.filePath(QStringLiteral("first.flac")), {}, removeLast));
     REQUIRE(wait_for([&] { return list->count() == 1 && play->isEnabled(); }));
     CHECK(state(Idle));
     CHECK_FALSE(session.queue().front().current_);
+    CHECK(title->text() == QStringLiteral("No track selected"));
+    if (removeLast)
+    {
+        window->activateWindow();
+        REQUIRE(wait_for([&] { return window->isActiveWindow() && list->isVisible(); }));
+        CHECK_FALSE(empty->isVisible());
+        CHECK_FALSE(openFile->isVisible());
+        CHECK_FALSE(goSearch->isVisible());
+        REQUIRE(heading->isVisible());
+        CHECK(heading->text().contains(QStringLiteral("(1)")));
+        list->setCurrentRow(0);
+        REQUIRE(remove->isEnabled());
+        const auto key{GENERATE(Qt::Key_Return, Qt::Key_Enter, Qt::Key_Delete, Qt::Key_Space)};
+        CAPTURE(key);
+        add->setFocus();
+        REQUIRE(add->hasFocus());
+        QTest::keyClick(add, Qt::Key_Delete);
+        CHECK_FALSE(session.poll().queue_.pending_);
+        CHECK(list->count() == 1);
+        if (key == Qt::Key_Space)
+        {
+            remove->setFocus(Qt::TabFocusReason);
+            REQUIRE(remove->hasFocus());
+            QTest::keyClick(remove, key);
+        }
+        else
+        {
+            list->setFocus();
+            REQUIRE(list->hasFocus());
+            QTest::keyClick(list, key);
+            if (key != Qt::Key_Delete)
+            {
+                REQUIRE(wait_for([&] { return state(Playing) && session.queue().front().current_; }));
+                CHECK(device.starts_ == 1);
+                CHECK(list->hasFocus());
+                REQUIRE(shell.shutdown());
+                return;
+            }
+        }
+        REQUIRE(wait_for([&] { return list->count() == 0 && empty->isVisible() && add->hasFocus(); }));
+        CHECK(openFile->isVisible());
+        CHECK(goSearch->isVisible());
+        CHECK(title->text() == QStringLiteral("No track playing"));
+        CHECK(device.starts_ == 0);
+        REQUIRE(select_file(*openFile, {}, {}, true));
+        CHECK(empty->isVisible());
+        CHECK(device.starts_ == 0);
+        REQUIRE(select_file(*openFile, profile.filePath(QStringLiteral("first.flac"))));
+        REQUIRE(wait_for([&] { return state(Playing) && list->count() == 1; }));
+        CHECK(device.starts_ == 1);
+        CHECK_FALSE(empty->isVisible());
+        REQUIRE(shell.shutdown());
+        return;
+    }
     CHECK(device.starts_ == 0);
     CHECK(device.writes_ == 0);
 
@@ -3572,6 +3648,10 @@ TEST_CASE("desktop explicitly starts a saved local item only after revalidation"
     REQUIRE(homeAction);
     CHECK(homeAction->isVisible());
     CHECK(homeAction->text() == QStringLiteral("Continue last playback"));
+    auto* detail{window->findChild<QLabel*>(QStringLiteral("homeHeroDetail"))};
+    REQUIRE(detail);
+    CHECK(detail->text() == (savedPosition == 1800 ? QStringLiteral("Local source · Resume at 0:01")
+                                                   : QStringLiteral("Local source · Resume at 0:00")));
     auto* resume{window->findChild<QPushButton*>(QStringLiteral("resumeSavedPlayback"))};
     REQUIRE(resume);
     REQUIRE(resume->isVisible());
@@ -4313,6 +4393,8 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
     const auto button{[&](const char* name) { return widget(std::type_identity<QPushButton>{}, name); }};
     auto*      pages{widget(std::type_identity<QTabWidget>{}, "localRoutes")};
     auto*      homeAction{button("homePrimaryAction")};
+    auto*      viewQueue{button("homeViewQueue")};
+    CHECK(viewQueue->isHidden());
     CHECK_FALSE(homeAction->isVisible());
     CHECK(button("playSample")->isVisible());
     CHECK(button("playSample")->property("toneferryAccent").toBool());
@@ -4441,6 +4523,13 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
     checkRecent(*recent);
     CHECK(homeAction->isHidden());
     CHECK(button("playSample")->property("toneferryAccent").toBool());
+    REQUIRE(viewQueue->isVisible());
+    QTest::keyClick(recent, Qt::Key_Tab, Qt::ShiftModifier);
+    REQUIRE(viewQueue->hasFocus());
+    QTest::keyClick(viewQueue, Qt::Key_Space);
+    REQUIRE(pages->currentIndex() == 1);
+    CHECK(state.queue_.playbackItem_ == item);
+    CHECK(device.starts_ == 1);
     pages->setCurrentIndex(2);
     REQUIRE(wait_for([&] { return list->count() == 1 && history->isEnabled(); }));
     CHECK(transitions.count() == 2);
@@ -4469,6 +4558,7 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
     CHECK(pages->currentIndex() == 0);
     CHECK(window->focusWidget() == progress);
     CHECK_FALSE(recent->isVisible());
+    CHECK_FALSE(viewQueue->isVisible());
     CHECK(list->count() == 0);
     CHECK(state.queue_.playbackItem_ == item);
     CHECK(state.state_ == Playing);
@@ -4590,6 +4680,10 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
     auto* addFavorite{library->findChild<QPushButton*>(QStringLiteral("addLocalFavorite"))};
     auto* removeFavorite{library->findChild<QPushButton*>(QStringLiteral("removeLocalFavorite"))};
     auto* favorites{library->findChild<QListWidget*>(QStringLiteral("localFavorites"))};
+    auto* heading{library->findChild<fluent::textfields::Label*>("favoritesHeading")};
+    auto* empty{library->findChild<fluent::textfields::Label*>("favoritesEmpty")};
+    auto* hint{library->findChild<fluent::textfields::Label*>("favoritesHint")};
+    REQUIRE((heading && empty && hint));
     auto* recent{library->findChild<fluent::collections::ListView*>(QStringLiteral("localRecentPlays"))};
     auto* record{library->findChild<QCheckBox*>(QStringLiteral("recordPlayHistory"))};
     auto* clear{library->findChild<QPushButton*>(QStringLiteral("clearPlayHistory"))};
@@ -4604,6 +4698,11 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
         REQUIRE(wait_for([&] { return library->isVisible() && record->isEnabled(); }));
         CHECK(recent->model()->rowCount() == 0);
         CHECK_FALSE(addFavorite->isEnabled());
+        CHECK(heading->text().contains(QStringLiteral("(0)")));
+        CHECK(empty->isVisible());
+        CHECK(hint->isVisible());
+        CHECK_FALSE(favorites->isVisible());
+        CHECK_FALSE(removeFavorite->isVisible());
         pages->setCurrentIndex(0);
 
         REQUIRE(select_file(*openFile, QString::fromUtf8(TONE_FERRY_SAMPLE)));
@@ -4611,8 +4710,14 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
         QTest::mouseClick(openLibrary, Qt::LeftButton);
         REQUIRE(wait_for([&] { return library->isVisible() && addFavorite->isEnabled(); }));
         REQUIRE(recent->model()->rowCount() == 1);
+        CHECK(empty->isVisible());
+        CHECK_FALSE(hint->isVisible());
         QTest::mouseClick(addFavorite, Qt::LeftButton);
         REQUIRE(wait_for([&] { return favorites->count() == 1 && record->isEnabled(); }));
+        CHECK(heading->text().contains(QStringLiteral("(1)")));
+        CHECK_FALSE(empty->isVisible());
+        CHECK(favorites->isVisible());
+        CHECK(removeFavorite->isVisible());
         CHECK(favorites->item(0)->text() == recent->model()->index(0, 0).data().toString());
         CHECK_FALSE(addFavorite->isEnabled());
         REQUIRE(record->isChecked());
@@ -4635,6 +4740,8 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
         REQUIRE(wait_for([&] { return library->isVisible() && record->isEnabled(); }));
         CHECK(recent->model()->rowCount() == 1);
 
+        favorites->setCurrentRow(0);
+        REQUIRE(removeFavorite->isEnabled());
         QTest::mouseClick(clear, Qt::LeftButton);
         using Dialog = fluent::dialogs_flyouts::ContentDialog;
         auto* confirmation{window->findChild<Dialog*>("historyConfirmation")};
@@ -4668,10 +4775,13 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
         REQUIRE(wait_for([&] { return !clear->isEnabled() && record->isEnabled(); }));
         CHECK(recent->model()->rowCount() == 0);
         REQUIRE(favorites->count() == 1);
-        favorites->setCurrentRow(0);
+        CHECK(favorites->currentRow() == 0);
         REQUIRE(removeFavorite->isEnabled());
         QTest::mouseClick(removeFavorite, Qt::LeftButton);
         REQUIRE(wait_for([&] { return favorites->count() == 0 && record->isEnabled(); }));
+        CHECK(empty->isVisible());
+        CHECK(favorites->currentRow() == -1);
+        CHECK_FALSE(removeFavorite->isVisible());
         const auto db{open_queue_probe(profile)};
         CHECK(has_queue_row(db.get(), "SELECT 1 FROM queue_state WHERE current_item_id IS NOT NULL"));
         QTest::keyClick(record, Qt::Key_Space);
@@ -4924,6 +5034,93 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
     }
 }
 
+TEST_CASE("theme popup reopens on the chosen theme and returns focus on Escape", "[desktop-settings][theme-popup]")
+{
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    arch::LocalPlaybackSession session{
+        TONE_FERRY_WORKER, {}, std::nullopt, std::make_unique<RecordingOutput>(), directory.path().toStdString()};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE_FALSE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* skin{window->findChild<QPushButton*>("desktopTheme")};
+    auto* menu{window->findChild<QMenu*>("themeMenu")};
+    REQUIRE((skin && menu));
+    REQUIRE(QTest::qWaitForWindowExposed(window));
+    REQUIRE(QTest::qWaitForWindowFocused(window));
+    skin->setFocus();
+    QTest::keyClick(skin, Qt::Key_Space);
+    REQUIRE(wait_for([&] { return menu->isVisible(); }));
+    CHECK(menu->grab().toImage().pixelColor(menu->rect().center() * menu->devicePixelRatioF()).alpha() == 255);
+    REQUIRE(menu->window() == window);
+    REQUIRE(menu->isVisible());
+    REQUIRE(menu->actions().size() == 4);
+    CHECK(menu->activeAction() == menu->actions().first());
+    QTest::keyClick(menu, Qt::Key_Down);
+    QTest::keyClick(menu, Qt::Key_Return);
+    REQUIRE(wait_for([&] { return !menu->isVisible(); }));
+    REQUIRE(menu->actions().at(1)->isChecked());
+    REQUIRE(QTest::qWaitForWindowFocused(window));
+    QTest::keyClick(skin, Qt::Key_Space);
+    REQUIRE(wait_for([&] { return menu->isVisible(); }));
+    CHECK(menu->grab().toImage().pixelColor(menu->rect().center() * menu->devicePixelRatioF()).alpha() == 255);
+    REQUIRE(menu->window() == window);
+    REQUIRE(menu->isVisible());
+    CHECK(menu->activeAction() == menu->actions().at(1));
+    QTest::keyClick(menu, Qt::Key_Escape);
+    REQUIRE_FALSE(menu->isVisible());
+    CHECK(window->focusWidget() == skin);
+    CHECK(menu->actions().at(1)->isChecked());
+    QTest::mouseClick(window->windowHandle(), Qt::LeftButton, Qt::NoModifier,
+                      skin->mapTo(window, skin->rect().center()));
+    REQUIRE(menu->isVisible());
+    const auto card{menu->mask().boundingRect()};
+    REQUIRE(card.isValid());
+    CHECK(menu->mapTo(window, card.topRight()).x() == skin->mapTo(window, skin->rect().topRight()).x());
+    window->resize(960, 600);
+    REQUIRE(wait_for([&] {
+        return menu->isVisible() &&
+               menu->mapTo(window, card.topRight()).x() == skin->mapTo(window, skin->rect().topRight()).x();
+    }));
+    QTest::mouseClick(window->windowHandle(), Qt::LeftButton, Qt::NoModifier, window->rect().center());
+    CHECK_FALSE(menu->isVisible());
+    CHECK(menu->actions().at(1)->isChecked());
+    auto* search{window->findChild<QLineEdit*>("desktopSearch")};
+    REQUIRE(search);
+    skin->setFocus();
+    QTest::keyClick(skin, Qt::Key_Space);
+    REQUIRE(menu->isVisible());
+    QTest::keyClick(menu, Qt::Key_K, Qt::ControlModifier);
+    CHECK(search->hasFocus());
+    CHECK_FALSE(menu->isVisible());
+    QTest::keyClicks(search, "test");
+    CHECK(search->text() == QStringLiteral("test"));
+    QTest::keyClick(search, Qt::Key_Escape);
+    skin->setFocus();
+    QTest::keyClick(skin, Qt::Key_Space);
+    REQUIRE(menu->isVisible());
+    QTest::mouseClick(window->windowHandle(), Qt::LeftButton, Qt::NoModifier,
+                      search->mapTo(window, search->rect().center()));
+    CHECK_FALSE(menu->isVisible());
+    CHECK(search->hasFocus());
+    CHECK(menu->actions().at(1)->isChecked());
+    skin->setFocus();
+    QTest::keyClick(skin, Qt::Key_Space);
+    REQUIRE(menu->isVisible());
+    auto* primary{window->findChild<QPushButton*>("homePrimaryAction")};
+    REQUIRE(primary);
+    REQUIRE(primary->isVisible());
+    QSignalSpy commands{primary, &QPushButton::clicked};
+    const auto point{primary->mapTo(window, primary->rect().center())};
+    REQUIRE(window->childAt(point) == primary);
+    QTest::mouseClick(window->windowHandle(), Qt::LeftButton, Qt::NoModifier, point);
+    CHECK_FALSE(menu->isVisible());
+    CHECK(commands.isEmpty());
+    REQUIRE(shell.shutdown());
+}
+
 TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[desktop-settings]")
 {
     const QTemporaryDir directory;
@@ -5053,14 +5250,34 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
         /* en: Check the actual menu fill away from text, shadow and the active row.
            zh_CN: 避开文字、阴影和当前选中行，测量菜单实际底色。 */
         const auto row{menu->actionGeometry(menu->actions().first())};
+        const auto samplePoint{
+            QPoint{menu->width() - menu->contentsMargins().right() - 10, row.center().y()}
+        };
         REQUIRE(row.isValid());
         const auto matchesSurface{[&] {
-            const auto popup{menu->grab().toImage()};
-            return popup.pixelColor(QPoint{row.right() - 10, row.center().y()} * popup.devicePixelRatio()) ==
-                   QColor{surface};
+            const auto popup{window->grab(QRect{menu->mapTo(window, QPoint{}), menu->size()}).toImage()};
+            return popup.pixelColor(samplePoint * popup.devicePixelRatio()) == QColor{surface};
         }};
         CHECK(QTest::qWaitFor(matchesSurface, 500));
-        menu->close();
+        const int inset{menu->contentsMargins().left()};
+        if (inset > 0)
+        {
+            /* en: QWidget::grab ignores the window mask. Render with clipping to test the visible popup.
+               zh_CN: QWidget::grab 忽略窗口遮罩，按遮罩渲染以检查实际可见区域。 */
+            QImage image{menu->size(), QImage::Format_ARGB32_Premultiplied};
+            image.fill(Qt::transparent);
+            menu->render(&image, menu->mask().boundingRect().topLeft(), {},
+                         QWidget::DrawWindowBackground | QWidget::DrawChildren);
+            if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_HEADER_CAPTURE")}; !path.isEmpty())
+                REQUIRE(image.save(path + QStringLiteral("-menu-%1.png").arg(name)));
+            const auto card{menu->rect().adjusted(inset, inset, -inset, -inset)};
+            CHECK(menu->mask().boundingRect() == card);
+            CHECK(image.pixelColor(samplePoint) == QColor{surface});
+            for (auto* action : menu->actions())
+                CHECK(menu->mask().contains(menu->actionGeometry(action).center()));
+            CHECK(image.pixelColor(QPoint{card.center().x(), card.bottom() + 2}).alpha() == 0);
+        }
+        QTest::keyClick(menu, Qt::Key_Escape);
         /* en: Fluent widgets share base classes with native controls. Only explicit fallbacks
            should receive the window's type-specific style rules.
            zh_CN: Fluent 控件与原生控件共享基类，窗口中的类型样式只能命中明确保留的回退控件。 */
@@ -5126,14 +5343,17 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
         REQUIRE(wait_for([&] { return (firstTile->y() == lastTile->y()) == (width == 1400); }));
         CHECK(choices->button(0)->hasFocus());
     }
-    auto* appMenu{more->findChild<QMenu*>()};
+    auto* appMenu{window->findChild<QMenu*>("settingsApplicationMenu")};
     REQUIRE(appMenu);
     more->click();
     REQUIRE(appMenu->isVisible());
     CHECK(appMenu->actions().last()->text() == QStringLiteral("Quit"));
-    appMenu->close();
+    CHECK(appMenu->window() == window);
+    CHECK(appMenu->activeAction() == appMenu->actions().first());
     REQUIRE(appMenu->actions().size() == 4);
-    appMenu->actions().at(1)->trigger();
+    QTest::mouseClick(window->windowHandle(), Qt::LeftButton, Qt::NoModifier,
+                      appMenu->mapTo(window, appMenu->actionGeometry(appMenu->actions().at(1)).center()));
+    CHECK_FALSE(appMenu->isVisible());
     using Dialog = fluent::dialogs_flyouts::ContentDialog;
     auto* about{window->findChild<Dialog*>()};
     REQUIRE(about);
@@ -5220,6 +5440,30 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
     auto* remove{window->findChild<QPushButton*>(QStringLiteral("removeQueuedItem"))};
     auto* list{window->findChild<QListWidget*>(QStringLiteral("localPlaybackQueue"))};
     REQUIRE((search && add && remove && list));
+#ifdef TONE_FERRY_ZH_CATALOG
+    if (chinese)
+    {
+        auto* sample{window->findChild<fluent::basicinput::Button*>("playSample")};
+        auto* open{window->findChild<fluent::basicinput::Button*>("openLocalFile")};
+        auto* heading{window->findChild<fluent::textfields::Label*>("homeHeroTitle")};
+        REQUIRE((sample && open && heading));
+        CHECK(sample->text() == QStringLiteral("播放样例"));
+        CHECK(open->text() == QStringLiteral("打开文件…"));
+        CHECK(heading->text() == QStringLiteral("听你喜欢的音乐"));
+        auto* accessibility{window->findChild<QWidget*>("settingsAccessibilityMode")};
+        auto* more{window->findChild<QPushButton*>("settingsAppMenu")};
+        REQUIRE((accessibility && more));
+        CHECK(accessibility->accessibleName() == QStringLiteral("无障碍模式"));
+        CHECK(more->accessibleName() == QStringLiteral("应用菜单"));
+        auto* appMenu{window->findChild<QMenu*>("settingsApplicationMenu")};
+        REQUIRE(appMenu);
+        REQUIRE(appMenu->actions().size() == 4);
+        CHECK(appMenu->actions().at(1)->text() == QStringLiteral("关于 ToneFerry"));
+        CHECK(appMenu->actions().last()->text() == QStringLiteral("退出"));
+        CHECK(sample->width() >= sample->minimumSizeHint().width());
+        CHECK(open->width() >= open->minimumSizeHint().width());
+    }
+#endif
     window->activateWindow();
     search->setFocus();
     REQUIRE(wait_for([&] { return search->hasFocus(); }));
@@ -5262,6 +5506,13 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
         auto* accessible{QAccessible::queryAccessibleInterface(search)};
         REQUIRE(accessible);
         CHECK(accessible->text(QAccessible::Name) == QStringLiteral("搜索本地音乐"));
+#ifdef TONE_FERRY_ZH_CATALOG
+        auto* title{window->findChild<QLabel*>("playbackTitle")};
+        REQUIRE(title);
+        CHECK(title->text() == QStringLiteral("尚未选择曲目"));
+        CHECK(list->accessibleName() == QStringLiteral("播放队列"));
+        CHECK(add->text() == QStringLiteral("添加到队列…"));
+#endif
         REQUIRE(suggestions().size() == 2);
         for (int row : {0, 1})
         {
@@ -5473,7 +5724,7 @@ TEST_CASE("desktop settings scale Fluent text roles and restore the application 
         auto* more{window->findChild<QPushButton*>("settingsAppMenu")};
         auto* add{window->findChild<QPushButton*>("addLocalToQueue")};
         REQUIRE((pages && settings && scale && toggle && search && skin && menu && more && add));
-        auto* appMenu{more->findChild<QMenu*>()};
+        auto* appMenu{window->findChild<QMenu*>("settingsApplicationMenu")};
         auto* model{search->property("suggestionModel").value<QAbstractItemModel*>()};
         REQUIRE((appMenu && model));
         const auto path{directory.filePath(QStringLiteral("Été-音乐.flac"))};
@@ -5564,7 +5815,7 @@ TEST_CASE("desktop settings scale Fluent text roles and restore the application 
                     QTest::qWait(220);
                     REQUIRE(menu->grab().save(frame + QStringLiteral("-menu.png")));
                 }
-                popup->close();
+                QTest::keyClick(popup, Qt::Key_Escape);
             }
             window->activateWindow();
             search->setFocus();
@@ -5754,6 +6005,161 @@ TEST_CASE("desktop settings apply committed Fluent motion to menus switches and 
         REQUIRE(shell.shutdown());
     }
     CHECK(policy.mode() == previous);
+}
+
+TEST_CASE("home opens diagnostics when the data directory is a file", "[desktop-settings][desktop-startup-ux]")
+{
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    QFile blocked{directory.filePath(QStringLiteral("not-a-directory"))};
+    REQUIRE(blocked.open(QIODevice::WriteOnly));
+    blocked.close();
+    arch::LocalPlaybackSession session{
+        TONE_FERRY_WORKER, {}, std::nullopt, std::make_unique<RecordingOutput>(), blocked.fileName().toStdString()};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    const auto                 started{shell.start()};
+    REQUIRE_FALSE(started);
+    REQUIRE(started.error().messageKey_.starts_with("database."));
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* primary{window->findChild<QPushButton*>("homePrimaryAction")};
+    auto* storage{window->findChild<QLabel*>("diagnosticsStorageStatus")};
+    auto* open{window->findChild<QPushButton*>("openLocalFile")};
+    REQUIRE((primary && storage && open));
+    REQUIRE(primary->isVisible());
+    CHECK(primary->text() == QStringLiteral("View diagnostics"));
+    primary->click();
+    CHECK(storage->isVisible());
+    CHECK_FALSE(open->isEnabled());
+    REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("desktop without a signed source previews themes from both mouse entry points",
+          "[desktop-settings][desktop-startup-ux]")
+{
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    arch::LocalPlaybackSession session{
+        TONE_FERRY_WORKER, {}, std::nullopt, std::make_unique<RecordingOutput>(), directory.path().toStdString()};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE_FALSE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    window->activateWindow();
+    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    auto* nav{window->findChild<QFrame*>("workspaceNavigation")};
+    auto* pages{window->findChild<QTabWidget*>("localRoutes")};
+    auto* skin{window->findChild<QPushButton*>("desktopTheme")};
+    auto* menu{window->findChild<QMenu*>("themeMenu")};
+    auto* choices{window->findChild<QButtonGroup*>("settingsThemeChoices")};
+    REQUIRE((nav && pages && skin && menu && choices));
+    const auto click{[&](QWidget* target) {
+        REQUIRE(target);
+        CAPTURE(target->objectName().toStdString());
+        REQUIRE(target->isVisible());
+        REQUIRE(target->isEnabled());
+        const auto point{target->mapTo(window, target->rect().center())};
+        auto*      hit{window->childAt(point)};
+        REQUIRE((hit == target || target->isAncestorOf(hit)));
+        QTest::mouseClick(window->windowHandle(), Qt::LeftButton, Qt::NoModifier, point);
+    }};
+    auto*      primary{window->findChild<QPushButton*>("homePrimaryAction")};
+    REQUIRE(primary);
+    CHECK(primary->text() == QStringLiteral("View source settings"));
+    click(primary);
+    auto* source{window->findChild<QLabel*>("settingsSourceState")};
+    REQUIRE(source);
+    REQUIRE(wait_for([&] { return source->isVisible(); }));
+    CHECK(source->text().contains(QStringLiteral("restart ToneFerry")));
+    for (const auto& route : {QStringLiteral("Home"), QStringLiteral("Settings")})
+        for (auto* button : nav->findChildren<QPushButton*>())
+            if (button->accessibleName() == route)
+                click(button);
+    REQUIRE(wait_for([&] { return pages->currentIndex() == 3; }));
+    const auto category{[&](const QString& name, const char* field) {
+        for (auto* button : pages->currentWidget()->findChildren<QPushButton*>())
+            if (button->property("toneferryRoute").toBool() && button->text() == name)
+            {
+                click(button);
+                REQUIRE(button->isChecked());
+                auto* target{pages->currentWidget()->findChild<QWidget*>(field)};
+                REQUIRE(target);
+                REQUIRE(target->isVisible());
+                return;
+            }
+        FAIL("Missing settings category");
+    }};
+    category(QStringLiteral("Sources"), "settingsSourceState");
+    category(QStringLiteral("Devices"), "settingsOpenedOutput");
+    category(QStringLiteral("Diagnostics"), "diagnosticsStorageStatus");
+    category(QStringLiteral("Appearance"), "settingsFontScale");
+    auto* more{window->findChild<QPushButton*>("settingsAppMenu")};
+    auto* appMenu{window->findChild<QMenu*>("settingsApplicationMenu")};
+    REQUIRE((more && appMenu));
+    more->setFocus();
+    click(more);
+    REQUIRE(appMenu->isVisible());
+    REQUIRE(appMenu->window() == window);
+    REQUIRE(appMenu->actions().size() == 4);
+    CHECK_FALSE(appMenu->actions().first()->isEnabled());
+    CHECK(appMenu->activeAction() == appMenu->actions().at(1));
+    QTest::keyClick(appMenu, Qt::Key_Escape);
+    CHECK_FALSE(appMenu->isVisible());
+    CHECK(window->focusWidget() == more);
+    click(more);
+    REQUIRE(appMenu->isVisible());
+    auto* search{window->findChild<QLineEdit*>("desktopSearch")};
+    click(search);
+    CHECK(search->hasFocus());
+    CHECK_FALSE(appMenu->isVisible());
+    more->setFocus();
+    QTest::keyClick(more, Qt::Key_Space);
+    REQUIRE(appMenu->isVisible());
+    QTest::keyClick(appMenu, Qt::Key_K, Qt::ControlModifier);
+    CHECK(search->hasFocus());
+    CHECK_FALSE(appMenu->isVisible());
+    auto* preview{window->findChild<QLabel*>("settingsAppearanceStatus")};
+    auto* scale{window->findChild<QComboBox*>("settingsFontScale")};
+    auto* accessibility{window->findChild<fluent::basicinput::ToggleSwitch*>("settingsAccessibilityMode")};
+    REQUIRE((preview && scale && accessibility));
+    CHECK(preview->isVisible());
+    CHECK(scale->isEnabled());
+    CHECK(accessibility->isEnabled());
+    const auto savedScale{session.font_scale()};
+    click(skin);
+    REQUIRE(wait_for([&] { return menu->isVisible(); }));
+    REQUIRE(menu->actions().size() == 4);
+    auto* dark{menu->actions().at(2)};
+    QTest::mouseClick(window->windowHandle(), Qt::LeftButton, Qt::NoModifier,
+                      menu->mapTo(window, menu->actionGeometry(dark).center()));
+    REQUIRE(wait_for([&] { return !menu->isVisible(); }));
+    CHECK(dark->isChecked());
+    CHECK(choices->checkedId() == 2);
+    const auto darkBackground{window->palette().window().color()};
+    click(choices->button(1));
+    CHECK(choices->checkedId() == 1);
+    CHECK(menu->actions().at(1)->isChecked());
+    CHECK(window->palette().window().color().lightness() > darkBackground.lightness());
+    CHECK(preview->text().contains(QStringLiteral("Preview only")));
+    accessibility->setFocus();
+    REQUIRE(wait_for([&] { return accessibility->hasFocus(); }));
+    click(accessibility);
+    CHECK(window->property("accessibilityMode").toBool());
+    scale->setFocus();
+    REQUIRE(wait_for([&] { return scale->hasFocus(); }));
+    QTest::keyClick(scale, Qt::Key_End);
+    CHECK(scale->currentData().toInt() == 200);
+    CHECK(qFuzzyCompare(fluent::ThemeRegistry::instance().fontScale(), 2.0));
+    QTest::keyClick(scale, Qt::Key_Home);
+    CHECK(qFuzzyCompare(fluent::ThemeRegistry::instance().fontScale(), 1.0));
+    CHECK(session.font_scale() == savedScale);
+    CHECK(choices->checkedId() == 1);
+    REQUIRE(session.appearance());
+    CHECK_FALSE(session.appearance()->accessibilityMode_);
+    CHECK(session.appearance()->theme_ == domain::AppearanceTheme::System);
+    REQUIRE(shell.shutdown());
 }
 
 TEST_CASE("desktop settings gate all appearance controls until the shared save settles", "[desktop-settings]")
@@ -6202,7 +6608,7 @@ TEST_CASE("desktop settings categories expose keyboard focus and accessible sele
 }
 
 TEST_CASE("desktop output settings distinguish startup failure, interrupted playback and closed output",
-          "[desktop-settings]")
+          "[desktop-settings][desktop-startup-ux]")
 {
     const bool noDevice{GENERATE(false, true)};
     CAPTURE(noDevice);
@@ -6265,6 +6671,17 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
         scale->setFocus();
         QTest::keyClick(scale, Qt::Key_End);
         REQUIRE(wait_for([&] { return session.font_scale() == 200 && scale->isEnabled(); }));
+    }
+    if (noDevice)
+    {
+        auto* primary{window->findChild<QPushButton*>("homePrimaryAction")};
+        REQUIRE(primary);
+        REQUIRE(primary->isVisible());
+        CHECK(primary->text() == QStringLiteral("View device settings"));
+        primary->setFocus();
+        REQUIRE(primary->hasFocus());
+        QTest::keyClick(primary, Qt::Key_Space);
+        REQUIRE(name->isVisible());
     }
     devices->click();
     REQUIRE(name->isVisible());

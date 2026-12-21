@@ -11,6 +11,12 @@ export namespace tone_ferry::ui::desktop::view_detail
     zh_CN: 在 UI 线程按本地播放器上下文翻译非空字符串常量。 */
 [[nodiscard]] QString text(const char* message);
 
+/** en: Create a window-owned Fluent menu on the UI thread. The anchor lives in that window.
+ * Before each opening, prepare updates action availability and returns the initial menu action.
+ * zh_CN: 在 UI 线程创建窗口持有的 Fluent 菜单，锚点属于该窗口。
+ * 每次展开前由 prepare 更新操作可用性并返回初始高亮项。 */
+[[nodiscard]] QMenu* make_anchored_menu(QWidget& window, QPushButton& anchor, std::function<QAction*(QMenu&)> prepare);
+
 /** en: Format elapsed milliseconds as minutes and seconds.
     zh_CN: 将已播放毫秒数格式化为分秒。 */
 [[nodiscard]] QString playback_time(std::uint32_t milliseconds);

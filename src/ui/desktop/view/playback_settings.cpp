@@ -34,6 +34,7 @@ module;
 module ToneFerry.UI.Desktop.SettingsPage;
 
 import :AppMenu;
+import :ThemeTile;
 import std;
 import ToneFerry.Core.Application;
 import ToneFerry.Core.Audio;
@@ -48,20 +49,6 @@ namespace
 {
 namespace app    = core::application;
 namespace domain = core::domain;
-
-class ThemeChoice final : public fluent::basicinput::RadioButton
-{
-public:
-    using fluent::basicinput::RadioButton::RadioButton;
-
-private:
-    /* en: Preserve the radio accessibility role while making the entire tile clickable.
-       zh_CN: 保留单选控件的无障碍角色，同时让整个选项卡可点击。 */
-    bool hitButton(const QPoint& position) const override
-    {
-        return rect().contains(position);
-    }
-};
 
 class SettingsView final : public QWidget, public SettingsPage
 {
@@ -172,8 +159,16 @@ private:
 void SettingsView::set_startup(bool started, bool canEditScale)
 {
     startupSucceeded_ = started;
-    settingsFontScale_.setEnabled(canEditScale);
-    accessibilitySwitch_->setEnabled(canEditScale);
+    /* en: An unsuccessful start leaves the settings page in local preview mode.
+       Keep the home selector and persistent commands under the host's normal gates.
+       zh_CN: 启动失败时设置页仅提供本次预览。首页字号和持久化命令仍由宿主按原条件控制。 */
+    settingsFontScale_.setEnabled(!started || canEditScale);
+    accessibilitySwitch_->setEnabled(!started || canEditScale);
+    if (!started || !host_.session_.appearance())
+    {
+        appearanceStatus_.setText(text("Preview only. Appearance changes will not be saved."));
+        appearanceStatus_.show();
+    }
     if (!started)
         diagnosticStorage_.setText(text("Local storage: Check unavailable in this session"));
 }
@@ -320,20 +315,10 @@ void SettingsView::setup_settings()
     themeChoices_->setObjectName(QStringLiteral("settingsThemeChoices"));
     for (int index{}; index < static_cast<int>(host_.themeActions_.size()); ++index)
     {
-        auto* tile{new QFrame{themeCard}};
-        tile->setProperty("toneferryThemeTile", true);
-        auto* tileLayout{new QHBoxLayout{tile}};
-        tileLayout->setContentsMargins(2, 2, 2, 2);
-        auto* choice{
-            new ThemeChoice{host_.themeActions_[index]->text(), tile}
-        };
-        choice->setMinimumHeight(48);
-        tileLayout->addWidget(choice);
+        auto* choice{make_theme_choice(host_.themeActions_[index]->text(), themeCard)};
         themeChoices_->addButton(choice, index);
-        themeTiles_->addWidget(tile, index / 2, index % 2);
+        themeTiles_->addWidget(choice->parentWidget(), index / 2, index % 2);
         choice->installEventFilter(this);
-        connect(choice, &QRadioButton::toggled, tile,
-                [tile](bool checked) { set_frame_state(*tile, "toneferrySelected", checked); });
         if (index == static_cast<int>(appearance_.theme_))
             choice->setChecked(true);
     }
@@ -753,7 +738,9 @@ void SettingsView::refresh_settings_source()
                        : state == Enabling || state == Disabling ? text("Changing source state…")
                                                                  : text("Unavailable · Check the local provider")};
     host_.setSourceSummary_(summary);
-    settingsSourceState_.setText(summary);
+    settingsSourceState_.setText(!startupSucceeded_ && state == Unavailable
+                                     ? text("Repair the installed signed local provider package and restart ToneFerry.")
+                                     : summary);
     settingsSourceAction_.setText(host_.toggle_.isHidden() ? text("Local source unavailable") : host_.toggle_.text());
     const bool enabled{!closing_ && host_.toggle_.isEnabled() && !host_.toggle_.isHidden() && !host_.sourcePending_()};
     if (!enabled && settingsSourceAction_.hasFocus())
@@ -834,10 +821,12 @@ void SettingsView::save_appearance(domain::AppearancePreferences requested)
     if (closing_)
         return;
     apply_appearance(appearance_);
-    if (!host_.session_.appearance())
+    if (!startupSucceeded_ || !host_.session_.appearance())
     {
-        /* en: Startup diagnostics can still preview a theme without an available settings store.
-           zh_CN: 设置存储不可用时，启动诊断界面仍可临时预览主题。 */
+        /* en: A failed startup can expose a saved snapshot without accepting writes.
+           Preview locally and keep the startup error visible in the player.
+           zh_CN: 启动失败时可能已读到设置快照，但无法受理写入。
+           仅在本次会话预览，保留播放栏中的启动错误。 */
         apply_appearance(requested);
         return;
     }
@@ -919,6 +908,11 @@ void SettingsView::save_font_scale(int percent)
 {
     if (closing_)
         return;
+    if (!startupSucceeded_)
+    {
+        apply_font_scale(percent);
+        return;
+    }
     const auto saved{host_.session_.font_scale()};
     if (!saved)
         return;

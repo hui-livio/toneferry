@@ -82,22 +82,26 @@ public:
     void refresh_row_height() override;
 
 private:
-    void update_library();
+    void update_library(std::optional<domain::TrackId> selected = {});
     void fade_favorites();
     void finish_favorites_fade();
     void use_favorite(bool play);
     void change_favorite(domain::TrackId track, bool favorite);
     void request_library(const LocalLibraryCommand& command);
 
-    LibraryHost                   host_;
-    LocalLibraryService           libraryService_{host_.session_};
-    LibraryRequests               libraryRequests_;
-    FavoritesViewModel            favoritesVM_;
-    QWidget                       libraryControls_{this};
-    QListWidget                   favorites_{&libraryControls_};
-    QGraphicsOpacityEffect*       favoritesOpacity_{new QGraphicsOpacityEffect{favorites_.viewport()}};
-    QPropertyAnimation            favoritesFade_{favoritesOpacity_, "opacity", this};
-    QStringListModel              recentRows_;
+    LibraryHost               host_;
+    LocalLibraryService       libraryService_{host_.session_};
+    LibraryRequests           libraryRequests_;
+    FavoritesViewModel        favoritesVM_;
+    QWidget                   libraryControls_{this};
+    fluent::textfields::Label heading_{&libraryControls_};
+    fluent::textfields::Label empty_{text("No favorites yet."), &libraryControls_};
+    fluent::textfields::Label hint_{text("Press Ctrl+O to open a local file, then add the current track to favorites."),
+                                    &libraryControls_};
+    QListWidget               favorites_{&libraryControls_};
+    QGraphicsOpacityEffect*   favoritesOpacity_{new QGraphicsOpacityEffect{favorites_.viewport()}};
+    QPropertyAnimation        favoritesFade_{favoritesOpacity_, "opacity", this};
+    QStringListModel          recentRows_;
     fluent::collections::ListView recentPlays_{&libraryControls_};
     QLabel                        recentLabel_{text("&Recent plays"), &libraryControls_};
     ShellButton                   addFavorite_{text("Add current track to favorites"), &libraryControls_};
@@ -151,10 +155,13 @@ void LibraryView::setup_library()
     setObjectName(QStringLiteral("localFavoritesPage"));
     auto* layout{new QVBoxLayout{this}};
     auto* controls{new QVBoxLayout{&libraryControls_}};
-    auto* favoritesLabel{
-        new QLabel{text("&Favorites"), &libraryControls_}
-    };
-    favoritesLabel->setBuddy(&favorites_);
+    heading_.setObjectName(QStringLiteral("favoritesHeading"));
+    heading_.setFluentTypography(Typography::FontRole::Subtitle);
+    empty_.setObjectName(QStringLiteral("favoritesEmpty"));
+    empty_.setFluentTypography(Typography::FontRole::BodyStrong);
+    hint_.setObjectName(QStringLiteral("favoritesHint"));
+    hint_.setWordWrap(true);
+    hint_.setProperty("toneferryMuted", true);
     favorites_.setAccessibleName(text("Favorites"));
     favorites_.setObjectName(QStringLiteral("localFavorites"));
     favorites_.viewport()->setGraphicsEffect(favoritesOpacity_);
@@ -166,7 +173,9 @@ void LibraryView::setup_library()
     connect(&favoritesFade_, &QPropertyAnimation::finished, this, &LibraryView::finish_favorites_fade);
     connect(&fluent::MotionPolicy::instance(), &fluent::MotionPolicy::modeChanged, this,
             &LibraryView::finish_favorites_fade);
-    controls->addWidget(favoritesLabel);
+    controls->addWidget(&heading_);
+    controls->addWidget(&empty_);
+    controls->addWidget(&hint_);
     controls->addWidget(&favorites_);
     addFavorite_.setObjectName(QStringLiteral("addLocalFavorite"));
     removeFavorite_.setObjectName(QStringLiteral("removeLocalFavorite"));
@@ -299,16 +308,31 @@ void LibraryView::fade_favorites()
     favoritesFade_.start();
 }
 
-void LibraryView::update_library()
+void LibraryView::update_library(std::optional<domain::TrackId> selected)
 {
     finish_favorites_fade();
     favorites_.clear();
     recentRows_.setStringList({});
-    libraryControls_.setEnabled(favoritesVM_.snapshot_.has_value());
+    const bool loaded{favoritesVM_.snapshot_.has_value()};
+    const bool populated{loaded && !favoritesVM_.snapshot_->favorites_.empty()};
+    const auto track{host_.session_.saved_track()};
+    libraryControls_.setEnabled(loaded);
+    heading_.setText(loaded ? text("&Favorites (%1)").arg(favoritesVM_.snapshot_->favorites_.size())
+                            : text("Favorites"));
+    heading_.setBuddy(populated ? static_cast<QWidget*>(&favorites_) : &addFavorite_);
+    empty_.setVisible(loaded && !populated);
+    hint_.setVisible(loaded && !populated && !track);
+    favorites_.setVisible(populated);
+    for (auto* action : {&removeFavorite_, &playFavorite_, &enqueueFavorite_, &reselectFavorite_})
+        action->setVisible(populated);
     if (!favoritesVM_.snapshot_)
         return;
     for (const auto& entry : favoritesVM_.snapshot_->favorites_)
+    {
         favorites_.addItem(QString::fromStdString(entry.title_));
+        if (selected == entry.track_)
+            favorites_.setCurrentRow(favorites_.count() - 1);
+    }
     QStringList titles;
     for (const auto& entry : favoritesVM_.snapshot_->recentPlays_)
         titles.append(QString::fromStdString(entry.title_));
@@ -321,7 +345,6 @@ void LibraryView::update_library()
     recentPlays_.setVisible(showRecent);
     clearHistory_.setEnabled(!favoritesVM_.snapshot_->recentPlays_.empty());
     update_favorite_actions();
-    const auto track{host_.session_.saved_track()};
     addFavorite_.setEnabled(
         track && std::ranges::find(favoritesVM_.snapshot_->favorites_, *track, &domain::LocalLibraryTrack::track_) ==
                      favoritesVM_.snapshot_->favorites_.end());
@@ -390,9 +413,13 @@ void LibraryView::request_library(const LocalLibraryCommand& command)
            zh_CN: 仅已提交的空列表算作空态，切换路由加载时也会临时清空行。 */
         const bool firstFavorite{result && page->favoritesVM_.snapshot_ &&
                                  page->favoritesVM_.snapshot_->favorites_.empty() && !result->favorites_.empty()};
+        /* en: Resolve the old row before replacing the snapshot. A removed track must never
+           transfer its selection to a different track at the same index.
+           zh_CN: 替换快照前先解析旧行。已移除的曲目不能把选中状态转给同一位置的其他曲目。 */
+        const auto selected{page->favoritesVM_.selected(page->favorites_.currentRow())};
         if (result)
             page->favoritesVM_.snapshot_ = std::move(*result);
-        page->update_library();
+        page->update_library(selected);
         if (firstFavorite)
             page->fade_favorites();
         page->libraryStatus_.clear();

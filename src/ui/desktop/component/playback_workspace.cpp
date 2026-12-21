@@ -10,6 +10,7 @@ module;
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QMenu>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPointer>
@@ -23,7 +24,6 @@ module;
 #include <FluentQt/components/dialogs_flyouts/Flyout.h>
 #include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/layout/Divider.h>
-#include <FluentQt/components/menus_toolbars/Menu.h>
 #include <FluentQt/components/textfields/AutoSuggestBox.h>
 #include <FluentQt/components/textfields/Label.h>
 #include <FluentQt/components/windowing/TitleBar.h>
@@ -76,6 +76,7 @@ public:
 
     void refresh_navigation() override;
     void refresh_search() override;
+    void focus_search() override;
 
     void clear_search() override
     {
@@ -225,6 +226,16 @@ void WorkspaceView::apply_palette(const QPalette& palette)
 class LocalSearch final : public fluent::textfields::AutoSuggestBox
 {
 public:
+    /** en: Select the query on the UI thread unless the next IME commit could replace it.
+        zh_CN: 在 UI 线程全选查询词，预编辑期间跳过以免输入法提交覆盖原文。 */
+    void focus_query()
+    {
+        if (isInputMethodComposing())
+            return;
+        setFocus(Qt::ShortcutFocusReason);
+        selectAll();
+    }
+
     /** en: The parent owns this field and its model on the UI thread. Only edits change the query;
        Fluent's arrow-key preview replaces the displayed text, not the search term.
        zh_CN: 父控件在 UI 线程拥有输入框和模型。只有编辑改变查询词，Fluent 方向键预览只改变显示文字。 */
@@ -242,14 +253,7 @@ public:
         auto* shortcut{
             new QShortcut{QKeySequence{Qt::CTRL | Qt::Key_K}, this}
         };
-        connect(shortcut, &QShortcut::activated, this, [this] {
-            /* en: Selecting the query during preedit would replace it on the next IME commit.
-               zh_CN: 预编辑时全选查询词会使下一次输入法提交覆盖原有内容。 */
-            if (isInputMethodComposing())
-                return;
-            setFocus(Qt::ShortcutFocusReason);
-            selectAll();
-        });
+        connect(shortcut, &QShortcut::activated, this, &LocalSearch::focus_query);
         connect(this, &QLineEdit::textEdited, this, [this](const QString& value) {
             dismissed_ = false;
             query_     = value;
@@ -504,6 +508,11 @@ private:
     QVariant                  preview_;
 };
 
+void WorkspaceView::focus_search()
+{
+    static_cast<LocalSearch*>(searchField_)->focus_query();
+}
+
 void WorkspaceView::setup_search()
 {
     using Search = fluent::textfields::AutoSuggestBox;
@@ -615,9 +624,8 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
     skin_.setFixedSize(40, 40);
     skin_.setFocusPolicy(Qt::StrongFocus);
     right->addWidget(&skin_);
-    auto* menu{
-        new fluent::menus_toolbars::FluentMenu{skin_.accessibleName(), &skin_}
-    };
+    auto* menu{make_anchored_menu(window_, skin_,
+                                  [this](QMenu&) { return themeActions_[static_cast<int>(appearance_.theme_)]; })};
     menu->setObjectName(QStringLiteral("themeMenu"));
     auto*            group{new QActionGroup{menu}};
     const std::array names{text("System theme"), text("Light"), text("Dark"), text("High contrast")};
@@ -630,10 +638,6 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
         themeActions_[i] = action;
         connect(action, &QAction::triggered, this, [this, i] { chooseTheme_(static_cast<int>(i)); });
     }
-    connect(&skin_, &QPushButton::clicked, this, [this, menu] {
-        menu->popup(skin_.mapToGlobal(QPoint{skin_.width() - menu->sizeHint().width(), skin_.height()}));
-        menu->setActiveAction(themeActions_[static_cast<int>(appearance_.theme_)]);
-    });
     /* en: Keep the last system signal even while an explicit theme or stage is active,
        so following the system again restores the most recently reported scheme.
        zh_CN: 固定主题或舞台期间也记录系统信号，以便恢复跟随系统时使用最新报告的配色。 */

@@ -19,6 +19,7 @@ module;
 #include <FluentQt/components/basicinput/Button.h>
 #include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/scrolling/ScrollBar.h>
+#include <FluentQt/components/textfields/Label.h>
 #include <FluentQt/design/Animation.h>
 
 module ToneFerry.UI.Desktop.QueuePage;
@@ -84,6 +85,7 @@ public:
 
 private:
     void setup_stage_queue();
+    void update_workspace_queue();
     void render_motion(double progress);
     void settle_motion();
     bool eventFilter(QObject* target, QEvent* event) override;
@@ -96,15 +98,20 @@ private:
     void play_stage_queue_row();
     void remove_stage_queue_row();
 
-    QueueHost   host_;
-    QListWidget queueList_{this};
-    ShellButton addToQueue_{text("Add to queue…"), this};
-    ShellButton playNext_{text("Play next…"), this};
-    ShellButton playQueued_{text("Play selected"), this};
-    ShellButton removeQueued_{text("Remove selected"), this};
-    QLabel      queueStatus_{&host_.owner_};
-    QShortcut   queueShortcut_{QKeySequence{Qt::CTRL | Qt::Key_L}, &host_.owner_};
-    QFrame      stageQueue_{&host_.stage_};
+    QueueHost                 host_;
+    QListWidget               queueList_{this};
+    fluent::textfields::Label heading_{this};
+    QWidget                   emptyPanel_{this};
+    fluent::textfields::Label empty_{text("Queue is empty."), this};
+    ShellButton               openFile_{text("Open file…"), this};
+    ShellButton               search_{text("Go to search"), this};
+    ShellButton               addToQueue_{text("Add to queue…"), this};
+    ShellButton               playNext_{text("Play next…"), this};
+    ShellButton               playQueued_{text("Play selected"), this};
+    ShellButton               removeQueued_{text("Remove selected"), this};
+    QLabel                    queueStatus_{&host_.owner_};
+    QShortcut                 queueShortcut_{QKeySequence{Qt::CTRL | Qt::Key_L}, &host_.owner_};
+    QFrame                    stageQueue_{&host_.stage_};
 
     QLabel                  queueExit_{&host_.stage_};
     QGraphicsOpacityEffect* queueOpacity_{new QGraphicsOpacityEffect{&stageQueue_}};
@@ -124,19 +131,36 @@ private:
 void QueueView::setup_queue()
 {
     auto* layout{new QVBoxLayout{this}};
-    auto* label{
-        new QLabel{text("Playback &queue"), this}
-    };
-    label->setBuddy(&queueList_);
-    layout->addWidget(label);
+    heading_.setObjectName(QStringLiteral("queueHeading"));
+    heading_.setFluentTypography(Typography::FontRole::Subtitle);
+    layout->addWidget(&heading_);
+    empty_.setObjectName(QStringLiteral("queueEmpty"));
+    layout->addWidget(&emptyPanel_, 1);
+    auto* panel{new QVBoxLayout{&emptyPanel_}};
+    panel->addStretch();
+    panel->addWidget(&empty_, 0, Qt::AlignCenter);
+    auto* shortcuts{new QHBoxLayout{}};
+    shortcuts->addStretch();
+    shortcuts->addWidget(&openFile_);
+    shortcuts->addWidget(&search_);
+    shortcuts->addStretch();
+    panel->addLayout(shortcuts);
+    openFile_.setObjectName(QStringLiteral("queueOpenFile"));
+    search_.setObjectName(QStringLiteral("queueGoSearch"));
+    openFile_.setIconGlyph(Typography::Icons::Folder);
+    openFile_.setEnabled(host_.openFile_.isEnabled());
+    host_.openFile_.installEventFilter(this);
+    connect(&openFile_, &QPushButton::clicked, &host_.openFile_, &QPushButton::click);
+    connect(&search_, &QPushButton::clicked, this, [this] { host_.focusSearch_(); });
+    panel->addStretch();
     queueList_.setObjectName(QStringLiteral("localPlaybackQueue"));
     queueList_.setAccessibleName(text("Playback queue"));
-    queueList_.setMaximumHeight(120);
-    layout->addWidget(&queueList_);
+    layout->addWidget(&queueList_, 1);
     auto* actions{new QHBoxLayout{}};
     for (auto* button : {&addToQueue_, &playNext_, &playQueued_, &removeQueued_})
         actions->addWidget(button);
     layout->addLayout(actions);
+    update_workspace_queue();
     addToQueue_.setObjectName(QStringLiteral("addLocalToQueue"));
     playNext_.setObjectName(QStringLiteral("playLocalNext"));
     playQueued_.setObjectName(QStringLiteral("playQueuedItem"));
@@ -166,6 +190,17 @@ void QueueView::setup_queue()
     host_.previous_.hide();
     host_.next_.hide();
     setup_stage_queue();
+}
+
+void QueueView::update_workspace_queue()
+{
+    const int count{queueList_.count()};
+    heading_.setText(text("Playback &queue (%1)").arg(count));
+    heading_.setBuddy(count ? static_cast<QWidget*>(&queueList_) : &addToQueue_);
+    queueList_.setVisible(count != 0);
+    emptyPanel_.setVisible(count == 0);
+    playQueued_.setVisible(count != 0);
+    removeQueued_.setVisible(count != 0);
 }
 
 void QueueView::submit_queue(app::Status result)
@@ -292,6 +327,7 @@ void QueueView::refresh_queue(const arch::LocalQueueControls& controls, bool ite
             focus_stage_queue();
         if (count == 0 && queueList_.hasFocus() && addToQueue_.isEnabled())
             addToQueue_.setFocus();
+        update_workspace_queue();
         stageQueueList_.setVisible(count != 0);
         stageQueueEmpty_.setVisible(count == 0);
     }
@@ -394,19 +430,24 @@ void QueueView::setup_stage_queue()
     connect(&stageQueueList_, &QListWidget::currentRowChanged, this, [this] { update_stage_queue_actions(); });
     connect(&stageQueuePlay_, &QPushButton::clicked, this, [this] { play_stage_queue_row(); });
     connect(&stageQueueRemove_, &QPushButton::clicked, this, [this] { remove_stage_queue_row(); });
-    /* en: Explicit keys avoid style-dependent single-click activation when merely selecting a row.
-       zh_CN: 使用明确的按键，避免某些样式在单击选行时同时激活条目。 */
-    const auto listShortcut{[this](Qt::Key key, auto action) {
+    /* en: Route keys through the enabled actions of the focused list only. Holding Delete
+       must not remove the successor after a queue refresh.
+       zh_CN: 按键只触发当前焦点列表中可用的操作。按住 Delete 不能在刷新后继续移除下一项。 */
+    const auto listShortcut{[](QListWidget& list, Qt::Key key, QPushButton& action) {
         auto* shortcut{
-            new QShortcut{QKeySequence{key}, &stageQueueList_}
+            new QShortcut{QKeySequence{key}, &list}
         };
         shortcut->setContext(Qt::WidgetShortcut);
         shortcut->setAutoRepeat(false);
-        connect(shortcut, &QShortcut::activated, this, action);
+        connect(shortcut, &QShortcut::activated, &action, &QPushButton::click);
     }};
-    listShortcut(Qt::Key_Return, [this] { play_stage_queue_row(); });
-    listShortcut(Qt::Key_Enter, [this] { play_stage_queue_row(); });
-    listShortcut(Qt::Key_Delete, [this] { remove_stage_queue_row(); });
+    for (auto key : {Qt::Key_Return, Qt::Key_Enter})
+    {
+        listShortcut(queueList_, key, playQueued_);
+        listShortcut(stageQueueList_, key, stageQueuePlay_);
+    }
+    listShortcut(queueList_, Qt::Key_Delete, removeQueued_);
+    listShortcut(stageQueueList_, Qt::Key_Delete, stageQueueRemove_);
 }
 
 void QueueView::open_queue_page()
@@ -414,7 +455,12 @@ void QueueView::open_queue_page()
     if (host_.closing_ || !host_.queueVM_.revision())
         return;
     host_.pages_.setCurrentWidget(this);
-    focus_queue_list(queueList_);
+    if (queueList_.count())
+        focus_queue_list(queueList_);
+    else if (addToQueue_.isEnabled())
+        addToQueue_.setFocus();
+    else
+        search_.setFocus();
 }
 
 void QueueView::focus_queue_list(QListWidget& list)
@@ -437,6 +483,8 @@ void QueueView::focus_stage_queue()
 
 bool QueueView::eventFilter(QObject* target, QEvent* event)
 {
+    if (target == &host_.openFile_ && event->type() == QEvent::EnabledChange)
+        openFile_.setEnabled(host_.openFile_.isEnabled());
     if (target == &host_.stage_ && (event->type() == QEvent::Resize || event->type() == QEvent::Hide))
         settle_motion();
     return QWidget::eventFilter(target, event);

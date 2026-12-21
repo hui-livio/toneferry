@@ -16,6 +16,7 @@ export extern "C++"
     class QFont;
     class QFrame;
     class QLabel;
+    class QMenu;
     class QObject;
     class QPalette;
     class QPushButton;

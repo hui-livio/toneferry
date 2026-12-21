@@ -273,7 +273,6 @@ void StageView::arrange_stage()
     const int  inset{wide ? area.width() / 16 : 0};
     stageContentLayout_->setDirection(wide ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
     stageContentLayout_->setContentsMargins(inset, wide ? 20 : 0, inset, 0);
-    stageContentLayout_->setSpacing(wide ? 48 : 12);
     stageContentLayout_->setAlignment(&stageTrack_, wide ? Qt::AlignVCenter : Qt::Alignment{});
     stageTrackLayout_->setDirection(wide ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
     stageTrackLayout_->setSpacing(wide ? 16 : 12);
@@ -281,7 +280,8 @@ void StageView::arrange_stage()
        source beside the elidable title instead of reducing either font or shrinking the viewport.
        zh_CN: 大字号下 Fluent 窗框可能让歌词不足一行。将来源移至可省略的曲名旁，不缩小字号或压缩歌词视口。 */
     const bool compact{!wide && area.height() < 4 * stageTrackTitle_.fontMetrics().height()};
-    auto*      details{static_cast<QBoxLayout*>(stageTrackDetails_.layout())};
+    stageContentLayout_->setSpacing(wide ? 48 : (compact ? 4 : 12));
+    auto* details{static_cast<QBoxLayout*>(stageTrackDetails_.layout())};
     details->setDirection(compact ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
     stageTrack_.setMaximumWidth(wide ? side : QWIDGETSIZE_MAX);
     if (stageArtwork_.width() != side || stageArtwork_.height() != side)

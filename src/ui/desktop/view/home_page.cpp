@@ -66,6 +66,7 @@ public:
         heroTitle_.setFluentTypography(Typography::FontRole::TitleLarge);
         heroTitle_.setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
         heroTitle_.setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        heroDetail_.setObjectName(QStringLiteral("homeHeroDetail"));
         heroDetail_.setWordWrap(true);
         heroDetail_.setProperty("toneferryMuted", true);
         for (auto* label : std::array<QLabel*, 3>{&heroKicker_, &heroTitle_, &heroDetail_})
@@ -103,9 +104,17 @@ public:
         homeRecent_.setObjectName(QStringLiteral("homeRecentPlays"));
         homeRecent_.setAccessibleName(text("Recent plays"));
         homeRecent_.setMaximumHeight(160);
-        home->addWidget(&homeRecentLabel_);
+        auto* recentHeader{new QHBoxLayout{}};
+        recentHeader->addWidget(&homeRecentLabel_, 1);
+        recentHeader->addWidget(&viewQueue_);
+        viewQueue_.setObjectName(QStringLiteral("homeViewQueue"));
+        /* en: Queue navigation is independent of the hero action and never plays a history row.
+           zh_CN: 查看队列独立于首页主操作，不触发历史曲目播放。 */
+        connect(&viewQueue_, &QPushButton::clicked, this, [this] { activate_(HomeAction::OpenQueue); });
+        home->addLayout(recentHeader);
         home->addWidget(&homeRecent_);
         homeRecentLabel_.hide();
+        viewQueue_.hide();
         homeRecent_.hide();
         home->addWidget(section_title(text("Sources"), homeContent));
         auto* sourceCard{card(homeContent)};
@@ -157,6 +166,7 @@ public:
             titles.append(QString::fromStdString(row.title_));
         homeRows_.setStringList(titles);
         homeRecentLabel_.setVisible(!titles.isEmpty());
+        viewQueue_.setVisible(!titles.isEmpty());
         homeRecent_.setVisible(!titles.isEmpty());
     }
 
@@ -165,36 +175,59 @@ public:
         sourceState_.setText(summary);
     }
 
-    void render(HomeAction mode, const QString& title, bool pending) override
+    void render(HomeAction mode, const QString& title, std::uint32_t positionMs, bool pending) override
     {
         heroKicker_.setText(title.isNull() ? text("YOUR LOCAL MUSIC") : text("CURRENT QUEUE"));
         /* en: Keep the introduction wrappable. A filename must not push actions down by growing
            the card indefinitely. Fluent elides the visible line and retains the full text for hover.
            zh_CN: 引导语允许换行。文件名不能让卡片无限增高并挤走操作，Fluent 省略可见行并保留悬停全文。 */
-        const auto heading{title.isNull() ? text("Listen on your terms") : title};
+        const bool startupError{mode == HomeAction::ViewSources || mode == HomeAction::ViewDevices ||
+                                mode == HomeAction::ViewDiagnostics};
+        const auto heading{startupError     ? text("Playback unavailable")
+                           : title.isNull() ? text("Listen on your terms")
+                                            : title};
         heroTitle_.setWordWrap(title.isNull());
         heroTitle_.setTextElideMode(title.isNull() ? Qt::ElideNone : Qt::ElideRight);
         heroTitle_.setAccessibleName(heading);
         heroTitle_.setText(heading);
-        heroDetail_.setText(mode == HomeAction::ContinueSaved  ? text("Your last track is ready to resume.")
-                            : mode == HomeAction::OpenQueue    ? text("Your local queue is ready.")
-                            : mode == HomeAction::RetryDisable ? text("Could not disable local playback. Try again.")
-                            : mode == HomeAction::RepairSource ? text("Check the signed local source to start playing.")
-                            : mode == HomeAction::EnableSource
-                                ? text("Enable the local source to play files you choose.")
-                                : text("Open a FLAC file or try the bundled sample. No internet required."));
+        heroDetail_.setText(
+            mode == HomeAction::ContinueSaved  ? text("Local source · Resume at %1").arg(playback_time(positionMs))
+            : mode == HomeAction::OpenQueue    ? text("Your local queue is ready.")
+            : mode == HomeAction::RetryDisable ? text("Could not disable local playback. Try again.")
+            : mode == HomeAction::RepairSource ? text("Check the signed local source to start playing.")
+            : mode == HomeAction::ViewSources
+                ? text("The signed local source is unavailable. Check the installed provider package.")
+            : mode == HomeAction::ViewDevices     ? text("Could not open the default output")
+            : mode == HomeAction::ViewDiagnostics ? text("Check the local startup status in Diagnostics.")
+            : mode == HomeAction::EnableSource
+                ? text("Enable the local source to play files you choose.")
+                : text("Open a FLAC file or try the bundled sample. No internet required."));
 
         homeAction_.setEnabled(!pending);
         /* en: Keep one accent when a queue or source action takes precedence.
            Restyle the existing sample button to preserve keyboard focus and tab order.
            zh_CN: 队列或音源操作优先时只保留一个强调按钮。沿用样例按钮以保留键盘焦点和 Tab 顺序。 */
         const bool samplePrimary{mode == HomeAction::OpenFile};
+        if (mode != homeMode_)
+            homeAction_.setIconGlyph(startupError                        ? Typography::Icons::Settings
+                                     : mode == HomeAction::ContinueSaved ? Typography::Icons::Play
+                                     : mode == HomeAction::OpenQueue     ? Typography::Icons::List
+                                                                         : QString{});
         if (samplePrimary != (homeMode_ == HomeAction::OpenFile))
             accent_button(playSample_, samplePrimary);
         homeMode_ = mode;
         homeAction_.setVisible(!samplePrimary);
         switch (mode)
         {
+        case HomeAction::ViewSources:
+            homeAction_.setText(text("View source settings"));
+            break;
+        case HomeAction::ViewDevices:
+            homeAction_.setText(text("View device settings"));
+            break;
+        case HomeAction::ViewDiagnostics:
+            homeAction_.setText(text("View diagnostics"));
+            break;
         case HomeAction::ContinueSaved:
             homeAction_.setText(text("Continue last playback"));
             break;
@@ -256,6 +289,7 @@ private:
     QLabel                        heroDetail_{&page_};
     QLabel                        sourceState_{&page_};
     QLabel                        homeRecentLabel_{text("Recent plays"), &page_};
+    fluent::basicinput::Button    viewQueue_{text("View queue"), &page_};
     QStringListModel              homeRows_;
     fluent::collections::ListView homeRecent_{&page_};
 };
