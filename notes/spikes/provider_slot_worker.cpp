@@ -11,7 +11,8 @@ int main(int argc, char** argv)
     namespace domain  = tone_ferry::core::domain;
     namespace runtime = tone_ferry::platform::quickjs;
     tone_ferry::core::plugin::Ed25519PublicKey pin{};
-    if (argc != 4 || std::string_view{argv[3]}.size() != 2 * pin.size() ||
+    const bool                                 live{argc == 5 && std::string_view{argv[4]} == "--live"};
+    if ((!live && argc != 4) || std::string_view{argv[3]}.size() != 2 * pin.size() ||
         sodium_hex2bin(pin.data(), pin.size(), argv[3], 2 * pin.size(), nullptr, nullptr, nullptr) != 0)
         return EXIT_FAILURE;
 
@@ -34,6 +35,27 @@ int main(int argc, char** argv)
     {
         std::cerr << session.error().messageKey_ << '\n';
         return EXIT_FAILURE;
+    }
+    if (live)
+    {
+        /* en: Require a fresh Worker receipt on the same session before and after candidate failure.
+         * zh_CN: 候选失败前后都通过同一会话取得新的 Worker 回执。 */
+        const auto probe = [&] {
+            auto request{operation()};
+            request.provider_ = domain::ProviderId{std::string{tone_ferry::core::plugin::kOfficialLocalPluginId}};
+            int        calls{};
+            const auto result{(*session)->get_lyrics(request, [&](const auto&) -> domain::Result<void> {
+                ++calls;
+                return {};
+            })};
+            return result && calls == 1;
+        };
+        if (!probe())
+            return EXIT_FAILURE;
+        std::cout << "ready" << std::endl;
+        std::string command;
+        if (!std::getline(std::cin, command) || command != "retry" || !probe())
+            return EXIT_FAILURE;
     }
     if (const auto stop{(*session)->shutdown(operation())}; !stop)
     {
