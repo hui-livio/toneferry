@@ -5079,9 +5079,45 @@ TEST_CASE("theme popup reopens on the chosen theme and returns focus on Escape",
     const auto card{menu->mask().boundingRect()};
     REQUIRE(card.isValid());
     CHECK(menu->mapTo(window, card.topRight()).x() == skin->mapTo(window, skin->rect().topRight()).x());
+    window->resize(960, 600);
+    REQUIRE(wait_for([&] {
+        return menu->isVisible() &&
+               menu->mapTo(window, card.topRight()).x() == skin->mapTo(window, skin->rect().topRight()).x();
+    }));
     QTest::mouseClick(window->windowHandle(), Qt::LeftButton, Qt::NoModifier, window->rect().center());
     CHECK_FALSE(menu->isVisible());
     CHECK(menu->actions().at(1)->isChecked());
+    auto* search{window->findChild<QLineEdit*>("desktopSearch")};
+    REQUIRE(search);
+    skin->setFocus();
+    QTest::keyClick(skin, Qt::Key_Space);
+    REQUIRE(menu->isVisible());
+    QTest::keyClick(menu, Qt::Key_K, Qt::ControlModifier);
+    CHECK(search->hasFocus());
+    CHECK_FALSE(menu->isVisible());
+    QTest::keyClicks(search, "test");
+    CHECK(search->text() == QStringLiteral("test"));
+    QTest::keyClick(search, Qt::Key_Escape);
+    skin->setFocus();
+    QTest::keyClick(skin, Qt::Key_Space);
+    REQUIRE(menu->isVisible());
+    QTest::mouseClick(window->windowHandle(), Qt::LeftButton, Qt::NoModifier,
+                      search->mapTo(window, search->rect().center()));
+    CHECK_FALSE(menu->isVisible());
+    CHECK(search->hasFocus());
+    CHECK(menu->actions().at(1)->isChecked());
+    skin->setFocus();
+    QTest::keyClick(skin, Qt::Key_Space);
+    REQUIRE(menu->isVisible());
+    auto* primary{window->findChild<QPushButton*>("homePrimaryAction")};
+    REQUIRE(primary);
+    REQUIRE(primary->isVisible());
+    QSignalSpy commands{primary, &QPushButton::clicked};
+    const auto point{primary->mapTo(window, primary->rect().center())};
+    REQUIRE(window->childAt(point) == primary);
+    QTest::mouseClick(window->windowHandle(), Qt::LeftButton, Qt::NoModifier, point);
+    CHECK_FALSE(menu->isVisible());
+    CHECK(commands.isEmpty());
     REQUIRE(shell.shutdown());
 }
 
@@ -6072,6 +6108,18 @@ TEST_CASE("desktop without a signed source previews themes from both mouse entry
     QTest::keyClick(appMenu, Qt::Key_Escape);
     CHECK_FALSE(appMenu->isVisible());
     CHECK(window->focusWidget() == more);
+    click(more);
+    REQUIRE(appMenu->isVisible());
+    auto* search{window->findChild<QLineEdit*>("desktopSearch")};
+    click(search);
+    CHECK(search->hasFocus());
+    CHECK_FALSE(appMenu->isVisible());
+    more->setFocus();
+    QTest::keyClick(more, Qt::Key_Space);
+    REQUIRE(appMenu->isVisible());
+    QTest::keyClick(appMenu, Qt::Key_K, Qt::ControlModifier);
+    CHECK(search->hasFocus());
+    CHECK_FALSE(appMenu->isVisible());
     auto* preview{window->findChild<QLabel*>("settingsAppearanceStatus")};
     auto* scale{window->findChild<QComboBox*>("settingsFontScale")};
     auto* accessibility{window->findChild<fluent::basicinput::ToggleSwitch*>("settingsAccessibilityMode")};

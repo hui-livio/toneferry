@@ -106,11 +106,22 @@ QMenu* make_anchored_menu(QWidget& window, QPushButton& anchor, std::function<QA
     auto* popup{new Popup{&window}};
     popup->setAnimationEnabled(false);
     popup->setLightDismissConsumesPress(true);
+    /* en: The title search is a safe focus destination. Keep consuming outside presses on
+       commands such as playback and removal, but let a single press enter the query.
+       zh_CN: 标题栏搜索可安全接收焦点。点击播放、删除等命令仍只关闭菜单，点击搜索则直接进入输入框。 */
+    popup->addLightDismissPassthrough(window.findChild<QWidget*>(QStringLiteral("desktopSearch")));
     popup->setDim(false);
     auto* menu{
         new AnchoredMenu{anchor.accessibleName(), *popup}
     };
     popup->setFocusProxy(menu);
+    /* en: Keyboard navigation can move focus without an outside press. Close after the
+       new target takes focus so Popup does not restore the previous anchor.
+       zh_CN: 键盘导航不触发外部点击。等新目标获得焦点后再关闭，避免弹层将焦点还给原入口。 */
+    QObject::connect(qApp, &QApplication::focusChanged, popup, [popup](QWidget* from, QWidget* to) {
+        if (popup->isOpen() && from && popup->isAncestorOf(from) && to && to != popup && !popup->isAncestorOf(to))
+            popup->close();
+    });
     QObject::connect(menu, &QMenu::triggered, popup, &Popup::close);
     QObject::connect(&anchor, &QPushButton::clicked, menu, [&anchor, menu, popup, prepare = std::move(prepare)] {
         auto* initial{prepare(*menu)};
