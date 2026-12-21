@@ -116,6 +116,11 @@ struct RecordingQueueTransport
         return result_;
     }
 
+    Status clear_queue(domain::AggregateRevision)
+    {
+        return result_;
+    }
+
     Status remove_queued(domain::QueueItemId item)
     {
         commands_.emplace_back("remove", item);

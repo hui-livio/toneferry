@@ -335,6 +335,11 @@ app::Status LocalPlaybackSession::play_queued(domain::QueueItemId item)
     return impl_->play_queued(item);
 }
 
+app::Status LocalPlaybackSession::clear_queue(domain::AggregateRevision revision)
+{
+    return impl_->clear_queue(revision);
+}
+
 app::Status LocalPlaybackSession::remove_queued(domain::QueueItemId item)
 {
     return impl_->remove_queued(item);

@@ -191,6 +191,38 @@ TEST_CASE_METHOD(RestartFixture, "a second player must settle the authorized che
         send(fresh_, app::BufferingStarted{next});
         CHECK(send(fresh_, start_at(next, 9000, app::SeekLanding{9000, moved->request_})).positionMs_ == 9000);
     }
+    SECTION("RAL-PLAY-03 bare EOF and truncation cannot consume the saved checkpoint")
+    {
+        /* en: No output has started for this restore. A clock alone cannot prove the seek landed.
+           zh_CN: 此次恢复尚未起播，仅凭时钟不能证明定位已落地。 */
+        const auto before{fresh_.snapshot()};
+        const auto clock{tone_ferry::test::clock_at(ctx, time_.now(), saved.positionMs_, 0)};
+        REQUIRE_FALSE(fresh_.handle(app::PlaybackEnded{ctx, app::DrainedOutput{clock}}));
+        CHECK(fresh_.snapshot().revision_ == before.revision_);
+        CHECK_FALSE(fresh_.snapshot().atConfirmedEnd_);
+        REQUIRE(fresh_.saved_position());
+        CHECK(fresh_.saved_position()->positionMs_ == saved.positionMs_);
+        const app::PlaybackFailure truncated{
+            .error_ = {.code_        = domain::ErrorCode::DecodeFailed,
+                       .messageKey_  = "test.truncated",
+                       .source_      = media_.id_,
+                       .safeDetails_ = {}}
+        };
+        const auto failed{send(fresh_, app::PlaybackFailed{ctx, truncated})};
+        REQUIRE(failed.state_ == app::PlaybackState::Failed);
+        REQUIRE(failed.error_);
+        CHECK(failed.error_->code_ == domain::ErrorCode::DecodeFailed);
+        CHECK_FALSE(failed.atConfirmedEnd_);
+        CHECK_FALSE(failed.durationMeasured_);
+        CHECK(send(fresh_, issuedEnd).revision_ == failed.revision_);
+        const auto retained{fresh_.saved_position()};
+        REQUIRE(retained);
+        CHECK(retained->item_ == saved.item_);
+        CHECK(retained->track_ == saved.track_);
+        CHECK(retained->source_ == saved.source_);
+        CHECK(retained->edition_ == saved.edition_);
+        CHECK(retained->positionMs_ == saved.positionMs_);
+    }
     SECTION("a foreign timeline or wrong EOF cannot commit the restore")
     {
         auto proof = std::get<app::DrainedSeekEnd>(issuedEnd.drain_);

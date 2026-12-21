@@ -181,6 +181,7 @@ public:
     app::Status play_queued(domain::QueueItemId item);
 
     app::Status remove_queued(domain::QueueItemId id);
+    app::Status clear_queue(domain::AggregateRevision revision);
 
     app::Status favorite_command(domain::TrackId track, bool play,
                                  std::optional<plugin::LocalFileSelection> replacement);

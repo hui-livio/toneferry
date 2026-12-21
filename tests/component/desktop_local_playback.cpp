@@ -818,7 +818,8 @@ bool run(bool realDevice, bool failStop = false)
 }
 } /* namespace */
 
-TEST_CASE("desktop opens a selected FLAC and the bundled sample through the signed provider")
+TEST_CASE("desktop opens a selected FLAC and the bundled sample through the signed provider",
+          "[desktop-signed-provider]")
 {
     REQUIRE(run(qEnvironmentVariableIsSet("TONEFERRY_TEST_DESKTOP_DEVICE")));
 }
@@ -907,6 +908,398 @@ TEST_CASE("RAL-DEC-02/03 desktop opens a real FLAC and recovers in the same sess
         }
     }
     REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("RAL-PLAY-02 exact endpoint finishes play and permits a paused rewind")
+{
+    using enum arch::LocalPlaybackState;
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output)};
+    REQUIRE(session.start());
+    REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "Exact"));
+    REQUIRE(wait_for([&] { return session.poll().state_ == Playing && device.frames_ == 86'400 + 48'000; }));
+    REQUIRE(session.poll().durationMs_ == 1800);
+    const auto accepted{device.frames_.load()};
+    SECTION("playing")
+    {
+        REQUIRE(session.seek(1800));
+        REQUIRE(wait_for([&] { return session.poll().state_ == Finished; }));
+        CHECK(device.frames_ == accepted);
+    }
+    SECTION("paused")
+    {
+        REQUIRE(session.pause());
+        REQUIRE(wait_for([&] { return session.poll().state_ == Paused; }));
+        for (const auto target : {1800U, 900U})
+        {
+            CAPTURE(target);
+            REQUIRE(session.seek(target));
+            REQUIRE(wait_for([&] {
+                const auto snapshot{session.poll()};
+                return snapshot.state_ == Paused && snapshot.positionMs_ == target;
+            }));
+            CHECK(device.frames_ == accepted);
+        }
+        REQUIRE(session.resume());
+        REQUIRE(
+            wait_for([&] { return session.poll().state_ == Playing && device.frames_ == accepted + 43'200 + 48'000; }));
+        device.consume_ = 43'200 + 48'000;
+        REQUIRE(wait_for([&] { return session.poll().state_ == Finished; }));
+    }
+    REQUIRE(session.shutdown());
+}
+
+TEST_CASE("RAL-PLAY-01 natural queue advance and long FLAC tail", "[.][ral-play-01]")
+{
+    using enum arch::LocalPlaybackState;
+    const std::filesystem::path root{qgetenv("TONEFERRY_RAL_DATASET").toStdString()};
+    REQUIRE_FALSE(root.empty());
+    const auto          base{root / "audio/flac"};
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>(600'000)};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    const auto& snapshot{playback.state().snapshot_};
+    SECTION("A to B")
+    {
+        REQUIRE(shell.open_files({base / "samplelib-3s.flac", base / "samplelib-6s.flac"}));
+        REQUIRE(wait_for([&] { return snapshot.state_ == Playing && snapshot.queue_.canNext_; }));
+        const auto rows{session.queue()};
+        REQUIRE(rows.size() == 2);
+        REQUIRE(rows[0].current_);
+        /* en: Consume only the current track. A second start must come from natural completion.
+           zh_CN: 只消费当前曲目，第二次启动必须由自然结束触发。 */
+        REQUIRE(wait_for([&] { return device.frames_ == 153'392 + 48'000; }));
+        device.consume_ = device.frames_.load();
+        REQUIRE(wait_for([&] { return snapshot.state_ == Playing && snapshot.queue_.playbackItem_ == rows[1].id_; }));
+        REQUIRE(wait_for([&] { return device.frames_ == 153'392 + 306'783 + 96'000; }));
+        device.consume_ = 306'783 + 48'000;
+        REQUIRE(wait_for([&] { return snapshot.state_ == Finished; }));
+        CHECK(device.starts_ == 2);
+        const auto retained{session.queue()};
+        REQUIRE(retained.size() == 2);
+        CHECK(retained[1].id_ == rows[1].id_);
+        CHECK(retained[1].current_);
+        CHECK_FALSE(snapshot.queue_.canNext_);
+    }
+    SECTION("D from 4:50")
+    {
+        REQUIRE(shell.open_files({base / "巴赫 - Goldberg Variations (Aria).flac"}));
+        REQUIRE(wait_for([&] { return snapshot.state_ == Playing; }));
+        REQUIRE(session.seek(290'000));
+        shell.media_command_accepted(false);
+        REQUIRE(wait_for([&] { return snapshot.state_ == Playing && snapshot.positionMs_ == 290'000; }));
+        REQUIRE(wait_for([&] {
+            device.consume_ = 48'000;
+            return snapshot.state_ == Finished;
+        }));
+        CHECK(device.consumed_ == 456'960 + 48'000);
+    }
+    REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("RAL-QUEUE-01 and RAL-QUEUE-02 navigate real tracks under repeat modes", "[.][ral-queue]")
+{
+    using enum arch::LocalPlaybackState;
+    using enum domain::RepeatMode;
+    const std::filesystem::path root{qgetenv("TONEFERRY_RAL_DATASET").toStdString()};
+    REQUIRE_FALSE(root.empty());
+    const auto          base{root / "audio/flac"};
+    const auto          a{base / "samplelib-3s.flac"};
+    const auto          b{base / "samplelib-6s.flac"};
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>(600'000)};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    const auto& snapshot{playback.state().snapshot_};
+    const auto  playing = [&](domain::QueueItemId id) {
+        return snapshot.state_ == Playing && snapshot.queue_.playbackItem_ == id && !snapshot.queue_.pending_;
+    };
+    const auto set_repeat = [&](domain::RepeatMode repeat) {
+        REQUIRE(session.update_options({.repeat_ = repeat}));
+        shell.media_command_accepted(false);
+        REQUIRE(wait_for([&] { return snapshot.options_.repeat_ == repeat && !snapshot.queue_.pending_; }));
+    };
+    SECTION("previous on G")
+    {
+        const auto ms{GENERATE(2999U, 3000U, 3001U)};
+        CAPTURE(ms);
+        REQUIRE(shell.open_files({a, base / "filesamples-sample1.flac", b}));
+        REQUIRE(wait_for([&] { return snapshot.state_ == Playing && session.queue().size() == 3; }));
+        const auto rows{session.queue()};
+        REQUIRE(session.next());
+        shell.media_command_accepted(false);
+        REQUIRE(wait_for([&] { return playing(rows[1].id_) && device.frames_ >= 201'392 + 48 * ms; }));
+        /* en: Step the output clock in exact 48 kHz frames to avoid wall-clock jitter at three seconds.
+           zh_CN: 按 48 kHz 精确消费帧，避免三秒边界受实际调度抖动影响。 */
+        device.consume_ = 48 * ms;
+        REQUIRE(wait_for([&] { return snapshot.positionMs_ == ms; }));
+        REQUIRE(session.previous());
+        shell.media_command_accepted(false);
+        const auto target{rows[ms > 3000 ? 1 : 0].id_};
+        REQUIRE(wait_for([&] { return playing(target) && snapshot.positionMs_ == 0; }));
+    }
+    SECTION("repeat one restarts A but next selects B")
+    {
+        const auto mode{GENERATE(All, Off)};
+        REQUIRE(shell.open_files({a, b}));
+        REQUIRE(wait_for([&] { return snapshot.state_ == Playing && snapshot.queue_.canNext_; }));
+        const auto rows{session.queue()};
+        REQUIRE(rows.size() == 2);
+        set_repeat(One);
+        constexpr std::size_t kA{153'392 + 48'000};
+        constexpr std::size_t kB{306'783 + 48'000};
+        REQUIRE(wait_for([&] { return playing(rows[0].id_) && device.frames_ == kA; }));
+        device.consume_ = kA;
+        REQUIRE(wait_for([&] { return playing(rows[0].id_) && device.starts_ == 2 && device.frames_ == 2 * kA; }));
+        REQUIRE(session.next());
+        shell.media_command_accepted(false);
+        REQUIRE(wait_for([&] { return playing(rows[1].id_) && device.frames_ == 2 * kA + kB; }));
+        set_repeat(mode);
+        device.consume_ = kB;
+        if (mode == All)
+        {
+            REQUIRE(wait_for([&] { return playing(rows[0].id_) && device.starts_ == 4; }));
+            CHECK(snapshot.positionMs_ == 0);
+        }
+        else
+        {
+            REQUIRE(wait_for([&] { return snapshot.state_ == Finished; }));
+            CHECK(device.starts_ == 3);
+            CHECK_FALSE(snapshot.queue_.canNext_);
+            REQUIRE_FALSE(session.next());
+            const auto retained{session.queue()};
+            REQUIRE(retained.size() == 2);
+            CHECK(retained[1].current_);
+            CHECK(retained[1].id_ == rows[1].id_);
+        }
+    }
+    REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("RAL-QUEUE-03 and RAL-QUEUE-04 retain queue intent and shuffle order", "[.][ral-queue-edit]")
+{
+    using enum arch::LocalPlaybackState;
+    using enum tone_ferry::core::application::QueueInsertion;
+    const std::filesystem::path root{qgetenv("TONEFERRY_RAL_DATASET").toStdString()};
+    REQUIRE_FALSE(root.empty());
+    const auto          base{root / "audio/flac"};
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    REQUIRE(session.start());
+    const auto committed = [&](std::size_t count) {
+        return wait_for([&] { return !session.poll().queue_.pending_ && session.queue().size() == count; });
+    };
+    REQUIRE(session.queue_file(base / "samplelib-3s.flac", "A", Append));
+    REQUIRE(committed(1));
+    REQUIRE(session.open_file(base / "samplelib-6s.flac", "B"));
+    REQUIRE(wait_for([&] { return session.poll().state_ == Playing && session.queue().size() == 2; }));
+    REQUIRE(session.queue_file(base / "star-spangled-banner.flac", "C", Append));
+    REQUIRE(committed(3));
+    const auto rows{session.queue()};
+    REQUIRE(rows[1].current_);
+    REQUIRE(device.starts_ == 1);
+    SECTION("remove current then tail then only item")
+    {
+        const bool paused{GENERATE(false, true)};
+        CAPTURE(paused);
+        if (paused)
+        {
+            REQUIRE(session.pause());
+            REQUIRE(wait_for([&] { return session.poll().state_ == Paused; }));
+        }
+        REQUIRE(session.remove_queued(rows[1].id_));
+        REQUIRE(committed(2));
+        REQUIRE(wait_for([&] {
+            const auto snapshot{session.poll()};
+            return snapshot.state_ == (paused ? Paused : Playing) && session.queue().back().current_ &&
+                   device.starts_ == (paused ? 1U : 2U);
+        }));
+        REQUIRE(session.queue().back().id_ == rows[2].id_);
+        REQUIRE(session.remove_queued(rows[2].id_));
+        REQUIRE(committed(1));
+        REQUIRE(wait_for([&] { return session.poll().state_ == Stopped; }));
+        CHECK(session.queue().front().id_ == rows[0].id_);
+        CHECK(session.queue().front().current_);
+        REQUIRE(session.remove_queued(rows[0].id_));
+        REQUIRE(committed(0));
+        REQUIRE(wait_for([&] { return session.poll().state_ == Idle; }));
+        CHECK(device.starts_ == (paused ? 1U : 2U));
+    }
+    SECTION("removing a different row leaves B running")
+    {
+        REQUIRE(wait_for([&] { return device.frames_ >= 9600; }));
+        device.consume_ = 4800;
+        REQUIRE(wait_for([&] { return session.poll().positionMs_ == 100; }));
+        REQUIRE(session.remove_queued(rows[0].id_));
+        REQUIRE(committed(2));
+        device.consume_ = 4800;
+        REQUIRE(wait_for([&] { return session.poll().positionMs_ == 200; }));
+        CHECK(session.queue().front().id_ == rows[1].id_);
+        CHECK(session.queue().front().current_);
+        CHECK(device.starts_ == 1);
+        CHECK(device.stops_ == 0);
+    }
+    SECTION("shuffle ranks survive a session restart")
+    {
+        const auto ranks = [&] {
+            const auto                                                       db{open_queue_probe(directory)};
+            sqlite3_stmt*                                                    raw{};
+            const auto                                                       result{sqlite3_prepare_v2(
+                db.get(), "SELECT shuffle_rank FROM queue_items WHERE queue_id='local' ORDER BY position", -1, &raw,
+                nullptr)};
+            const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> statement{raw, sqlite3_finalize};
+            REQUIRE(result == SQLITE_OK);
+            std::vector<int> values;
+            int              step{};
+            while ((step = sqlite3_step(raw)) == SQLITE_ROW)
+            {
+                REQUIRE(sqlite3_column_type(raw, 0) == SQLITE_INTEGER);
+                values.push_back(sqlite3_column_int(raw, 0));
+            }
+            REQUIRE(step == SQLITE_DONE);
+            return values;
+        };
+        REQUIRE(session.update_options({.shuffle_ = true}));
+        REQUIRE(wait_for([&] { return session.poll().options_.shuffle_; }));
+        const auto initial{ranks()};
+        REQUIRE(initial.size() == 3);
+        CHECK(initial[1] == 0);
+        REQUIRE(session.queue_file(base / "巴赫 - Goldberg Variations (Aria).flac", "D", Next));
+        REQUIRE(committed(4));
+        const auto inserted{ranks()};
+        REQUIRE(inserted.size() == 4);
+        const auto nextId{session.queue()[2].id_};
+        CHECK(session.queue()[2].title_ == "D");
+        CHECK(inserted[1] == 0);
+        CHECK(inserted[2] == 1);
+        /* en: Append may land anywhere after B, including before D. Preserve the actual permutation.
+           zh_CN: 追加项可排在 B 之后的任意位置，包括 D 之前。按实际生成的排列验证恢复。 */
+        REQUIRE(session.queue_file(base / "cellar/60 - mono audio.flac", "E", Append));
+        REQUIRE(committed(5));
+        const auto saved{session.queue()};
+        CHECK(saved[1].current_);
+        CHECK(saved[1].id_ == rows[1].id_);
+        CHECK(saved[2].id_ == nextId);
+        CHECK(saved[3].id_ == rows[2].id_);
+        CHECK(saved[4].title_ == "E");
+        const auto order{ranks()};
+        REQUIRE(order.size() == 5);
+        CHECK(order[1] == 0);
+        CHECK(order[4] > order[1]);
+        CHECK(std::ranges::is_permutation(order, std::views::iota(0, 5)));
+        REQUIRE(session.shutdown());
+        auto  sink{std::make_unique<RecordingOutput>()};
+        auto& reopenedDevice{*sink};
+        reopenedDevice.manualDrain_ = true;
+        arch::LocalPlaybackSession reopened{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(sink),
+                                            directory};
+        REQUIRE(reopened.start());
+        REQUIRE(reopened.poll().options_.shuffle_);
+        REQUIRE(reopened.queue() == saved);
+        CHECK(ranks() == order);
+        REQUIRE(reopened.update_options({.shuffle_ = false}));
+        REQUIRE(wait_for([&] { return !reopened.poll().options_.shuffle_; }));
+        REQUIRE(reopened.queue() == saved);
+        CHECK(reopenedDevice.starts_ == 0);
+        const auto probe{open_queue_probe(directory)};
+        CHECK_FALSE(has_queue_row(probe.get(), "SELECT 1 FROM queue_items WHERE shuffle_rank IS NOT NULL"));
+        for (std::size_t i{2}; i < saved.size(); ++i)
+        {
+            CAPTURE(i);
+            REQUIRE(reopened.next());
+            REQUIRE(wait_for([&] {
+                const auto state{reopened.poll()};
+                const auto current{reopened.queue()};
+                return state.state_ == Paused && !state.queue_.pending_ && current.size() == saved.size() &&
+                       current[i].current_ && current[i].id_ == saved[i].id_;
+            }));
+        }
+        CHECK(reopenedDevice.starts_ == 0);
+        REQUIRE(reopened.shutdown());
+        return;
+    }
+    REQUIRE(session.shutdown());
+}
+
+TEST_CASE("RAL-PLAY-01 paused real FLAC resumes at the last committed seek", "[.][ral-play-01]")
+{
+    using enum arch::LocalPlaybackState;
+    const std::filesystem::path root{qgetenv("TONEFERRY_RAL_DATASET").toStdString()};
+    REQUIRE_FALSE(root.empty());
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output)};
+    REQUIRE(session.start());
+    REQUIRE(session.open_file(root / "audio/flac/filesamples-sample1.flac", "G"));
+    REQUIRE(wait_for([&] { return session.poll().state_ == Playing && device.frames_ >= 48'000; }));
+    device.consume_ = 48'000;
+    REQUIRE(wait_for([&] { return session.poll().positionMs_ == 1000; }));
+    REQUIRE(session.pause());
+    REQUIRE(wait_for([&] { return session.poll().state_ == Paused; }));
+    const auto accepted{device.frames_.load()};
+    /* en: Keep polling throughout the pause so a stalled event loop cannot hide clock drift.
+       zh_CN: 暂停期间持续轮询，避免事件循环停滞掩盖时钟漂移。 */
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 10'000)
+    {
+        QTest::qWait(50);
+        const auto snapshot{session.poll()};
+        REQUIRE(snapshot.state_ == Paused);
+        REQUIRE(snapshot.positionMs_ == 1000);
+        REQUIRE(device.frames_ == accepted);
+    }
+    for (const auto target : {60'000U, 0U, 120'000U})
+    {
+        CAPTURE(target);
+        REQUIRE(session.seek(target));
+        REQUIRE(wait_for([&] {
+            const auto snapshot{session.poll()};
+            return snapshot.state_ == Paused && snapshot.positionMs_ == target;
+        }));
+        REQUIRE(device.frames_ == accepted);
+    }
+    REQUIRE(session.resume());
+    REQUIRE(wait_for([&] { return session.poll().state_ == Playing && device.frames_ >= accepted + 24'000; }));
+    CHECK(session.poll().positionMs_ == 120'000);
+    device.consume_ = 24'000;
+    REQUIRE(wait_for([&] { return session.poll().positionMs_ == 120'500; }));
+    REQUIRE(session.shutdown());
 }
 
 TEST_CASE("RAL-AUDIO-02 desktop drains real tracks without advancing into silence", "[.][ral-audio-desktop]")
@@ -3162,6 +3555,163 @@ TEST_CASE("desktop edits the ordered queue, advances at EOF and switches silentl
     REQUIRE(reopened.shutdown());
 }
 
+TEST_CASE("RAL-QUEUE-05 natural advance skips unavailable successors", "[.][ral-queue-unavailable]")
+{
+    using enum arch::LocalPlaybackState;
+    using enum tone_ferry::core::application::QueueInsertion;
+    const std::filesystem::path root{qgetenv("TONEFERRY_RAL_DATASET").toStdString()};
+    REQUIRE_FALSE(root.empty());
+    const auto          base{root / "audio/flac"};
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    const bool                allMissing{GENERATE(false, true)};
+    CAPTURE(allMissing);
+    {
+        arch::LocalPlaybackSession seed{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
+                                        std::make_unique<RecordingOutput>(), directory};
+        REQUIRE(seed.start());
+        std::size_t count{};
+        for (const auto* file : {"samplelib-3s.flac", "samplelib-6s.flac", "star-spangled-banner.flac"})
+        {
+            REQUIRE(seed.queue_file(base / file, file, Append));
+            ++count;
+            REQUIRE(wait_for([&] { return !seed.poll().queue_.pending_ && seed.queue().size() == count; }));
+        }
+        REQUIRE(seed.shutdown());
+    }
+    /* en: Inject known unavailability in the isolated profile before reopening. Leave real assets untouched.
+       zh_CN: 重开前只在隔离配置中注入已知失效标记，保留真实音频文件。 */
+    {
+        const auto db{open_queue_probe(directory)};
+        const auto sql{allMissing ? "UPDATE queue_items SET unavailable=1 WHERE position>0"
+                                  : "UPDATE queue_items SET unavailable=1 WHERE position=1"};
+        REQUIRE(sqlite3_exec(db.get(), sql, nullptr, nullptr, nullptr) == SQLITE_OK);
+    }
+    auto  output{std::make_unique<RecordingOutput>(250'000)};
+    auto& device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    const auto rows{session.queue()};
+    REQUIRE(rows.size() == 3);
+    REQUIRE(rows[1].unavailable_);
+    REQUIRE(rows[2].unavailable_ == allMissing);
+    const auto& state{playback.state().snapshot_};
+    REQUIRE(session.play_queued(rows[0].id_));
+    shell.media_command_accepted(false);
+    REQUIRE(wait_for([&] { return state.state_ == Playing && device.frames_ == 201'392; }));
+    device.consume_ = 201'392;
+    if (allMissing)
+    {
+        REQUIRE(wait_for([&] { return state.state_ == Finished; }));
+        REQUIRE(playback_window());
+        auto* status{playback_window()->findChild<QLabel*>("queueStatus")};
+        REQUIRE(status);
+        CHECK(status->text() == QStringLiteral("The remaining queue items are unavailable."));
+        CHECK_FALSE(state.queue_.canNext_);
+        CHECK(session.queue().front().current_);
+        CHECK(device.starts_ == 1);
+    }
+    else
+    {
+        REQUIRE(wait_for([&] { return state.state_ == Playing && state.queue_.playbackItem_ == rows[2].id_; }));
+        CHECK(device.starts_ == 2);
+    }
+    REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("RAL-QUEUE-05 clear requires confirmation and resets playback", "[desktop-queue-navigation]")
+{
+    using Dialog = fluent::dialogs_flyouts::ContentDialog;
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* clear{window->findChild<QPushButton*>("clearQueue")};
+    auto* title{window->findChild<QLabel*>("playbackTitle")};
+    auto* add{window->findChild<QPushButton*>("addLocalToQueue")};
+    REQUIRE((clear && title && add));
+    REQUIRE(shell.open_files({TONE_FERRY_SAMPLE, TONE_FERRY_SEEK_FIXTURES "/last_sample.flac"}));
+    const auto& state{playback.state().snapshot_};
+    REQUIRE(wait_for([&] { return state.state_ == arch::LocalPlaybackState::Playing && state.queue_.canNext_; }));
+    window->activateWindow();
+    QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
+    REQUIRE(wait_for([&] { return clear->isVisible() && clear->isEnabled(); }));
+    const auto saved{session.queue()};
+    const auto revision{state.queue_.revision_};
+    const auto dialog = [&] { return window->findChild<Dialog*>("queueConfirmation"); };
+    clear->click();
+    REQUIRE(dialog());
+    REQUIRE(wait_for([&] { return dialog()->focusWidget(); }));
+    auto* cancel{qobject_cast<QPushButton*>(dialog()->focusWidget())};
+    REQUIRE(cancel);
+    REQUIRE(cancel->text() == dialog()->closeButtonText());
+    QTest::keyClick(cancel, Qt::Key_Return);
+    REQUIRE(wait_for([&] { return !dialog(); }));
+    CHECK(session.queue() == saved);
+    CHECK(state.queue_.revision_ == revision);
+    CHECK(device.stops_ == 0);
+    REQUIRE(revision);
+    const auto stale{session.clear_queue(*revision - 1)};
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code_ == domain::ErrorCode::Conflict);
+    {
+        const auto db{open_queue_probe(directory)};
+        REQUIRE(sqlite3_exec(db.get(),
+                             "CREATE TRIGGER block_clear BEFORE DELETE ON queue_items "
+                             "BEGIN SELECT RAISE(ABORT,'blocked'); END",
+                             nullptr, nullptr, nullptr) == SQLITE_OK);
+        REQUIRE(session.clear_queue(*revision));
+        shell.media_command_accepted(false);
+        auto* status{window->findChild<QLabel*>("queueStatus")};
+        REQUIRE(status);
+        REQUIRE(wait_for([&] { return !state.queue_.pending_ && !status->text().isEmpty() && clear->isEnabled(); }));
+        CHECK(session.queue() == saved);
+        CHECK(state.state_ == arch::LocalPlaybackState::Playing);
+        CHECK(device.stops_ == 0);
+        REQUIRE(sqlite3_exec(db.get(), "DROP TRIGGER block_clear", nullptr, nullptr, nullptr) == SQLITE_OK);
+    }
+    clear->click();
+    REQUIRE(dialog());
+    QPushButton* accept{};
+    for (auto* button : dialog()->findChildren<QPushButton*>())
+        if (button->text() == dialog()->primaryButtonText())
+            accept = button;
+    REQUIRE(accept);
+    accept->click();
+    REQUIRE(wait_for(
+        [&] { return !dialog() && session.queue().empty() && state.state_ == arch::LocalPlaybackState::Idle; }));
+    CHECK_FALSE(state.queue_.playbackItem_);
+    CHECK_FALSE(state.lyricsSelection_);
+    CHECK(title->text() == QStringLiteral("No track playing"));
+    CHECK_FALSE(clear->isVisible());
+    CHECK(device.starts_ == 1);
+    REQUIRE(wait_for([&] { return device.stops_ == 1; }));
+    REQUIRE(shell.shutdown());
+    const auto probe{open_queue_probe(directory)};
+    CHECK_FALSE(has_queue_row(probe.get(), "SELECT 1 FROM queue_items"));
+    CHECK_FALSE(has_queue_row(probe.get(), "SELECT 1 FROM queue_resume_checkpoint"));
+}
+
 TEST_CASE("failed queue commits leave the active playback and committed view unchanged", "[desktop-queue-navigation]")
 {
     using enum arch::LocalPlaybackState;
@@ -3594,7 +4144,8 @@ TEST_CASE("a local FLAC without a seekable duration restores only the selection"
     REQUIRE(reopened.shutdown());
 }
 
-TEST_CASE("desktop explicitly starts a saved local item only after revalidation", "[desktop-restored-play]")
+TEST_CASE("desktop explicitly starts a saved local item only after revalidation",
+          "[desktop-restored-play][desktop-revalidate]")
 {
     const QTemporaryDir profile;
     REQUIRE(profile.isValid());

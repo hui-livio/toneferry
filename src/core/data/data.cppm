@@ -402,6 +402,13 @@ public:
                           LocalQueueInsertMode                  mode      = LocalQueueInsertMode::PlayNow,
                           std::span<const domain::LocalAssetId> following = {});
 
+    /** en: On Database, atomically clear the local queue and checkpoint, retaining options and library data.
+     * A stale revision returns Conflict. Cancellation or failure rolls back the write.
+     * zh_CN: 在 Database 域原子清空本地队列和检查点，保留选项和资料库。修订过期返回 Conflict，取消或失败时回滚。 */
+    [[nodiscard]] domain::Result<LocalQueueSnapshot> clear_local_queue(domain::AggregateRevision expectedRevision,
+                                                                       domain::SteadyTimePoint   deadline,
+                                                                       domain::CancellationView  cancellation = {});
+
     /** en: On Database, optionally removes one entry, compacts list order and selects the caller's target atomically.
      * A target must exist after removal. Only a change of current clears its checkpoint. An unchanged selection
      * without removal is a no-op. Returns the committed view; a stale revision returns Conflict. Remaining entries retain their relative shuffle order.

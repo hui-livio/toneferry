@@ -532,6 +532,10 @@ public:
         return snapshot_;
     }
 
+    /** en: On the owner thread, cancel playback and reset to Idle after a committed queue clear. Preserve options.
+     * zh_CN: 在拥有者线程上于清空队列提交后取消播放并回到 Idle，保留播放选项。 */
+    void clear_queue() noexcept;
+
     /** en: Installs owned queue metadata in committed list order without selecting, authorizing or opening media.
      * Entries must have unique IDs and valid ranks when shuffled. Call only on the player owner thread.
      * zh_CN: 在播放器拥有者线程按已提交的列表顺序接管队列元数据，不选曲、不授权或开流。条目 ID 须唯一，随机模式下排名须有效。

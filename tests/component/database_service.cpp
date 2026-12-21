@@ -1631,6 +1631,37 @@ TEST_CASE("local playback inserts only a verified selection and preserves the qu
     CHECK(availability->items_.back().id_ == appended.id_);
     CHECK(availability->items_.back().unavailable_);
     CHECK_FALSE(availability->items_[2].unavailable_);
+    SECTION("clearing the confirmed revision rolls back a rejected deletion")
+    {
+        auto checkpoint{currentPosition};
+        REQUIRE(availability->items_[2].selection_);
+        checkpoint.source_ = availability->items_[2].selection_->source_;
+        REQUIRE(db.save_local_queue_checkpoint(last, 7, checkpoint, deadline));
+        const auto staleClear{db.clear_local_queue(6, deadline)};
+        REQUIRE_FALSE(staleClear);
+        CHECK(staleClear.error().code_ == domain::ErrorCode::Conflict);
+        sql.execute("CREATE TRIGGER reject_clear BEFORE DELETE ON queue_items "
+                    "BEGIN SELECT RAISE(ABORT,'deny clear'); END");
+        REQUIRE_FALSE(db.clear_local_queue(7, deadline));
+        const auto intact{db.load_local_queue()};
+        REQUIRE(intact);
+        CHECK(intact->revision_ == 7);
+        CHECK(intact->items_ == availability->items_);
+        CHECK(intact->current_ == last.id_);
+        REQUIRE(intact->checkpoint_);
+        CHECK(intact->checkpoint_->positionMs_ == 900);
+        sql.execute("DROP TRIGGER reject_clear");
+        const auto tracks{sql.scalar("SELECT count(*) FROM tracks")};
+        const auto cleared{db.clear_local_queue(7, deadline)};
+        REQUIRE(cleared);
+        CHECK(cleared->revision_ == 8);
+        CHECK(cleared->items_.empty());
+        CHECK_FALSE(cleared->current_);
+        CHECK_FALSE(cleared->checkpoint_);
+        CHECK(cleared->options_ == intact->options_);
+        CHECK(sql.scalar("SELECT count(*) FROM tracks") == tracks);
+    }
+
     SECTION("an open batch commits in order or restores the entire previous queue")
     {
         const auto shuffled{db.update_local_playback_options({.shuffle_ = true}, 7, deadline)};

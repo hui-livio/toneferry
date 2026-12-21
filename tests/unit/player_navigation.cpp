@@ -2804,15 +2804,20 @@ TEST_CASE_METHOD(NavigationFixture, "previous uses the three-second boundary and
     apply(app::PlaybackStarted{
         context, time_.now(), 0, app::PlaybackSource{b_, true}
     });
-    SECTION("at three seconds go to the first item even while paused")
+    SECTION("at or before three seconds go to the first item even while paused")
     {
-        progress(context, 3000);
-        apply(app::PauseCommand{});
+        const auto position{GENERATE(2999U, 3000U)};
+        const bool paused{GENERATE(false, true)};
+        CAPTURE(position, paused);
+        progress(context, position);
+        if (paused)
+            apply(app::PauseCommand{});
         CHECK(player_.navigation_target(true) == item_);
         const auto previous{apply(app::PreviousCommand{})};
         CHECK(previous.currentItem_ == item_);
-        CHECK(previous.state_ == app::PlaybackState::Paused);
-        CHECK_FALSE(previous.session_);
+        CHECK(previous.state_ == (paused ? app::PlaybackState::Paused : app::PlaybackState::Resolving));
+        CHECK(previous.session_.has_value() == !paused);
+        CHECK(previous.session_ != context.session_);
         CHECK(apply(app::PlaybackStopped{context}).revision_ == previous.revision_);
     }
     SECTION("past three seconds keep the same item and seek to zero")
@@ -2824,6 +2829,30 @@ TEST_CASE_METHOD(NavigationFixture, "previous uses the three-second boundary and
         CHECK(previous.currentItem_ == second.queueItem_);
         CHECK(previous.positionMs_ == 0);
     }
+}
+
+TEST_CASE_METHOD(NavigationFixture, "RAL-QUEUE-01 previous at zero wraps only in repeat all",
+                 "[application][navigation][queue]")
+{
+    const auto              repeat{GENERATE(domain::RepeatMode::Off, domain::RepeatMode::One, domain::RepeatMode::All)};
+    const app::PlaybackItem first{
+        item_, track_, 90'000, app::PlaybackSource{a_, true}
+    };
+    const app::PlaybackItem last{domain::QueueItemId{domain::Uuid::random_v4()}, track_, 90'000};
+    player_.set_queue(
+        {
+            {first, false},
+            {last,  false}
+    },
+        {.repeat_ = repeat});
+    open();
+    const bool wrap{repeat == domain::RepeatMode::All};
+    const auto expected{wrap ? last.queueItem_ : item_};
+    REQUIRE(player_.navigation_target(true) == expected);
+    const auto previous{apply(app::PreviousCommand{})};
+    CHECK(previous.currentItem_ == expected);
+    CHECK(previous.positionMs_ == 0);
+    CHECK(previous.intent_ == app::PlaybackIntent::Play);
 }
 
 TEST_CASE_METHOD(NavigationFixture, "removing the current item skips unavailable rows and never starts a fallback tail",
@@ -2857,15 +2886,26 @@ TEST_CASE_METHOD(NavigationFixture, "removing the current item skips unavailable
 TEST_CASE_METHOD(NavigationFixture, "EOF plans a successor without selecting or opening it before authorization",
                  "[application][navigation][queue]")
 {
-    const app::PlaybackItem first{item_, track_, std::nullopt};
+    const app::PlaybackItem first{item_, track_, 90'000};
     const app::PlaybackItem last{domain::QueueItemId{domain::Uuid::random_v4()}, track_, std::nullopt};
     player_.set_queue({
         {first, false},
         {last,  false}
     });
-    const auto outgoing{open()};
+    const auto outgoing{open(first.durationMs_)};
+    REQUIRE(player_.snapshot().durationMs_ == 90'000);
+    /* en: RAL-PLAY-03 crosses the catalog hint without draining. Only the output owner can end A.
+       zh_CN: RAL-PLAY-03 在长曲分支越过目录提示时尚未排空，只有输出所有者能确认 A 曲结束。 */
+    const auto endMs{GENERATE(89'000U, 90'000U, 91'000U)};
+    CAPTURE(endMs);
+    time_.advance_by(std::chrono::milliseconds{endMs - 1});
+    const auto before{apply(app::PlaybackClockUpdated{outgoing, clock_at(outgoing, time_.now(), 0, endMs - 1)})};
+    REQUIRE(before.state_ == app::PlaybackState::Playing);
+    REQUIRE(before.positionMs_ == endMs - 1);
+    CHECK_FALSE(before.atConfirmedEnd_);
+    time_.advance_by(1ms);
     const auto drained{
-        app::DrainedOutput{clock_at(outgoing, time_.now(), 0, 90000), 90000}
+        app::DrainedOutput{clock_at(outgoing, time_.now(), 0, endMs), endMs}
     };
     const auto pause{GENERATE(false, true)};
     if (pause)
@@ -2873,10 +2913,13 @@ TEST_CASE_METHOD(NavigationFixture, "EOF plans a successor without selecting or 
     const auto ended{apply(app::PlaybackEnded{outgoing, drained})};
     CHECK(ended.currentItem_ == item_);
     CHECK_FALSE(ended.session_);
+    CHECK(ended.durationMeasured_);
+    CHECK(ended.durationMs_ == endMs);
     if (pause)
     {
         CHECK(ended.state_ == app::PlaybackState::Paused);
         CHECK(ended.atConfirmedEnd_);
+        CHECK(ended.positionMs_ == endMs);
         const auto resumed{apply(app::ResumeCommand{})};
         CHECK(resumed.state_ == app::PlaybackState::Ended);
         CHECK_FALSE(resumed.session_);
@@ -2889,6 +2932,15 @@ TEST_CASE_METHOD(NavigationFixture, "EOF plans a successor without selecting or 
     CHECK(started->currentItem_ == last.queueItem_);
     CHECK(started->state_ == app::PlaybackState::Resolving);
     CHECK(apply(app::PlaybackEnded{outgoing, drained}).revision_ == started->revision_);
+    const auto current{player_.event_context()};
+    apply(app::BufferingStarted{current});
+    const auto playing{apply(app::PlaybackStarted{current, time_.now(), 0})};
+    REQUIRE(playing.state_ == app::PlaybackState::Playing);
+    const auto late{apply(app::PlaybackEnded{outgoing, drained})};
+    CHECK(late.revision_ == playing.revision_);
+    CHECK(late.currentItem_ == last.queueItem_);
+    CHECK(late.session_ == current.session_);
+    CHECK(late.state_ == app::PlaybackState::Playing);
 }
 
 } /* namespace */

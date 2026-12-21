@@ -194,6 +194,13 @@ public:
         return std::nullopt;
     }
 
+    /** en: Forward the revision captured before confirmation on the owner thread. Preserve admission errors.
+     * zh_CN: 在拥有者线程转交确认前记录的修订号，保留准入错误。 */
+    [[nodiscard]] Status clear(core::domain::AggregateRevision revision)
+    {
+        return service_.clear_queue(revision);
+    }
+
     /** en: Submit one explicit removal. An invalid row has no admission or side effects.
      * zh_CN: 提交一次显式删除；无效行不提交、不产生副作用。 */
     [[nodiscard]] std::optional<Status> remove_selected(int row)
