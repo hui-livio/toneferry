@@ -34,12 +34,14 @@ struct QueueHost
     QPushButton&                                             previous_;
     QPushButton&                                             next_;
     QPushButton&                                             openQueue_;
+    QPushButton&                                             openFile_;
     QPushButton&                                             resumeSaved_;
     QLabel&                                                  time_;
     std::function<void()>                                    refreshNavigation_;
     std::function<void()>                                    arrangePlayerColumns_;
     std::function<void()>                                    updateFavoriteActions_;
     std::function<void()>                                    refreshSearch_;
+    std::function<void()>                                    focusSearch_;
     std::function<void(core::application::QueueInsertion)>   chooseFile_;
     std::function<void(const QString&)>                      setPlaybackTitle_;
     std::function<void(const QString&)>                      showStatus_;
@@ -70,8 +72,8 @@ public:
      * zh_CN: 在首份快照前连接两个队列列表和快捷键，仅调用一次。 */
     virtual void setup_queue() = 0;
 
-    /** en: Enter the available queue tab and focus the current row without issuing playback.
-     * zh_CN: 进入可用队列页签并聚焦当前行，不发起播放。 */
+    /** en: Enter the available queue tab and focus the list or the empty queue's add action without playback.
+     * zh_CN: 进入可用队列页签，聚焦列表或空队列的添加操作，不发起播放。 */
     virtual void open_queue_page() = 0;
 
     /** en: Toggle the stage drawer. Set restoreFocus to false when opening another panel.

@@ -76,6 +76,7 @@ public:
 
     void refresh_navigation() override;
     void refresh_search() override;
+    void focus_search() override;
 
     void clear_search() override
     {
@@ -225,6 +226,16 @@ void WorkspaceView::apply_palette(const QPalette& palette)
 class LocalSearch final : public fluent::textfields::AutoSuggestBox
 {
 public:
+    /** en: Select the query on the UI thread unless the next IME commit could replace it.
+        zh_CN: 在 UI 线程全选查询词，预编辑期间跳过以免输入法提交覆盖原文。 */
+    void focus_query()
+    {
+        if (isInputMethodComposing())
+            return;
+        setFocus(Qt::ShortcutFocusReason);
+        selectAll();
+    }
+
     /** en: The parent owns this field and its model on the UI thread. Only edits change the query;
        Fluent's arrow-key preview replaces the displayed text, not the search term.
        zh_CN: 父控件在 UI 线程拥有输入框和模型。只有编辑改变查询词，Fluent 方向键预览只改变显示文字。 */
@@ -242,14 +253,7 @@ public:
         auto* shortcut{
             new QShortcut{QKeySequence{Qt::CTRL | Qt::Key_K}, this}
         };
-        connect(shortcut, &QShortcut::activated, this, [this] {
-            /* en: Selecting the query during preedit would replace it on the next IME commit.
-               zh_CN: 预编辑时全选查询词会使下一次输入法提交覆盖原有内容。 */
-            if (isInputMethodComposing())
-                return;
-            setFocus(Qt::ShortcutFocusReason);
-            selectAll();
-        });
+        connect(shortcut, &QShortcut::activated, this, &LocalSearch::focus_query);
         connect(this, &QLineEdit::textEdited, this, [this](const QString& value) {
             dismissed_ = false;
             query_     = value;
@@ -503,6 +507,11 @@ private:
     QString                   query_;
     QVariant                  preview_;
 };
+
+void WorkspaceView::focus_search()
+{
+    static_cast<LocalSearch*>(searchField_)->focus_query();
+}
 
 void WorkspaceView::setup_search()
 {

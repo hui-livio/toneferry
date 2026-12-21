@@ -2942,19 +2942,58 @@ TEST_CASE("desktop edits the ordered queue, advances at EOF and switches silentl
     auto* title{window->findChild<QLabel*>(QStringLiteral("playbackTitle"))};
     REQUIRE((list && add && playNext && play && next && previous && remove && title));
     const auto state{[&](arch::LocalPlaybackState expected) { return session.poll().state_ == expected; }};
-    REQUIRE(select_file(*add, profile.filePath(QStringLiteral("first.flac"))));
+    const bool removeLast{GENERATE(false, true)};
+    auto*      empty{window->findChild<fluent::textfields::Label*>("queueEmpty")};
+    auto*      heading{window->findChild<fluent::textfields::Label*>("queueHeading")};
+    auto*      openFile{window->findChild<QPushButton*>("queueOpenFile")};
+    auto*      goSearch{window->findChild<QPushButton*>("queueGoSearch")};
+    auto*      search{window->findChild<QLineEdit*>("desktopSearch")};
+    if (removeLast)
+    {
+        REQUIRE((empty && heading && openFile && goSearch && search));
+        window->activateWindow();
+        REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+        QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
+        REQUIRE(wait_for([&] { return add->hasFocus() && empty->isVisible(); }));
+        CHECK(empty->text() == QStringLiteral("Queue is empty."));
+        CHECK(openFile->isVisible());
+        CHECK(openFile->isEnabled());
+        REQUIRE(goSearch->isVisible());
+        QTest::mouseClick(goSearch, Qt::LeftButton);
+        REQUIRE(wait_for([&] { return search->hasFocus(); }));
+        QTest::keyClick(search, Qt::Key_Escape);
+    }
+    REQUIRE(select_file(*add, profile.filePath(QStringLiteral("first.flac")), {}, removeLast));
     REQUIRE(wait_for([&] { return list->count() == 1 && play->isEnabled(); }));
     CHECK(state(Idle));
     CHECK_FALSE(session.queue().front().current_);
     CHECK(title->text() == QStringLiteral("No track selected"));
-    if (GENERATE(false, true))
+    if (removeLast)
     {
+        window->activateWindow();
+        REQUIRE(wait_for([&] { return window->isActiveWindow() && list->isVisible(); }));
+        CHECK_FALSE(empty->isVisible());
+        CHECK_FALSE(openFile->isVisible());
+        CHECK_FALSE(goSearch->isVisible());
+        REQUIRE(heading->isVisible());
+        CHECK(heading->text().contains(QStringLiteral("(1)")));
         list->setCurrentRow(0);
         REQUIRE(remove->isEnabled());
-        remove->click();
-        REQUIRE(wait_for([&] { return list->count() == 0; }));
+        remove->setFocus(Qt::TabFocusReason);
+        REQUIRE(remove->hasFocus());
+        QTest::keyClick(remove, Qt::Key_Space);
+        REQUIRE(wait_for([&] { return list->count() == 0 && empty->isVisible() && add->hasFocus(); }));
+        CHECK(openFile->isVisible());
+        CHECK(goSearch->isVisible());
         CHECK(title->text() == QStringLiteral("No track playing"));
         CHECK(device.starts_ == 0);
+        REQUIRE(select_file(*openFile, {}, {}, true));
+        CHECK(empty->isVisible());
+        CHECK(device.starts_ == 0);
+        REQUIRE(select_file(*openFile, profile.filePath(QStringLiteral("first.flac"))));
+        REQUIRE(wait_for([&] { return state(Playing) && list->count() == 1; }));
+        CHECK(device.starts_ == 1);
+        CHECK_FALSE(empty->isVisible());
         REQUIRE(shell.shutdown());
         return;
     }

@@ -473,8 +473,12 @@
         <translation>播放所选曲目</translation>
     </message>
     <message>
-        <source>Playback &amp;queue</source>
-        <translation>播放队列(&amp;Q)</translation>
+        <source>Playback &amp;queue (%1)</source>
+        <translation>播放队列(&amp;Q)（%1）</translation>
+    </message>
+    <message>
+        <source>Go to search</source>
+        <translation>去搜索</translation>
     </message>
     <message>
         <source>Playback queue panel</source>

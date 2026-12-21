@@ -403,12 +403,14 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
         .previous_              = previous_,
         .next_                  = next_,
         .openQueue_             = openQueue_,
+        .openFile_              = open_,
         .resumeSaved_           = resumeSaved_,
         .time_                  = time_,
         .refreshNavigation_     = [this] { routes_->refresh_navigation(); },
         .arrangePlayerColumns_  = arrange,
         .updateFavoriteActions_ = [this] { library_->update_favorite_actions(); },
         .refreshSearch_         = refreshSearch,
+        .focusSearch_           = [this] { routes_->focus_search(); },
         .chooseFile_ =
             [this](app::QueueInsertion insertion) {
                 queueInsertion_ = insertion;

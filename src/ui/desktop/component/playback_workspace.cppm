@@ -50,6 +50,9 @@ public:
     /** en: Refresh only matches of the current query.
     zh_CN: 仅刷新当前查询的结果。 */
     virtual void refresh_search() = 0;
+    /** en: Focus the local query on the UI thread, preserving any active IME composition.
+        zh_CN: 在 UI 线程聚焦本地搜索，保留进行中的输入法预编辑。 */
+    virtual void focus_search() = 0;
     /** en: Clear the query before a privacy change.
     zh_CN: 隐私设置变化前清空查询。 */
     virtual void clear_search() = 0;
