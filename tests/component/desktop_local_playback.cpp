@@ -2296,10 +2296,12 @@ TEST_CASE("fullscreen queue panel shares committed rows and separates focus from
     CHECK(device.starts_ == 0);
     REQUIRE(select_file(*add, first));
     REQUIRE(wait_for([&] { return list->isVisible() && list->count() == 1 && add->isEnabled(); }));
+    window->activateWindow();
     REQUIRE(QTest::qWaitForWindowFocused(window));
     REQUIRE(select_file(*add, second));
     REQUIRE(wait_for([&] { return list->count() == 2 && add->isEnabled(); }));
     CHECK(workspaceList->count() == 2);
+    window->activateWindow();
     REQUIRE(QTest::qWaitForWindowFocused(window));
     REQUIRE(select_file(*add, first));
     REQUIRE(wait_for([&] { return list->count() == 3 && add->isEnabled(); }));
