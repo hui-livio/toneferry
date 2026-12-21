@@ -12,3 +12,13 @@ if(TONEFERRY_BUILD_QUICKJS_ADAPTER)
     target_link_options(toneferry_quickjs_blocking_worker_fixture PRIVATE "LINKER:--wrap=JS_NewContext")
     toneferry_enable_warnings(toneferry_quickjs_blocking_worker_fixture)
 endif()
+
+# Only the isolated acceptance build can explicitly request a test-signed archive.
+if(TONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE AND TONEFERRY_BUILD_DESKTOP)
+    add_executable(toneferry_offline_fixture EXCLUDE_FROM_ALL offline_fixture.cpp)
+    target_link_libraries(toneferry_offline_fixture PRIVATE toneferry_test_support Catch2::Catch2WithMain)
+    target_compile_definitions(toneferry_offline_fixture PRIVATE
+        TONE_FERRY_FIXTURE_SOURCE="${PROJECT_SOURCE_DIR}/plugins/local_file/index.js"
+        TONE_FERRY_FIXTURE_DIRECTORY="${CMAKE_CURRENT_BINARY_DIR}")
+    toneferry_enable_warnings(toneferry_offline_fixture)
+endif()

@@ -8,8 +8,61 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  checks:
+    name: Change scope and preflight checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2
+          # docs/03 links to the license inside the pinned ormpp checkout.
+          submodules: true
+          persist-credentials: false
+      - name: Check CI routing and local Markdown links
+        run: |
+          python3 tests/architecture/test_ci.py
+          python3 tools/check_docs.py
+          # The schema contract reads SQL directly from docs/12.
+          python3 tests/architecture/test_queue_resume_schema.py
+      - name: Select checks for the complete change
+        id: scope
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.event.after }}
+          PUSH_FORCED: ${{ toJSON(github.event.forced) }}
+        run: python3 tools/ci_scope.py
+
+      - name: Lint workflows and CI scripts
+        if: steps.scope.outputs.docs_only == 'false'
+        run: |
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl --retry 3 -fsSL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o "$archive"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint"
+          shellcheck --severity=warning scripts/ci_*.sh scripts/with_ci_audio.sh scripts/install_arch_deps.sh
+
+      - name: Check formatting before starting the build matrix
+        if: steps.scope.outputs.docs_only == 'false'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/format"
+          "$RUNNER_TEMP/format/bin/pip" install --only-binary=:all: clang-format==23.1.5
+          CLANG_FORMAT="$RUNNER_TEMP/format/bin/clang-format" ./scripts/format.sh --check
+
   build-and-test:
+    needs: checks
+    if: needs.checks.outputs.docs_only != 'true'
+    timeout-minutes: 30
     name: Build and test (${{ matrix.preset }})
     runs-on: ubuntu-latest
     container:
@@ -20,29 +73,32 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [debug, release, gcc-debug, gcc-rel, asan]
+        include:
+          - {preset: debug, profile: full-desktop}
+          - {preset: release, profile: full-desktop}
+          - {preset: gcc-debug, profile: base}
+          - {preset: gcc-rel, profile: base}
+          - {preset: asan, profile: base}
 
     steps:
       # Checkout needs Git in the container to fetch the Iguana submodule.
-      - name: Install Arch build dependencies
+      - &bootstrap
+        name: Upgrade Arch and install checkout prerequisites
         run: |
           # The image strips pacman's local signing key; keyring upgrades need one.
           pacman-key --init
-          pacman -Syu --needed --noconfirm git ninja clang llvm compiler-rt python sqlite \
-            pkgconf util-linux-libs catch2 libsodium libzip libarchive
+          pacman -Syu --needed --noconfirm git python
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          python3 -m venv "$RUNNER_TEMP/cmake-tools"
-          "$RUNNER_TEMP/cmake-tools/bin/pip" install --only-binary=:all: cmake==4.5.1 clang-format==23.1.5
-          echo "$RUNNER_TEMP/cmake-tools/bin" >> "$GITHUB_PATH"
 
-      - name: Check out repository
-        uses: actions/checkout@v4
+      - &checkout
+        name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: true
+          persist-credentials: false
 
-      - name: Install Arch desktop dependencies
-        if: matrix.preset == 'debug' || matrix.preset == 'release'
-        run: ./scripts/install_arch_deps.sh --noconfirm --fluent
+      - name: Install build dependencies and pinned CMake
+        run: ./scripts/ci_arch.sh "${{ matrix.profile }}"
 
       - name: Configure
         run: |
@@ -54,7 +110,7 @@ jobs:
         run: python3 tools/check_core_dependencies.py "build/${{ matrix.preset }}"
 
       - name: Test dependency checks
-        if: matrix.preset == 'debug'
+        if: matrix.preset == 'gcc-debug'
         run: |
           python3 tests/architecture/test_core_dependencies.py
           CXX=g++ python3 tests/architecture/test_iguana_probe.py
@@ -63,44 +119,21 @@ jobs:
       - name: Build
         run: cmake --build --preset "${{ matrix.preset }}" --parallel
 
-      - name: Run tests
-        run: ctest --preset "${{ matrix.preset }}" --no-tests=error
-
-      - name: Check formatting
+      - name: Run Debug tests followed by full clang-tidy
         if: matrix.preset == 'debug'
-        run: ./scripts/format.sh --check
+        run: ./scripts/ci_debug.sh
+
+      - name: Run tests and verify coverage
+        if: matrix.preset != 'debug'
+        run: |
+          python3 tools/check_ci_report.py "${{ matrix.profile }}" "build/${{ matrix.preset }}/ctest.xml" \
+            --run --preset "${{ matrix.preset }}" --parallel 2
 
       - name: Check module navigation with the Debug database
         if: matrix.preset == 'debug'
         run: |
           cmake --build --preset clangd --target toneferry_core_test_host
           clangd --check="$PWD/tests/unit/core_smoke.cpp"
-
-      - name: Run clang-tidy
-        if: matrix.preset == 'debug'
-        run: |
-          run-clang-tidy -p build/debug -j 2 -quiet "^$PWD/(src|tests|tools)/"
-
-      - name: Verify an out-of-tree UUID backend without Catch2
-        if: matrix.preset == 'debug'
-        run: |
-          cmake -S tests/architecture/custom_uuid -B build/custom-uuid -G Ninja
-          cmake --build build/custom-uuid --parallel
-          ctest --test-dir build/custom-uuid --output-on-failure --no-tests=error
-
-      - name: Test Qt and FFmpeg module consumers without a device
-        if: matrix.preset == 'debug'
-        run: |
-          cmake --preset sample-preview
-          cmake --build --preset sample-preview --parallel
-          ctest --preset sample-preview -R '^toneferry[.]sample[.]' --no-tests=error
-
-      - name: Test the Qt desktop shell offscreen
-        if: matrix.preset == 'debug'
-        run: |
-          cmake --preset desktop
-          cmake --build --preset desktop --target toneferry_desktop toneferry_desktop_lifecycle --parallel
-          ctest --preset desktop -R '^toneferry[.]desktop[.]' --no-tests=error
 
       - name: Verify the installed desktop and Worker
         if: matrix.preset == 'debug'
@@ -115,20 +148,18 @@ jobs:
           done
           manifest=build/debug/install_manifest_ToneFerryDesktop.txt
           cp "$manifest" "$RUNNER_TEMP/desktop-install-manifest.txt"
-          report=$(mktemp "$RUNNER_TEMP/installed-runtime.XXXXXX")
-          ctest --preset debug -R '^toneferry[.](desktop[.]installed_runtime|local_media[.]installed_(revocation|provider_isolation|file_replacement))$' --no-tests=error --output-junit "$report"
-          python3 - "$report" <<'PYTHON'
-          import sys
-          import xml.etree.ElementTree as ET
-
-          cases = list(ET.parse(sys.argv[1]).iter("testcase"))
-          expected = {"toneferry.desktop.installed_runtime", "toneferry.local_media.installed_revocation",
-                      "toneferry.local_media.installed_provider_isolation", "toneferry.local_media.installed_file_replacement"}
-          ran = {case.get("name") for case in cases if case.get("status") == "run"}
-          if len(cases) != len(expected) or ran != expected:
-              sys.exit(f"Not all installed checks ran and passed; see {sys.argv[1]}")
-          PYTHON
+          report="$GITHUB_WORKSPACE/build/debug/installed-runtime.xml"
+          python3 tools/check_ci_report.py installed "$report" --run --preset debug \
+            -R '^toneferry[.](desktop[.]installed_runtime|local_media[.]installed_(revocation|provider_isolation|file_replacement))$'
           cmp "$RUNNER_TEMP/desktop-install-manifest.txt" "$manifest"
+
+      - name: Audit installed Release dependencies (D-032)
+        if: matrix.preset == 'release'
+        run: |
+          prefix="$RUNNER_TEMP/release-prefix"
+          cmake --install build/release --prefix "$prefix" --component ToneFerryDesktop
+          python3 tools/check_runtime_dependencies.py "$prefix/bin" --allow-known-qt-network \
+            | tee build/release/runtime-libraries.txt
 
       - name: Verify Qt refuses a live PulseAudio output
         if: matrix.preset == 'debug'
@@ -146,9 +177,91 @@ jobs:
               -L "module-null-sink sink_name=toneferry_ci" &
           server=$!
           trap 'kill "$server" 2>/dev/null || :; wait "$server" 2>/dev/null || :' EXIT
-          for attempt in {1..50}; do
+          for _ in {1..50}; do
             if pactl info >/dev/null 2>&1; then break; fi
             sleep 0.1
           done
           pactl set-default-sink toneferry_ci
           timeout 15s build/debug/toneferry_qt_audio_tests '[qt-pulseaudio]'
+
+      - name: Preserve test reports
+        if: "!cancelled()"
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: tests-${{ matrix.preset }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            build/${{ matrix.preset }}/ctest.xml
+            build/${{ matrix.preset }}/installed-runtime.xml
+            build/${{ matrix.preset }}/runtime-libraries.txt
+            build/${{ matrix.preset }}/clang-tidy.log
+            build/*/Testing/Temporary/LastTestsFailed.log
+
+  consumers:
+    name: Standalone build configurations
+    needs: checks
+    if: needs.checks.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: archlinux:base-devel
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - *bootstrap
+      - *checkout
+      - name: Install Arch desktop dependencies
+        run: ./scripts/ci_arch.sh full-desktop
+
+      - name: Verify an out-of-tree UUID backend without Catch2
+        run: |
+          cmake -S tests/architecture/custom_uuid -B build/custom-uuid -G Ninja
+          cmake --build build/custom-uuid --parallel
+          python3 tools/check_ci_report.py custom-uuid build/custom-uuid/ctest.xml --run --test-dir build/custom-uuid
+
+      - name: Test Qt and FFmpeg module consumers without a device
+        run: |
+          cmake --preset sample-preview
+          cmake --build --preset sample-preview --parallel
+          python3 tools/check_ci_report.py sample-preview build/sample-preview/ctest.xml --run --preset sample-preview -R '^toneferry[.]sample[.]'
+
+      - name: Test the Qt desktop shell offscreen
+        run: |
+          cmake --preset desktop
+          cmake --build --preset desktop --target toneferry_desktop toneferry_desktop_lifecycle --parallel
+          python3 tools/check_ci_report.py desktop build/desktop/ctest.xml --run --preset desktop -R '^toneferry[.]desktop[.]'
+
+      - name: Preserve standalone test reports
+        if: "!cancelled()"
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: tests-standalone
+          retention-days: 7
+          if-no-files-found: ignore
+          path: build/*/ctest.xml
+
+  result:
+    name: CI result
+    if: always()
+    needs: [checks, build-and-test, consumers]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require all selected checks to pass
+        env:
+          CHECKS: ${{ needs.checks.result }}
+          DOCS_ONLY: ${{ needs.checks.outputs.docs_only }}
+          BUILDS: ${{ needs.build-and-test.result }}
+          CONSUMERS: ${{ needs.consumers.result }}
+        run: |
+          set -euo pipefail
+          echo "checks=$CHECKS docs_only=$DOCS_ONLY builds=$BUILDS consumers=$CONSUMERS"
+          [[ "$CHECKS" == success ]]
+          case "$DOCS_ONLY" in
+            true) expected=skipped ;;
+            false) expected=success ;;
+            *) exit 1 ;;
+          esac
+          [[ "$BUILDS" == "$expected" && "$CONSUMERS" == "$expected" ]]

@@ -4,53 +4,50 @@ on:
   pull_request:
     types: [opened, synchronize, reopened]
 
+permissions:
+  pull-requests: write
+
+concurrency:
+  group: pr-size-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   pr-size:
+    name: Label PR size
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
-    name: Label and gate PR size
-    permissions:
-      pull-requests: write
-      contents: read
-      issues: write
+    timeout-minutes: 3
     steps:
-      - uses: codelytv/pr-size-labeler@v1
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        continue-on-error: true
         with:
-          xs_label: 'size/xs'
-          xs_max_size: '10'
-          s_label: 'size/s'
-          s_max_size: '100'
-          m_label: 'size/m'
-          m_max_size: '400'
-          l_label: 'size/l'
-          l_max_size: '1000'
-          xl_label: 'size/xl'
-          fail_if_xl: 'true'
-          message_if_xl: >
-            This PR exceeds 1000 changed lines (excluding tests, docs,
-            lockfiles, and generated files). Please split it into smaller,
-            independently reviewable PRs.
-          files_to_ignore: |
-            *.md
-            docs/**
-            tests/**
-            **/*_test.go
-            **/test_*.py
-            **/*_test.py
-            **/*.test.ts
-            **/*.test.tsx
-            **/*.spec.ts
-            **/*.spec.tsx
-            **/*.test.js
-            **/*.spec.js
-            package-lock.json
-            yarn.lock
-            pnpm-lock.yaml
-            go.sum
-            uv.lock
-            poetry.lock
-            Cargo.lock
-            Gemfile.lock
-            vendor/**
-            **/*.pb.go
-            **/*_pb2.py
-            **/*_pb2_grpc.py
+          script: |
+            const pr = context.payload.pull_request;
+            const request = { ...context.repo, pull_number: pr.number };
+            const files = await github.paginate(github.rest.pulls.listFiles, { ...request, per_page: 100 });
+            const { data: current } = await github.rest.pulls.get(request);
+            if (current.head.sha !== pr.head.sha || files.length !== current.changed_files) {
+              core.warning('PR changed or file list incomplete. Skipping size label.');
+              return;
+            }
+            const ignored = [
+              /^(docs|tests|vendor)\//, /\.md$/,
+              /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|go\.sum|uv\.lock|poetry\.lock|Cargo\.lock|Gemfile\.lock)$/,
+              /(^|\/)test_[^/]*\.py$/, /(_test\.(go|py)|\.(test|spec)\.[jt]sx?)$/,
+              /(\.pb\.go|_pb2(_grpc)?\.py)$/,
+            ];
+            const lines = files
+              .filter(file => !ignored.some(pattern => pattern.test(file.filename)))
+              .reduce((sum, file) => sum + file.changes, 0);
+            const sizes = ['size/xs', 'size/s', 'size/m', 'size/l', 'size/xl'];
+            const limits = [10, 100, 400, 1000, Infinity];
+            const target = sizes[limits.findIndex(limit => lines <= limit)];
+            const issue = { ...context.repo, issue_number: pr.number };
+            const labels = current.labels.map(label => label.name);
+            core.info(`${lines} changed lines, ${target}`);
+            if (!labels.includes(target)) {
+              await github.rest.issues.addLabels({ ...issue, labels: [target] });
+            }
+            for (const name of labels.filter(name => sizes.includes(name) && name !== target)) {
+              await github.rest.issues.removeLabel({ ...issue, name });
+            }

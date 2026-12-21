@@ -29,7 +29,27 @@ ctest --preset debug --output-on-failure
 
 日常开发默认使用 `clang++`。在 VS Code 选择 **Debug (Clang)**，完成上面的配置和构建后，clangd 使用 `build/debug` 中的编译数据库和模块文件。`--preset clangd` 也使用这个目录。已有 GCC 构建放在 `build/debug` 的工作区，先备份旧目录，再运行 Clang 预设。
 
-[CI](.github/workflows/ci.yml) 使用 GitHub 托管的 Ubuntu runner 启动 `archlinux:base-devel` Docker 容器，编译和测试均在容器内执行，不需要自托管 runner。构建矩阵包括 Clang 的 `debug`、`release`、`asan` 和 GCC 的 `gcc-debug`、`gcc-rel`。每个配置独立构建并运行 CTest。需要在本地复现 GCC 检查时，可将上面三个命令中的预设改为 `gcc-debug` 或 `gcc-rel`。
+### 持续集成
+
+[CI](.github/workflows/ci.yml) 在 PR 和推送至 `main`、`master` 时运行。同一 PR 的新提交会取消旧运行。所有运行都检查仓库已跟踪 Markdown 文件的本地行内链接、简单标题锚点和 [DB-15 文档 SQL](tests/architecture/test_queue_resume_schema.py)。本地先初始化子模块，再运行：
+
+```sh
+python3 tests/architecture/test_ci.py
+python3 tools/check_docs.py
+python3 tests/architecture/test_queue_resume_schema.py
+```
+
+纯文档变更可以跳过编译。范围包括根目录的 `README.md` 和 `AGENTS.md`、`docs/` 与 `notes/` 下的 Markdown、`design/` 直属 Markdown 和 `.agents/skills/*/SKILL.md`。PR 核对合并提交的两个父提交。推送必须能确认旧分支顶端是新提交的第一父提交。强制推送、无法确认完整范围、符号链接和混合变更均执行完整检查。
+
+完整路径先在 Ubuntu runner 上用 actionlint、ShellCheck 和 clang-format 检查工作流、CI 脚本和 C++ 格式，通过后才启动 Arch 构建容器。Clang 的 `debug`、`release` 启用完整桌面，`asan` 和 GCC 的 `gcc-debug`、`gcc-rel` 验证基础配置。各预设独立构建、审计 Core 依赖并以 `ctest --parallel 2` 运行测试。常规和扩展任务使用[同一套 Arch 安装脚本](scripts/ci_arch.sh)，只在检出代码前更新一次系统和软件包数据库。[Debug 检查脚本](scripts/ci_debug.sh) 复用同一份构建。先运行 CTest，再运行全量 clang-tidy，避免静态分析与限时桌面用例争用资源。两项检查都会执行，任一失败都会让任务失败。静态分析根据可用 CPU 和内存使用 1～4 个进程，摘要列出最常见的五类警告。自定义 UUID、示例预览和精简桌面在单独的任务中构建并核对各自的必测用例。常规 CI 不执行严格离线首播和原生设备验收。
+
+[CTest 报告检查](tools/check_ci_report.py)在测试失败时仍会运行。任务摘要列出退出码和最多 15 条问题，包括失败、漏跑、重复和意外跳过的用例。通过时显示通过数、禁用数及耗时至少一秒的最慢三项。JUnit 与静态分析报告保留 7 天。下载报告后可运行 `python3 tools/check_ci_report.py full-desktop <报告路径>` 复查完整桌面用例。
+
+[Extended CI](.github/workflows/extended.yml) 每周一、四 18:27 UTC 和手动触发时运行 GCC Debug 完整桌面测试。手动勾选 `offline` 会先检查容器能否创建用户和网络命名空间。[Docker 默认 seccomp 策略](https://docs.docker.com/engine/security/seccomp/) 限制创建网络命名空间，预检失败时任务直接报错。可在支持隔离的原生 Arch 环境[运行同一套严格离线验收](docs/07-测试与验收文档.md#ci-离线验收与运行库检查)。
+
+Release 任务检查安装后的三个可执行文件。开发 CI 对桌面经 Qt Multimedia 引入的 Qt Network 记录警告，[D-032](docs/10-设计决策与缺口清单.md) 仍阻塞发布。
+
+`CI result` 汇总所选任务。分支保护若逐个要求矩阵任务，启用文档快速路径时应核对必需检查配置，避免等待未展开的矩阵。[PR 大小标签](.github/workflows/pr-size.yml) 仅供评审参考，按过滤后的增删行数分档，超过 1000 行标为 `size/xl`，不阻断合并。fork 和 Dependabot 触发的 PR 跳过打标签。
 
 ## 运行 Fluent-Qt 主窗口
 

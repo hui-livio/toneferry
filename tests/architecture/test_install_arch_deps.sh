@@ -5,7 +5,7 @@ installer=$(realpath "$(dirname "$0")/../../scripts/install_arch_deps.sh")
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export trace=$tmp/trace
-unset GITHUB_ACTIONS
+unset GITHUB_ACTIONS TONEFERRY_CI_ARCH_UPGRADED
 # Keep real package managers, Git and network tools out of PATH, even in root CI.
 for cmd in bash dirname mktemp rm sha256sum; do
     ln -s "$(command -v "$cmd")" "$tmp/$cmd"
@@ -15,10 +15,12 @@ cat >"$tmp/mock" <<'MOCK'
 case ${0##*/} in
     sudo) exec "$@" ;;
     git) echo "git $*" >>"$trace" ;;
+    python3) [[ $* == "-m venv $RUNNER_TEMP/cmake-tools" ]] ;;
+    pip) echo "pip $*" >>"$trace" ;;
     pacman)
         echo "$*" >>"$trace"
         case $1 in
-            -Syu) exit "${install_status:-0}" ;;
+            -Syu|-S) exit "${install_status:-0}" ;;
             -T) [[ -e $trace.installed ]] && exit 0; exit "${query_status:-0}" ;;
             -U) [[ -s ${!#} ]] || exit 98; : > "$trace.installed" ;;
             *) exit 99 ;;
@@ -60,7 +62,12 @@ query_status=1 run 1 --fluent
 [[ $(tail -1 "$trace") == '-T fluent-qt>=1.13.4' ]]
 query_status=127 run 1 --fluent
 grep -Fq 'releases/download/v1.13.4/fluent-qt-1.13.4-2-x86_64.pkg.tar.zst' "$trace"
+TONEFERRY_CI_ARCH_UPGRADED=1 run 0 --noconfirm --fluent
+grep -q '^-Syu --needed --noconfirm ' "$trace"
 GITHUB_ACTIONS=true run 0 --noconfirm --fluent
+grep -q '^-Syu --needed --noconfirm ' "$trace"
+GITHUB_ACTIONS=true TONEFERRY_CI_ARCH_UPGRADED=1 run 0 --noconfirm --fluent
+grep -q '^-S --needed --noconfirm base-devel .* quickjs-ng ' "$trace"
 [[ $(tail -1 "$trace") == '-T fluent-qt=1.13.4-2' ]]
 
 # Only the success case substitutes the verifier; the corrupt archive above uses real SHA-256.
@@ -71,3 +78,25 @@ package=$(sed -n 's/^verified //p' "$trace")
 grep -Fxq -- "-U --needed --noconfirm $package" "$trace"
 [[ $(tail -1 "$trace") == '-T fluent-qt=1.13.4-2' ]]
 [[ ! -e $(dirname "$package") ]]
+
+# Exercise the workflow entry point with no real package or Python installations.
+export RUNNER_TEMP="$tmp" GITHUB_PATH="$tmp/github-path" GITHUB_ACTIONS=true
+mkdir -p "$tmp/cmake-tools/bin"
+ln -s mock "$tmp/python3"
+ln -s "$tmp/mock" "$tmp/cmake-tools/bin/pip"
+setup="$(dirname "$installer")/ci_arch.sh"
+for profile in base full-desktop; do
+    : >"$trace"
+    : >"$GITHUB_PATH"
+    PATH="$tmp" "$setup" "$profile"
+    [[ $(grep -c '^-S ' "$trace") == 1 ]]
+    grep -qx 'pip install --only-binary=:all: cmake==4.5.1' "$trace"
+    grep -Fxq "$tmp/cmake-tools/bin" "$GITHUB_PATH"
+    if [[ $profile == base ]]; then
+        grep -q '^-S --needed --noconfirm ninja clang ' "$trace"
+        if grep -q 'qt6-base' "$trace"; then exit 1; fi
+    else
+        grep -q '^-S --needed --noconfirm base-devel .* qt6-base ' "$trace"
+        grep -qx -- '-T fluent-qt=1.13.4-2' "$trace"
+    fi
+done
