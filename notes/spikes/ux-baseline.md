@@ -2,6 +2,25 @@
 
 2026-12-21，TF-P002，稿件与代码审查基线 `7f05881`。按 [02 行为契约](../../docs/02-UI设计文档.md) 和 [页面稿](../../design/toneferry-page-set-v1.md) 对照。目前已取得首页故障态、测试包空库态与长曲名播放态，UX-01 保持进行中。
 
+## 第八批第三轮交互复验
+
+2026-12-21，以 `78fae58` 和第三轮集成树对照 [壳层稿](../../design/svg/toneferry-shell-v1.svg)及 [交互表](../../docs/02-UI设计文档.md#主界面交互动效)。Clang Release，英文、Fusion、offscreen。截图在本地 `build/ux-third/{before,after}`，下列命令复验修改后状态。
+
+- UX-03（P3，桌面）在 960×600、100% 对照 `home-100-960.png`，搜索框从 310 px 扩至 440 px，中心与窗口对齐。另验 1280 宽、断点两侧、200% 可见性及三主题路由切换。
+- UX-04（P3，资料库）播放 original.flac 后首次收藏，`library-first.png` 对照原本直接显示与淡入 75 ms。检查 150 ms 时长、透明度中间值、切页中断、回页和刷新不重播、禁用时零次启动。收藏按钮禁用后焦点回到可用的历史开关。
+- UX-04（P2，播放）全屏 Ctrl+L 加入一项，聚焦列表后 Delete。原先焦点到关闭按钮，现回到添加入口，两处列表清空。再加入三项，删除末行，焦点保留在新末行，全程不启动播放。工作区独立删除还焦仍需实机复验。
+
+```sh
+p="$PWD/build/ux-third/after"
+mkdir -p "$p"
+QT_QPA_PLATFORM=offscreen QT_STYLE_OVERRIDE=Fusion \
+TONEFERRY_TEST_MOTION_CAPTURE="$p/motion" TONEFERRY_TEST_BREAKPOINT_CAPTURE="$p/home" \
+TONEFERRY_TEST_QUEUE_CAPTURE="$p/queue.png" TONEFERRY_TEST_LIBRARY_CAPTURE="$p/library" \
+build/release/toneferry_desktop_local_playback_tests 'UI-14 route indicator*,UI-14 keeps navigation*,desktop routes share*,fullscreen queue panel*'
+```
+
+集成复核中，离屏种子 `1846000235` 在 960 宽深色切换后出现一次指示条停止、页面透明效果仍启用（P2）。单独重跑未复现。`5f3657c` 在自然完成时显式提交终态，避免残余效果阻止收藏淡入。WSLg Wayland 种子 `223131198` 在 Ctrl+L、连续选文件及窗口还焦处出现时序失败（P2）。共享用例清空多选残留，并在窗口取得焦点后发送键盘事件。离屏连续选文件需主动激活主窗。两种环境分开复验，保留原有断言。原生桌面、中文、读屏及帧耗时仍待验证。
+
 ## 第八批第二轮交互复验
 
 2026-12-21，Clang Release，英文离屏。对照 `49ebd4c`，在 `8030dfe` 复跑以下命令。5 项 5847 条断言通过。首页 960×600、200% 回顶后两个操作完整可见。搜索、队列在入场 75 ms 取帧，另验同名结果高亮和播放态。离屏截图不证明原生帧率或读屏效果。
