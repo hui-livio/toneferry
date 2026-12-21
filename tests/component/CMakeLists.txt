@@ -45,7 +45,7 @@ if(TONEFERRY_BUILD_QT_AUDIO_OUTPUT)
 endif()
 
 if(TONEFERRY_BUILD_FFMPEG_ADAPTER)
-    target_sources(toneferry_tests PRIVATE local_flac_decoder.cpp)
+    target_sources(toneferry_tests PRIVATE local_flac_decoder.cpp flac_unsupported.cpp)
     target_compile_definitions(toneferry_tests PRIVATE
         "TONE_FERRY_LOCAL_MEDIA_SAMPLE=\"${PROJECT_SOURCE_DIR}/assets/audio/sample.flac\""
         "TONE_FERRY_FLAC_FIXTURES=\"${PROJECT_SOURCE_DIR}/tests/fixtures\"")
