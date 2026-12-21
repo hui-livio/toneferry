@@ -37,6 +37,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
+#include <QTranslator>
 #include <QtMultimedia/private/qplatformmediaintegration_p.h>
 #include <catch2/catch_session.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -313,6 +314,11 @@ bool select_file(QPushButton& open, const QString& path, const QString& lyrics =
     {
         return false;
     }
+    /* en: The lyrics keyboard test needs a real focus round trip. Closing the picker before it
+       receives focus can leave delayed compositor events targeting an already hidden dialog.
+       zh_CN: 歌词键盘测试需要完整的焦点往返。选择器获焦前关闭时，合成器的迟到事件可能指向已隐藏的对话框。 */
+    if (!lyrics.isEmpty() && !QTest::qWaitForWindowFocused(picker))
+        return false;
     if (path.isEmpty())
     {
         picker->reject();
@@ -1082,7 +1088,11 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     REQUIRE(window);
     auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
     REQUIRE(open);
+    window->activateWindow();
+    REQUIRE(QTest::qWaitForWindowFocused(window));
     REQUIRE(select_file(*open, music, sidecar));
+    window->activateWindow();
+    REQUIRE(QTest::qWaitForWindowFocused(window));
     REQUIRE(wait_for([&] { return session.poll().state_ == Playing && session.saved_track().has_value(); }));
     const auto track{session.saved_track()};
     REQUIRE(track);
@@ -1167,22 +1177,34 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     }));
     auto* scroll{lines->verticalScrollBar()};
     REQUIRE(scroll->maximum() > 0);
-    scroll->setSliderDown(true);
-    scroll->setSliderPosition(scroll->maximum());
-    QTest::qWait(1000);
-    const auto    manualPosition{scroll->value()};
-    QElapsedTimer sinceRelease;
-    sinceRelease.start();
-    scroll->setSliderDown(false);
-    REQUIRE_FALSE(lines->viewport()->rect().intersects(lines->visualItemRect(lines->item(0))));
-    progress->setValue(900);
-    REQUIRE(wait_for([&] { return playback.state().snapshot_.positionMs_ == 900 && lines->item(0)->font().bold(); }));
-    CHECK_FALSE(lines->item(1)->font().bold());
-    CHECK(scroll->value() == manualPosition);
-    REQUIRE(wait_for([&] { return lines->viewport()->rect().intersects(lines->visualItemRect(lines->item(0))); }));
-    CHECK(sinceRelease.elapsed() >= 5000);
-    CHECK(playback.state().snapshot_.state_ == Paused);
-    CHECK(progress->value() == 900);
+    /* en: Run the timed reading check in a separate window. Keyboard navigation must not
+       depend on the compositor keeping an idle window focused for the entire grace period.
+       zh_CN: 计时阅读检查单独创建窗口，键盘导航不依赖合成器在整个保护期内为闲置窗口保留焦点。 */
+    const bool manualReading{GENERATE(false, true)};
+    CAPTURE(manualReading);
+    if (manualReading)
+    {
+        scroll->setSliderDown(true);
+        scroll->setSliderPosition(scroll->maximum());
+        QTest::qWait(1000);
+        const auto    manualPosition{scroll->value()};
+        QElapsedTimer sinceRelease;
+        sinceRelease.start();
+        scroll->setSliderDown(false);
+        REQUIRE_FALSE(lines->viewport()->rect().intersects(lines->visualItemRect(lines->item(0))));
+        progress->setValue(900);
+        REQUIRE(
+            wait_for([&] { return playback.state().snapshot_.positionMs_ == 900 && lines->item(0)->font().bold(); }));
+        CHECK_FALSE(lines->item(1)->font().bold());
+        CHECK(lines->item(1)->foreground().style() == Qt::NoBrush);
+        CHECK(scroll->value() == manualPosition);
+        REQUIRE(wait_for([&] { return lines->viewport()->rect().intersects(lines->visualItemRect(lines->item(0))); }));
+        CHECK(sinceRelease.elapsed() >= 5000);
+        CHECK(playback.state().snapshot_.state_ == Paused);
+        CHECK(progress->value() == 900);
+        REQUIRE(shell.shutdown());
+        return;
+    }
     progress->setValue(1100);
     REQUIRE(wait_for([&] {
         return playback.state().snapshot_.state_ == Paused && playback.state().snapshot_.positionMs_ == 1100 &&
@@ -1198,6 +1220,7 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     REQUIRE((timing && size && offsetPanel && offsetValue && offsetStatus && later && reset));
     REQUIRE(timing->isVisible());
     window->activateWindow();
+    REQUIRE(QTest::qWaitForWindowFocused(window));
     timing->setFocus();
     REQUIRE(wait_for([&] { return timing->hasFocus(); }));
     QTest::keyClick(timing, Qt::Key_Space);
@@ -1479,6 +1502,37 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     REQUIRE(wait_for([&] { return playback.state().snapshot_.positionMs_ >= 300; }));
     CHECK(scroll->value() == readingPosition);
     CHECK_FALSE(playback.state().lyrics_.currentLine_);
+
+    /* en: Equal row counts must not carry the current line or its styling into plain lyrics.
+       zh_CN: 两首歌行数相同时，纯文本歌词也不能继承上一曲的当前行或样式。 */
+    const auto beforeReplay{device.starts_.load()};
+    REQUIRE(session.open_file(music.toStdString(), song.toStdString(), arch::LocalFileLifetime::UserSelection,
+                              std::filesystem::path{sidecar.toStdString()}));
+    REQUIRE(wait_for([&] {
+        return session.poll().state_ == Playing && device.starts_ == beforeReplay + 1 &&
+               playback.state().snapshot_.state_ == Playing &&
+               lyricsStatus->text() == QStringLiteral("Synced lyrics") && lines->count() == 24 && progress->isEnabled();
+    }));
+    pause->click();
+    REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == Paused && progress->isEnabled(); }));
+    progress->setValue(1400);
+    REQUIRE(wait_for([&] { return lines->count() == 24 && lines->item(1)->font().bold(); }));
+    REQUIRE(lines->item(1)->foreground().style() != Qt::NoBrush);
+    REQUIRE(lines->item(1)->background().style() != Qt::NoBrush);
+    const auto beforePlain{device.starts_.load()};
+    REQUIRE(session.open_file(plain.toStdString(), "Plain", arch::LocalFileLifetime::UserSelection,
+                              std::filesystem::path{plainSidecar.toStdString()}));
+    REQUIRE(wait_for([&] {
+        return session.poll().state_ == Playing && device.starts_ == beforePlain + 1 &&
+               playback.state().snapshot_.state_ == Playing &&
+               lyricsStatus->text() == QStringLiteral("Unsynced lyrics") && lines->count() == 24;
+    }));
+    CHECK(lines->item(1)->text() == QStringLiteral("纯文本第2行"));
+    CHECK_FALSE(lines->item(1)->font().bold());
+    CHECK(lines->item(1)->foreground().style() == Qt::NoBrush);
+    CHECK(lines->item(1)->background().style() == Qt::NoBrush);
+    CHECK_FALSE(playback.state().lyrics_.currentLine_);
+    CHECK(fullscreen->isVisible());
     using tone_ferry::core::application::PluginViewState;
     REQUIRE(session.plugins().set_local_source_enabled(false));
     REQUIRE(wait_for([&] {
@@ -1513,7 +1567,51 @@ TEST_CASE("UI-14 home keeps a long title accessible on one line", "[desktop-full
     auto* action{window->findChild<QPushButton*>(QStringLiteral("playSample"))};
     auto* scale{window->findChild<QComboBox*>(QStringLiteral("fontScale"))};
     REQUIRE((hero && open && action && scale));
+    using Theme = domain::AppearanceTheme;
+    const auto theme{GENERATE(Theme::Light, Theme::Dark, Theme::HighContrast)};
+    CAPTURE(theme);
+    auto* menu{window->findChild<QMenu*>("themeMenu")};
+    auto* primary{window->findChild<QPushButton*>("homePrimaryAction")};
+    auto* recent{window->findChild<QWidget*>("homeRecentPlays")};
+    REQUIRE((menu && primary && recent));
+    menu->actions().at(static_cast<int>(theme))->trigger();
+    REQUIRE(wait_for([&] { return session.appearance() && session.appearance()->theme_ == theme; }));
+    CHECK(primary->isHidden());
+    CHECK(recent->isHidden());
+    CHECK(action->property("toneferryAccent").toBool());
     CHECK(hero->wordWrap());
+    window->resize(960, 600);
+    auto* home{window->findChild<QWidget*>("homeContent")};
+    REQUIRE(home);
+    auto* scroll{qobject_cast<QScrollArea*>(home->parentWidget()->parentWidget())};
+    REQUIRE(scroll);
+    REQUIRE(wait_for([&] { return action->isEnabled() && open->isEnabled(); }));
+    const auto tabBetweenActions{[&](bool scrollAway) {
+        auto*      bar{scroll->verticalScrollBar()};
+        const auto focusNext{[&](QWidget* from, QWidget* to, Qt::KeyboardModifiers modifiers) {
+            if (scrollAway)
+            {
+                bar->setValue(bar->maximum());
+                REQUIRE(to->visibleRegion().isEmpty());
+            }
+            QTest::keyClick(from, Qt::Key_Tab, modifiers);
+            REQUIRE(wait_for([&] { return to->hasFocus() && to->visibleRegion().boundingRect() == to->rect(); }));
+            if (scrollAway)
+                CHECK(bar->value() < bar->maximum());
+        }};
+        action->setFocus(Qt::TabFocusReason);
+        REQUIRE(action->hasFocus());
+        focusNext(action, open, Qt::NoModifier);
+        focusNext(open, action, Qt::ShiftModifier);
+    }};
+    tabBetweenActions(false);
+    /* en: Force overflow only for scroll recovery. The natural layout may fit with smaller fonts.
+       zh_CN: 仅在验证滚动恢复时制造溢出，小字号下自然布局可能无需滚动。 */
+    const int minimum{home->minimumHeight()};
+    home->setMinimumHeight(home->height() + scroll->viewport()->height());
+    REQUIRE(wait_for([&] { return scroll->verticalScrollBar()->maximum() >= scroll->viewport()->height(); }));
+    tabBetweenActions(true);
+    home->setMinimumHeight(minimum);
     const auto name{QStringLiteral("ToneFerry narrow window playback with a long local title ").repeated(2) +
                     QStringLiteral("01.flac")};
     const auto file{profile.filePath(name)};
@@ -1522,6 +1620,8 @@ TEST_CASE("UI-14 home keeps a long title accessible on one line", "[desktop-full
     REQUIRE(wait_for([&] { return hero->text() == name && action->isVisible(); }));
     window->activateWindow();
     REQUIRE(wait_for([&] { return window->isActiveWindow() && action->isEnabled(); }));
+    CHECK_FALSE(primary->isVisible());
+    CHECK(action->property("toneferryAccent").toBool());
     for (const int percent : {100, 200})
     {
         if (percent == 200)
@@ -1530,14 +1630,22 @@ TEST_CASE("UI-14 home keeps a long title accessible on one line", "[desktop-full
             QTest::keyClick(scale, Qt::Key_End);
             REQUIRE(wait_for([&] { return session.font_scale() == 200 && scale->isEnabled(); }));
         }
-        for (const int width : {960, 1280, 960})
+        for (const auto& [width, phase] : {
+                 std::pair{960,  "initial"},
+                 std::pair{1280, "wide"   },
+                 std::pair{960,  "return" }
+        })
         {
-            CAPTURE(percent, width);
+            CAPTURE(percent, width, phase);
             window->resize(width, 600);
             QApplication::processEvents();
             if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_BREAKPOINT_CAPTURE")}; !path.isEmpty())
-                REQUIRE(
-                    window->grab().save(QStringLiteral("%1-home-title-%2-%3.png").arg(path).arg(percent).arg(width)));
+                REQUIRE(window->grab().save(QStringLiteral("%1-home-title-%2-%3-%4-%5.png")
+                                                .arg(path)
+                                                .arg(static_cast<int>(theme))
+                                                .arg(percent)
+                                                .arg(width)
+                                                .arg(QString::fromLatin1(phase))));
             REQUIRE(wait_for([&] {
                 return hero->height() >= hero->fontMetrics().height() &&
                        action->height() >= action->minimumSizeHint().height();
@@ -4603,6 +4711,36 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
 
 TEST_CASE("desktop search refreshes unchanged input and selects distinct same-name queue items", "[desktop-settings]")
 {
+    /* en: Limit the synthetic catalog to this section. Qt unregisters the stack translator
+       on destruction, including assertion failures, after the window has been destroyed.
+       zh_CN: 模拟翻译仅用于本分支。即使断言失败，窗口销毁后 Qt 也会在栈上翻译器析构时注销它。 */
+    class SearchTranslator final : public QTranslator
+    {
+    public:
+        bool isEmpty() const override
+        {
+            return false;
+        }
+
+        QString translate(const char* context, const char* source, const char*, int) const override
+        {
+            if (qstrcmp(context, "LocalPlayback") == 0)
+            {
+                if (qstrcmp(source, "Search local music") == 0)
+                    return QStringLiteral("搜索本地音乐");
+                if (qstrcmp(source, "Queue") == 0)
+                    return QStringLiteral("队列");
+            }
+            return {};
+        }
+    } translator;
+
+    bool chinese{};
+    SECTION("Chinese search exposes the field name and distinct keyboard previews")
+    {
+        REQUIRE(QCoreApplication::installTranslator(&translator));
+        chinese = true;
+    }
     const QTemporaryDir directory;
     REQUIRE(directory.isValid());
     const fixture::FixtureKey key{1};
@@ -4655,6 +4793,23 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
     QTest::keyClicks(search, "SaMe");
     QTest::keyClick(search, Qt::Key_Down);
     REQUIRE(search->property("isSuggestionListOpen").toBool());
+    if (chinese)
+    {
+        auto* accessible{QAccessible::queryAccessibleInterface(search)};
+        REQUIRE(accessible);
+        CHECK(accessible->text(QAccessible::Name) == QStringLiteral("搜索本地音乐"));
+        REQUIRE(suggestions().size() == 2);
+        for (int row : {0, 1})
+        {
+            if (row)
+                QTest::keyClick(search, Qt::Key_Down);
+            const auto label{suggestions().at(row)};
+            CHECK(label.contains(QStringLiteral("队列 %1").arg(row + 1)));
+            CHECK(accessible->text(QAccessible::Value) == label);
+            CHECK(search->hasFocus());
+        }
+        CHECK(device.starts_ == 0);
+    }
     auto* motion{search->findChild<QAbstractAnimation*>("searchSuggestionMotion")};
     REQUIRE(motion);
     CHECK(motion->duration() == 150);
@@ -4666,6 +4821,7 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
     CHECK_FALSE(search->property("isSuggestionListOpen").toBool());
     CHECK(motion->duration() == 100);
     CHECK(model->rowCount() == 0);
+    CHECK(search->text() == QStringLiteral("SaMe"));
     SECTION("dismissed matches stay closed across queue receipts until the next edit")
     {
         using Mode = fluent::MotionPolicy::Mode;
@@ -4707,13 +4863,27 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
             CHECK_FALSE(search->property("isSuggestionListOpen").toBool());
             QTest::keyClick(search, Qt::Key_K, Qt::ControlModifier);
             CHECK_FALSE(search->hasSelectedText());
-            QInputMethodEvent commit;
-            commit.setCommitString(QStringLiteral("音"));
-            QApplication::sendEvent(search, &commit);
-            CHECK(search->text() == QStringLiteral("same音"));
-            CHECK(model->rowCount() == 0);
-            QTest::keyClick(search, Qt::Key_K, Qt::ControlModifier);
-            CHECK(search->selectedText() == QStringLiteral("same音"));
+            SECTION("cancelling an updated composition restores the search shortcut")
+            {
+                QInputMethodEvent update{QStringLiteral("ying"), {}};
+                QApplication::sendEvent(search, &update);
+                QInputMethodEvent cancel;
+                QApplication::sendEvent(search, &cancel);
+                CHECK(search->hasFocus());
+                CHECK(search->text() == QStringLiteral("same"));
+                QTest::keyClick(search, Qt::Key_K, Qt::ControlModifier);
+                CHECK(search->selectedText() == QStringLiteral("same"));
+            }
+            SECTION("committing appends the composed character")
+            {
+                QInputMethodEvent commit;
+                commit.setCommitString(QStringLiteral("音"));
+                QApplication::sendEvent(search, &commit);
+                CHECK(search->text() == QStringLiteral("same音"));
+                CHECK(model->rowCount() == 0);
+                QTest::keyClick(search, Qt::Key_K, Qt::ControlModifier);
+                CHECK(search->selectedText() == QStringLiteral("same音"));
+            }
             CHECK(device.starts_ == 0);
         }
         SECTION("a queue receipt moves the previewed item before Enter")
