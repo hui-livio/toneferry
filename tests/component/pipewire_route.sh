@@ -43,4 +43,13 @@ if grep -q 'toneferry_ci:playback_' links; then
     echo 'Fixed stream reached the default output' >&2
     exit 1
 fi
+# Only allow default playback after checking the fixed stream for fallback.
+"$1" '[pw-default]' &
+player=$!
+until [[ -f default-playing ]]; do
+    kill -0 "$player"
+    sleep .05
+done
+pw-cli destroy "$primary"
+wait "$player"
 PRIVATE
