@@ -324,6 +324,11 @@ bool select_file(QPushButton& open, const QString& path, const QString& lyrics =
         {
             return false;
         }
+        /* en: The reused multi-file picker can retain an old selection alongside the typed path.
+           zh_CN: 复用的多文件选择器可能同时保留上次选中项和本次输入路径。 */
+        for (auto* view : picker->findChildren<QAbstractItemView*>())
+            if (view->selectionMode() == QAbstractItemView::ExtendedSelection)
+                view->clearSelection();
         filename->setText(
             lyrics.isEmpty()
                 ? path
@@ -2215,7 +2220,7 @@ TEST_CASE("fullscreen queue panel shares committed rows and separates focus from
     auto* window{playback_window()};
     REQUIRE(window);
     window->activateWindow();
-    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    REQUIRE(QTest::qWaitForWindowFocused(window));
     auto* expand{window->findChild<QPushButton*>(QStringLiteral("openFullscreenPlayback"))};
     auto* openQueue{window->findChild<QPushButton*>(QStringLiteral("openPlaybackQueue"))};
     auto* panel{window->findChild<QWidget*>(QStringLiteral("fullscreenQueuePanel"))};
@@ -2238,6 +2243,9 @@ TEST_CASE("fullscreen queue panel shares committed rows and separates focus from
     QTest::keyClick(expand, Qt::Key_Space);
     REQUIRE(stage->isVisible());
     CHECK_FALSE(source->isVisible());
+    REQUIRE(QTest::qWaitForWindowFocused(window));
+    openQueue->setFocus();
+    REQUIRE(openQueue->hasFocus());
     QTest::keyClick(openQueue, Qt::Key_L, Qt::ControlModifier);
     REQUIRE(panel->isVisible());
     auto* motion{panel->findChild<QAbstractAnimation*>("fullscreenQueueMotion")};
@@ -2278,7 +2286,7 @@ TEST_CASE("fullscreen queue panel shares committed rows and separates focus from
     REQUIRE(select_file(*add, first));
     REQUIRE(wait_for([&] { return list->isVisible() && list->count() == 1 && add->isEnabled(); }));
     window->activateWindow();
-    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    REQUIRE(QTest::qWaitForWindowFocused(window));
     list->setFocus();
     REQUIRE(list->hasFocus());
     QTest::keyClick(list, Qt::Key_Delete);
@@ -2288,13 +2296,15 @@ TEST_CASE("fullscreen queue panel shares committed rows and separates focus from
     CHECK(device.starts_ == 0);
     REQUIRE(select_file(*add, first));
     REQUIRE(wait_for([&] { return list->isVisible() && list->count() == 1 && add->isEnabled(); }));
+    REQUIRE(QTest::qWaitForWindowFocused(window));
     REQUIRE(select_file(*add, second));
     REQUIRE(wait_for([&] { return list->count() == 2 && add->isEnabled(); }));
     CHECK(workspaceList->count() == 2);
+    REQUIRE(QTest::qWaitForWindowFocused(window));
     REQUIRE(select_file(*add, first));
     REQUIRE(wait_for([&] { return list->count() == 3 && add->isEnabled(); }));
     window->activateWindow();
-    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    REQUIRE(QTest::qWaitForWindowFocused(window));
     list->setFocus();
     list->setCurrentRow(2);
     QTest::keyClick(list, Qt::Key_Delete);
@@ -2306,7 +2316,7 @@ TEST_CASE("fullscreen queue panel shares committed rows and separates focus from
     CHECK(device.starts_ == 0);
     CHECK(device.writes_ == 0);
     window->activateWindow();
-    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    REQUIRE(QTest::qWaitForWindowFocused(window));
     REQUIRE(list->currentRow() == 0);
     REQUIRE(play->isEnabled());
     list->setFocus();
@@ -2333,7 +2343,7 @@ TEST_CASE("fullscreen queue panel shares committed rows and separates focus from
     CHECK(device.starts_ == 1);
 
     window->activateWindow();
-    REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+    REQUIRE(QTest::qWaitForWindowFocused(window));
     list->setFocus();
     QTest::keyClick(list, Qt::Key_Escape);
     REQUIRE_FALSE(panel->isVisible());
