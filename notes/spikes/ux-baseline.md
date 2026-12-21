@@ -1,6 +1,6 @@
 # UX-01 桌面取证清单
 
-2026-12-21，TF-P002，稿件与代码审查基线 `7f05881`。按 [02 行为契约](../../docs/02-UI设计文档.md) 和 [页面稿](../../design/toneferry-page-set-v1.md) 对照。目前已取得首页故障态与测试包空库态，UX-01 保持进行中。
+2026-12-21，TF-P002，稿件与代码审查基线 `7f05881`。按 [02 行为契约](../../docs/02-UI设计文档.md) 和 [页面稿](../../design/toneferry-page-set-v1.md) 对照。目前已取得首页故障态、测试包空库态与长曲名播放态，UX-01 保持进行中。
 
 ## 已采集的生产 Qt 窗口
 
@@ -39,4 +39,16 @@ cmake --install build/ci-offline --prefix "$prefix" --component ToneFerryDesktop
 dbus-run-session -- scripts/with_ci_audio.sh sh notes/spikes/capture-ux-home.sh "$prefix/bin/toneferry_desktop"
 ```
 
-主控复验 host.start 为 Ok。960×600 首页可见 Play sample、Open file 和底栏音量滑块，未播放。测试包 ZIP SHA-256 为 `777c6e2a90d02a8650afc7a8955f41e8b2031061039cd3b036b1c56bb0a3916d`，安装程序二进制为 `98861f8421c14bf0474064306dc3a90993836bc75cf28fd5ba4eae57c949bf4d`，末帧为 `80b59d257d908061abc7e73db5c85808f34ca8c673e4bbbd6a085c41d0b27560`。这是既有产物的采集验证，未确认源码提交。正式签名、播放态、原生设备另验。
+主控复验 host.start 为 Ok。960×600 首页可见 Play sample、Open file 和底栏音量滑块，未播放。测试包 ZIP SHA-256 为 `777c6e2a90d02a8650afc7a8955f41e8b2031061039cd3b036b1c56bb0a3916d`，安装程序二进制为 `98861f8421c14bf0474064306dc3a90993836bc75cf28fd5ba4eae57c949bf4d`，末帧为 `80b59d257d908061abc7e73db5c85808f34ca8c673e4bbbd6a085c41d0b27560`。这是既有产物的采集验证，未确认源码提交。正式签名和原生设备另验。
+
+## UX-03 取证 · 960×600 长曲名播放
+
+沿用上节安装版、虚拟输出、语言与字号。下列命令在空白配置中打开重命名的 [40 秒 FLAC](../../tests/fixtures/keyboard_seek.flac)，SHA-256 为 `8854f95ae6df23a5456021bc10c3680cb89219831a2c825251c2d2878d560471`。
+
+```sh
+dbus-run-session -- scripts/with_ci_audio.sh sh notes/spikes/capture-ux-home.sh "$prefix/bin/toneferry_desktop" playing
+```
+
+- 启动返回 Ok。通过私有 MPRIS 核对曲名、Playing 状态及 Position 递增，实测 149000 → 703000 微秒。末帧 SHA-256 为 `1c5ff86df6c2c6e2c2206f67914f0a3b6a2440ebf769a39b828b6892842a239d`。进度会变化，复验看布局及状态，不要求逐像素一致。
+- 实际底栏曲名末尾省略，传输控制、进度、内嵌音量滑块、静音、输出、队列和全屏入口均可见。首页大标题换行至四行以上，卡片下部超出首屏，需要滚动复核。原先故障态缺滑块的现象在正常播放态未复现。
+- 空库回归末帧摘要不变。playing 缺虚拟输出套接字时退出码为 2。当前 minimal 仅抓取启动后的帧，桌面命令行只支持打开文件，不能直接导航。队列、搜索、设置、全屏页和 1023/1024 断点仍需交互会话或 Qt 组件测试驱动。此次未验证真实听感。

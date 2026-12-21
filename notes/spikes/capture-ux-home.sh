@@ -1,8 +1,18 @@
 #!/bin/sh
-# Capture only the initial Qt backing store, using a fresh local profile.
+# Capture the Qt backing store, using a fresh local profile.
 set -eu
 app=$(realpath "${1:?pass the path to toneferry_desktop}")
 test -f "$app" && test -x "$app" || exit 1
+mode=${2:-home}
+case "$mode" in
+    home) expected=124 ;;
+    playing)
+        expected=0
+        helper=$(realpath "$(dirname "$0")/capture-ux-playing.py")
+        test -S "${TONEFERRY_TEST_PIPEWIRE_SOCKET:-}" || exit 2
+        ;;
+    *) exit 2 ;;
+esac
 mkdir -p build
 profile=$(mktemp -d "$PWD/build/ux-home.XXXXXXXX")
 cd "$profile"
@@ -14,10 +24,15 @@ if [ -n "${TONEFERRY_TEST_PIPEWIRE_SOCKET:-}" ]; then
     test -S "$TONEFERRY_TEST_PIPEWIRE_SOCKET" || exit 2
     set -- "PIPEWIRE_REMOTE=$TONEFERRY_TEST_PIPEWIRE_SOCKET"
 fi
-env -i "$@" PATH="$PATH" HOME="$PWD" XDG_RUNTIME_DIR="$PWD" LANG=C.UTF-8 \
+if [ "$mode" = playing ]; then
+    set -- "$@" dbus-run-session -- python3 "$helper" "$app"
+else
+    set -- "$@" dbus-run-session -- timeout -k 2 3 "$app"
+fi
+env -i PATH="$PATH" HOME="$PWD" XDG_RUNTIME_DIR="$PWD" LANG=C.UTF-8 \
     QT_QPA_PLATFORM=minimal QT_DEBUG_BACKINGSTORE=1 QT_SCALE_FACTOR=1 \
-    dbus-run-session -- timeout -k 2 3 "$app" > launch.log 2>&1 || status=$?
-if [ "$status" -ne 124 ]; then
+    "$@" > launch.log 2>&1 || status=$?
+if [ "$status" -ne "$expected" ]; then
     echo "Unexpected exit $status. Check launch.log" >&2
     exit 1
 fi
