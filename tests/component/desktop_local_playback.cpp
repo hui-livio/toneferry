@@ -1011,6 +1011,95 @@ TEST_CASE("RAL-PLAY-01 natural queue advance and long FLAC tail", "[.][ral-play-
     REQUIRE(shell.shutdown());
 }
 
+TEST_CASE("RAL-QUEUE-01 and RAL-QUEUE-02 navigate real tracks under repeat modes", "[.][ral-queue]")
+{
+    using enum arch::LocalPlaybackState;
+    using enum domain::RepeatMode;
+    const std::filesystem::path root{qgetenv("TONEFERRY_RAL_DATASET").toStdString()};
+    REQUIRE_FALSE(root.empty());
+    const auto          base{root / "audio/flac"};
+    const auto          a{base / "samplelib-3s.flac"};
+    const auto          b{base / "samplelib-6s.flac"};
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>(600'000)};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    const auto& snapshot{playback.state().snapshot_};
+    const auto  playing = [&](domain::QueueItemId id) {
+        return snapshot.state_ == Playing && snapshot.queue_.playbackItem_ == id && !snapshot.queue_.pending_;
+    };
+    const auto set_repeat = [&](domain::RepeatMode repeat) {
+        REQUIRE(session.update_options({.repeat_ = repeat}));
+        shell.media_command_accepted(false);
+        REQUIRE(wait_for([&] { return snapshot.options_.repeat_ == repeat && !snapshot.queue_.pending_; }));
+    };
+    SECTION("previous on G")
+    {
+        const auto ms{GENERATE(2999U, 3000U, 3001U)};
+        CAPTURE(ms);
+        REQUIRE(shell.open_files({a, base / "filesamples-sample1.flac", b}));
+        REQUIRE(wait_for([&] { return snapshot.state_ == Playing && session.queue().size() == 3; }));
+        const auto rows{session.queue()};
+        REQUIRE(session.next());
+        shell.media_command_accepted(false);
+        REQUIRE(wait_for([&] { return playing(rows[1].id_) && device.frames_ >= 201'392 + 48 * ms; }));
+        /* en: Step the output clock in exact 48 kHz frames to avoid wall-clock jitter at three seconds.
+           zh_CN: 按 48 kHz 精确消费帧，避免三秒边界受实际调度抖动影响。 */
+        device.consume_ = 48 * ms;
+        REQUIRE(wait_for([&] { return snapshot.positionMs_ == ms; }));
+        REQUIRE(session.previous());
+        shell.media_command_accepted(false);
+        const auto target{rows[ms > 3000 ? 1 : 0].id_};
+        REQUIRE(wait_for([&] { return playing(target) && snapshot.positionMs_ == 0; }));
+    }
+    SECTION("repeat one restarts A but next selects B")
+    {
+        const auto mode{GENERATE(All, Off)};
+        REQUIRE(shell.open_files({a, b}));
+        REQUIRE(wait_for([&] { return snapshot.state_ == Playing && snapshot.queue_.canNext_; }));
+        const auto rows{session.queue()};
+        REQUIRE(rows.size() == 2);
+        set_repeat(One);
+        constexpr std::size_t kA{153'392 + 48'000};
+        constexpr std::size_t kB{306'783 + 48'000};
+        REQUIRE(wait_for([&] { return playing(rows[0].id_) && device.frames_ == kA; }));
+        device.consume_ = kA;
+        REQUIRE(wait_for([&] { return playing(rows[0].id_) && device.starts_ == 2 && device.frames_ == 2 * kA; }));
+        REQUIRE(session.next());
+        shell.media_command_accepted(false);
+        REQUIRE(wait_for([&] { return playing(rows[1].id_) && device.frames_ == 2 * kA + kB; }));
+        set_repeat(mode);
+        device.consume_ = kB;
+        if (mode == All)
+        {
+            REQUIRE(wait_for([&] { return playing(rows[0].id_) && device.starts_ == 4; }));
+            CHECK(snapshot.positionMs_ == 0);
+        }
+        else
+        {
+            REQUIRE(wait_for([&] { return snapshot.state_ == Finished; }));
+            CHECK(device.starts_ == 3);
+            CHECK_FALSE(snapshot.queue_.canNext_);
+            REQUIRE_FALSE(session.next());
+            const auto retained{session.queue()};
+            REQUIRE(retained.size() == 2);
+            CHECK(retained[1].current_);
+            CHECK(retained[1].id_ == rows[1].id_);
+        }
+    }
+    REQUIRE(shell.shutdown());
+}
+
 TEST_CASE("RAL-PLAY-01 paused real FLAC resumes at the last committed seek", "[.][ral-play-01]")
 {
     using enum arch::LocalPlaybackState;
