@@ -18,14 +18,23 @@ TEST_CASE("Sign two test versions")
 
     /* en: Update both signed representations, keeping the API versions unchanged.
      * zh_CN: 同步修改原文和规范化签名输入，保留 API 版本。 */
-    for (const std::string version : {"1.0.0", "2.0.0"})
+    for (const std::string name : {"1.0.0", "2.0.0", "broken"})
     {
-        std::string raw{fixture::kManifest};
-        std::string canonical{fixture::kCanonicalManifest};
+        const std::string version{name == "broken" ? "2.0.0" : name};
+        std::string       raw{fixture::kManifest};
+        std::string       canonical{fixture::kCanonicalManifest};
         raw.replace(raw.find("1.0.0"), 5, version);
         canonical.replace(canonical.find("1.0.0"), 5, version);
-        const auto    archive{fixture::archive_bytes(fixture::signed_files(key, {raw, canonical}))};
-        std::ofstream output{destination / (version + ".zip"), std::ios::binary};
+        const std::string script{name == "broken"
+                                     ? "export default { async initialize() { await 0; throw Error(); }, "
+                                       "importLocal() {}, resolvePlayback() {} };"
+                                     : "export default { initialize() {}, importLocal() {}, resolvePlayback() {} };"};
+        fixture::Files    payload{
+            {"index.js", script}
+        };
+        const fixture::FixtureManifest manifest{raw, canonical};
+        const auto    archive{fixture::archive_bytes(fixture::sign_files(key, std::move(payload), manifest))};
+        std::ofstream output{destination / (name + ".zip"), std::ios::binary};
         output.write(reinterpret_cast<const char*>(archive.data()), static_cast<std::streamsize>(archive.size()));
         output.close();
         REQUIRE(output);
