@@ -299,3 +299,18 @@ TONEFERRY_TEST_BREAKPOINT_CAPTURE="$PWD/build/ux-eight/after/home" \
 ```
 
 待验项包括原生键盘和读屏、中文界面、实际帧耗时及连续换曲的动态取证。960×600、200% 字号下首页空库引导占用较多纵向空间，后续 UX-04 对照初始滚动位置和主操作可达性，不以静帧推断按钮不可达。
+
+## 第八批第十一轮长曲名复验
+
+2026-12-21，UX-06。在有窗口管理器的 XCB 会话从仓库根目录执行。使用 Release 组件测试的录制输出替身，无需真实音频设备。先按第十轮准备 AT-SPI、GLib 和 D-Bus。
+
+```sh
+mkdir -p build/ux-eleven
+cc -Wall -Wextra -Werror notes/spikes/check_search_atspi.c -o build/ux-eleven/probe \
+  $(pkg-config --cflags --libs atspi-2 gobject-2.0)
+bash notes/spikes/check_recent_atspi.sh build/ux-eleven/probe
+```
+
+Fluent-Qt 1.13.5-2，Xvfb 1440×960、Openbox、Fusion，窗口 960×600。首页和资料库各按 Home、Down、Up，独立进程按 PID 查询可见的 Recent plays 列表，两行均为列表项，完整名称依次以 02.flac、01.flac、02.flac 结尾。连续三轮各 131 项断言通过。进程内同时检查焦点、空选择与播放项未变化。跨进程只核对角色和指定行全名，尚未验证语音播报。
+
+前期在 1.13.4-2 直连 XCB 上，三次重复中一次列表失焦，另两次通过。P3 跟踪项为在原生桌面记录活动窗口与焦点变化，确认是否存在外部窗口抢焦。未放宽原断言。负对照给预期文件名追加 .wrong，探针返回 1，组件测试按预期失败。
