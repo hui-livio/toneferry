@@ -50,3 +50,13 @@ PipeWire 1.6.12，使用本地临时前缀的 WirePlumber。Clang 和 GCC 各自
 2026-12-21 复验，Clang、GCC 各连续运行三次通过。原链接撤销，流报告 defined target not found 并返回 1，备用输出成为默认。pw-link 事件未见备用输出建立链接。脚本要求以上条件全部成立才返回 0，超时作失败。两种编译器另验正常排空 8 块、启动时缺目标提交 0 块。
 
 该结果只覆盖私有会话策略和静音探针。生产播放器的暂停回执、真实耳机拔出无外放与重连仍须按 T10 和 D-002 实测。
+
+### 主控 · 完整桌面链接对照
+
+2026-12-21，在 `8d4e721` 用 Clang Debug 和测试签名包完成对照。仓库根运行 `bash notes/spikes/desktop_audio_control.sh build/ci-offline/tests/support`。需要已初始化的子模块、离线夹具生成的 test-provider.zip 与 test-public-key.hex、私有 PipeWire 环境以及用户和网络命名空间。脚本只编译已提交的 HEAD，结束后清理临时源码与安装树。
+
+[脚本](desktop_audio_control.sh)在临时树移除桌面目标对 Qt 音频适配器的链接，入口注入 Core 静音输出。第一次静音输出立即消费 PCM，第二首进度超过旧曲目定位断言的阈值。临时副本按帧数与采样率模拟消费耗时后，未改动的 [MPRIS 用例](../../tests/e2e/desktop_media.py)在隔离网络中通过。该等待仅用于测试，禁止用于生产音频线程。
+
+[严格检查](../../tools/check_runtime_dependencies.py)未传豁免参数。安装的桌面、Worker、数据库工具直接及传递依赖通过，播放时桌面映射含 Qt Core、DBus、Gui、Widgets 与 FFmpeg，未见 Qt Multimedia 和 Qt Network。构建配置仍查找 Qt Multimedia，采样未覆盖全部动态插件。
+
+**架构结论**：下一批优先在 Arch 层实现可独立选择的 PipeWire 输出，保留现有 Qt 路径作回归对照。先覆盖格式协商、有界写入、设备计时、暂停、停止和关闭，再接入路由切换。设备丢失须回到会话层处理，禁止固定输出自动切换到默认设备。只有实际后端的完整安装版通过依赖检查、断网播放和原生设备复验后才能解除 D-032 的发布阻塞。

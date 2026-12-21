@@ -1471,14 +1471,39 @@ TEST_CASE("UI-14 keeps navigation and inline volume usable across desktop breakp
             }));
         }
         volume->setFocus();
-        for (const int width : {1280, 1200, 1199, 1099, 1023, 960, 1280})
+        /* en: Keep the minimum-height sweep and compare both sides of each breakpoint at design height.
+           zh_CN: 保留最小高度覆盖，同时在对稿高度验证各断点两侧。 */
+        for (const QSize size : {
+                 QSize{1440, 900},
+                 QSize{1280, 800},
+                 QSize{1200, 800},
+                 QSize{1199, 800},
+                 QSize{1100, 800},
+                 QSize{1099, 800},
+                 QSize{1024, 800},
+                 QSize{1023, 800},
+                 QSize{1280, 600},
+                 QSize{1200, 600},
+                 QSize{1199, 600},
+                 QSize{1100, 600},
+                 QSize{1099, 600},
+                 QSize{1024, 600},
+                 QSize{1023, 600},
+                 QSize{960,  600},
+                 QSize{1280, 600}
+        })
         {
-            CAPTURE(percent, width);
-            window->resize(width, 600);
+            const auto width{size.width()};
+            CAPTURE(percent, width, size.height());
+            window->resize(size);
             QApplication::processEvents();
             if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_BREAKPOINT_CAPTURE")}; !path.isEmpty())
-                REQUIRE(window->grab().save(QStringLiteral("%1-%2-%3.png").arg(path).arg(percent).arg(width)));
-            REQUIRE(window->size() == QSize(width, 600));
+            {
+                const auto suffix{size.height() == 600 ? QString{} : QStringLiteral("x%1").arg(size.height())};
+                REQUIRE(window->grab().save(
+                    QStringLiteral("%1-%2-%3%4.png").arg(path).arg(percent).arg(width).arg(suffix)));
+            }
+            REQUIRE(window->size() == size);
             CHECK((nav->width() == 64) == (width < 1200));
             for (auto* link : links)
             {
