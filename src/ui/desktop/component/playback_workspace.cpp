@@ -11,6 +11,7 @@ module;
 #include <QLabel>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPointer>
 #include <QShortcut>
 #include <QStandardItemModel>
 #include <QStyleHints>
@@ -18,6 +19,7 @@ module;
 #include <QVBoxLayout>
 #include <QVariantAnimation>
 #include <FluentQt/components/basicinput/Button.h>
+#include <FluentQt/components/dialogs_flyouts/Flyout.h>
 #include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/layout/Divider.h>
 #include <FluentQt/components/menus_toolbars/Menu.h>
@@ -226,28 +228,47 @@ public:
        zh_CN: 父控件在 UI 线程拥有输入框和模型。只有编辑改变查询词，Fluent 方向键预览只改变显示文字。 */
     explicit LocalSearch(QWidget* parent) : AutoSuggestBox{parent}
     {
+        motion_.setObjectName(QStringLiteral("searchSuggestionMotion"));
+        motion_.setStartValue(0.);
+        motion_.setEndValue(1.);
+        connect(&motion_, &QVariantAnimation::valueChanged, this,
+                [this](const QVariant& value) { render_motion(value.toReal()); });
+        connect(&motion_, &QVariantAnimation::finished, this, [this] { finish_motion(); });
+        connect(&fluent::MotionPolicy::instance(), &fluent::MotionPolicy::modeChanged, this,
+                [this] { finish_motion(); });
         setSuggestionModel(model_);
         connect(this, &QLineEdit::textEdited, this, [this](const QString& value) {
-            query_ = value;
+            dismissed_ = false;
+            query_     = value;
             preview_.clear();
         });
         connect(this, &QLineEdit::textChanged, this, [this](const QString& value) {
             if (value.isEmpty())
             {
+                dismissed_ = false;
                 query_.clear();
                 preview_.clear();
             }
         });
         connect(this, &AutoSuggestBox::suggestionChosen, this, [this](const QVariant& key) { preview_ = key; });
         connect(this, &AutoSuggestBox::suggestionListOpenChanged, this, [this](bool open) {
+            if (open)
+            {
+                reveal();
+                return;
+            }
+            if (!exit_)
+                finish_motion();
             /* en: Fluent consumes the first Escape in its popup filter, before keyPressEvent.
                Restore the actual input on dismissal; submission carries its own stable key.
                zh_CN: Fluent 弹层在 keyPressEvent 前消费首次 Esc。关闭时恢复用户输入，提交另带稳定键。 */
-            if (!open && preview_.isValid())
+            if (preview_.isValid())
             {
                 preview_.clear();
                 setText(query_);
             }
+            if (dismissed_)
+                model_->clear();
         });
     }
 
@@ -263,6 +284,10 @@ public:
        zh_CN: 同步刷新借用的匹配项。仅当稳定标识仍存在时保留高亮索引，否则 Enter 不能激活相邻项。 */
     void present(std::span<const SearchViewModel::Match> matches)
     {
+        /* en: A late queue receipt must not restore dismissed rows. Only a new edit resumes suggestions.
+           zh_CN: 迟到的队列回执不得恢复已关闭的建议。仅在再次编辑后恢复建议。 */
+        if (dismissed_)
+            return;
         QStandardItem* retained{};
         if (preview_.isValid() && isSuggestionListOpen())
         {
@@ -320,6 +345,91 @@ public:
     }
 
 private:
+    using Flyout = fluent::dialogs_flyouts::Flyout;
+
+    void render_motion(qreal progress)
+    {
+        if (exit_)
+            exitOpacity_->setOpacity(exitStart_ * (1. - progress));
+        else if (popup_ && popup_->isOpen())
+        {
+            popup_->setAnchorOffset(offset_ - qRound(4 * (1. - progress)));
+            popup_->setPopupProgress(progress);
+        }
+    }
+
+    void finish_motion()
+    {
+        motion_.stop();
+        if (exit_)
+        {
+            exit_->hide();
+            exit_->deleteLater();
+            exit_.clear();
+        }
+        if (popup_)
+        {
+            popup_->setAnchorOffset(offset_);
+            if (popup_->isOpen())
+                popup_->setPopupProgress(1.);
+        }
+    }
+
+    void reveal()
+    {
+        finish_motion();
+        /* en: AutoSuggestBox owns the popup. Bind only its anchored Flyout, never a sibling menu.
+           zh_CN: AutoSuggestBox 持有弹层。仅绑定锚定在本输入框的 Flyout，不影响其他菜单。 */
+        for (auto* flyout : window()->findChildren<Flyout*>())
+        {
+            if (flyout->anchor() != this || !flyout->isOpen())
+                continue;
+            if (popup_ != flyout)
+            {
+                popup_  = flyout;
+                offset_ = flyout->anchorOffset();
+                connect(flyout, &Flyout::closing, this, [this, flyout](Flyout::CloseReason reason) {
+                    if (flyout == popup_ && reason == Flyout::Escape)
+                        dismiss();
+                });
+            }
+            const int duration{fluent::MotionPolicy::instance().resolvedDuration(::Animation::Duration::Fast)};
+            if (duration > 0)
+            {
+                motion_.setDuration(duration);
+                motion_.setEasingCurve(::Animation::getEasing(::Animation::EasingType::Decelerate));
+                render_motion(0.);
+                motion_.start();
+            }
+            break;
+        }
+    }
+
+    void dismiss()
+    {
+        dismissed_ = true;
+        motion_.stop();
+        const int duration{fluent::MotionPolicy::instance().resolvedDuration(100)};
+        if (!duration)
+            return;
+        /* en: Fluent hides the list synchronously. Fade only an inert copy so old rows cannot receive input.
+           zh_CN: Fluent 同步隐藏列表。仅淡出不可交互的副本，避免旧建议继续接收输入。 */
+        exitStart_ = popup_->popupProgress();
+        exit_      = new QLabel{popup_->parentWidget()};
+        exit_->setObjectName(QStringLiteral("searchSuggestionExit"));
+        exit_->setAttribute(Qt::WA_TransparentForMouseEvents);
+        exit_->setGeometry(popup_->geometry());
+        exit_->setPixmap(popup_->grab());
+        exitOpacity_ = new QGraphicsOpacityEffect{exit_};
+        exit_->setGraphicsEffect(exitOpacity_);
+        connect(this, &QObject::destroyed, exit_, &QObject::deleteLater);
+        motion_.setDuration(duration);
+        motion_.setEasingCurve(::Animation::getEasing(::Animation::EasingType::Accelerate));
+        render_motion(0.);
+        exit_->show();
+        motion_.start();
+    }
+
     void resizeEvent(QResizeEvent* event) override
     {
         AutoSuggestBox::resizeEvent(event);
@@ -356,6 +466,13 @@ private:
         AutoSuggestBox::keyPressEvent(event);
     }
 
+    QVariantAnimation         motion_{this};
+    QPointer<Flyout>          popup_;
+    QPointer<QLabel>          exit_;
+    QGraphicsOpacityEffect*   exitOpacity_{};
+    qreal                     exitStart_{};
+    int                       offset_{};
+    bool                      dismissed_{};
     QStandardItemModel* const model_{new QStandardItemModel{this}};
     QString                   query_;
     QVariant                  preview_;
