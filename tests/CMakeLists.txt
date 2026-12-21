@@ -29,6 +29,10 @@ add_subdirectory(e2e)
 add_test(NAME toneferry.core.host COMMAND toneferry_core_test_host)
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+        add_test(NAME toneferry.architecture.audio_dataset COMMAND "${Python3_EXECUTABLE}" -B
+                 "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_audio_dataset.py")
+    endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING AND TONEFERRY_BUILD_QUICKJS_ADAPTER)
         add_test(NAME toneferry.architecture.dependency_reconfigure
                  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_dependency_reconfigure.py")
