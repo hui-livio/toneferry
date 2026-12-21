@@ -92,6 +92,109 @@ Result<void> DatabaseService::set_plugin_activation(const domain::PluginId& id, 
     });
 }
 
+namespace
+{
+bool valid_package(const PluginVersion& package)
+{
+    const auto  text = [](const std::string& value) { return !value.empty() && !value.contains('\0'); };
+    const auto& version{package.version_};
+    return text(version) && version != "." && version != ".." && !version.contains('/') && !version.contains('\\') &&
+           text(package.packageDigest_) && text(package.signerKeyId_) && text(package.signerFingerprint_) &&
+           text(package.manifestJson_);
+}
+
+Result<PluginSlots> slots_of(sqlite3* db, const domain::PluginId& id, const std::array<unsigned char, 32>& pin)
+{
+    if (id.value().empty() || id.value().contains('\0'))
+        return failure(ErrorCode::InvalidArgument, "plugin.activation_id");
+    const auto binding{activation_of(db, id)};
+    if (!binding)
+        return std::unexpected{binding.error()};
+    if (!*binding || (**binding).pinnedKey_ != pin)
+        return failure(ErrorCode::Forbidden, "plugin.slot_binding");
+    auto rows{read_plugin_slots(db, id.value())};
+    if (!rows)
+        return sqlite_failure(rows.error(), "plugin.slot_read");
+    PluginSlots slots;
+    for (auto& [version, digest, signer, fingerprint, manifest] : *rows)
+    {
+        auto& slot{slots.active_ ? slots.previous_ : slots.active_};
+        slot.emplace(std::move(version), std::move(digest), std::move(signer), std::move(fingerprint),
+                     std::move(manifest));
+        if (!valid_package(*slot))
+            return failure(ErrorCode::IntegrityFailure, "plugin.slot_invalid");
+    }
+    return slots;
+}
+} /* namespace */
+
+Result<PluginSlots> DatabaseService::load_plugin_slots(const domain::PluginId&              id,
+                                                       const std::array<unsigned char, 32>& pin) const
+{
+    return transact(impl_->db_, TransactionMode::Read, [&](sqlite3* db) { return slots_of(db, id, pin); });
+}
+
+Result<void> DatabaseService::switch_plugin_version(const domain::PluginId&              id,
+                                                    const std::array<unsigned char, 32>& pin,
+                                                    const PluginSlots& expected, const PluginVersion& package)
+{
+    if (!valid_package(package))
+        return failure(ErrorCode::InvalidArgument, "plugin.slot_package");
+    return transact(impl_->db_, TransactionMode::Write, [&](sqlite3* db) -> Result<void> {
+        const auto current{slots_of(db, id, pin)};
+        if (!current)
+            return std::unexpected{current.error()};
+        if (*current != expected)
+            return failure(ErrorCode::Conflict, "plugin.slot_stale");
+        if (current->active_ == package)
+            return {};
+
+        /* en: Never overwrite existing versions, including rollback targets. Read both slots back before
+         * commit so a conflicting digest or ignored write cannot publish a different package.
+         * zh_CN: 不覆盖任何已有版本，包括回滚目标。提交前回读双槽，防止摘要冲突或写入被忽略时发布其他包。 */
+        const auto now{
+            std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now()).time_since_epoch().count()};
+        const auto write = [&](const char* sql, std::initializer_list<std::string_view> fields) -> Result<void> {
+            auto statement{prepare(db, sql, "plugin.slot_write")};
+            if (!statement)
+                return std::unexpected{statement.error()};
+            auto* row{statement->get()};
+            int   index{1};
+            for (const auto field : fields)
+                if (const auto code{
+                        sqlite3_bind_text64(row, index++, field.data(), field.size(), SQLITE_TRANSIENT, SQLITE_UTF8)};
+                    code != SQLITE_OK)
+                    return sqlite_failure(code, "plugin.slot_bind");
+            if (const auto code{sqlite3_bind_int64(row, index, now)}; code != SQLITE_OK)
+                return sqlite_failure(code, "plugin.slot_bind");
+            if (const auto code{sqlite3_step(row)}; code != SQLITE_DONE)
+                return sqlite_failure(code, "plugin.slot_write");
+            return {};
+        };
+        if (auto saved =
+                write("INSERT INTO plugin_versions(plugin_id,version,package_path,package_digest,signer_key_id,"
+                      "signer_public_key_fingerprint,manifest_json,trust_state,health_state,installed_at) "
+                      "VALUES(?1,?2,'versions/'||?2||'/provider.zip',?3,?4,?5,?6,'Trusted','healthy',?7) "
+                      "ON CONFLICT(plugin_id,version) DO NOTHING",
+                      {id.value(), package.version_, package.packageDigest_, package.signerKeyId_,
+                       package.signerFingerprint_, package.manifestJson_});
+            !saved)
+            return saved;
+        if (auto saved = write(
+                "UPDATE plugins SET previous_version=active_version,active_version=?2,package_digest=?3,"
+                "signer_key_id=?4,manifest_json=?5,updated_at=?6 WHERE plugin_id=?1",
+                {id.value(), package.version_, package.packageDigest_, package.signerKeyId_, package.manifestJson_});
+            !saved)
+            return saved;
+        const auto saved{slots_of(db, id, pin)};
+        if (!saved)
+            return std::unexpected{saved.error()};
+        if (saved->active_ != package || saved->previous_ != current->active_)
+            return failure(ErrorCode::Conflict, "plugin.slot_unconfirmed");
+        return {};
+    });
+}
+
 Result<StorageValue> DatabaseService::get_plugin_storage(const PluginStorageScope& scope, std::string_view key) const
 {
     return transact(impl_->db_, TransactionMode::Read, [&](sqlite3* db) -> Result<StorageValue> {

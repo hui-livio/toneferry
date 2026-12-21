@@ -137,6 +137,70 @@ struct BoundStorageQuery
 };
 } /* namespace */
 
+using SlotRow = std::array<std::string, 5>;
+
+namespace
+{
+struct SlotReader
+{
+    sqlite3* db_;
+
+    void disconnect()
+    {
+    }
+
+    template <std::same_as<SlotRow> Row>
+    std::expected<std::vector<Row>, int> query_s(const std::string& sql, const std::string& id) const
+    {
+        sqlite3_stmt* raw{};
+        const auto    prepared{sqlite3_prepare_v2(db_, sql.c_str(), -1, &raw, nullptr)};
+        const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> statement{raw, sqlite3_finalize};
+        if (prepared != SQLITE_OK)
+            return std::unexpected{prepared};
+        const auto bound{sqlite3_bind_text64(raw, 1, id.data(), id.size(), SQLITE_TRANSIENT, SQLITE_UTF8)};
+        if (bound != SQLITE_OK)
+            return std::unexpected{bound};
+        std::vector<Row> rows;
+        for (;;)
+        {
+            const auto step{sqlite3_step(raw)};
+            if (step == SQLITE_DONE)
+                return rows;
+            if (step != SQLITE_ROW)
+                return std::unexpected{step};
+            auto& row{rows.emplace_back()};
+            for (int i{}; i < 5; ++i)
+            {
+                if (sqlite3_column_type(raw, i) != SQLITE_TEXT)
+                    return std::unexpected{SQLITE_MISMATCH};
+                const auto* value{sqlite3_column_text(raw, i)};
+                if (!value)
+                    return std::unexpected{SQLITE_NOMEM};
+                row[i].assign(reinterpret_cast<const char*>(value), sqlite3_column_bytes(raw, i));
+            }
+        }
+    }
+};
+} /* namespace */
+
+/* en: Keep broken references visible. Only a genuinely empty slot may disappear from the result.
+ * zh_CN: 保留损坏的引用以供拒绝，仅真正的空槽可从结果中消失。 */
+std::expected<std::vector<SlotRow>, int> read_plugin_slots(sqlite3* db, const std::string& id)
+{
+    ormpp::dbng<SlotReader> reader{db};
+    return reader.query_s<SlotRow>(
+        "SELECT CASE WHEN v.trust_state='Trusted' AND v.package_path='versions/'||v.version||'/provider.zip' "
+        "AND ((s.n=0 AND p.package_digest=v.package_digest AND p.signer_key_id=v.signer_key_id "
+        "AND p.manifest_json=v.manifest_json) OR (s.n=1 AND p.active_version<>p.previous_version)) "
+        "THEN v.version END,v.package_digest,v.signer_key_id,v.signer_public_key_fingerprint,v.manifest_json "
+        "FROM plugins p CROSS JOIN (SELECT 0 AS n UNION ALL SELECT 1) s "
+        "LEFT JOIN plugin_versions v ON v.plugin_id=p.plugin_id AND "
+        "v.version=CASE s.n WHEN 0 THEN p.active_version ELSE p.previous_version END "
+        "WHERE p.plugin_id=?1 AND (CASE s.n WHEN 0 THEN p.active_version ELSE p.previous_version END) IS NOT NULL "
+        "ORDER BY s.n",
+        id);
+}
+
 std::expected<std::optional<plugins>, int> read_plugin_activation(sqlite3* db, const std::string& id)
 {
     ActivationReader reader{db};

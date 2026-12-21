@@ -29,6 +29,31 @@ struct PluginActivation
     bool operator==(const PluginActivation&) const = default;
 };
 
+/** en: Owned identity of an immutable, host-verified package. Never accept these fields from JS.
+ * zh_CN: 宿主已验签的不可变包的自有标识，禁止从 JS 接收这些字段。 */
+struct PluginVersion
+{
+    std::string version_;
+    std::string packageDigest_;
+    std::string signerKeyId_;
+    std::string signerFingerprint_;
+    std::string manifestJson_;
+
+    /** en: Compare all installation metadata. zh_CN: 比较全部安装元数据。 */
+    bool operator==(const PluginVersion&) const = default;
+};
+
+/** en: Owned installation snapshot. Empty slots grant no access. Reverify bytes before loading.
+ * zh_CN: 自有安装快照，空槽不授予访问权，加载前必须重新验证包字节。 */
+struct PluginSlots
+{
+    std::optional<PluginVersion> active_;
+    std::optional<PluginVersion> previous_;
+
+    /** en: Compare both slots for stale writes. zh_CN: 比较双槽以识别过期写入。 */
+    bool operator==(const PluginSlots&) const = default;
+};
+
 /**
  * en: Supplied only by the trusted Host from the verified package and its signed storage permission, never by JS.
  * The repository additionally checks the current enabled installation and trusted active version on each call.
@@ -285,6 +310,22 @@ public:
      * 首次写入绑定所给公钥，拒绝换钥，保留版本槽与私有存储。只在提交后返回成功，启用前宿主须重新验签。 */
     [[nodiscard]] domain::Result<void> set_plugin_activation(const domain::PluginId& id,
                                                              const PluginActivation& activation);
+
+    /** en: Read both slots on Database. Reject missing bindings, wrong pins or inconsistent installations.
+     * zh_CN: 在 Database 域读取双槽，拒绝未绑定、公钥不符或安装记录不一致的状态。 */
+    [[nodiscard]] domain::Result<PluginSlots> load_plugin_slots(const domain::PluginId&              id,
+                                                                const std::array<unsigned char, 32>& pin) const;
+
+    /** en: Under the instance lock on Database, publish an already verified and staged package.
+     * The host authenticates the key, metadata and safe version segment before calling. Pass the reverified
+     * previous package for rollback. Reject stale snapshots, identity changes and storage errors atomically.
+     * Keep activation intent and private data. Success means committed, not a running session.
+     * zh_CN: 持实例锁在 Database 域发布已验签落盘的包，宿主须先确认公钥、元数据及安全版本路径段。
+     * 回滚时传入重新验签的上一版本。快照过期、身份变化或存储错误时原子失败。
+     * 保留启停意图和私有数据，成功仅表明已提交，不表示会话已启动。 */
+    [[nodiscard]] domain::Result<void> switch_plugin_version(const domain::PluginId&              id,
+                                                             const std::array<unsigned char, 32>& pin,
+                                                             const PluginSlots& expected, const PluginVersion& package);
 
     /** en: On Database, records a first accepted frame once per session when history is enabled and the public
      * source matches the saved track. Otherwise succeeds without inserting. Keeps the newest 10,000 plays.
