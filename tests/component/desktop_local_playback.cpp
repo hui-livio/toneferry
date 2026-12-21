@@ -4004,6 +4004,18 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
             const auto title{view->currentIndex().data().toString()};
             REQUIRE(names.contains(title));
             CHECK(entry->text(QAccessible::Name) == title);
+            /* en: Pump the UI while the external reader queries Qt over D-Bus.
+               zh_CN: 外部读取器通过 D-Bus 查询 Qt 时，保持界面事件循环运转。 */
+            if (const auto probe{qEnvironmentVariable("TONEFERRY_TEST_ATSPI_PROBE")}; !probe.isEmpty())
+            {
+                QProcess reader;
+                reader.setProcessChannelMode(QProcess::ForwardedChannels);
+                reader.start(probe, {QString::number(QCoreApplication::applicationPid()), title, QString::number(row)});
+                REQUIRE(reader.waitForStarted());
+                REQUIRE(wait_for([&] { return reader.state() == QProcess::NotRunning; }));
+                REQUIRE(reader.exitStatus() == QProcess::NormalExit);
+                REQUIRE(reader.exitCode() == 0);
+            }
             CHECK_FALSE(entry->state().selected);
             CHECK(view->selectionModel()->selectedIndexes().isEmpty());
             CHECK(view->hasFocus());
