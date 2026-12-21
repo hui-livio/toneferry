@@ -404,6 +404,90 @@ TEST_CASE("local FLAC limits parser read-ahead on damaged input", "[audio][ffmpe
     CHECK(result.error().messageKey_ == "audio.flac_read_budget_exceeded");
 }
 
+TEST_CASE("RAL-AUDIO-02 compares complete 48 kHz PCM across short writes and delayed consumption",
+          "[.][offline-acceptance][ral-audio-02]")
+{
+    const auto* input{std::getenv("TONEFERRY_RAL_INPUT")};
+    REQUIRE(input);
+    std::ifstream source{input, std::ios::binary};
+    REQUIRE(source);
+    std::vector<std::byte> encoded(std::filesystem::file_size(input));
+    REQUIRE(source.read(reinterpret_cast<char*>(encoded.data()), static_cast<std::streamsize>(encoded.size())));
+    audio::test::MockByteStream stream{std::move(encoded)};
+
+    /* en: Count native frames without retaining decoded PCM. Bound both captures to the actual
+       duration of A, C or E and check the rounded-up total independently of both resampler runs.
+       zh_CN: 只统计原始帧数，不保留解码 PCM。两份捕获按 A、C 或 E 的实际时长分配，
+       独立计算向上取整的总帧数，以检测两轮重采样都缺失滤波尾部的情况。 */
+    audio::PcmFormat native{};
+    std::size_t      decodedFrames{};
+    const auto       decoded{decode_local_flac(stream, {}, [&](audio::PcmFormat format, audio::PcmView pcm) {
+        if (!decodedFrames)
+            native = format;
+        REQUIRE(format == native);
+        decodedFrames += pcm.frameCount_;
+        return audio::Status{};
+    })};
+    INFO((decoded ? "Decoded FLAC" : decoded.error().messageKey_));
+    REQUIRE(decoded);
+    REQUIRE(decodedFrames > 0);
+    REQUIRE(native.sampleType_ == audio::SampleType::Signed16);
+    REQUIRE((native.sampleRate_ == 44'100 || native.sampleRate_ == 48'000));
+    REQUIRE((native.layout_ == audio::ChannelLayout::Mono || native.layout_ == audio::ChannelLayout::Stereo));
+    constexpr audio::PcmFormat kOutput{48'000, audio::ChannelLayout::Stereo, audio::SampleType::Signed16};
+    const auto expected{(decodedFrames * kOutput.sampleRate_ + native.sampleRate_ - 1) / native.sampleRate_};
+    const auto stride{kOutput.bytes_per_frame()};
+    const auto submit{[&](audio::test::MockAudioOutput& output, bool limited) {
+        REQUIRE(stream.seek({audio::SeekOrigin::Begin, 0}));
+        REQUIRE(output.open({}, kOutput) == kOutput);
+        REQUIRE(output.start());
+        const domain::OperationContext operation{.operationId_ = domain::OperationId{domain::Uuid::random_v4()},
+                                                 .deadline_ =
+                                                     domain::SteadyTimePoint::clock::now() + std::chrono::seconds{30},
+                                                 .cancellation_{},
+                                                 .retryBudget_{}};
+        unsigned                       starts{};
+        const auto                     submitted{submit_local_flac(stream, output, kOutput, operation, [&] {
+            ++starts;
+            if (limited)
+                REQUIRE(output.captured_bytes().size() == 2 * stride);
+        })};
+        INFO((submitted ? "Submitted PCM" : submitted.error().messageKey_));
+        REQUIRE(submitted);
+        REQUIRE(starts == 1);
+        REQUIRE(output.captured_bytes().size() == expected * stride);
+    }};
+    audio::test::MockAudioOutput reference{expected + 1, {}};
+    submit(reference, false);
+    std::vector<std::size_t> limits(expected / 128 + 4, 257);
+    limits[0] = 0;
+    limits[1] = 2;
+    limits[2] = 0;
+    audio::test::MockAudioOutput shortWrites{expected + 1, std::move(limits)};
+    submit(shortWrites, true);
+    REQUIRE(std::ranges::equal(reference.captured_bytes(), shortWrites.captured_bytes()));
+
+    /* en: The mock inserts no silence. Hold the last accepted frame until a separate clock advance.
+       zh_CN: 输出替身不补静音。最后一帧已接收，须另推进一次时钟才消费。 */
+    const auto accepted{shortWrites.captured_bytes().size() / stride};
+    REQUIRE(shortWrites.advance_frames(accepted - 1) == accepted - 1);
+    const auto pending{shortWrites.query_timing()};
+    REQUIRE(pending);
+    REQUIRE(pending->queuedFrames_ == 1);
+    REQUIRE(pending->renderedFrames_ == accepted - 1);
+    REQUIRE(shortWrites.advance_frames(2) == 1);
+    const auto drained{shortWrites.query_timing()};
+    REQUIRE(drained);
+    REQUIRE(drained->queuedFrames_ == 0);
+    REQUIRE(drained->renderedFrames_ == accepted);
+    std::println("RAL-AUDIO-02 input_rate={} input_channels={} input_format=s16 output_rate={} output_channels=2 "
+                 "output_format=s16 decoded_frames={} resampled_frames={} silence_frames=0 accepted_frames={} "
+                 "queued_before_drain={} consumed_frames={}",
+                 native.sampleRate_, native.layout_ == audio::ChannelLayout::Mono ? 1 : 2, kOutput.sampleRate_,
+                 decodedFrames, reference.captured_bytes().size() / stride, accepted, pending->queuedFrames_,
+                 drained->renderedFrames_);
+}
+
 TEST_CASE("local FLAC submits the complete resampled PCM through short writes", "[audio][ffmpeg]")
 {
     std::ifstream file{TONE_FERRY_LOCAL_MEDIA_SAMPLE, std::ios::binary};
