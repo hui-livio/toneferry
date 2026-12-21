@@ -88,3 +88,10 @@ TF-P002 对照 [搜索下拉](../../design/svg/toneferry-search-dropdown-v1.svg)
 组件采集脚本通过 Fluent-Qt AutoSuggestBox 的现有建议列表取帧。向队列添加两个目录下的 same.flac，输入 same，先按两次下箭头选第二项，再重新输入并按一次选第一项。每次回车前检查当前索引并保存 `search-selected-1.png`、`search-selected-0.png`，回车后按队列项 ID 验证播放目标。截图仅覆盖弹层。
 
 复核使用 d4dbb04 的 Release 依赖与单独编译的组件测试（测试翻译单元 -O0）。Qt offscreen、Fusion 下 `[desktop-settings]` 15 例、3024 条断言通过。P2 采集时序问题已修正，按键后立即取帧会截到上一行的动画，等待 300 ms 后两帧的选中标记依次位于 Queue 2 和 Queue 1，第二帧还显示 Recent plays 1。抽查 100% 和深色 200% 的 Été-音乐.flac 建议，文件名和队列位置均可见。原生键盘和读屏仍待验证。
+
+### UX-01 · 浅色外观页窄窗对稿（第六批）
+
+2026-12-21，基线 `8b01ae6`。复用第五批 Qt offscreen、Fusion 英文组件帧。两棵工作树的 `settings-1-100-appearance.png` SHA-256 均为 `bbf721c7831e171be7271d3c7b820f8224b0cd5ff7e9c059c2f1bf381b3aed06`。运行上文组件采集脚本，取第一轮 100% 字号外观帧。用 `rsvg-convert -w 960 design/svg/toneferry-appearance-v1.svg > build/appearance-reference.png` 将浅色稿等比缩至 960×600 并排查看。稿件仍是宽屏布局，断点按 [02 本地设置切片](../../docs/02-UI设计文档.md#统一设置页面) 判断。
+
+- 稿件四列主题、浅色选中。实图两列，跟随系统选中，浅色显示。字号、动画效果 On、跟随系统复选框及无障碍模式 Off 均可辨认。动效采用本地切片规定的正向开关。当前帧无曲目播放，稿件的播放态与强调色编辑不在本次验收范围。
+- 窄窗已滚动，顶部看不到外观分类选中项和主题标题，第一排主题边框部分移出视口。另查 `settings-category-Appearance.png`，该帧为 960×752，分类选中和主题组完整。用户在窄窗查看下方开关时缺少当前分类提示。UX-01 待复验同尺寸首次进入、Tab 到底再 Shift+Tab 返回分类时，焦点与选中项能否完整回到视口。仅凭两张不同高度的静帧无法判定焦点丢失。

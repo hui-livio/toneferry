@@ -795,6 +795,26 @@ TEST_CASE("T12.3 publishes immutable plugin slots and preserves intent across ro
         CHECK((*service)->get_plugin_storage({id, first.version_, 100, 10}, "key"));
         CHECK_FALSE((*service)->get_plugin_storage({id, second.version_, 100, 10}, "key"));
     }
+    SECTION("restart after rollback rejects an upgrade based on the original single slot")
+    {
+        REQUIRE((*service)->switch_plugin_version(id, pin, installed, second));
+        REQUIRE((*service)->switch_plugin_version(id, pin, updated, first));
+        service->reset();
+        service = data::DatabaseService::open(files.data_directory());
+        REQUIRE(service);
+        const data::PluginSlots rolledBack{first, second};
+        REQUIRE((*service)->load_plugin_slots(id, pin).value() == rolledBack);
+
+        /* en: The active version matches the initial install again. The previous slot distinguishes the stale request.
+         * zh_CN: 活动版本再次与首次安装时相同，必须靠上一版本槽识别过期请求。 */
+        const auto stale{(*service)->switch_plugin_version(id, pin, installed, second)};
+        REQUIRE_FALSE(stale);
+        CHECK(stale.error().code_ == domain::ErrorCode::Conflict);
+        REQUIRE((*service)->load_plugin_slots(id, pin).value() == rolledBack);
+        REQUIRE((*service)->switch_plugin_version(id, pin, rolledBack, second));
+        CHECK((*service)->load_plugin_slots(id, pin).value() == updated);
+        CHECK((*service)->load_plugin_activation(id).value() == disabled);
+    }
     SECTION("stale requests, collisions and ignored writes leave no new rows")
     {
         const auto stale{(*service)->switch_plugin_version(id, pin, {}, second)};
