@@ -16,6 +16,7 @@
 #include <QFileInfo>
 #include <QFrame>
 #include <QGraphicsEffect>
+#include <QHelpEvent>
 #include <QInputMethodEvent>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -38,6 +39,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
+#include <QToolTip>
 #include <QTranslator>
 #include <QVariantAnimation>
 #include <QtMultimedia/private/qplatformmediaintegration_p.h>
@@ -2635,6 +2637,9 @@ TEST_CASE("UI-14 keeps navigation and inline volume usable across desktop breakp
         REQUIRE(control);
         CHECK_FALSE(control->icon().isNull());
         CHECK_FALSE(control->toolTip().isEmpty());
+        auto* hint{control->findChild<fluent::status_info::ToolTip*>(Qt::FindDirectChildrenOnly)};
+        REQUIRE(hint);
+        CHECK(hint->text() == control->toolTip());
     }
     const auto links{nav->findChildren<QPushButton*>()};
     REQUIRE(links.size() == 5);
@@ -7409,6 +7414,23 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
     auto* sample{window->findChild<QPushButton*>(QStringLiteral("playSample"))};
     auto* stop{window->findChild<QPushButton*>(QStringLiteral("stopPlayback"))};
     REQUIRE((devices && diagnostics && copy && name && details && sample && stop));
+    using Hint = fluent::status_info::ToolTip;
+    auto* outputHint{devices->findChild<Hint*>(Qt::FindDirectChildrenOnly)};
+    REQUIRE(outputHint);
+    const auto center{devices->rect().center()};
+    QHelpEvent hover{QEvent::ToolTip, center, devices->mapToGlobal(center)};
+    QApplication::sendEvent(devices, &hover);
+    REQUIRE(wait_for([&] { return outputHint->isVisible(); }));
+    CHECK_FALSE(QToolTip::isVisible());
+    CHECK(outputHint->text() == devices->accessibleDescription());
+    if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_TOOLTIP_CAPTURE")}; !path.isEmpty())
+    {
+        QTest::qWait(250);
+        REQUIRE(outputHint->grab().save(path));
+    }
+    QEvent leave{QEvent::Leave};
+    QApplication::sendEvent(devices, &leave);
+    REQUIRE(wait_for([&] { return !outputHint->isVisible(); }));
     const auto checkSummary{[&](const QString& expected) {
         CAPTURE(expected.toStdString());
         auto* accessible{QAccessible::queryAccessibleInterface(devices)};
@@ -7416,6 +7438,8 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
         CHECK(accessible->text(QAccessible::Description).toStdString() == expected.toStdString());
         CHECK(summaryStatus->text().toStdString() == expected.toStdString());
         CHECK(devices->toolTip().toStdString() == expected.toStdString());
+        CHECK(devices->findChildren<Hint*>(Qt::FindDirectChildrenOnly).size() == 1);
+        CHECK(outputHint->text() == expected);
         diagnostics->click();
         REQUIRE(copy->isVisible());
         if (QApplication::platformName() == QStringLiteral("offscreen"))

@@ -375,8 +375,8 @@ void SettingsView::setup_settings()
     animations->setFocusPolicy(Qt::StrongFocus);
     animations->setOnContent(text("On"));
     animations->setOffContent(text("Off"));
-    animations->setToolTip(
-        text("Turn interface animations on or off. Changing this switch stops following the system."));
+    set_tooltip(*animations,
+                text("Turn interface animations on or off. Changing this switch stops following the system."));
     animations->setAccessibleDescription(animations->toolTip());
     motionLabel->setBuddy(animations);
     motionRow->addWidget(motionLabel, 1);
@@ -417,7 +417,7 @@ void SettingsView::setup_settings()
     toggle->setFocusPolicy(Qt::StrongFocus);
     toggle->setOnContent(text("On"));
     toggle->setOffContent(text("Off"));
-    toggle->setToolTip(text("Show navigation focus outlines and keep full-screen playback controls visible."));
+    set_tooltip(*toggle, text("Show navigation focus outlines and keep full-screen playback controls visible."));
     toggle->setAccessibleDescription(toggle->toolTip());
     label->setBuddy(toggle);
     accessibilityRow->addWidget(label, 1);
@@ -717,7 +717,7 @@ void SettingsView::refresh_device_settings()
     {
         diagnosticOutput_.setText(summary);
         host_.openDevices_.setAccessibleDescription(summary);
-        host_.openDevices_.setToolTip(summary);
+        set_tooltip(host_.openDevices_, summary);
         deviceGuidance_.setVisible(output != nullptr);
         deviceGuidance_.setText(error ? text("Restart ToneFerry to reopen the device.")
                                       : text("To switch devices, change the system default and restart ToneFerry."));

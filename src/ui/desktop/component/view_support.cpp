@@ -23,6 +23,7 @@ module;
 #include <FluentQt/components/foundation/overlay/OverlayGeometry.h>
 #include <FluentQt/components/layout/Card.h>
 #include <FluentQt/components/menus_toolbars/Menu.h>
+#include <FluentQt/components/status_info/ToolTip.h>
 #include <FluentQt/components/textfields/Label.h>
 
 module ToneFerry.UI.Desktop.ViewSupport;
@@ -176,6 +177,15 @@ void RouteButton::initStyleOption(QStyleOptionButton* option) const
     }
 }
 
+void set_tooltip(QWidget& target, const QString& message)
+{
+    /* en: Avoid restarting hover feedback on every clock update. The SDK reuses the attachment
+       and synchronizes the widget's accessible help with the displayed text.
+       zh_CN: 避免每次时钟更新都重启悬停反馈。SDK 复用已有提示，并同步控件帮助文本与显示内容。 */
+    if (target.toolTip() != message)
+        fluent::status_info::ToolTip::attach(&target, message);
+}
+
 void playback_icon(QPushButton& button, const char* name, bool active)
 {
     auto&      control{dynamic_cast<ShellButton&>(button)};
@@ -205,7 +215,7 @@ void playback_icon(QPushButton& button, const char* name, bool active)
     control.setMinimumSize(primary ? QSize{40, 40} : QSize{36, 36});
     control.setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     if (control.toolTip().isEmpty())
-        control.setToolTip(control.text());
+        set_tooltip(control, control.text());
 }
 
 void accent_button(ShellButton& button, bool primary)

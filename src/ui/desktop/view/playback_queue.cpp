@@ -293,7 +293,7 @@ void QueueView::show_options()
     const auto label{mode == Off ? text("Repeat off") : mode == All ? text("Repeat all") : text("Repeat one")};
     host_.repeat_.setText(label);
     host_.repeat_.setAccessibleName(label);
-    host_.repeat_.setToolTip(label);
+    set_tooltip(host_.repeat_, label);
     playback_icon(host_.repeat_, mode == One ? "one" : "repeat", mode != Off);
     playback_icon(host_.shuffle_, "shuffle", snapshot.options_.shuffle_);
     playback_icon(host_.muted_, snapshot.options_.muted_ ? "muted" : "speaker");

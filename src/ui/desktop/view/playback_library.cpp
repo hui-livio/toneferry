@@ -381,7 +381,7 @@ void LibraryView::update_current_favorite()
     const auto label{checked ? text("Remove current track from favorites") : text("Add current track to favorites")};
     action.setText(label);
     action.setAccessibleName(label);
-    action.setToolTip(label);
+    set_tooltip(action, label);
     playback_icon(action, checked ? "saved" : "heart");
 }
 

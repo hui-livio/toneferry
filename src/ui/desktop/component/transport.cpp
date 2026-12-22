@@ -109,7 +109,7 @@ void Transport::show_primary()
     if (pause_.text() != previous)
     {
         pause_.setAccessibleName(pause_.text());
-        pause_.setToolTip(pause_.text());
+        set_tooltip(pause_, pause_.text());
         playback_icon(pause_, action == PlaybackAction::Pause ? "pause" : "play");
         arrangePlayer_();
     }

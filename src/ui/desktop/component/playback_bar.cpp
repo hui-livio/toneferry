@@ -579,8 +579,7 @@ void BarController::arrange_player_columns()
                          : trackTitle_};
     if (shown != title_.text())
         title_.setText(shown);
-    titleEntry_.setToolTip(shown == trackTitle_ ? QString{}
-                                                : QStringLiteral("<p>%1</p>").arg(trackTitle_.toHtmlEscaped()));
+    set_tooltip(titleEntry_, shown == trackTitle_ ? QString{} : trackTitle_);
     const int titleHeight{std::max(24, title_.heightForWidth(available))};
     if (titleEntry_.minimumHeight() != titleHeight)
         titleEntry_.setMinimumHeight(titleHeight);

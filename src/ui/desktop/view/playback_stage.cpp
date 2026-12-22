@@ -330,7 +330,7 @@ void StageView::sync_motion_icon()
        zh_CN: 跟随实际生效的偏好，包括系统变化及保存失败后的回滚。 */
     const bool reduced{reduceStageMotion_.isChecked()};
     playback_icon(reduceStageMotion_, reduced ? "motion_off" : "motion", reduced);
-    reduceStageMotion_.setToolTip(reduced ? text("Restore motion") : text("Reduce motion"));
+    set_tooltip(reduceStageMotion_, reduced ? text("Restore motion") : text("Reduce motion"));
 }
 
 void StageView::sync_favorite()
@@ -343,7 +343,7 @@ void StageView::sync_favorite()
     const auto label{saved ? text("Remove current track from favorites") : text("Add current track to favorites")};
     stageFavorite_.setText(label);
     stageFavorite_.setAccessibleName(label);
-    stageFavorite_.setToolTip(label);
+    set_tooltip(stageFavorite_, label);
     playback_icon(stageFavorite_, saved ? "saved" : "heart");
 }
 
@@ -354,7 +354,7 @@ void StageView::update_stage_title()
                                                                          stageTrackTitle_.contentsRect().width())};
     stageTrackTitle_.setText(visible);
     stageTrackTitle_.setAccessibleName(title);
-    stageTrackTitle_.setToolTip(visible != title ? QStringLiteral("<p>%1</p>").arg(title.toHtmlEscaped()) : QString{});
+    set_tooltip(stageTrackTitle_, visible != title ? title : QString{});
 }
 
 void StageView::setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player, QPushButton& favorite)
