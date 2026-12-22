@@ -106,9 +106,19 @@ def exercise(launcher, sample, root):
             wait_for(primary, lambda: int(get("Position").split()[-1]) > 1999000, "playing after paused seek")
             play("PlayPause")
             expect("PlaybackStatus", 'string "Paused"')
-            # Paused can reflect intent before the audio thread acknowledges the request.
-            expect("CanSeek", "boolean true")
-            paused_at = int(get("Position").split()[-1])
+            if os.getenv("TONEFERRY_TEST_RAPID_TOGGLE") == "1":
+                # T09-P2: reproduce the immediate second press without waiting for a stable clock.
+                paused_at = int(get("Position").split()[-1])
+            else:
+                expect("CanSeek", "boolean true")
+
+                def held_position():
+                    position = int(get("Position").split()[-1])
+                    time.sleep(0.25)
+                    check(get("PlaybackStatus") == 'string "Paused"', "media key pause did not hold")
+                    return position if int(get("Position").split()[-1]) == position else None
+
+                paused_at = wait_for(primary, held_position, "stable paused position")
             check(current(first.name) == first_id, "media key pause changed the queue item")
             play("PlayPause")
             expect("PlaybackStatus", 'string "Playing"')
