@@ -133,7 +133,7 @@ QT_QPA_PLATFORM=offscreen QT_STYLE_OVERRIDE=Fusion "$b/toneferry_desktop_local_p
 
 ## T10 第五轮设备证据采集
 
-2026-12-22，新增[路由采集脚本](../scripts/check_pipewire_route.py)。它调用[原生 PipeWire 会话测试](../tests/component/pipewire_playback_session.cpp)，使用测试签名 JS 包和项目样例。测试在临时目录以 FFmpeg 将样例振幅降至原来的十分之一并重复，避免拿静音定位夹具做听感验证。脚本只读取设备图和链接，不更改系统默认值、系统音量或真实节点配置。仅[私有夹具](../tests/component/pipewire_route.sh)在隔离服务中创建、移除虚拟节点。
+2026-12-22，新增[路由采集脚本](../scripts/check_pipewire_route.py)。它调用[原生 PipeWire 会话测试](../tests/component/pipewire_playback_session.cpp)，使用测试签名 JS 包和项目样例。测试在临时目录以 FFmpeg 将样例振幅降至原来的十分之一并重复，避免拿静音定位夹具做听感验证。脚本只读取设备图和链接，不更改系统默认值、系统音量或真实节点配置。自动切换和虚拟节点操作仅在[私有测试服务](../tests/component/pipewire_route.sh)内执行。
 
 ### 在原生 Arch 上复跑
 
@@ -143,6 +143,26 @@ QT_QPA_PLATFORM=offscreen QT_STYLE_OVERRIDE=Fusion "$b/toneferry_desktop_local_p
 b=build/s4-offline
 cmake --build "$b" -j4 --target toneferry_pipewire_session_tests
 python3 scripts/check_pipewire_route.py "$b/toneferry_pipewire_session_tests" --list
+```
+
+#### 跟随系统默认输出（第八轮）
+
+保持扬声器和耳机同时在线，分别调至安全音量。先将扬声器设为系统默认输出，确认 `--list` 显示扬声器为 `default`、耳机为 `fixed candidate`。提前打开系统声音设置，测试期间不拔插设备。
+
+```sh
+python3 scripts/check_pipewire_route.py "$b/toneferry_pipewire_session_tests" --follow '耳机的 node.name'
+```
+
+1. 输入 `play`，确认样例从默认扬声器播放。
+2. 按提示在 **25 秒内**手动将系统默认输出切到耳机，确认声音转到耳机、扬声器停止播放。只切换系统默认输出，勿单独移动应用音频流。
+3. 收到下一次提示后，在 **25 秒内**切回原默认扬声器，确认耳机停止播放、扬声器接续播放。两次切换都应保持进度，无重播或意外停播。
+4. 仅在听感符合预期时输入 `yes`。保存测试程序旁的 `t10-*/route.json`，核对 `mode` 为 `manual`、`policy` 为 `follow`，且 `route_passed` 和 `listening_confirmed` 均为 `true`。中途失败时记录异常，保留已有报告并手动恢复原默认输出。
+
+#### 固定耳机断开与显式恢复
+
+重新运行 `--list` 核对耳机名和独立默认输出。此用例保持系统默认扬声器可用，拔出固定耳机后应暂停，禁止转向扬声器。
+
+```sh
 python3 scripts/check_pipewire_route.py "$b/toneferry_pipewire_session_tests" --device '耳机的 node.name'
 ```
 
@@ -154,12 +174,14 @@ python3 scripts/check_pipewire_route.py "$b/toneferry_pipewire_session_tests" --
 
 ### 私有设备回归
 
+第八轮增加 `toneferry.pipewire.follow_evidence`，在私有服务中切换两次默认输出。虚拟设备结果不能代替两项实机听感确认。
+
 ```sh
 cmake --build build/s4-offline -j4 --target toneferry_pipewire_tests toneferry_pipewire_session_tests
 ctest --test-dir build/s4-offline -R '^toneferry\.pipewire\.' --output-on-failure --repeat until-fail:2
 ```
 
-Clang Debug 启用测试，5 项连续两轮通过，共 24.68 秒。证据目录为 `t10-jf0pgi0f` 和 `t10-d_ghlqjt`。两次均观察到虚拟耳机实例从 51 变为 75。断开与重现时均为 298 ms，无播放链接，明确继续后观察到 361 ms，最后一条播放位置为 7200 ms，随后会话正常结束。监视器记录到的 4 次输出链接添加均指向测试耳机。听感字段保持空值。
+第五轮 Clang Debug 启用测试，5 项连续两轮通过，共 24.68 秒。证据目录为 `t10-jf0pgi0f` 和 `t10-d_ghlqjt`。两次均观察到虚拟耳机实例从 51 变为 75。断开与重现时均为 298 ms，无播放链接，明确继续后观察到 361 ms，最后一条播放位置为 7200 ms，随后会话正常结束。监视器记录到的 4 次输出链接添加均指向测试耳机。听感字段保持空值。
 
 本机 PipeWire 只读枚举结果为 0 个输出节点。WSLg 的 PulseAudio 默认输出为 `RDPSink`，实测可写入 100 ms 静音。设备页和 `--list` 无法取得设备名时，仅在 `PULSE_SERVER` 指向 `/mnt/wslg/PulseServer` 的 WSLg 环境暂显 `default`。其他环境显示“没有”（英文界面为 None）。此占位名不作为固定设备 ID，枚举不到输出时仍不能执行固定路由测试。实机 D-002、T10、LINUX-01 和正式包实际音频路径均保留待验。此入口不覆盖设置选择器、MPRIS 或硬件精确排空。
 
