@@ -2,6 +2,7 @@
 
 from contextlib import chdir, redirect_stdout
 from io import StringIO
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,7 +17,7 @@ import xml.etree.ElementTree as ET
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from check_ci_report import ACCEPTANCE, REQUIRED, summarize, verify
-from check_runtime_dependencies import audit
+from check_runtime_dependencies import audit, check_phases
 from check_docs import broken_links
 from ci_scope import changes, plan, select_changes
 import ci_tidy
@@ -470,12 +471,47 @@ class DebugTests(unittest.TestCase):
 
 
 class RuntimeTests(unittest.TestCase):
-    def check(self, direct, indirect, allow=True, playback=None, program="toneferry_desktop"):
+    def check(self, direct, indirect, allow=True, playback=None, program="toneferry_desktop", local_only=False):
         def inventory(path):
             return (direct, indirect) if path.name == program else ({"libc.so.6"}, set())
 
         with patch("check_runtime_dependencies.inspect", inventory), redirect_stdout(StringIO()):
-            return audit(Path("bin"), playback, allow)
+            return audit(Path("bin"), playback, allow, local_only)
+
+    def test_phase_inventory_requires_the_same_binary_and_all_samples(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "toneferry_desktop"
+            binary.write_bytes(b"desktop")
+            inventory = Path(tmp) / "playback-libs.txt"
+            inventory.write_text("libQt6Core.so.6\nlibcurl.so.4\n")
+            phases = {name: ["libQt6Core.so.6"] for name in
+                      ("startup", "playing", "paused_seek", "track_change", "stopped", "restart")}
+            phases["restart"].append("libcurl.so.4")
+            evidence = {"desktop_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(), "phases": phases}
+            report = inventory.with_suffix(".json")
+            report.write_text(json.dumps(evidence))
+            check_phases(binary, inventory)
+            self.assertEqual(self.check(set(), set(), playback=inventory, local_only=True), 1)
+            inventory.write_text("libQt6Core.so.6\n")
+            with self.assertRaisesRegex(ValueError, "inventory differs"):
+                check_phases(binary, inventory)
+            del phases["restart"]
+            report.write_text(json.dumps(evidence))
+            with self.assertRaisesRegex(ValueError, "Incomplete"):
+                check_phases(binary, inventory)
+            binary.write_bytes(b"different")
+            with self.assertRaisesRegex(ValueError, "different desktop"):
+                check_phases(binary, inventory)
+
+    def test_local_only_rejects_network_dependencies_and_playback_modules(self):
+        self.assertEqual(self.check({"libpipewire-0.3.so.0"}, {"libcrypto.so.4"}, local_only=True), 0)
+        for library in ("libcurl.so.4", "libssh.so.4", "libssh2.so.1", "libnghttp2.so.14", "libsrt.so.1.5"):
+            self.assertEqual(self.check(set(), {library}, local_only=True), 1)
+        self.assertEqual(self.check({"libQt6Multimedia.so.6"}, {"libQt6Network.so.6"}, local_only=True), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / "playback"
+            report.write_text("libQt6Core.so.6\nlibzmq.so.5.2.5\n")
+            self.assertEqual(self.check(set(), set(), playback=report, local_only=True), 1)
 
     def test_exception_is_limited_to_desktop_multimedia(self):
         multimedia = {"libQt6Multimedia.so.6"}

@@ -466,6 +466,13 @@ QString playback_time(std::uint32_t milliseconds)
     return QStringLiteral("%1:%2").arg(seconds / 60).arg(seconds % 60, 2, 10, QLatin1Char{'0'});
 }
 
+void announce_status(QLabel& label, const QString& message)
+{
+    label.setText(message);
+    QAccessibleAnnouncementEvent announcement{&label, message};
+    QAccessible::updateAccessibility(&announcement);
+}
+
 bool needs_file_reselection(domain::ErrorCode code, std::string_view messageKey)
 {
     /* en: An integrity failure in the signed package is not a change to the selected file.

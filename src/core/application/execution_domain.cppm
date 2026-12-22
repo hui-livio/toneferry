@@ -65,7 +65,9 @@ enum class WorkerDomain : std::uint8_t
 
 /** Work executes on the domain thread. Blocking work must observe stop and its operation deadline. */
 using DomainWork = std::move_only_function<domain::Result<void>(const domain::OperationContext&, std::stop_token)>;
-/** Delivered once on the composition owner, including during shutdown. */
+/** en: Delivered once, including on shutdown. Ordinary posts use the owner thread. Explicit database
+ * replies run on Database and must not access owner state.
+ * zh_CN: 包括关停时在内仅交付一次。普通投递由拥有者线程交付，显式数据库应答在 Database 域运行，禁止操作拥有者状态。 */
 using DomainCompletion = std::move_only_function<void(domain::OperationId, domain::Result<void>) noexcept>;
 
 class CompositionRoot;
@@ -81,7 +83,7 @@ class ExecutionWorkers
     [[nodiscard]] domain::Result<void> run_lifecycle(WorkerDomain                                 target,
                                                      const std::function<domain::Result<void>()>& action);
     [[nodiscard]] domain::Result<void> post(WorkerDomain target, domain::OperationContext context, DomainWork work,
-                                            DomainCompletion completion);
+                                            DomainCompletion completion, bool replyOnDatabase = false);
     [[nodiscard]] bool deliver_one(bool wait);
     void close_admission() noexcept;
     void cancel_and_drain() noexcept;

@@ -721,6 +721,31 @@ void seed_installed_versions(Probe& db)
 }
 } /* namespace */
 
+TEST_CASE("S4-B6 first installation commits signer binding and version together", "[database][slots]")
+{
+    const DatabaseDirectory      files;
+    const domain::PluginId       id{"toneferry.local-file"};
+    const data::PluginActivation enabled{{42}, true};
+    const data::PluginVersion    first{"1.0.0", "digest-a", "signer", "fingerprint", "{}"};
+    const auto                   db{data::DatabaseService::open(files.data_directory())};
+    REQUIRE(db);
+    Probe      sql{files.database_path()};
+    const auto install{[&] {
+        return (*db)->switch_plugin_version(id, enabled.pinnedKey_, {}, first, data::PluginBinding::FirstInstall);
+    }};
+    sql.execute("CREATE TRIGGER reject_first BEFORE INSERT ON plugin_versions BEGIN SELECT RAISE(ABORT,'stop'); END");
+    REQUIRE_FALSE(install());
+    CHECK_FALSE((*db)->load_plugin_activation(id).value());
+    CHECK(sql.scalar("SELECT count(*) FROM plugin_versions") == "0");
+    sql.execute("DROP TRIGGER reject_first");
+    REQUIRE(install());
+    CHECK((*db)->load_plugin_activation(id).value() == enabled);
+    CHECK((*db)->load_plugin_slots(id, enabled.pinnedKey_).value() == data::PluginSlots{first, std::nullopt});
+    REQUIRE((*db)->set_plugin_activation(id, {enabled.pinnedKey_, false}));
+    CHECK_FALSE(install());
+    CHECK_FALSE((*db)->load_plugin_activation(id).value()->enabled_);
+}
+
 TEST_CASE("T12.3 imports the first package into an activation-only database", "[database][slots]")
 {
     const DatabaseDirectory      files;

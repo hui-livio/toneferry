@@ -1,5 +1,6 @@
 """Keep source provenance, Qt inputs and desktop installation rules in sync."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -116,6 +117,41 @@ class AssetTest(unittest.TestCase):
         (built / "distributed").symlink_to("2.0.0")
         with self.assertRaisesRegex(ValueError, "build"):
             audit.check_provider_stage(build, stage)
+
+    def test_provider_pin_rejects_malformed_and_unexpected_keys_before_staging(self):
+        (self.temp / "CMakeCache.txt").write_text("TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY:STRING=" + "11" * 32)
+        with self.assertRaisesRegex(ValueError, "32-byte"):
+            audit.check_provider_pin(self.temp, self.temp, "")
+        with self.assertRaisesRegex(ValueError, "differs"):
+            audit.check_provider_pin(self.temp, self.temp, "22" * 32)
+
+    def test_local_codec_inventory_matches_notices_and_static_libraries(self):
+        prefix = self.temp / "codec"
+        stage = self.temp / "stage"
+        notices = prefix / "share/licenses/ffmpeg"
+        installed = stage / "usr/share/licenses/toneferry/ffmpeg"
+        for directory in (notices, installed, prefix / "lib"):
+            directory.mkdir(parents=True)
+        settings = [f"TONEFERRY_FFMPEG_libavformat_PREFIX:INTERNAL={prefix}"]
+        lines = ["FFmpeg 9.1", "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433  ffmpeg-9.1.tar.xz",
+                 "CONFIG_NETWORK=0"]
+        for lib in ("avformat", "avcodec", "avutil", "swresample"):
+            archive = prefix / "lib" / f"lib{lib}.a"
+            archive.write_bytes(lib.encode())
+            settings.append(f"pkgcfg_lib_TONEFERRY_FFMPEG_{lib}:FILEPATH={archive}")
+            lines.append(f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}")
+        (self.temp / "CMakeCache.txt").write_text("\n".join(settings))
+        for directory in (notices, installed):
+            (directory / "local-build.txt").write_text("\n".join(lines))
+            for name in ("COPYING.LGPLv2.1", "LICENSE.md"):
+                (directory / name).write_text(name)
+        audit.check_local_codec(self.temp, stage)
+        archive.write_bytes(b"substitution")
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            audit.check_local_codec(self.temp, stage)
+        (installed / "LICENSE.md").unlink()
+        with self.assertRaisesRegex(ValueError, "notice"):
+            audit.check_local_codec(self.temp, stage)
 
     def test_install_with_custom_sdk_and_prefix(self):
         # A tiny CMake project exercises the real rules without requiring Qt or a C++ build.

@@ -18,6 +18,7 @@ module;
 #include <QStandardItemModel>
 #include <QStyleHints>
 #include <QTabWidget>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QVariantAnimation>
 #include <FluentQt/components/basicinput/Button.h>
@@ -71,6 +72,11 @@ public:
     void refresh_search() override;
     void focus_search() override;
 
+    bool search_pending() const noexcept override
+    {
+        return pendingSearch_ != 0;
+    }
+
     void clear_search() override
     {
         searchField_->clear();
@@ -94,6 +100,10 @@ public:
 
 private:
     void setup_search();
+    void request_page(quint64 request, bool append);
+    std::size_t                      pendingSearch_{};
+    std::uint64_t                    editRevision_{};
+    QTimer                           hints_{this};
     QFrame                           shellHeader_{&window_};
     fluent::textfields::Label        brand_{QStringLiteral("ToneFerry"), &shellHeader_};
     QFrame                           navigation_{&workspace_};
@@ -264,6 +274,44 @@ public:
     [[nodiscard]] const QString& query() const
     {
         return query_;
+    }
+
+    /** en: Whether Escape closed this query since the last edit or submission.
+     * zh_CN: 自上次编辑或提交后，是否通过 Esc 收起了本次查询。 */
+    [[nodiscard]] bool dismissed() const noexcept
+    {
+        return dismissed_;
+    }
+
+    /** en: Replace the suggestion model on submission, then append only to the current SDK request.
+     * zh_CN: 提交时替换建议模型，之后只追加到 SDK 当前请求。 */
+    void submit()
+    {
+        dismissed_ = false;
+        preview_.clear();
+        model_->clear();
+        setAsyncSuggestionsEnabled(true);
+        requestSuggestions();
+    }
+
+    /** en: Present owned display data only. Store the host-issued key in the existing Fluent model.
+     * zh_CN: 仅展示自有显示数据，在原有 Fluent 模型保存宿主签发的键。 */
+    void append_page(const platform::arch::LocalSearchPage& page)
+    {
+        for (const auto& row : page.rows_)
+        {
+            QStringList parts{QString::fromStdString(row.title_)};
+            for (const auto& artist : row.artists_)
+                parts.append(QString::fromStdString(artist));
+            if (row.album_)
+                parts.append(QString::fromStdString(*row.album_));
+            const auto label{view_detail::text("%1 — %2 %3")
+                                 .arg(parts.join(QStringLiteral(" · ")), view_detail::text("Local files"),
+                                      QString::number(model_->rowCount() + 1))};
+            auto*      item{new QStandardItem{label}};
+            item->setData(QString::fromStdString(row.key_), Qt::UserRole);
+            model_->appendRow(item);
+        }
     }
 
     /** en: Refresh the borrowed matches synchronously. Keep the highlighted model index only
@@ -494,13 +542,66 @@ void WorkspaceView::setup_search()
     search->setTrailingText(QStringLiteral("Ctrl+K"));
     search->setQueryButtonPlacement(Search::QueryButtonPlacement::Left);
     search->setMaximumWidth(440);
-    connect(search, &QLineEdit::textEdited, this, [this] { refresh_search(); });
-    connect(search, &QLineEdit::textChanged, this, [this](const QString& value) {
-        if (value.isEmpty())
-            refresh_search();
+    search->setLoadingText(text("Searching local music…"));
+    search->setLoadingMoreText(text("Loading more tracks…"));
+    search->setEmptyText(text("No matching local tracks."));
+    search->setEmptyDescription(text("Try another title, artist or album."));
+    search->setMoreResultsText(text("More local tracks"));
+    search->setRetryText(text("Retry"));
+    search->setLoadMoreText(text("Load more"));
+    search->setDebounceInterval(250);
+    hints_.setSingleShot(true);
+    connect(&hints_, &QTimer::timeout, this, [this] { refresh_search(); });
+    const auto reset{[this, search] {
+        ++editRevision_;
+        hints_.stop();
+        session_.cancel_local_search();
+        search->setAsyncSuggestionsEnabled(false);
+        searchVM_.clear();
+        search->present({});
+    }};
+    connect(search, &QLineEdit::textEdited, this, [this, search, reset](const QString& value) {
+        reset();
+        if (!value.trimmed().isEmpty())
+            hints_.start(search->debounceInterval());
     });
-    connect(search, &Search::querySubmitted, this, [this](const QString&, const QVariant& chosen) {
-        const auto target{searchVM_.resolve(chosen.toString().toStdString(), queueVM_.rows())};
+    connect(search, &Search::suggestionListOpenChanged, this, [this, search](bool open) {
+        if (!open && search->dismissed())
+        {
+            ++editRevision_;
+            session_.cancel_local_search();
+            searchVM_.clear();
+        }
+    });
+    connect(search, &Search::suggestionsRequested, this,
+            [this](const QString&, quint64 id, bool append) { request_page(id, append); });
+    connect(search, &Search::suggestionRequestCanceled, this, [this](quint64) { session_.cancel_local_search(); });
+    connect(search, &QLineEdit::textChanged, this, [reset](const QString& value) {
+        if (value.isEmpty())
+            reset();
+    });
+    connect(search, &Search::querySubmitted, this, [this, search](const QString&, const QVariant& chosen) {
+        if (!chosen.isValid())
+        {
+            if (search->query().trimmed().isEmpty())
+                return;
+            hints_.stop();
+            /* en: Fluent closes the suggestion popup after submission. Start the new request after that
+             * close and only if the user has not edited or cleared the query.
+             * zh_CN: Fluent 在提交后关闭建议弹层。关闭完成后仅当用户未编辑或清空查询时启动新请求。 */
+            QTimer::singleShot(0, this, [this, search, revision = ++editRevision_] {
+                if (revision == editRevision_ && search->hasFocus())
+                    search->submit();
+            });
+            return;
+        }
+        const auto key{chosen.toString().toStdString()};
+        if (key.starts_with("s:"))
+        {
+            submitQueue_(session_.play_search_result(key));
+            return;
+        }
+        const auto target{searchVM_.resolve(key, queueVM_.rows())};
         if (!target || !queueVM_.editable())
         {
             showStatus_(text("Select an available local track to play."));
@@ -518,9 +619,39 @@ void WorkspaceView::setup_search()
     });
 }
 
+void WorkspaceView::request_page(quint64 request, bool append)
+{
+    auto* search{static_cast<LocalSearch*>(searchField_)};
+    auto  complete{
+        [view = QPointer{this}, search, request](domain::Result<platform::arch::LocalSearchPage> page) noexcept {
+            if (!view)
+                return;
+            --view->pendingSearch_;
+            if (!search->isSuggestionRequestCurrent(request))
+                return;
+            if (!page)
+            {
+                search->failSuggestionRequest(request, page.error().code_ == domain::ErrorCode::Unsupported
+                                                           ? text("This local source does not support search.")
+                                                           : text("Local search is unavailable."));
+                return;
+            }
+            search->append_page(*page);
+            search->completeSuggestionRequest(request, page->more_);
+        }};
+    ++pendingSearch_;
+    auto posted{session_.search_local(search->query().trimmed().toStdString(), append, complete)};
+    if (posted)
+        wakeSearch_();
+    else
+        complete(std::unexpected(std::move(posted.error())));
+}
+
 void WorkspaceView::refresh_search()
 {
-    auto*      search{static_cast<LocalSearch*>(searchField_)};
+    auto* search{static_cast<LocalSearch*>(searchField_)};
+    if (search->isAsyncSuggestionsEnabled() || hints_.isActive())
+        return;
     const auto query{search->query().trimmed()};
     if (query.isEmpty())
     {

@@ -83,6 +83,12 @@ public:
 
     std::optional<domain::TrackId> saved_track() const;
 
+    app::Status search_local(std::string query, bool append, SearchCompletion completion);
+
+    void cancel_local_search() noexcept;
+
+    app::Status play_search_result(std::string_view key);
+
     app::Status load_current_lyrics(LyricsCompletion completion);
 
     app::Status set_current_lyrics_offset(LocalLyricsSelection expected, std::int32_t offsetMs,
@@ -161,6 +167,7 @@ public:
             {
                 services_.set_disable_pending(true);
                 ++sourceEpoch_;
+                cancel_local_search();
             }
         }
         return posted;
@@ -217,6 +224,9 @@ private:
     const data::LocalQueueItem* find_queue_item(std::optional<domain::QueueItemId> id) const noexcept;
 
     void commit_queue(data::LocalQueueSnapshot snapshot);
+
+    void play_inserted(const data::LocalQueueSnapshot& committed, domain::QueueItemId item,
+                       domain::PlaybackGeneration generation, std::uint64_t epoch);
 
     app::Status queue_ready() const;
 
@@ -302,7 +312,7 @@ private:
 
     app::Status start_queued(const data::LocalQueueItem& item, bool resumeSaved = false, bool sealFromStart = true);
 
-    app::Status restart_track(std::shared_ptr<Track> track, std::uint32_t target);
+    app::Status restart_track(std::shared_ptr<Track> track, std::optional<std::uint32_t> target);
 
     app::Status post_library(auto work, LibraryCompletion completion)
     {
@@ -357,29 +367,33 @@ private:
 
     void finish(Track& track, app::Status result) noexcept;
 
-    std::optional<domain::ServiceError>          closingDisposeError_{};
-    app::PluginViewState                         workerState_{app::PluginViewState::Unavailable};
-    LocalServices&                               services_;
-    app::CompositionRoot                         root_;
-    app::PlayerService                           player_;
-    std::shared_ptr<Track>                       track_;
-    std::optional<domain::ErrorCode>             stopError_{};
-    std::optional<std::uint32_t>                 pendingSeek_{};
-    std::optional<plugin::LocalFileSelection>    pendingFile_{};
-    std::optional<core::data::FontScaleSnapshot> scale_;
-    std::optional<data::LocalQueueSnapshot>      queue_;
-    std::optional<domain::ServiceError>          queueError_;
-    std::optional<data::LocalQueueItem>          pendingQueued_;
-    std::shared_ptr<Track>                       releasedTrack_;
-    bool                                         queueEditPending_{};
-    std::uint64_t                                sourceEpoch_{};
-    std::optional<domain::OperationId>           lyricsRequest_;
-    bool                                         savingScale_{};
-    std::optional<domain::PlaybackGeneration>    lastSeekGeneration_;
-    std::uint64_t                                seekSerial_{};
-    bool                                         finished_{};
-    bool                                         fixedOutput_{};
-    bool                                         closing_{};
+    std::optional<domain::ServiceError>                      closingDisposeError_{};
+    app::PluginViewState                                     workerState_{app::PluginViewState::Unavailable};
+    LocalServices&                                           services_;
+    app::CompositionRoot                                     root_;
+    app::PlayerService                                       player_;
+    std::shared_ptr<Track>                                   track_;
+    std::optional<domain::ErrorCode>                         stopError_{};
+    std::optional<std::uint32_t>                             pendingSeek_{};
+    std::optional<plugin::LocalFileSelection>                pendingFile_{};
+    std::optional<core::data::FontScaleSnapshot>             scale_;
+    std::optional<data::LocalQueueSnapshot>                  queue_;
+    std::optional<domain::ServiceError>                      queueError_;
+    std::optional<data::LocalQueueItem>                      pendingQueued_;
+    std::shared_ptr<Track>                                   releasedTrack_;
+    bool                                                     queueEditPending_{};
+    std::uint64_t                                            sourceEpoch_{};
+    std::optional<domain::OperationId>                       lyricsRequest_;
+    std::optional<domain::OperationContext>                  searchRequest_;
+    std::string                                              searchQuery_;
+    std::optional<domain::LocalAssetId>                      nextSearch_;
+    std::map<std::string, domain::LocalAssetId, std::less<>> searchResults_;
+    bool                                                     savingScale_{};
+    std::optional<domain::PlaybackGeneration>                lastSeekGeneration_;
+    std::uint64_t                                            seekSerial_{};
+    bool                                                     finished_{};
+    bool                                                     fixedOutput_{};
+    bool                                                     closing_{};
 };
 
 } /* namespace tone_ferry::platform::arch */

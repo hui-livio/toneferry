@@ -649,6 +649,29 @@ domain::Result<LocalMediaHost::ByteStream> LocalMediaHost::open_stream(const Pla
     return stream;
 }
 
+domain::Result<void> LocalMediaHost::inspect_metadata(const AssetRef& assetRef, const domain::OperationContext& context,
+                                                      const std::function<void(audio::IByteStream&)>& reader)
+{
+    if (!reader)
+        return std::unexpected(error(domain::ErrorCode::InvalidArgument, "local_media.reader_missing", context));
+    const auto asset{capabilityStore_.validate_asset_ref(assetRef, context, clock_())};
+    if (!asset)
+        return std::unexpected(asset.error());
+    auto input{do_open_stream(*asset, context)};
+    if (!input)
+        return std::unexpected(std::move(input.error()));
+    if (!*input)
+        return std::unexpected(error(domain::ErrorCode::StreamOpenFailed, "local_media.stream_missing", context));
+    if (auto checked{capabilityStore_.validate_asset_ref(assetRef, context, clock_())}; !checked)
+        return std::unexpected(checked.error());
+    reader(**input);
+    /* en: Another host may revoke the durable grant during I/O, independently of these transient references.
+     * zh_CN: 读取期间其他宿主可能独立于本地临时引用撤销持久授权。 */
+    if (auto checked{do_check_authorization(*asset, context)}; !checked)
+        return checked;
+    return capabilityStore_.validate_asset_ref(assetRef, context, clock_()).transform([](auto) {});
+}
+
 domain::Result<LocalMediaHost::LyricsInput>
 LocalMediaHost::do_open_lyrics_input(domain::LocalAssetId asset, const domain::OperationContext& context)
 {

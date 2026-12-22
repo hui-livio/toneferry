@@ -1,0 +1,12 @@
+export module ToneFerry.Test.LocalManifest;
+
+import std;
+
+export namespace tone_ferry::test::official_plugin
+{
+/** en: Test-signer manifests live for the entire process. The legacy variant omits lyrics.
+ * zh_CN: 测试签名方清单在进程内始终有效，旧版不声明歌词能力。 */
+inline constexpr std::string_view kSearchManifest{R"manifest(@search_manifest@)manifest"};
+inline constexpr std::string_view kLyricsManifest{R"manifest(@test_manifest@)manifest"};
+inline constexpr std::string_view kManifest{R"manifest(@legacy_manifest@)manifest"};
+} /* namespace tone_ferry::test::official_plugin */

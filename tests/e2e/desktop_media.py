@@ -1,5 +1,7 @@
 """DESKTOP-03/04/10/12/13: control the installed, signed desktop over a private user bus."""
 
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -24,6 +26,19 @@ def exercise(launcher, sample, root):
     first, second = root / "First song.flac", root / "Second.flac"
     for file in (first, second):
         shutil.copyfile(sample, file)
+
+    report = os.getenv("TONEFERRY_CI_PLAYBACK_LIBRARIES")
+    snapshots = {}
+
+    def capture(phase):
+        if not report:
+            return
+        # Only the test's own installed desktop process is sampled. Keep paths out of the evidence.
+        process = Path(f"/proc/{primary.pid}")
+        check((process / "exe").samefile(launcher), "unexpected player binary")
+        maps = (process / "maps").read_text()
+        libraries = {Path(path).name for path in re.findall(r" (/[^\n]+[.]so(?:[.][0-9]+)*)(?: \(deleted\))?$", maps, re.M)}
+        snapshots[phase] = sorted(libraries)
 
     def call(method, *params, success=True):
         reply = subprocess.run(
@@ -55,17 +70,14 @@ def exercise(launcher, sample, root):
                                    stdout=log, stderr=subprocess.STDOUT)
         try:
             wait_for(primary, lambda: owner_pid(env) == primary.pid, "instance service")
+            capture("startup")
             call(ROOT + ".Raise")
             first_id = wait_for(primary, lambda: current(first.name), "first queue item")
             expect("PlaybackStatus", 'string "Playing"')
             expect("CanSeek", "boolean true")
             check("int64 40000000" in get("Metadata"), "expected duration in microseconds")
             wait_for(primary, lambda: int(get("Position").split()[-1]) > 0, "position advances")
-            if report := os.getenv("TONEFERRY_CI_PLAYBACK_LIBRARIES"):
-                # Report library basenames only, never the profile or media paths.
-                maps = Path(f"/proc/{primary.pid}/maps").read_text()
-                libraries = {Path(path).name for path in re.findall(r" (/[^\n]+[.]so(?:[.][0-9]+)*)$", maps, re.M)}
-                Path(report).write_text("\n".join(sorted(libraries)) + "\n")
+            capture("playing")
             play("Pause")
             expect("PlaybackStatus", 'string "Paused"')
             expect("CanSeek", "boolean true")
@@ -74,6 +86,7 @@ def exercise(launcher, sample, root):
             expect("CanSeek", "boolean true")
             play("Seek", "int64:-1")
             expect("Position", "int64 1999000")
+            capture("paused_seek")
             expect("CanSeek", "boolean true")
             play("SetPosition", "objpath:" + first_id, "int64:40000001")
             check(get("Position") == "int64 1999000", "out-of-range absolute target applied")
@@ -89,8 +102,32 @@ def exercise(launcher, sample, root):
             play("PlayPause")
             expect("PlaybackStatus", 'string "Playing"')
             expect("CanSeek", "boolean true")
+            # A headset button sends the same command in both directions.
+            wait_for(primary, lambda: int(get("Position").split()[-1]) > 1999000, "playing after paused seek")
+            play("PlayPause")
+            expect("PlaybackStatus", 'string "Paused"')
+            if os.getenv("TONEFERRY_TEST_RAPID_TOGGLE") == "1":
+                # T09-P2: reproduce the immediate second press without waiting for a stable clock.
+                paused_at = int(get("Position").split()[-1])
+            else:
+                expect("CanSeek", "boolean true")
+
+                def held_position():
+                    position = int(get("Position").split()[-1])
+                    time.sleep(0.25)
+                    check(get("PlaybackStatus") == 'string "Paused"', "media key pause did not hold")
+                    return position if int(get("Position").split()[-1]) == position else None
+
+                paused_at = wait_for(primary, held_position, "stable paused position")
+            check(current(first.name) == first_id, "media key pause changed the queue item")
+            play("PlayPause")
+            expect("PlaybackStatus", 'string "Playing"')
+            wait_for(primary, lambda: int(get("Position").split()[-1]) > paused_at, "media key resumed playback")
+            check(current(first.name) == first_id, "media key resume changed the queue item")
+            expect("CanSeek", "boolean true")
             play("Seek", "int64:9223372036854775807")
             second_id = wait_for(primary, lambda: current(second.name), "relative seek selects next")
+            capture("track_change")
             check(first_id != second_id, "queue IDs must differ")
             expect("CanSeek", "boolean true")
             play("SetPosition", "objpath:" + first_id, "int64:30000000")
@@ -106,6 +143,7 @@ def exercise(launcher, sample, root):
             expect("CanSeek", "boolean true")
             play("Stop")
             expect("PlaybackStatus", 'string "Stopped"')
+            capture("stopped")
             play("Play")
             expect("PlaybackStatus", 'string "Playing"')
             expect("CanSeek", "boolean true")
@@ -115,6 +153,16 @@ def exercise(launcher, sample, root):
             check(reopened != first_id, "OpenUri must select a new queue entry")
             call(ROOT + ".Quit")
             check(primary.wait(timeout=8) == 0, "Quit did not shut down cleanly")
+            # B1 uses the same profile and installed launcher after a clean shutdown.
+            primary = subprocess.Popen([launcher, second.as_uri()], env=env,
+                                       stdout=log, stderr=subprocess.STDOUT)
+            wait_for(primary, lambda: owner_pid(env) == primary.pid, "restarted instance service")
+            wait_for(primary, lambda: current(second.name), "restarted file selection")
+            expect("PlaybackStatus", 'string "Playing"')
+            wait_for(primary, lambda: int(get("Position").split()[-1]) > 0, "playback after restart")
+            capture("restart")
+            call(ROOT + ".Quit")
+            check(primary.wait(timeout=8) == 0, "restarted instance did not quit")
         finally:
             if primary.poll() is None:
                 primary.kill()
@@ -122,6 +170,16 @@ def exercise(launcher, sample, root):
             log.seek(0)
             text = log.read()
             check(str(root).encode() not in text and b"private.invalid" not in text, "log exposed path or URI")
+
+
+    if report:
+        path = Path(report)
+        combined = sorted({name for phase in snapshots.values() for name in phase})
+        path.write_text("\n".join(combined) + "\n")
+        with launcher.open("rb") as stream:
+            checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+        path.with_suffix(".json").write_text(json.dumps({"desktop_sha256": checksum, "phases": snapshots},
+                                                       indent=2) + "\n")
 
 
 if __name__ == "__main__":

@@ -112,6 +112,13 @@ public:
     /** Thread-safe submission while the root is alive. Rejection never schedules a completion. */
     [[nodiscard]] Status post(WorkerDomain target, domain::OperationContext context, DomainWork work,
                               DomainCompletion completion);
+    /** en: Submit owned work from Plugin to Database. On admission, settle its nonblocking reply exactly
+     * once on Database, including cancellation and exceptions, without waiting for owner polling.
+     * The reply must not access UI state or block on another lane. Rejection schedules nothing.
+     * zh_CN: 从 Plugin 向 Database 提交自有任务。准入后在 Database 域非阻塞应答一次，取消或异常也会应答，
+     * 无须等待拥有者轮询。应答不得访问界面状态或等待其他执行域。拒绝时不调度任务和应答。 */
+    [[nodiscard]] Status post_database_reply(domain::OperationContext context, DomainWork work, DomainCompletion reply);
+
     using AudioWork = std::move_only_function<Status(audio::IAudioOutput&, audio::PcmFormat,
                                                      const domain::OperationContext&, std::stop_token)>;
     /** en: Queue work on Audio. Borrow output and views only inside the callback. AudioDeviceUnavailable

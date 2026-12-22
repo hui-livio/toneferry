@@ -670,11 +670,14 @@ void SettingsView::refresh_device_settings()
         refresh_diagnostics();
     const auto* output{host_.session_.opened_audio_output()};
     const bool  error{host_.outputUnavailable_()};
-    /* en: Only the device page receives the backend name. Publish the same bounded status to the
-       output button and the summary, even while diagnostics is hidden.
-       zh_CN: 后端名称只在设备页显示。即使诊断页隐藏，输出按钮与摘要也要同步更新同一条限定状态。 */
-    const auto name{output && !output->deviceName_.empty() ? QString::fromUtf8(output->deviceName_)
-                                                           : text("Device name not reported")};
+    /* en: Only WSLg's Pulse endpoint warrants the default label when no name is reported.
+     * Keep this display fallback out of route selection and diagnostics.
+     * zh_CN: 仅使用 WSLg Pulse 端点且未报告设备名称时显示 default。
+     * 显示回退不参与路由选择或诊断。 */
+    const auto reported{output ? QString::fromUtf8(output->deviceName_) : QString{}};
+    const auto server{qgetenv("PULSE_SERVER")};
+    const bool wslg{server == "unix:/mnt/wslg/PulseServer" || server == "/mnt/wslg/PulseServer"};
+    const auto name{!reported.trimmed().isEmpty() ? reported : wslg ? QStringLiteral("default") : text("None")};
     QString    title;
     QString    details;
     QString    summary;
@@ -682,7 +685,7 @@ void SettingsView::refresh_device_settings()
     switch (SettingsViewModel::output_state(startupSucceeded_, error, output))
     {
     case NotOpened:
-        title   = text("No output has been opened");
+        title   = name;
         details = text("The device is selected when the audio session starts.");
         summary = text("Audio output: Not opened");
         break;
@@ -694,8 +697,9 @@ void SettingsView::refresh_device_settings()
         summary = text("Audio output: Opened");
         break;
     case StartupFailed:
-        title   = text("Could not open the default output");
-        details = text("Connect an audio device, set it as the system default, then restart ToneFerry.");
+        title   = name;
+        details = text("Could not open the default output") + QLatin1Char('\n') +
+                  text("Check the system default output and restart ToneFerry.");
         summary = text("Audio output: Unavailable at startup");
         break;
     case Interrupted:

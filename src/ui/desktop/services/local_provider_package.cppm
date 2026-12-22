@@ -30,4 +30,28 @@ read_signed_provider_archive(const std::filesystem::path&                       
 read_local_provider_package(const std::filesystem::path&                         executableDirectory,
                             const std::optional<core::plugin::Ed25519PublicKey>& publicKey);
 
+/** en: Startup keeps the committed slot. Only explicit maintenance changes an existing selection.
+ * zh_CN: 启动沿用已提交的版本槽。仅显式维护操作可以改变已有选择。 */
+enum class ProviderMaintenance
+{
+    Startup,
+    Upgrade,
+    Rollback
+};
+
+/** en: Owned callback for the Plugin lane. Reverify the selected bytes on every call under the instance lock.
+ * zh_CN: 供 Plugin 域持有的回调。持实例锁期间每次调用均重新验签所选版本。 */
+using LocalProviderLoader = std::function<core::domain::Result<std::vector<std::byte>>()>;
+
+/** en: Before opening the desktop session, run on one exclusive maintenance thread under the instance lock.
+ * Borrow absolute application and data directories and the pinned key. Import the distribution on first use,
+ * or explicitly switch to the distribution or previous slot. Preflight enabled candidates in an isolated Worker.
+ * Return an owned loader bound to the committed version. On failure do not fall back to another package.
+ * zh_CN: 在桌面会话打开前持实例锁，在独占维护线程执行。借用绝对程序目录、数据目录与预置公钥。
+ * 首次使用时导入发行包，显式请求时切换至发行包或上一槽。启用状态下用独立 Worker 预检候选。
+ * 返回绑定已提交版本的自有加载回调，失败时禁止改读其他包。 */
+[[nodiscard]] core::domain::Result<LocalProviderLoader>
+select_local_provider(const std::filesystem::path& executableDirectory, const std::filesystem::path& dataDirectory,
+                      const std::optional<core::plugin::Ed25519PublicKey>& publicKey, ProviderMaintenance action);
+
 } /* namespace tone_ferry::ui::desktop */

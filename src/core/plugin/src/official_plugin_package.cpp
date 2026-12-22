@@ -323,6 +323,18 @@ domain::Result<VerifiedOfficialPlugin> verify_official_local_plugin(std::span<co
     {
         return reject<VerifiedOfficialPlugin>("plugin.package_manifest_invalid");
     }
+    /* en: Both host and worker enter through this gate. Only admit methods the local session can dispatch.
+     * zh_CN: 宿主和 Worker 共用此入口，只接受本地会话能实际分派的能力。 */
+    const auto& capabilities{manifest->capabilities_};
+    using enum ProviderCapability;
+    const bool searchApi{manifest->api_.host_ == "1.1" && manifest->api_.provider_ == "1.1"};
+    if (std::ranges::contains(capabilities, Search) != searchApi || !std::ranges::contains(capabilities, Playback) ||
+        !std::ranges::all_of(capabilities, [](ProviderCapability capability) {
+            return capability == ImportLocal || capability == Playback || capability == Lyrics || capability == Search;
+        }))
+    {
+        return reject<VerifiedOfficialPlugin>("plugin.package_official_capabilities_invalid");
+    }
     if (manifest->id_ != kOfficialLocalPluginId || manifest->mode_ != ProviderMode::LocalOnly ||
         manifest->permissions_.account_.has_value() || !files->contains(manifest->entry_))
     {
@@ -346,7 +358,8 @@ domain::Result<VerifiedOfficialPlugin> verify_official_local_plugin(std::span<co
         return reject<VerifiedOfficialPlugin>("plugin.package_signature_invalid");
     }
     const auto digest = sha256(message);
-    return VerifiedOfficialPlugin{std::move(*manifest), digest, std::move(*files)};
+    return VerifiedOfficialPlugin{std::move(*manifest), digest, std::move(*files), std::move(rawManifest.mapped()),
+                                  fingerprint(*officialKey)};
 }
 
 }  // namespace tone_ferry::core::plugin

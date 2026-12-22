@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <sodium.h>
 #include <zip.h>
 
@@ -187,6 +188,24 @@ TEST_CASE("official package gate requires the official local scope and signed en
     const auto result = plugin::verify_official_local_plugin(archive_bytes(payload), key.publicKey_);
     REQUIRE_FALSE(result);
     CHECK(result.error().messageKey_ == "plugin.package_official_scope_invalid");
+}
+
+TEST_CASE("official local packages require playback and only dispatchable capabilities", "[plugin][package][a1]")
+{
+    const FixtureKey           key{1};
+    const auto                 replacement{GENERATE("", R"(,"playback","search")", R"(,"playback","trackDetail")")};
+    std::string                raw{kManifest};
+    std::string                canonical{kCanonicalManifest};
+    constexpr std::string_view kPlayback{R"(,"playback")"};
+    for (auto* document : {&raw, &canonical})
+    {
+        document->replace(document->find(kPlayback), kPlayback.size(), replacement);
+    }
+    REQUIRE(plugin::parse_manifest_json(raw));
+    const auto result{plugin::verify_official_local_plugin(
+        archive_bytes(signed_files(key, {.raw_ = raw, .canonical_ = canonical})), key.publicKey_)};
+    REQUIRE_FALSE(result);
+    CHECK(result.error().messageKey_ == "plugin.package_official_capabilities_invalid");
 }
 
 TEST_CASE("official load plan exposes only verified bytes and supported Host API grants", "[plugin][package][load]")
@@ -540,3 +559,40 @@ TEST_CASE("official package gate enforces container limits", "[plugin][package]"
     }
 }
 }  // namespace
+
+TEST_CASE("B3 search requires an exact Host and Provider API pair", "[plugin][package][local-search]")
+{
+    const FixtureKey key{1};
+    std::string      raw{kSearchManifest};
+    bool             supported{};
+    SECTION("official search pair")
+    {
+        supported = true;
+    }
+    SECTION("legacy host")
+    {
+        raw.replace(raw.find(R"("host":"1.1")"), 12, R"("host":"1.0")");
+    }
+    SECTION("legacy provider")
+    {
+        raw.replace(raw.find(R"("provider":"1.1")"), 16, R"("provider":"1.0")");
+    }
+    SECTION("declared version without search")
+    {
+        raw.erase(raw.find(R"(,"search")"), 9);
+    }
+    const auto canonical{plugin::canonical_manifest_json(raw)};
+    REQUIRE(canonical);
+    const auto verified{
+        plugin::verify_official_local_plugin(archive_bytes(signed_files(key, {raw, *canonical})), key.publicKey_)};
+    if (supported)
+    {
+        REQUIRE(verified);
+        REQUIRE(plugin::prepare_official_local_plugin(*verified, "0.18.0"));
+    }
+    else
+    {
+        REQUIRE_FALSE(verified);
+        CHECK(verified.error().messageKey_ == "plugin.package_official_capabilities_invalid");
+    }
+}

@@ -20,16 +20,12 @@ if(TARGET toneferry_arch_local_file_host AND TARGET toneferry_platform_ffmpeg)
     toneferry_enable_warnings(toneferry_arch_local_lyrics)
 endif()
 
-if(TONEFERRY_BUILD_QT_AUDIO_OUTPUT)
+if(TONEFERRY_BUILD_QT_AUDIO_OUTPUT OR TONEFERRY_DESKTOP_PIPEWIRE)
     add_library(toneferry_arch_output_buffer STATIC)
     target_sources(toneferry_arch_output_buffer PUBLIC FILE_SET CXX_MODULES FILES detail/qt_output_buffer.cppm)
     target_link_libraries(toneferry_arch_output_buffer PUBLIC toneferry::core_audio)
     toneferry_enable_warnings(toneferry_arch_output_buffer)
 
-    add_library(toneferry_arch_qt_audio_output STATIC src/qt_audio_output.cpp)
-    target_sources(toneferry_arch_qt_audio_output PUBLIC FILE_SET CXX_MODULES FILES
-        qt_audio_output.cppm)
-    target_link_libraries(toneferry_arch_qt_audio_output PUBLIC toneferry_arch_output_buffer PRIVATE Qt6::Multimedia)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         toneferry_require_modules(TONEFERRY_PIPEWIRE libpipewire libpipewire-0.3)
         # en: These PipeWire calls do not rely on signed wraparound; keep the adapter's BMI compatible with Core.
@@ -39,17 +35,26 @@ if(TONEFERRY_BUILD_QT_AUDIO_OUTPUT)
             list(REMOVE_ITEM pipewire_options -fno-strict-overflow)
             set_property(TARGET PkgConfig::TONEFERRY_PIPEWIRE PROPERTY INTERFACE_COMPILE_OPTIONS "${pipewire_options}")
         endif()
+    endif()
+endif()
+
+if(TONEFERRY_BUILD_QT_AUDIO_OUTPUT)
+    add_library(toneferry_arch_qt_audio_output STATIC src/qt_audio_output.cpp)
+    target_sources(toneferry_arch_qt_audio_output PUBLIC FILE_SET CXX_MODULES FILES
+        qt_audio_output.cppm)
+    target_link_libraries(toneferry_arch_qt_audio_output PUBLIC toneferry_arch_output_buffer PRIVATE Qt6::Multimedia)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_link_libraries(toneferry_arch_qt_audio_output PRIVATE Qt6::MultimediaPrivate PkgConfig::TONEFERRY_PIPEWIRE)
     endif()
     toneferry_enable_warnings(toneferry_arch_qt_audio_output)
+endif()
 
-    if(TONEFERRY_DESKTOP_PIPEWIRE)
-        add_library(toneferry_arch_pipewire_output STATIC src/pipewire_audio_output.cpp)
-        target_sources(toneferry_arch_pipewire_output PUBLIC FILE_SET CXX_MODULES FILES pipewire_audio_output.cppm)
-        target_link_libraries(toneferry_arch_pipewire_output PUBLIC toneferry_arch_output_buffer
-            PRIVATE PkgConfig::TONEFERRY_PIPEWIRE Threads::Threads)
-        toneferry_enable_warnings(toneferry_arch_pipewire_output)
-    endif()
+if(TONEFERRY_DESKTOP_PIPEWIRE)
+    add_library(toneferry_arch_pipewire_output STATIC src/pipewire_audio_output.cpp)
+    target_sources(toneferry_arch_pipewire_output PUBLIC FILE_SET CXX_MODULES FILES pipewire_audio_output.cppm)
+    target_link_libraries(toneferry_arch_pipewire_output PUBLIC toneferry_arch_output_buffer
+        PRIVATE PkgConfig::TONEFERRY_PIPEWIRE Threads::Threads)
+    toneferry_enable_warnings(toneferry_arch_pipewire_output)
 endif()
 
 if(TONEFERRY_BUILD_SAMPLE_PREVIEW)
@@ -62,7 +67,7 @@ if(TONEFERRY_BUILD_SAMPLE_PREVIEW)
 endif()
 
 if(TONEFERRY_BUILD_DESKTOP AND TARGET toneferry_quickjs_adapter AND TARGET toneferry_platform_ffmpeg
-   AND TARGET toneferry_arch_qt_audio_output)
+   AND (TARGET toneferry_arch_qt_audio_output OR TARGET toneferry_arch_pipewire_output))
     toneferry_require_package(Qt6 qt6-base 6.8 COMPONENTS DBus)
     add_library(toneferry_arch_instance_bus STATIC src/instance_bus.cpp)
     target_sources(toneferry_arch_instance_bus PUBLIC FILE_SET CXX_MODULES FILES instance_bus.cppm)
@@ -77,7 +82,7 @@ if(TONEFERRY_BUILD_DESKTOP AND TARGET toneferry_quickjs_adapter AND TARGET tonef
     toneferry_enable_warnings(toneferry_arch_mpris)
 
     add_library(toneferry_arch_local_playback_session STATIC src/local_playback_session.cpp
-        src/local_playback_library.cpp src/local_playback_queue.cpp src/local_playback_transport.cpp)
+        src/local_playback_library.cpp src/local_playback_search.cpp src/local_playback_queue.cpp src/local_playback_transport.cpp)
     target_sources(toneferry_arch_local_playback_session
         PUBLIC FILE_SET CXX_MODULES FILES local_playback_session_module.cppm
             local_playback_session.cppm detail/database_call.cppm

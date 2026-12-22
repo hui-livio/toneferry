@@ -41,6 +41,26 @@ domain::OperationContext operation(domain::SteadyTimePoint deadline, domain::Can
             .retryBudget_  = {}};
 }
 
+domain::Result<data::LocalTrackMetadata> import_metadata(plugin::LocalMediaHost& host, const plugin::AssetRef& ref,
+                                                         const domain::OperationContext& context)
+{
+    data::LocalTrackMetadata metadata;
+    auto                     inspected{host.inspect_metadata(ref, context, [&](audio::IByteStream& stream) {
+        /* en: Missing or unreadable tags never determine playability. The queue uses the authorized
+         * display name as fallback. Cancellation and authorization failures still invalidate the import.
+         * zh_CN: 标签缺失或无法解析不决定能否播放，队列回退到授权显示名。取消和授权失效仍中止导入。 */
+        if (auto tags{ffmpeg::read_local_flac_metadata(stream, context)})
+        {
+            metadata.title_   = std::move(tags->title_);
+            metadata.artists_ = std::move(tags->artists_);
+            metadata.album_   = std::move(tags->album_);
+        }
+    })};
+    if (!inspected)
+        return std::unexpected(std::move(inspected.error()));
+    return metadata;
+}
+
 struct LocalPlayStart
 {
     domain::PlaybackSessionId session_;
@@ -65,7 +85,7 @@ public:
             return;
         const auto post{
             [&root](const domain::OperationContext& context, app::DomainWork work, app::DomainCompletion completion) {
-                return root.post(app::WorkerDomain::Database, context, std::move(work), std::move(completion));
+                return root.post_database_reply(context, std::move(work), std::move(completion));
             }};
         saveActivation_ = [this, post](bool enabled, const domain::OperationContext& context) {
             return detail::on_database(post, context, [this, enabled] { return persist_activation(enabled); });
@@ -359,10 +379,11 @@ public:
     domain::Result<data::LocalQueueSnapshot>
     insert_selection(const data::LocalQueueItem& item, domain::LocalAssetId asset, domain::SourceId source,
                      domain::AggregateRevision revision, const domain::OperationContext& context,
-                     data::LocalQueueInsertMode mode, std::span<const domain::LocalAssetId> following = {})
+                     data::LocalQueueInsertMode mode, std::span<const domain::LocalAssetId> following,
+                     std::span<const data::LocalTrackMetadata> metadata)
     {
         return database_->insert_local_playback(item, asset, source, *context.provider_, revision, context.deadline_,
-                                                context.cancellation_.observe(), mode, following);
+                                                context.cancellation_.observe(), mode, following, metadata);
     }
 
     app::Status checkpoint_storage(domain::SteadyTimePoint deadline) override
@@ -517,6 +538,7 @@ struct Track
     std::optional<NewQueueItem>              newItem_{};
     std::vector<std::filesystem::path>       followingFiles_;
     std::vector<domain::LocalAssetId>        followingAssets_;
+    std::vector<data::LocalTrackMetadata>    metadata_;
     std::optional<std::uint32_t>             targetMs_{};
     std::optional<app::RestoreRequestId>     restoreRequest_{};
     std::atomic<std::uint32_t>               durationMs_{};

@@ -19,9 +19,11 @@ docker run --rm --mount "type=bind,source=$PWD,target=/checkout,readonly" \
     --env RUNNER_TEMP=/opt archlinux:base-devel bash -euo pipefail -c '
     {
         pacman-key --init
-        pacman -Syu --needed --noconfirm git python pipewire wireplumber
+        pacman -Syu --needed --noconfirm git python pipewire wireplumber nasm
         cp -R /checkout/. /work/
         ./scripts/ci_arch.sh full-desktop
+        curl --fail --location --retry 3 https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz -o /tmp/ffmpeg.tar.xz
+        ./scripts/build_local_ffmpeg.sh /tmp/ffmpeg.tar.xz /opt/local-ffmpeg
         dbus-uuidgen >/etc/machine-id
         if ! getent passwd "$RUNNER_UID" >/dev/null; then
             useradd -M -d /tmp/home -u "$RUNNER_UID" ci-runner

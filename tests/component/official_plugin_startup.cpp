@@ -894,15 +894,25 @@ TEST_CASE("a local provider session checks its signature and declared methods", 
     {
         Tampered,
         MissingMethod,
+        MissingLyrics,
+        MissingImport,
         RemovedByInitializer,
         RejectionFromGetter
     };
-    const auto fault{
-        GENERATE(Fault::Tampered, Fault::MissingMethod, Fault::RemovedByInitializer, Fault::RejectionFromGetter)};
+    const auto fault{GENERATE(Fault::Tampered, Fault::MissingMethod, Fault::MissingLyrics, Fault::MissingImport,
+                              Fault::RemovedByInitializer, Fault::RejectionFromGetter)};
     CAPTURE(std::to_underlying(fault));
     const fixture::FixtureKey key{1};
     std::string               script{"export default { initialize() {}, importLocal() {} };"};
-    if (fault == Fault::RemovedByInitializer)
+    if (fault == Fault::MissingLyrics)
+    {
+        script = "export default { initialize() {}, importLocal() {}, resolvePlayback() {} };";
+    }
+    else if (fault == Fault::MissingImport)
+    {
+        script = "export default { initialize() {}, resolvePlayback() {} };";
+    }
+    else if (fault == Fault::RemovedByInitializer)
     {
         script =
             "export default { initialize() { delete this.resolvePlayback; }, importLocal() {}, resolvePlayback() {} };";
@@ -915,7 +925,8 @@ TEST_CASE("a local provider session checks its signature and declared methods", 
     fixture::Files payload{
         {"index.js", std::move(script)}
     };
-    auto       files{fixture::sign_files(key, std::move(payload))};
+    auto       files{fault == Fault::MissingLyrics ? fixture::sign_lyrics_files(key, std::move(payload))
+                                                   : fixture::sign_files(key, std::move(payload))};
     const bool tamper{fault == Fault::Tampered};
     if (tamper)
     {
@@ -929,6 +940,50 @@ TEST_CASE("a local provider session checks its signature and declared methods", 
     const auto expected{tamper                                ? "plugin.package_signature_invalid"
                         : fault == Fault::RejectionFromGetter ? "plugin.runtime_unhandled_rejection"
                                                               : "plugin.runtime_provider_capability_missing"};
+    CHECK(provider.error().messageKey_ == expected);
+}
+
+TEST_CASE("official worker refuses invalid signed local manifests before initialization", "[plugin][quickjs][a1]")
+{
+    const fixture::FixtureKey key{1};
+    std::string               raw{fixture::kManifest};
+    std::string               canonical{fixture::kCanonicalManifest};
+    const auto                replaceField{[&](std::string_view field, std::string_view value) {
+        for (auto* document : {&raw, &canonical})
+        {
+            document->replace(document->find(field), field.size(), value);
+        }
+    }};
+    auto                      code{domain::ErrorCode::IntegrityFailure};
+    std::string_view          expected{"plugin.package_official_capabilities_invalid"};
+    SECTION("import alone cannot play")
+    {
+        replaceField(R"(,"playback")", "");
+    }
+    SECTION("an implemented search method still lacks session dispatch")
+    {
+        replaceField(R"("playback")", R"("playback","search")");
+    }
+    SECTION("account access")
+    {
+        replaceField(R"("localMedia":true)",
+                     R"("account":{"profile":true,"refresh":false,"signing":false},"localMedia":true)");
+        expected = "plugin.package_official_scope_invalid";
+    }
+    SECTION("unsupported host version")
+    {
+        replaceField(R"("host":"1.0")", R"("host":"1.1")");
+        code     = domain::ErrorCode::Unsupported;
+        expected = "plugin.load_host_api_incompatible";
+    }
+    fixture::Files payload{
+        {"index.js", "export default { initialize() {}, importLocal() {}, resolvePlayback() {}, search() {} };"}
+    };
+    const auto archive{fixture::archive_bytes(fixture::sign_files(key, std::move(payload), {raw, canonical}))};
+    const auto provider{
+        runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive, key.publicKey_, operation())};
+    REQUIRE_FALSE(provider);
+    CHECK(provider.error().code_ == code);
     CHECK(provider.error().messageKey_ == expected);
 }
 
@@ -2284,5 +2339,82 @@ TEST_CASE("local provider dispatches lyrics only with the signed capability and 
         CHECK(stale.error().code_ == domain::ErrorCode::PluginFailure);
         CHECK_FALSE((*session)->channel_open());
         CHECK(calls == 2);
+    }
+}
+
+TEST_CASE("B3 official search dispatch requires a signed capability and an exact per-page receipt",
+          "[plugin][quickjs][local-search]")
+{
+    const fixture::FixtureKey key{1};
+    std::ifstream             input{TONE_FERRY_LOCAL_FILE_PROVIDER_SOURCE, std::ios::binary};
+    REQUIRE(input);
+    std::string code{std::istreambuf_iterator<char>{input}, {}};
+    auto        context{operation()};
+    context.provider_ = domain::ProviderId{std::string{fixture::plugin::kOfficialLocalPluginId}};
+    int        calls{};
+    const auto loader{[&](const domain::OperationContext& current) -> domain::Result<void> {
+        CHECK(current.operationId_ == context.operationId_);
+        CHECK(current.deadline_ <= context.deadline_);
+        ++calls;
+        return {};
+    }};
+    const auto start{[&](bool legacy) {
+        fixture::Files payload{
+            {"index.js", code}
+        };
+        auto files{legacy ? fixture::sign_lyrics_files(key, std::move(payload))
+                          : fixture::sign_search_files(key, std::move(payload))};
+        return runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, fixture::archive_bytes(files),
+                                                    key.publicKey_, operation());
+    }};
+    SECTION("legacy package keeps its session but cannot query")
+    {
+        auto session{start(true)};
+        REQUIRE(session);
+        const auto status{(*session)->search(context, loader)};
+        REQUIRE_FALSE(status);
+        CHECK(status.error().code_ == domain::ErrorCode::Unsupported);
+        CHECK(calls == 0);
+        REQUIRE((*session)->shutdown(operation()));
+    }
+    SECTION("missing declared method never reports ready")
+    {
+        code.replace(code.find("async search"), 12, "async absent");
+        auto session{start(false)};
+        REQUIRE_FALSE(session);
+        CHECK(session.error().messageKey_ == "plugin.runtime_provider_capability_missing");
+    }
+    SECTION("a forged page cannot replace the receipt")
+    {
+        code = R"(export default {initialize(){}, importLocal(){}, resolvePlayback(){}, getLyrics(){},
+            async search(ctx, request) {
+                const r = await ctx.localMedia.query(request.queryRef);
+                return {ok:true, value:{kind:'local',playbackRef:r.value}};
+            }};)";
+        auto session{start(false)};
+        REQUIRE(session);
+        const auto status{(*session)->search(context, loader)};
+        REQUIRE_FALSE(status);
+        CHECK(status.error().messageKey_ == "plugin.runtime_provider_result_invalid");
+        CHECK(calls == 1);
+    }
+    SECTION("only a completed authorized page is publishable")
+    {
+        auto session{start(false)};
+        REQUIRE(session);
+        auto privateScope{context};
+        privateScope.account_ = domain::AccountId{domain::Uuid::random_v4()};
+        const auto denied{(*session)->search(privateScope, loader)};
+        REQUIRE_FALSE(denied);
+        CHECK(denied.error().code_ == domain::ErrorCode::Forbidden);
+        CHECK(calls == 0);
+        REQUIRE((*session)->search(context, loader));
+        CHECK(calls == 1);
+        const auto cancelled{(*session)->search(context, [&](const auto& current) -> domain::Result<void> {
+            current.cancellation_.cancel();
+            return {};
+        })};
+        REQUIRE_FALSE(cancelled);
+        CHECK(cancelled.error().code_ == domain::ErrorCode::Cancelled);
     }
 }

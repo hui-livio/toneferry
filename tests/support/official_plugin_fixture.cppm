@@ -6,6 +6,7 @@ module;
 export module ToneFerry.Test.OfficialPluginFixture;
 
 import std;
+export import ToneFerry.Test.LocalManifest;
 import ToneFerry.Core.Plugin;
 
 export namespace tone_ferry::test::official_plugin
@@ -16,20 +17,8 @@ using File       = std::pair<std::string, std::string>;
 using Files      = std::vector<File>;
 using Digest     = std::array<unsigned char, 32>;
 
-inline constexpr std::string_view kManifest = R"({
-  "manifestVersion": 1,
-  "id": "toneferry.local-file",
-  "version": "1.0.0",
-  "displayName": "Local files",
-  "mode": "local_only",
-  "runtime": {"name":"quickjs-ng","version":"0.18.0"},
-  "api": {"host":"1.0","provider":"1.0"},
-  "entry":"index.js",
-  "capabilities":["importLocal","playback"],
-  "permissions":{"localMedia":true},
-  "signer":{"keyId":"toneferry.test"}
-})";
-
+/* en: Keep an independent canonical signing vector for the legacy package.
+ * zh_CN: 为旧包保留独立的规范化签名测试向量。 */
 inline constexpr std::string_view kCanonicalManifest =
     R"({"api":{"host":"1.0","provider":"1.0"},"capabilities":["importLocal","playback"],)"
     R"("displayName":"Local files","entry":"index.js","id":"toneferry.local-file","manifestVersion":1,)"
@@ -68,6 +57,10 @@ Files sign_files(const FixtureKey& key, Files files, FixtureManifest fixture = {
 /** en: Signs test payloads with the additional local lyrics capability without changing legacy fixtures.
  * zh_CN: 为测试载荷附加本地歌词能力后签名，不改变旧测试包。 */
 Files sign_lyrics_files(const FixtureKey& key, Files files);
+
+/** en: Sign an API 1.1 fixture declaring the official search capability.
+ * zh_CN: 签署声明官方搜索能力的 API 1.1 测试包。 */
+Files sign_search_files(const FixtureKey& key, Files files);
 
 Files signed_files(const FixtureKey& key, FixtureManifest fixture = {});
 

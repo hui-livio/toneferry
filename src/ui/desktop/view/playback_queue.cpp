@@ -275,9 +275,7 @@ void QueueView::show_queue_error(const domain::ServiceError& error)
                        : error.messageKey_ == "queue.noPlayableSuccessor"
                            ? text("The remaining queue items are unavailable.")
                            : playback_error(error.code_, error.messageKey_)};
-    queueStatus_.setText(message);
-    QAccessibleAnnouncementEvent announcement{&queueStatus_, message};
-    QAccessible::updateAccessibility(&announcement);
+    announce_status(queueStatus_, message);
 }
 
 void QueueView::show_options()

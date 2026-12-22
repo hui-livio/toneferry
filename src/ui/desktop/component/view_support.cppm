@@ -29,6 +29,10 @@ void playback_icon(QPushButton& button, const char* name, bool active = false);
     zh_CN: 将已播放毫秒数格式化为分秒。 */
 [[nodiscard]] QString playback_time(std::uint32_t milliseconds);
 
+/** en: Update a borrowed status label on the UI thread and announce its message to assistive technology.
+ * zh_CN: 在界面线程更新借用的状态标签，并向辅助技术播报消息。 */
+void announce_status(QLabel& label, const QString& message);
+
 /** en: Only a missing or changed local file should redirect focus to reselection.
     zh_CN: 仅本地文件缺失或变化时将焦点转向重新选择。 */
 [[nodiscard]] bool needs_file_reselection(core::domain::ErrorCode code, std::string_view messageKey);

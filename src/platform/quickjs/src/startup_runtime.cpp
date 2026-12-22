@@ -107,7 +107,8 @@ using namespace runtime_detail;
         }
         const bool importing{command == SessionCommand::ImportLocal};
         const bool lyrics{command == SessionCommand::GetLyrics};
-        if (!importing && !lyrics && command != SessionCommand::ResolvePlayback)
+        const bool searching{command == SessionCommand::Search};
+        if (!importing && !lyrics && !searching && command != SessionCommand::ResolvePlayback)
         {
             return startup.fail(domain::ErrorCode::PluginFailure, kInterrupted);
         }
@@ -121,9 +122,10 @@ using namespace runtime_detail;
         }
         startup.pollsRemaining_ = kInterruptLimit;
         startup.jobsRemaining_  = kJobLimit;
-        const auto capability{importing ? plugin::ProviderCapability::ImportLocal
-                              : lyrics  ? plugin::ProviderCapability::Lyrics
-                                        : plugin::ProviderCapability::Playback};
+        const auto capability{importing   ? plugin::ProviderCapability::ImportLocal
+                              : searching ? plugin::ProviderCapability::Search
+                              : lyrics    ? plugin::ProviderCapability::Lyrics
+                                          : plugin::ProviderCapability::Playback};
         const bool allowed{startup.plan_.host_grants().localMedia_ &&
                            std::ranges::find(manifest.capabilities_, capability) != manifest.capabilities_.end()};
         LogEvent   event{};

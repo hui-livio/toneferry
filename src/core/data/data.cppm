@@ -43,6 +43,14 @@ struct PluginVersion
     bool operator==(const PluginVersion&) const = default;
 };
 
+/** en: FirstInstall requires an absent binding. Existing requires the previously pinned signer.
+ * zh_CN: FirstInstall 要求尚未绑定公钥，Existing 要求签名者符合既有绑定。 */
+enum class PluginBinding
+{
+    Existing,
+    FirstInstall
+};
+
 /** en: Owned installation snapshot. Empty slots grant no access. Reverify bytes before loading.
  * zh_CN: 自有安装快照，空槽不授予访问权，加载前必须重新验证包字节。 */
 struct PluginSlots
@@ -79,6 +87,24 @@ struct PluginStorageChange
     std::optional<std::vector<std::byte>> value_;
 };
 
+/** en: Owned metadata for one active public source. Its stable ID identifies an asset but grants no access.
+ * zh_CN: 一个活动公共来源的自有元数据。稳定标识仅定位资产，不授予访问权限。 */
+struct LocalSearchItem
+{
+    domain::LocalAssetId       stableId_;
+    std::string                title_;
+    std::vector<std::string>   artists_;
+    std::optional<std::string> album_;
+};
+
+/** en: Sources in ascending ID order. Only the Host keeps the exclusive next-page boundary, absent on the last page.
+ * zh_CN: 按标识升序排列的来源。仅宿主保留下页的排他起点，末页不带起点。 */
+struct LocalSearchPage
+{
+    std::vector<LocalSearchItem>        items_;
+    std::optional<domain::LocalAssetId> next_;
+};
+
 /** en: An item's stored public source selection. A routing hint only; never an authorization or a checkpoint.
  * zh_CN: 队列项保存的公共来源选择。仅作路由提示，不是授权，也不是检查点。 */
 struct LocalQueueSelection
@@ -88,6 +114,15 @@ struct LocalQueueSelection
     std::string        stableId_;
 
     bool operator==(const LocalQueueSelection&) const = default;
+};
+
+/** en: Host-owned UTF-8 tags for one import. Empty title falls back to the authorized display name.
+ * zh_CN: 宿主持有的单条导入 UTF-8 标签。标题为空时回退到已授权显示名。 */
+struct LocalTrackMetadata
+{
+    std::string              title_{};
+    std::vector<std::string> artists_{};
+    std::string              album_{};
 };
 
 /** en: One local queue entry; multiple entries may reference the same saved track.
@@ -319,13 +354,16 @@ public:
     /** en: Under the instance lock on Database, publish an already verified and staged package.
      * The host authenticates the key, metadata and safe version segment before calling. Pass the reverified
      * previous package for rollback. Reject stale snapshots, identity changes and storage errors atomically.
-     * Keep activation intent and private data. Success means committed, not a running session.
+     * Keep activation intent and private data. FirstInstall binds and enables a new installation in the same
+     * transaction with empty expected slots. Success means committed, not a running session.
      * zh_CN: 持实例锁在 Database 域发布已验签落盘的包，宿主须先确认公钥、元数据及安全版本路径段。
      * 回滚时传入重新验签的上一版本。快照过期、身份变化或存储错误时原子失败。
-     * 保留启停意图和私有数据，成功仅表明已提交，不表示会话已启动。 */
+     * 保留启停意图和私有数据。FirstInstall 传入空槽，在同一事务内为新安装绑定公钥并默认启用。
+     * 成功仅表明已提交，不表示会话已启动。 */
     [[nodiscard]] domain::Result<void> switch_plugin_version(const domain::PluginId&              id,
                                                              const std::array<unsigned char, 32>& pin,
-                                                             const PluginSlots& expected, const PluginVersion& package);
+                                                             const PluginSlots& expected, const PluginVersion& package,
+                                                             PluginBinding binding = PluginBinding::Existing);
 
     /** en: On Database, records a first accepted frame once per session when history is enabled and the public
      * source matches the saved track. Otherwise succeeds without inserting. Keeps the newest 10,000 plays.
@@ -373,6 +411,28 @@ public:
     update_local_playback_options(domain::PlaybackOptionsPatch patch, domain::AggregateRevision expectedRevision,
                                   domain::SteadyTimePoint deadline, domain::CancellationView cancellation = {});
 
+    /** en: On Database, borrow a nonempty literal query and trusted public Provider context for this call.
+     * Match title (fallback display name), artist or album. Pass the previous page's next_ for the same query.
+     * Invalid text or limits outside 1–100 return InvalidArgument, missing or private scope returns Forbidden.
+     * Each page rechecks authorization. Cancellation, deadline or storage errors discard the entire page.
+     * zh_CN: 在 Database 域内仅本次调用借用非空字面关键词和可信的公共音源上下文。
+     * 匹配标题（缺失时用显示文件名）、艺术家或专辑。续查传入同一查询上页的 next_。
+     * 文本无效或页长超出 1～100 返回 InvalidArgument，缺少音源或携带账号返回 Forbidden。
+     * 每页重新检查授权，取消、超时或存储错误均丢弃整页。 */
+    [[nodiscard]] domain::Result<LocalSearchPage>
+    search_local_sources(std::string_view query, std::uint32_t limit, const domain::OperationContext& request,
+                         std::optional<domain::LocalAssetId> after = std::nullopt) const;
+
+    /** en: On Database, use a public Provider context and recheck the selected active asset in the queue
+     * transaction. Reuse its original track and source, select the fresh entry and clear the checkpoint.
+     * A stale revision returns Conflict. Missing authorization, cancellation or failure leaves the queue unchanged.
+     * zh_CN: 在 Database 域使用公共音源上下文，在队列事务中重验选中的活动资产。复用原曲目和来源，
+     * 选中新队列项并清除检查点。修订过期返回 Conflict。授权失效、取消或失败均不改变队列。 */
+    [[nodiscard]] domain::Result<LocalQueueSnapshot> play_local_source(domain::LocalAssetId            stable,
+                                                                       domain::QueueItemId             item,
+                                                                       domain::AggregateRevision       expected,
+                                                                       const domain::OperationContext& current);
+
     /** en: Read the last public source of an existing favorite for this provider on Database. Identifiers grant no access.
      * zh_CN: 在 Database 域读取现存收藏在指定音源下最新的公共来源；标识不授予访问权限。 */
     [[nodiscard]] domain::Result<LocalQueueSelection> local_favorite_source(domain::TrackId           track,
@@ -391,16 +451,19 @@ public:
      * Favorite modes reuse the existing track and recheck its latest source. List and shuffle orders are updated together; deadline/cancellation are checked before mutation and commit.
      * PlayNow also accepts a borrowed ordered tail of active assets. The entire batch commits at one revision
      * or rolls back, with the first item selected in both normal and shuffle order.
+     * Optional borrowed metadata must cover the whole batch in order. Up to 32 nonempty artists and
+     * 1024 bytes per field. Invalid inputs return InvalidArgument. Favorites retain existing tags.
      * zh_CN: 在 Database 域为 owner 的活动资产原子新建曲目、公共来源及队列项。PlayNow 选中新项并清除旧检查点；
      * Next 插在当前项后（无锚点则追加），Append 只追加。返回已提交队列；旧修订号返回 Conflict。
      * 收藏模式复用已有曲目并复核最新来源。同时维护列表及随机顺序；变更前和提交前检查截止时间及取消。
-     * PlayNow 可借用有序的后续活动资产。整批在同一修订号提交或回滚，列表和随机顺序均选中首项。 */
-    [[nodiscard]] domain::Result<LocalQueueSnapshot>
-    insert_local_playback(const LocalQueueItem& item, domain::LocalAssetId asset, domain::SourceId source,
-                          const domain::ProviderId& owner, domain::AggregateRevision expectedRevision,
-                          domain::SteadyTimePoint deadline, domain::CancellationView cancellation = {},
-                          LocalQueueInsertMode                  mode      = LocalQueueInsertMode::PlayNow,
-                          std::span<const domain::LocalAssetId> following = {});
+     * PlayNow 可借用有序的后续活动资产。整批在同一修订号提交或回滚，列表和随机顺序均选中首项。
+     * 可选的借用元数据须按顺序覆盖整批，最多 32 位非空艺术家，各字段不超过 1024 字节。
+     * 输入不合规返回 InvalidArgument。收藏保留已有标签。 */
+    [[nodiscard]] domain::Result<LocalQueueSnapshot> insert_local_playback(
+        const LocalQueueItem& item, domain::LocalAssetId asset, domain::SourceId source,
+        const domain::ProviderId& owner, domain::AggregateRevision expectedRevision, domain::SteadyTimePoint deadline,
+        domain::CancellationView cancellation = {}, LocalQueueInsertMode mode = LocalQueueInsertMode::PlayNow,
+        std::span<const domain::LocalAssetId> following = {}, std::span<const LocalTrackMetadata> metadata = {});
 
     /** en: On Database, atomically clear the local queue and checkpoint, retaining options and library data.
      * A stale revision returns Conflict. Cancellation or failure rolls back the write.

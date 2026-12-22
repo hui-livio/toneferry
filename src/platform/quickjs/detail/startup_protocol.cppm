@@ -6,7 +6,7 @@ import ToneFerry.Core.Plugin;
 export namespace tone_ferry::platform::quickjs::detail
 {
 
-inline constexpr std::uint32_t kStartupProtocolVersion{7};
+inline constexpr std::uint32_t kStartupProtocolVersion{8};
 inline constexpr std::size_t   kProviderVersionMaxBytes{64 * 1024};
 
 enum class StartupMode : std::uint32_t
@@ -19,7 +19,8 @@ enum class SessionCommand : std::uint8_t
     Shutdown = 1,
     ImportLocal,
     ResolvePlayback,
-    GetLyrics
+    GetLyrics,
+    Search
 };
 enum class ProviderEvent : std::uint8_t
 {

@@ -15,6 +15,7 @@ struct Task
     domain::OperationContext context_;
     DomainWork               work_;
     DomainCompletion         completion_;
+    bool                     replyOnDatabase_{};
     Status                   result_{};
 };
 
@@ -114,6 +115,19 @@ struct ExecutionWorkers::State
             {
                 task.result_.error().operation_ = task.context_.operationId_;
             }
+            /* en: Plugin already waits on a private reply. Settle it without the lock, then release its
+             * admission slot. Shutdown must still wait for the reply and its captures to finish.
+             * zh_CN: Plugin 已在等待专属应答。在锁外完成应答并释放捕获资源后才归还准入名额，
+             * 关停仍须等待应答结束。 */
+            if (task.replyOnDatabase_)
+            {
+                task.completion_(task.context_.operationId_, std::move(task.result_));
+                current.clear();
+                std::lock_guard lock{mutex_};
+                --lane.outstanding_;
+                --outstanding_;
+            }
+            else
             {
                 std::lock_guard lock{mutex_};
                 completed_.splice(completed_.end(), current);
@@ -161,7 +175,7 @@ Status ExecutionWorkers::run_lifecycle(WorkerDomain target, const std::function<
 }
 
 Status ExecutionWorkers::post(WorkerDomain target, domain::OperationContext context, DomainWork work,
-                              DomainCompletion completion)
+                              DomainCompletion completion, bool replyOnDatabase)
 {
     const auto index = std::to_underlying(target);
     if (index >= kPolicies.size() || !work || !completion)
@@ -174,7 +188,7 @@ Status ExecutionWorkers::post(WorkerDomain target, domain::OperationContext cont
     auto&           lane   = state_->lanes_[index];
     const auto      policy = kPolicies[index];
     std::list<Task> incoming;
-    incoming.emplace_back(target, context, std::move(work), std::move(completion));
+    incoming.emplace_back(target, context, std::move(work), std::move(completion), replyOnDatabase);
     {
         std::lock_guard lock{state_->mutex_};
         auto admitted = policy.check_admission(context, domain::SteadyTimePoint::clock::now(), lane.pending_.size(),

@@ -38,6 +38,40 @@ Result<std::optional<PluginActivation>> activation_of(sqlite3* db, const domain:
         return failure(ErrorCode::IntegrityFailure, "plugin.activation_invalid");
     return PluginActivation{key, state == "enabled"};
 }
+
+Result<void> write_activation(sqlite3* db, const domain::PluginId& id, const PluginActivation& activation)
+{
+    /* en: An activation record alone grants no storage access. Leave both slots unset on first
+         * use and never replace an installation's key, manifest or version during a toggle.
+         * zh_CN: 启停记录本身不授予存储访问权。首次写入保留空版本槽，切换时不替换原有公钥、清单或版本。 */
+    auto statement{
+        prepare(db,
+                "INSERT INTO plugins(plugin_id,pinned_signer_public_key,state,manifest_json,installed_at,updated_at) "
+                "VALUES(?1,?2,?3,'{}',?4,?4) ON CONFLICT(plugin_id) DO UPDATE SET "
+                "state=excluded.state,updated_at=excluded.updated_at",
+                "plugin.activation_write")};
+    if (!statement)
+        return std::unexpected{std::move(statement.error())};
+    auto*      row{statement->get()};
+    const auto now{
+        std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now()).time_since_epoch().count()};
+    const auto& key{activation.pinnedKey_};
+    for (const auto code :
+         {sqlite3_bind_text64(row, 1, id.value().data(), id.value().size(), SQLITE_TRANSIENT, SQLITE_UTF8),
+          sqlite3_bind_blob64(row, 2, key.data(), key.size(), SQLITE_TRANSIENT),
+          sqlite3_bind_text(row, 3, activation.enabled_ ? "enabled" : "disabled", -1, SQLITE_STATIC),
+          sqlite3_bind_int64(row, 4, now)})
+        if (code != SQLITE_OK)
+            return sqlite_failure(code, "plugin.activation_bind");
+    if (const auto code{sqlite3_step(row)}; code != SQLITE_DONE)
+        return sqlite_failure(code, "plugin.activation_write");
+    const auto saved{activation_of(db, id)};
+    if (!saved)
+        return std::unexpected{saved.error()};
+    if (*saved != activation)
+        return failure(ErrorCode::StorageFailure, "plugin.activation_unconfirmed");
+    return {};
+}
 } /* namespace */
 
 Result<std::optional<PluginActivation>> DatabaseService::load_plugin_activation(const domain::PluginId& id) const
@@ -59,36 +93,7 @@ Result<void> DatabaseService::set_plugin_activation(const domain::PluginId& id, 
             return failure(ErrorCode::Forbidden, "plugin.activation_signer_changed");
         if (*prior == activation)
             return {};
-        /* en: An activation record alone grants no storage access. Leave both slots unset on first
-         * use and never replace an installation's key, manifest or version during a toggle.
-         * zh_CN: 启停记录本身不授予存储访问权。首次写入保留空版本槽，切换时不替换原有公钥、清单或版本。 */
-        auto statement{prepare(
-            db,
-            "INSERT INTO plugins(plugin_id,pinned_signer_public_key,state,manifest_json,installed_at,updated_at) "
-            "VALUES(?1,?2,?3,'{}',?4,?4) ON CONFLICT(plugin_id) DO UPDATE SET "
-            "state=excluded.state,updated_at=excluded.updated_at",
-            "plugin.activation_write")};
-        if (!statement)
-            return std::unexpected{std::move(statement.error())};
-        auto*      row{statement->get()};
-        const auto now{
-            std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now()).time_since_epoch().count()};
-        const auto& key{activation.pinnedKey_};
-        for (const auto code :
-             {sqlite3_bind_text64(row, 1, id.value().data(), id.value().size(), SQLITE_TRANSIENT, SQLITE_UTF8),
-              sqlite3_bind_blob64(row, 2, key.data(), key.size(), SQLITE_TRANSIENT),
-              sqlite3_bind_text(row, 3, activation.enabled_ ? "enabled" : "disabled", -1, SQLITE_STATIC),
-              sqlite3_bind_int64(row, 4, now)})
-            if (code != SQLITE_OK)
-                return sqlite_failure(code, "plugin.activation_bind");
-        if (const auto code{sqlite3_step(row)}; code != SQLITE_DONE)
-            return sqlite_failure(code, "plugin.activation_write");
-        const auto saved{activation_of(db, id)};
-        if (!saved)
-            return std::unexpected{saved.error()};
-        if (*saved != activation)
-            return failure(ErrorCode::StorageFailure, "plugin.activation_unconfirmed");
-        return {};
+        return write_activation(db, id, activation);
     });
 }
 
@@ -136,11 +141,24 @@ Result<PluginSlots> DatabaseService::load_plugin_slots(const domain::PluginId&  
 
 Result<void> DatabaseService::switch_plugin_version(const domain::PluginId&              id,
                                                     const std::array<unsigned char, 32>& pin,
-                                                    const PluginSlots& expected, const PluginVersion& package)
+                                                    const PluginSlots& expected, const PluginVersion& package,
+                                                    PluginBinding binding)
 {
-    if (!valid_package(package))
+    if (!valid_package(package) || id.value().empty() || id.value().contains('\0'))
         return failure(ErrorCode::InvalidArgument, "plugin.slot_package");
     return transact(impl_->db_, TransactionMode::Write, [&](sqlite3* db) -> Result<void> {
+        if (binding == PluginBinding::FirstInstall)
+        {
+            /* en: An interrupted first install must not leave a pin or alter a pre-existing activation-only row.
+             * zh_CN: 首装中断不能遗留公钥绑定，也不能改动已有的纯启停记录。 */
+            const auto prior{activation_of(db, id)};
+            if (!prior)
+                return std::unexpected{prior.error()};
+            if (*prior || expected.active_ || expected.previous_)
+                return failure(ErrorCode::Conflict, "plugin.slot_stale");
+            if (auto bound{write_activation(db, id, {pin, true})}; !bound)
+                return bound;
+        }
         const auto current{slots_of(db, id, pin)};
         if (!current)
             return std::unexpected{current.error()};

@@ -6,6 +6,7 @@ if(TARGET toneferry_desktop_local_playback_tests)
     include(GNUInstallDirs)
     target_sources(toneferry_tests PRIVATE local_provider_package.cpp)
     set_property(SOURCE local_provider_package.cpp TARGET_DIRECTORY toneferry_tests APPEND PROPERTY COMPILE_DEFINITIONS
+        "TONE_FERRY_WORKER=\"$<TARGET_FILE:toneferry_quickjs_startup_worker>\""
         "TONE_FERRY_TEST_BINDIR=\"${CMAKE_INSTALL_FULL_BINDIR}\""
         "TONE_FERRY_TEST_DATADIR=\"${CMAKE_INSTALL_FULL_DATADIR}\"")
     target_link_libraries(toneferry_tests PRIVATE toneferry_desktop_provider toneferry::quickjs_adapter toneferry_arch_local_file_host
@@ -20,6 +21,22 @@ if(TARGET toneferry_desktop_local_playback_tests)
         "$<TARGET_PROPERTY:toneferry_desktop,BINARY_DIR>" "$<CONFIG>" "${CMAKE_INSTALL_BINDIR}")
     set(signed_desktop "$<BOOL:${TONEFERRY_LOCAL_PROVIDER_ARCHIVE}>")
     find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND AND TARGET toneferry_stage_local_provider)
+        add_test(NAME toneferry.desktop.installed_provider_invalid_signature COMMAND ${stage_desktop}
+            "$<TARGET_FILE:toneferry_desktop_local_playback_tests>" "${signed_desktop}"
+            --invalid-signature "${Python3_EXECUTABLE}")
+        set_tests_properties(toneferry.desktop.installed_provider_invalid_signature PROPERTIES
+            TIMEOUT 30 RESOURCE_LOCK desktop_install)
+        if(TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY STREQUAL "197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61")
+            add_test(NAME toneferry.desktop.installed_provider_slots COMMAND ${stage_desktop}
+                "${Python3_EXECUTABLE}" "${signed_desktop}" --provider-slots
+                "${CMAKE_CURRENT_SOURCE_DIR}/installed_provider_slots.py")
+            set_tests_properties(toneferry.desktop.installed_provider_slots PROPERTIES
+                TIMEOUT 60 RESOURCE_LOCK desktop_install)
+        endif()
+        add_test(NAME toneferry.local_media.distribution COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/local_provider_distribution.py" "$<TARGET_FILE:toneferry_stage_local_provider>")
+    endif()
     if(Python3_Interpreter_FOUND AND TARGET toneferry_arch_instance_bus)
         set(open_test "${CMAKE_CURRENT_SOURCE_DIR}/desktop_open.py" "${PROJECT_SOURCE_DIR}/assets/audio/sample.flac")
         add_test(NAME toneferry.desktop.installed_open COMMAND ${stage_desktop}

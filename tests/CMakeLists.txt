@@ -30,6 +30,10 @@ add_test(NAME toneferry.core.host COMMAND toneferry_core_test_host)
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+        add_test(NAME toneferry.architecture.t10_reports COMMAND "${Python3_EXECUTABLE}" -B
+                 "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_t10_reports.py")
+        add_test(NAME toneferry.architecture.pipewire_route COMMAND "${Python3_EXECUTABLE}" -B
+                 "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_pipewire_route.py")
         add_test(NAME toneferry.architecture.audio_dataset COMMAND "${Python3_EXECUTABLE}" -B
                  "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_audio_dataset.py")
     endif()
@@ -44,6 +48,8 @@ if(Python3_Interpreter_FOUND)
              "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_module_layout.py")
     add_test(NAME toneferry.architecture.playback_comments COMMAND "${Python3_EXECUTABLE}"
              "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_playback_comments.py")
+    add_test(NAME toneferry.local_media.authorized_sources COMMAND "${Python3_EXECUTABLE}"
+             "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_authorized_local_sources.py")
     add_test(NAME toneferry.DB-06.storage_schema COMMAND "${Python3_EXECUTABLE}"
              "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_plugin_storage_schema.py")
     add_test(NAME toneferry.DB-15.schema COMMAND "${Python3_EXECUTABLE}"

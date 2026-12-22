@@ -27,6 +27,25 @@ done
     exit 1
 }
 
+# Exercise the installed association, including builds with a custom CMAKE_INSTALL_DATADIR.
+mapfile -d '' -t entries < <(find "$root/stage" -type f -path '*/applications/io.github.hui_livio.ToneFerry.desktop' -print0)
+[[ ${#entries[@]} == 1 ]] || { echo "Expected one installed ToneFerry desktop entry" >&2; exit 1; }
+declare -A required=([Type]=Application [Exec]='toneferry %U' [TryExec]=toneferry [MimeType]='audio/flac;')
+section=
+while IFS= read -r line || [[ -n $line ]]; do
+    if [[ $line == \[*\] ]]; then
+        section=$line
+    elif [[ $section == '[Desktop Entry]' && $line =~ ^(Type|Exec|TryExec|MimeType)= ]]; then
+        key=${line%%=*}
+        [[ $line == "$key=${required[$key]-}" && -v required[$key] ]] || {
+            echo "Invalid or duplicate desktop entry field: $key" >&2
+            exit 1
+        }
+        unset 'required[$key]'
+    fi
+done < "${entries[0]}"
+[[ ${#required[@]} == 0 ]] || { echo "Missing desktop entry fields: ${!required[*]}" >&2; exit 1; }
+
 # A missing package in a signed installation must fail even if a build-tree copy still exists.
 mapfile -d '' -t archives < <(find "$root/stage" -name local-provider.zip -print0)
 [[ ${#archives[@]} == "$signed" ]] || { echo "Unexpected installed provider count" >&2; exit 1; }
@@ -36,9 +55,35 @@ if [[ $signed == 1 ]]; then
     source_dir=${version_dir%/*}
     [[ -f $package && ! -L $package && $source_dir == */toneferry/plugins/local-file &&
        $(readlink -- "$source_dir/distributed") == "${version_dir##*/}" ]]
+    if [[ ${1-} == --provider-slots ]]; then
+        "$runner" -B "$2" "$bin/toneferry" "$package"
+        exit 0
+    fi
     if [[ ${1-} == --remove-provider ]]; then
         shift
         rm -- "$package"
+        signed=0
+    elif [[ ${1-} == --invalid-signature ]]; then
+        shift
+        # Keep a readable archive and change only the signature in the private install.
+        "$1" - "$package" <<'PYTHON'
+import json
+import sys
+import zipfile
+
+path = sys.argv[1]
+with zipfile.ZipFile(path) as archive:
+    files = [(entry, archive.read(entry)) for entry in archive.infolist()]
+with zipfile.ZipFile(path, "w") as archive:
+    for entry, content in files:
+        if entry.filename == "signature.json":
+            record = json.loads(content)
+            signature = record["signature"]
+            record["signature"] = ("A" if signature[0] != "A" else "B") + signature[1:]
+            content = json.dumps(record, separators=(",", ":")).encode()
+        archive.writestr(entry, content)
+PYTHON
+        shift
         signed=0
     fi
 fi

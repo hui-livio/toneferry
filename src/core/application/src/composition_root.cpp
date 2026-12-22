@@ -142,6 +142,11 @@ Status CompositionRoot::post(WorkerDomain target, domain::OperationContext conte
     return workers_.post(target, std::move(context), std::move(work), std::move(completion));
 }
 
+Status CompositionRoot::post_database_reply(domain::OperationContext context, DomainWork work, DomainCompletion reply)
+{
+    return workers_.post(WorkerDomain::Database, std::move(context), std::move(work), std::move(reply), true);
+}
+
 Status CompositionRoot::post_audio(domain::OperationContext context, AudioWork work, DomainCompletion completion)
 {
     if (!work)

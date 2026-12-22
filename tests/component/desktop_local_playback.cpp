@@ -57,6 +57,7 @@
 #include <FluentQt/components/layout/Divider.h>
 #include <FluentQt/components/layout/SettingGroup.h>
 #include <FluentQt/components/status_info/ToolTip.h>
+#include <FluentQt/components/textfields/AutoSuggestBox.h>
 #include <FluentQt/components/textfields/Label.h>
 #include <cerrno>
 #include <csignal>
@@ -1346,7 +1347,7 @@ TEST_CASE("RAL-QUEUE-03 and RAL-QUEUE-04 retain queue intent and shuffle order",
         const auto inserted{ranks()};
         REQUIRE(inserted.size() == 4);
         const auto nextId{session.queue()[2].id_};
-        CHECK(session.queue()[2].title_ == "D");
+        CHECK(session.queue()[2].title_ == "Aria");
         CHECK(inserted[1] == 0);
         CHECK(inserted[2] == 1);
         /* en: Append may land anywhere after B, including before D. Preserve the actual permutation.
@@ -1674,6 +1675,75 @@ TEST_CASE("external media commands update both playback views through one UI pum
     QTest::qWait(30);
     CHECK(deliveries == closed);
     CHECK(shell.shutdown());
+}
+
+TEST_CASE("B2 imports FLAC tags for the first selection, batch tail and queued files",
+          "[desktop-queue-navigation][local-metadata]")
+{
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    std::ifstream         sample{TONE_FERRY_SAMPLE, std::ios::binary};
+    const std::string     bytes{std::istreambuf_iterator<char>{sample}, {}};
+    constexpr std::size_t kStreamInfoEnd{4 + 4 + 34};
+    REQUIRE(bytes.size() > kStreamInfoEnd);
+    REQUIRE(bytes[4] == 0);
+    /* en: Insert Vorbis comments after STREAMINFO while retaining the bundled file's audio frames.
+     * zh_CN: 在 STREAMINFO 后插入 Vorbis 注释，保持随包文件的音频帧不变。 */
+    const auto tagged{[&](std::string name, const std::vector<std::string>& fields) {
+        std::string block;
+        const auto  append{[&](std::size_t value) {
+            for (unsigned shift{}; shift < 32; shift += 8)
+                block.push_back(static_cast<char>((value >> shift) & 0xff));
+        }};
+        append(0);
+        append(fields.size());
+        for (const auto& field : fields)
+        {
+            append(field.size());
+            block += field;
+        }
+        const auto    path{directory / name};
+        std::ofstream file{path, std::ios::binary};
+        file << bytes.substr(0, kStreamInfoEnd);
+        file.put(4);
+        for (const auto shift : {16, 8, 0})
+            file.put(static_cast<char>((block.size() >> shift) & 0xff));
+        file << block << bytes.substr(kStreamInfoEnd);
+        file.close();
+        REQUIRE(file);
+        return path;
+    }};
+    const auto first{tagged("first.flac", {"TITLE=首曲", "ARTIST=甲", "ARTIST=乙", "ALBUM=甲乙集", "LYRICS=hidden"})};
+    const auto second{tagged("second.flac", {"TITLE=" + std::string(1025, 'x'), "ALBUM=第二张", "ARTIST=\xff"})};
+    std::vector<std::string> fields{"TITLE=追加项", "ALBUM=   "};
+    for (int i{}; i < 33; ++i)
+        fields.push_back("ARTIST=artist" + std::to_string(i));
+    const auto                third{tagged("third.flac", fields)};
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    output->manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    REQUIRE(session.start());
+    REQUIRE(session.open_file(first, "first.flac", arch::LocalFileLifetime::UserSelection, std::nullopt, {second}));
+    REQUIRE(wait_for(
+        [&] { return session.poll().state_ == arch::LocalPlaybackState::Playing && session.queue().size() == 2; }));
+    REQUIRE(session.queue_file(third, "third.flac", tone_ferry::core::application::QueueInsertion::Append));
+    REQUIRE(wait_for([&] { return !session.poll().queue_.pending_ && session.queue().size() == 3; }));
+    const auto db{open_queue_probe(directory)};
+    CHECK(has_queue_row(db.get(),
+                        "SELECT 1 FROM tracks t JOIN track_artists a USING(track_id) "
+                        "JOIN track_artists b USING(track_id) WHERE t.title='首曲' AND t.album_title='甲乙集' "
+                        "AND a.artist_index=0 AND a.display_name='甲' AND b.artist_index=1 AND b.display_name='乙'"));
+    CHECK(has_queue_row(db.get(),
+                        "SELECT 1 FROM tracks LEFT JOIN track_artists USING(track_id) WHERE title='second.flac' "
+                        "AND album_title='第二张' AND artist_index IS NULL"));
+    CHECK(has_queue_row(db.get(), "SELECT 1 FROM tracks JOIN track_artists USING(track_id) WHERE title='追加项' "
+                                  "AND album_title IS NULL GROUP BY track_id HAVING count(*)=32"));
+    REQUIRE(session.shutdown());
 }
 
 TEST_CASE("RAL-RACE-10 desktop serializes explicit open batches across first-frame commits",
@@ -5545,7 +5615,7 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
     auto* suggestions{search->property("suggestionModel").value<QAbstractItemModel*>()};
     REQUIRE(suggestions);
     QTest::keyClicks(search, "original");
-    REQUIRE(suggestions->rowCount() > 0);
+    REQUIRE(wait_for([&] { return suggestions->rowCount() > 0; }));
     const auto hasFavorite{[&] {
         for (int i{}; i < suggestions->rowCount(); ++i)
             if (suggestions->index(i, 0).data().toString().contains(QStringLiteral("Favorites")))
@@ -6623,7 +6693,7 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
     QTest::keyClicks(search, "sample");
     auto* results{search->property("suggestionModel").value<QAbstractItemModel*>()};
     REQUIRE(results);
-    REQUIRE(results->rowCount() == 1);
+    REQUIRE(wait_for([&] { return results->rowCount() == 1; }));
     CHECK(results->index(0, 0).data().toString().contains(QStringLiteral("sample.flac")));
     CHECK(device.starts_ == 0);
     QTest::keyClick(search, Qt::Key_Down);
@@ -6633,6 +6703,329 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
     caption(QStringLiteral("Close"))->click();
     REQUIRE(wait_for([&] { return !window->isVisible(); }));
     REQUIRE(shell.shutdown());
+}
+
+std::vector<std::byte> signed_search_provider(const fixture::FixtureKey& key)
+{
+    std::ifstream     provider{TONE_FERRY_PROVIDER, std::ios::binary};
+    const std::string code{std::istreambuf_iterator<char>{provider}, {}};
+    return fixture::archive_bytes(fixture::sign_search_files(key, {
+                                                                      {"index.js", code}
+    }));
+}
+
+TEST_CASE("B3 submitted search selects only the authorized original source after restart",
+          "[desktop-queue-navigation][local-search]")
+{
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    const std::filesystem::path profile{directory.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(profile)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    {
+        arch::LocalPlaybackSession seed{TONE_FERRY_WORKER, signed_search_provider(key), key.publicKey_,
+                                        std::make_unique<RecordingOutput>(), profile};
+        REQUIRE(seed.start());
+        REQUIRE(
+            seed.queue_file(TONE_FERRY_SAMPLE, "hidden.flac", tone_ferry::core::application::QueueInsertion::Append));
+        REQUIRE(wait_for([&] { return !seed.poll().queue_.pending_ && seed.queue().size() == 1; }));
+        REQUIRE(seed.remove_queued(seed.queue().front().id_));
+        REQUIRE(wait_for([&] { return !seed.poll().queue_.pending_ && seed.queue().empty(); }));
+        REQUIRE(seed.shutdown());
+    }
+    auto  output{std::make_unique<RecordingOutput>()};
+    auto& device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_search_provider(key), key.publicKey_,
+                                       std::move(output), profile};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* search{window->findChild<QLineEdit*>("desktopSearch")};
+    REQUIRE(search);
+    auto* model{search->property("suggestionModel").value<QAbstractItemModel*>()};
+    REQUIRE(model);
+    window->activateWindow();
+    search->setFocus();
+    REQUIRE(wait_for([&] { return search->hasFocus(); }));
+    QTest::keyClicks(search, "hidden");
+    QTest::qWait(300);
+    CHECK(model->rowCount() == 0);
+    CHECK_FALSE(search->property("asyncSuggestionsEnabled").toBool());
+    QTest::keyClick(search, Qt::Key_Return);
+    REQUIRE(wait_for([&] { return model->rowCount() == 1 && search->property("isSuggestionListOpen").toBool(); }));
+    CHECK(model->index(0, 0).data().toString().contains("hidden.flac"));
+    CHECK_FALSE(model->index(0, 0).data().toString().contains('/'));
+    CHECK(device.starts_ == 0);
+    const auto previous{model->index(0, 0).data(Qt::UserRole).toString().toStdString()};
+    SECTION("activation inserts a fresh item and starts playback")
+    {
+        QTest::keyClick(search, Qt::Key_Down);
+        QTest::keyClick(search, Qt::Key_Return);
+        REQUIRE(wait_for([&] { return device.starts_ == 1 && session.queue().size() == 1; }));
+        CHECK(session.queue()[0].title_ == "hidden.flac");
+        const auto db{open_queue_probe(profile)};
+        CHECK(has_queue_row(db.get(), "SELECT count(*) FROM track_sources HAVING count(*)=1"));
+    }
+    SECTION("authorization revoked after search")
+    {
+        const auto db{open_queue_probe(profile)};
+        REQUIRE(sqlite3_exec(db.get(), "UPDATE local_assets SET authorization_state='revoked_pending'", nullptr,
+                             nullptr, nullptr) == SQLITE_OK);
+        QTest::keyClick(search, Qt::Key_Down);
+        QTest::keyClick(search, Qt::Key_Return);
+        auto* status{window->findChild<QLabel*>("queueStatus")};
+        REQUIRE(status);
+        REQUIRE(wait_for([&] { return !status->text().isEmpty(); }));
+        CHECK(status->text() == QStringLiteral("The saved source is unavailable. Choose the file again."));
+        CHECK(device.starts_ == 0);
+        CHECK(session.queue().empty());
+    }
+    SECTION("Escape invalidates the issued selection without replaying it")
+    {
+        QTest::keyClick(search, Qt::Key_Escape);
+        CHECK_FALSE(search->property("isSuggestionListOpen").toBool());
+        CHECK(model->rowCount() == 0);
+        CHECK_FALSE(session.play_search_result(previous));
+        CHECK(device.starts_ == 0);
+    }
+    SECTION("an empty search never reoffers the old result")
+    {
+        search->selectAll();
+        QTest::keyClicks(search, "nothing");
+        CHECK(model->rowCount() == 0);
+        QTest::keyClick(search, Qt::Key_Return);
+        REQUIRE(wait_for([&] {
+            return search->property("isSuggestionListOpen").toBool() && search->property("loadState").toInt() == 2;
+        }));
+        CHECK(model->rowCount() == 0);
+        CHECK_FALSE(session.play_search_result(previous));
+        QTest::keyClick(search, Qt::Key_Escape);
+        CHECK_FALSE(search->property("isSuggestionListOpen").toBool());
+        CHECK(device.starts_ == 0);
+    }
+    REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("B3 a legacy provider keeps playback available after rejecting a submitted query",
+          "[desktop-queue-navigation][local-search]")
+{
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    const std::filesystem::path profile{directory.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(profile)};
+    REQUIRE(lock);
+    const fixture::FixtureKey  key{1};
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
+                                       std::make_unique<RecordingOutput>(), profile};
+    REQUIRE(session.start());
+    std::optional<domain::Result<arch::LocalSearchPage>> result;
+    REQUIRE(session.search_local("sample", false, [&](auto page) noexcept { result.emplace(std::move(page)); }));
+    REQUIRE(wait_for([&] {
+        static_cast<void>(session.poll());
+        return result.has_value();
+    }));
+    REQUIRE_FALSE(*result);
+    CHECK(result->error().code_ == domain::ErrorCode::Unsupported);
+    REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "sample.flac"));
+    REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Playing; }));
+    REQUIRE(session.shutdown());
+}
+
+TEST_CASE("B3 Fluent search actions load more and retry from the keyboard",
+          "[desktop-queue-navigation][local-search][search-actions]")
+{
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    const std::filesystem::path profile{directory.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(profile)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    {
+        arch::LocalPlaybackSession seed{TONE_FERRY_WORKER, signed_search_provider(key), key.publicKey_,
+                                        std::make_unique<RecordingOutput>(), profile};
+        REQUIRE(seed.start());
+        REQUIRE(seed.open_file(TONE_FERRY_SAMPLE, "sample.flac", arch::LocalFileLifetime::UserSelection, {},
+                               std::vector<std::filesystem::path>(20, TONE_FERRY_SAMPLE)));
+        REQUIRE(wait_for([&] { return !seed.poll().queue_.pending_ && seed.queue().size() == 21; }));
+        REQUIRE(seed.stop());
+        REQUIRE(wait_for([&] { return seed.poll().state_ == arch::LocalPlaybackState::Stopped; }));
+        REQUIRE(seed.shutdown());
+    }
+    auto  output{std::make_unique<RecordingOutput>()};
+    auto& device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_search_provider(key), key.publicKey_,
+                                       std::move(output), profile};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* search{window->findChild<fluent::textfields::AutoSuggestBox*>("desktopSearch")};
+    REQUIRE(search);
+    auto* model{search->suggestionModel()};
+    REQUIRE(model);
+    const auto starts{device.starts_.load()};
+    const auto db{open_queue_probe(profile)};
+    REQUIRE(sqlite3_exec(db.get(), "UPDATE tracks SET album_title='needle'", nullptr, nullptr, nullptr) == SQLITE_OK);
+    window->activateWindow();
+    search->setFocus();
+    REQUIRE(wait_for([&] { return search->hasFocus(); }));
+    QSignalSpy requests{search, &fluent::textfields::AutoSuggestBox::suggestionsRequested};
+    QSignalSpy cancelled{search, &fluent::textfields::AutoSuggestBox::suggestionRequestCanceled};
+    using State = fluent::textfields::AutoSuggestBox::LoadState;
+    const auto activate{[&](const QString& action) {
+        if (search->hasFocus())
+            QTest::keyClick(search, Qt::Key_Tab);
+        auto* button{qobject_cast<fluent::basicinput::Button*>(QApplication::focusWidget())};
+        REQUIRE(button);
+        REQUIRE(button->text() == action);
+        REQUIRE(button->isVisible());
+        REQUIRE(button->isEnabled());
+        QTest::keyClick(button, Qt::Key_Space);
+    }};
+    const auto transientFailure{[&](bool fail) {
+        /* en: An invalid display label makes the real Host reject one page. Restore the data before
+         * retrying without changing the search term, source ordering or authorization.
+         * zh_CN: 非法显示标题使真实宿主拒绝该页。重试前恢复数据，不改关键词、来源顺序或授权。 */
+        const auto* sql{
+            fail ? "UPDATE tracks SET title='';UPDATE local_assets SET display_name=''"
+                 : "UPDATE tracks SET title='sample.flac';UPDATE local_assets SET display_name='sample.flac'"};
+        REQUIRE(sqlite3_exec(db.get(), sql, nullptr, nullptr, nullptr) == SQLITE_OK);
+    }};
+    enum class Scenario
+    {
+        FirstFailure,
+        MoreFailure,
+        MoreCancelled,
+        Success
+    };
+    const auto scenario{
+        GENERATE(Scenario::FirstFailure, Scenario::MoreFailure, Scenario::MoreCancelled, Scenario::Success)};
+    CAPTURE(static_cast<int>(scenario));
+    if (scenario == Scenario::FirstFailure)
+        transientFailure(true);
+    QTest::keyClicks(search, "needle");
+    QTest::keyClick(search, Qt::Key_Return);
+    if (scenario == Scenario::FirstFailure)
+    {
+        REQUIRE(wait_for([&] { return search->loadState() == State::Failed; }));
+        CHECK(model->rowCount() == 0);
+        transientFailure(false);
+        activate(search->retryText());
+    }
+    REQUIRE(wait_for([&] { return search->loadState() == State::Ready && search->isSuggestionListOpen(); }));
+    REQUIRE(model->rowCount() == 20);
+    CHECK(search->hasMoreSuggestions());
+    REQUIRE(requests.count() == (scenario == Scenario::FirstFailure ? 2 : 1));
+    CHECK_FALSE(requests.back()[2].toBool());
+    const auto first{model->index(0, 0).data(Qt::UserRole)};
+    if (scenario == Scenario::MoreFailure)
+        transientFailure(true);
+    activate(search->loadMoreText());
+    REQUIRE(requests.back()[2].toBool());
+    if (scenario == Scenario::MoreCancelled)
+    {
+        REQUIRE(search->loadState() == State::Loading);
+        REQUIRE(search->hasFocus());
+        QTest::keyClick(search, Qt::Key_Escape);
+        REQUIRE(cancelled.count() == 1);
+        CHECK(cancelled.front()[0] == requests.back()[1]);
+        CHECK_FALSE(search->isSuggestionListOpen());
+        CHECK(search->hasFocus());
+        CHECK(model->rowCount() == 0);
+        CHECK_FALSE(session.play_search_result(first.toString().toStdString()));
+        search->selectAll();
+        QTest::keyClicks(search, "other");
+        QTest::keyClick(search, Qt::Key_Return);
+        REQUIRE(wait_for([&] { return search->loadState() == State::Ready && search->isSuggestionListOpen(); }));
+        CHECK_FALSE(requests.back()[2].toBool());
+        CHECK(model->rowCount() == 0);
+    }
+    else
+    {
+        if (scenario == Scenario::MoreFailure)
+        {
+            REQUIRE(wait_for([&] { return search->loadState() == State::Failed; }));
+            CHECK(model->rowCount() == 20);
+            CHECK(model->index(0, 0).data(Qt::UserRole) == first);
+            transientFailure(false);
+            activate(search->retryText());
+            CHECK(requests.back()[2].toBool());
+        }
+        REQUIRE(wait_for([&] { return search->loadState() == State::Ready && model->rowCount() == 21; }));
+        CHECK(search->hasFocus());
+        CHECK(search->text() == QStringLiteral("needle"));
+        CHECK(search->isSuggestionListOpen());
+        CHECK_FALSE(search->hasMoreSuggestions());
+        CHECK(model->index(0, 0).data(Qt::UserRole) == first);
+        CHECK(model->index(20, 0).data(Qt::UserRole) != first);
+    }
+    CHECK(device.starts_ == starts);
+    if (scenario == Scenario::Success)
+    {
+        for (int row{}; row < model->rowCount(); ++row)
+            QTest::keyClick(search, Qt::Key_Down);
+        REQUIRE(search->text() == model->index(20, 0).data().toString());
+        QTest::keyClick(search, Qt::Key_Return);
+        REQUIRE(wait_for([&] { return session.queue().size() == 22 && device.starts_ == starts + 1; }));
+        CHECK(requests.count() == 2);
+    }
+    REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("B3 newer requests replace pending queries and paginate current results",
+          "[desktop-queue-navigation][local-search]")
+{
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    const std::filesystem::path profile{directory.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(profile)};
+    REQUIRE(lock);
+    const fixture::FixtureKey  key{1};
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_search_provider(key), key.publicKey_,
+                                       std::make_unique<RecordingOutput>(), profile};
+    REQUIRE(session.start());
+    REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "sample.flac", arch::LocalFileLifetime::UserSelection, {},
+                              std::vector<std::filesystem::path>(20, TONE_FERRY_SAMPLE)));
+    REQUIRE(wait_for([&] { return !session.poll().queue_.pending_ && session.queue().size() == 21; }));
+    REQUIRE(session.stop());
+    REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Stopped; }));
+    using Result = domain::Result<arch::LocalSearchPage>;
+    std::optional<Result> cancelled;
+    std::optional<Result> page;
+    const auto            receive{[&](Result value) noexcept { page.emplace(std::move(value)); }};
+    REQUIRE(session.search_local("absent", false, [&](Result value) noexcept { cancelled.emplace(std::move(value)); }));
+    REQUIRE(session.search_local("sample", false, receive));
+    REQUIRE(wait_for([&] {
+        static_cast<void>(session.poll());
+        return cancelled && page;
+    }));
+    REQUIRE_FALSE(*cancelled);
+    CHECK(cancelled->error().code_ == domain::ErrorCode::Cancelled);
+    REQUIRE(*page);
+    REQUIRE((*page)->rows_.size() == 20);
+    REQUIRE((*page)->more_);
+    const auto first{(*page)->rows_[0].key_};
+    CHECK_FALSE(session.search_local("other", true, receive));
+    page.reset();
+    REQUIRE(session.search_local("sample", true, receive));
+    REQUIRE(wait_for([&] {
+        static_cast<void>(session.poll());
+        return page.has_value();
+    }));
+    REQUIRE(*page);
+    REQUIRE((*page)->rows_.size() == 1);
+    CHECK_FALSE((*page)->more_);
+    CHECK_FALSE(session.search_local("sample", true, receive));
+    session.cancel_local_search();
+    CHECK_FALSE(session.play_search_result(first));
+    CHECK_FALSE(session.play_search_result((*page)->rows_[0].key_));
+    REQUIRE(session.shutdown());
 }
 
 TEST_CASE("desktop search refreshes unchanged input and selects distinct same-name queue items", "[desktop-settings]")
@@ -6739,7 +7132,7 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
         REQUIRE(QTest::qWaitForWindowFocused(window));
         REQUIRE(wait_for([&] { return list->count() == i && add->isEnabled(); }));
         CHECK(search->text() == QStringLiteral("SAME"));
-        REQUIRE(suggestions().size() == i);
+        REQUIRE(wait_for([&] { return suggestions().size() == i; }));
     }
     CHECK(suggestions().first() != suggestions().last());
     CHECK(device.starts_ == 0);
@@ -6750,6 +7143,7 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
     REQUIRE(wait_for([&] { return search->hasFocus(); }));
     search->selectAll();
     QTest::keyClicks(search, "SaMe");
+    REQUIRE(wait_for([&] { return model->rowCount() == 2; }));
     QTest::keyClick(search, Qt::Key_Down);
     REQUIRE(search->property("isSuggestionListOpen").toBool());
     if (chinese)
@@ -6802,6 +7196,7 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
         CHECK(search->text() == QStringLiteral("SaMe"));
         search->setFocus();
         QTest::keyClick(search, Qt::Key_Backspace);
+        REQUIRE(wait_for([&] { return model->rowCount() == 1; }));
         QTest::keyClick(search, Qt::Key_Down);
         CHECK(search->property("isSuggestionListOpen").toBool());
         CHECK(model->rowCount() == 1);
@@ -6821,6 +7216,7 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
         SECTION("Chinese composition replaces a suggestion preview without activating a result")
         {
             QTest::keyClicks(search, "same");
+            REQUIRE(wait_for([&] { return model->rowCount() >= 2; }));
             QTest::keyClick(search, Qt::Key_Down);
             REQUIRE(search->property("isSuggestionListOpen").toBool());
             QInputMethodEvent preedit{QStringLiteral("yin"), {}};
@@ -6856,6 +7252,7 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
         {
             search->selectAll();
             QTest::keyClicks(search, "same");
+            REQUIRE(wait_for([&] { return model->rowCount() >= 2; }));
             list->setCurrentRow(0);
             remove->click();
             QTest::keyClick(search, Qt::Key_Down);
@@ -6871,6 +7268,7 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
         {
             search->selectAll();
             QTest::keyClicks(search, "same");
+            REQUIRE(wait_for([&] { return model->rowCount() >= 2; }));
             list->setCurrentRow(0);
             remove->click();
             QTest::keyClick(search, Qt::Key_Down);
@@ -6887,6 +7285,7 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
         {
             search->selectAll();
             QTest::keyClicks(search, "same");
+            REQUIRE(wait_for([&] { return model->rowCount() >= 2; }));
             list->setCurrentRow(1);
             remove->click();
             QTest::keyClick(search, Qt::Key_Down);
@@ -6906,6 +7305,7 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
                 REQUIRE(wait_for([&] { return search->hasFocus(); }));
                 search->selectAll();
                 QTest::keyClicks(search, "same");
+                REQUIRE(wait_for([&] { return model->rowCount() >= 2; }));
                 for (int i{}; i <= row; ++i)
                     QTest::keyClick(search, Qt::Key_Down);
                 if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_SEARCH_CAPTURE")}; !path.isEmpty())
@@ -6932,6 +7332,7 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
             search->setFocus();
             search->selectAll();
             QTest::keyClicks(search, "same");
+            REQUIRE(wait_for([&] { return model->rowCount() >= 2; }));
             list->setCurrentRow(1);
             remove->click();
             REQUIRE(wait_for([&] { return list->count() == 1; }));
@@ -7919,13 +8320,29 @@ TEST_CASE("desktop settings categories expose keyboard focus and accessible sele
 TEST_CASE("desktop output settings distinguish startup failure, interrupted playback and closed output",
           "[desktop-settings][desktop-startup-ux]")
 {
-    const bool noDevice{GENERATE(false, true)};
-    CAPTURE(noDevice);
+    enum class Route
+    {
+        Named,
+        Unnamed,
+        Whitespace,
+        Missing
+    };
+    const auto route{GENERATE(Route::Named, Route::Unnamed, Route::Whitespace, Route::Missing)};
+    const bool noDevice{route == Route::Missing};
+    const auto server{qgetenv("PULSE_SERVER")};
+    const auto fallback{server == "unix:/mnt/wslg/PulseServer" || server == "/mnt/wslg/PulseServer"
+                            ? QStringLiteral("default")
+                            : QStringLiteral("None")};
+    const auto label{route == Route::Named ? QStringLiteral("<Private headphones>") : fallback};
+    CAPTURE(label.toStdString(), noDevice, route);
     const QTemporaryDir directory;
     REQUIRE(directory.isValid());
     const fixture::FixtureKey key{1};
     auto                      output{std::make_unique<RecordingOutput>()};
-    output->deviceName_ = "<Private headphones>";
+    if (route == Route::Named)
+        output->deviceName_ = "<Private headphones>";
+    else if (route == Route::Whitespace)
+        output->deviceName_ = " \t ";
     auto*                                recording{output.get()};
     std::unique_ptr<audio::IAudioOutput> device;
     if (noDevice)
@@ -8017,7 +8434,8 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
     {
         REQUIRE(started.error().code_ == domain::ErrorCode::AudioDeviceUnavailable);
         CHECK_FALSE(sample->isEnabled());
-        CHECK(name->text() == QStringLiteral("Could not open the default output"));
+        CHECK(name->text() == fallback);
+        CHECK(details->text().contains(QStringLiteral("Could not open the default output")));
         CHECK(details->text().contains(QStringLiteral("restart ToneFerry")));
         CHECK_FALSE(guidance->isVisible());
         checkSummary(QStringLiteral("Audio output: Unavailable at startup"));
@@ -8025,7 +8443,7 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
     }
 
     REQUIRE(name->textFormat() == Qt::PlainText);
-    CHECK(name->text() == QStringLiteral("Opened output: <Private headphones>"));
+    CHECK(name->text() == QStringLiteral("Opened output: %1").arg(label));
     CHECK(details->text().contains(QStringLiteral("Hz")));
     checkSummary(QStringLiteral("Audio output: Opened"));
     /* en: Warning and output SVGs share a slot. Verify the icon changes without moving its neighbors.
@@ -8043,7 +8461,7 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
     }));
     checkSummary(QStringLiteral("Audio output: Interrupted"));
     devices->click();
-    CHECK(name->text() == QStringLiteral("Last output: <Private headphones>"));
+    CHECK(name->text() == QStringLiteral("Last output: %1").arg(label));
     CHECK(details->text().contains(QStringLiteral("interrupted")));
     CHECK(guidance->text().contains(QStringLiteral("Restart ToneFerry")));
     CHECK_FALSE(details->text().contains(QStringLiteral("Hz")));
@@ -8100,7 +8518,7 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
         return recording->frames_ > 0 && devices->minimumSizeHint().width() == deviceWidth &&
                devices->icon().cacheKey() != warningIcon;
     }));
-    CHECK(name->text() == QStringLiteral("Opened output: <Private headphones>"));
+    CHECK(name->text() == QStringLiteral("Opened output: %1").arg(label));
     CHECK(details->text().contains(QStringLiteral("Hz")));
     checkSummary(QStringLiteral("Audio output: Opened"));
     const auto recoveredIcon{devices->icon().cacheKey()};

@@ -329,6 +329,15 @@ public:
     [[nodiscard]] domain::Result<ByteStream> open_stream(const PlaybackRef&              playbackRef,
                                                          const domain::OperationContext& context);
 
+    /** en: On Plugin, let a trusted importer borrow a dedicated stream synchronously. Never expose this
+     * callback to JS or retain the stream. Publish its output only on success after authorization and
+     * cancellation are rechecked. Reader exceptions propagate to the caller.
+     * zh_CN: 在 Plugin 域由可信导入器同步借用独立流。不得向 JS 暴露此回调或保存流。
+     * 仅在复核授权和取消状态成功后发布结果，读取器异常由调用者处理。 */
+    [[nodiscard]] domain::Result<void> inspect_metadata(const AssetRef&                                 assetRef,
+                                                        const domain::OperationContext&                 context,
+                                                        const std::function<void(audio::IByteStream&)>& reader);
+
     /** en: Trusted host only, on Plugin (never Audio). Reads lyrics using an asset reference in the same operation;
      * requires no playback reference and does not start or change playback. Cancellation, expiry and revocation
      * are rechecked before delivering text. Reader exceptions propagate to the trusted caller.

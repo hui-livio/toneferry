@@ -21,6 +21,15 @@ struct FlacPosition
     std::function<void(std::uint32_t)> onDuration_{};
 };
 
+/** en: Owned import fields. Empty values mean no usable tag. Artist order follows the demuxer.
+ * zh_CN: 导入字段自有数据，空值表示标签不可用，艺术家沿用解复用器顺序。 */
+struct LocalFlacMetadata
+{
+    std::string              title_{};
+    std::vector<std::string> artists_{};
+    std::string              album_{};
+};
+
 /* en: Match the conventional implementation unit that includes the FFmpeg C headers.
  * zh_CN: 与包含 FFmpeg C 头文件的传统实现单元使用相同链接方式。
  */
@@ -36,6 +45,14 @@ extern "C++"
     [[nodiscard]] core::audio::Status decode_local_flac(
         core::audio::IByteStream& stream, const core::domain::CancellationToken& cancellation, const PcmSink& sink,
         core::domain::SteadyTimePoint deadline = core::domain::SteadyTimePoint::max(), FlacPosition position = {});
+
+    /** en: On Plugin, borrow a dedicated authorized stream at byte zero. Read only FLAC metadata.
+     * Skip invalid or oversized UTF-8 values (1024 bytes per field, up to 32 artists).
+     * Return an error for invalid input, cancellation, expiry or demuxer failure.
+     * zh_CN: 在 Plugin 域借用位于字节零的独立授权流，仅读 FLAC 元数据。跳过非法或超限的 UTF-8 值
+     * （每字段 1024 字节，最多 32 位艺术家）。输入无效、取消、到期或解复用失败返回错误。 */
+    [[nodiscard]] core::domain::Result<LocalFlacMetadata>
+    read_local_flac_metadata(core::audio::IByteStream& stream, const core::domain::OperationContext& context);
 
     /** en: Read the LYRICS (or UNSYNCEDLYRICS) FLAC comment from a dedicated authorized stream at byte zero.
      * Does not decode audio or open other inputs. Returns owned text, NotFound for a missing tag, or an error

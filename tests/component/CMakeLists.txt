@@ -82,7 +82,14 @@ if(TONEFERRY_BUILD_QUICKJS_ADAPTER)
                         PROPERTIES TIMEOUT 15)
 endif()
 
-if(TARGET toneferry_desktop_local_playback)
+if(TONEFERRY_DESKTOP_PIPEWIRE AND NOT TONEFERRY_BUILD_QT_AUDIO_OUTPUT AND
+   CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION MATCHES "^23[.]")
+    # en: Match the desktop's module variant. Clang 23 crashes importing mixed Core BMIs in Catch2.
+    # zh_CN: 与桌面使用相同模块变体，避免 Clang 23 在 Catch2 中导入混合 Core BMI 时崩溃。
+    target_compile_options(toneferry_tests PRIVATE -fno-direct-access-external-data)
+endif()
+
+if(TARGET toneferry_desktop_local_playback AND TARGET toneferry_arch_qt_audio_output)
     toneferry_require_package(SQLite3 sqlite 3.35)
     toneferry_require_package(Qt6 qt6-base 6.8 COMPONENTS Test)
     qt_add_executable(toneferry_desktop_local_playback_tests desktop_local_playback.cpp playback_view_model.cpp)
@@ -131,7 +138,7 @@ endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     toneferry_require_package(SQLite3 sqlite 3.35)
     add_dependencies(toneferry_tests toneferry_database_maintenance)
-    target_sources(toneferry_tests PRIVATE database_service.cpp instance_lock.cpp)
+    target_sources(toneferry_tests PRIVATE database_local_search.cpp database_service.cpp instance_lock.cpp)
     target_link_libraries(toneferry_tests PRIVATE toneferry::core_data toneferry_arch_instance_lock toneferry_arch_local_file_host SQLite3::SQLite3)
     target_compile_definitions(toneferry_tests PRIVATE
         "TONE_FERRY_DATABASE_MAINTENANCE_BINARY=\"$<TARGET_FILE:toneferry_database_maintenance>\"")
@@ -181,5 +188,24 @@ if(TARGET toneferry_arch_pipewire_output)
     set_tests_properties(toneferry.pipewire.lifecycle PROPERTIES TIMEOUT 30)
     add_test(NAME toneferry.pipewire.fixed_route COMMAND bash
         "${CMAKE_CURRENT_SOURCE_DIR}/pipewire_route.sh" $<TARGET_FILE:toneferry_pipewire_tests>)
-    set_tests_properties(toneferry.pipewire.fixed_route PROPERTIES TIMEOUT 35)
+
+    add_executable(toneferry_pipewire_session_tests pipewire_playback_session.cpp)
+    target_link_libraries(toneferry_pipewire_session_tests PRIVATE toneferry_arch_pipewire_output
+        toneferry_arch_local_playback_session toneferry_test_support Catch2::Catch2WithMain)
+    target_compile_definitions(toneferry_pipewire_session_tests PRIVATE
+        "TONE_FERRY_SAMPLE=\"${PROJECT_SOURCE_DIR}/tests/fixtures/keyboard_seek.flac\""
+        "TONE_FERRY_PROVIDER=\"${PROJECT_SOURCE_DIR}/plugins/local_file/index.js\""
+        "TONE_FERRY_WORKER=\"$<TARGET_FILE:toneferry_quickjs_startup_worker>\"")
+    add_dependencies(toneferry_pipewire_session_tests toneferry_quickjs_startup_worker)
+    toneferry_enable_warnings(toneferry_pipewire_session_tests)
+    add_test(NAME toneferry.pipewire.session_route COMMAND bash
+        "${CMAKE_CURRENT_SOURCE_DIR}/pipewire_route.sh" $<TARGET_FILE:toneferry_pipewire_session_tests> session)
+    add_test(NAME toneferry.pipewire.route_evidence COMMAND bash
+        "${CMAKE_CURRENT_SOURCE_DIR}/pipewire_route.sh" $<TARGET_FILE:toneferry_pipewire_session_tests> evidence
+        "${PROJECT_SOURCE_DIR}/scripts/check_pipewire_route.py")
+    add_test(NAME toneferry.pipewire.follow_evidence COMMAND bash
+        "${CMAKE_CURRENT_SOURCE_DIR}/pipewire_follow.sh" $<TARGET_FILE:toneferry_pipewire_session_tests>
+        "${PROJECT_SOURCE_DIR}/scripts/check_pipewire_route.py")
+    set_tests_properties(toneferry.pipewire.follow_evidence toneferry.pipewire.fixed_route toneferry.pipewire.session_route
+        toneferry.pipewire.route_evidence PROPERTIES TIMEOUT 35)
 endif()

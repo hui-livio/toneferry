@@ -7,7 +7,9 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 
 
@@ -19,6 +21,13 @@ EMBEDDED = {
     "assets/branding/toneferry-icon-preview.png": "assets/branding/toneferry-icon-preview.png",
     "design/tokens/toneferry-tokens.json": "design/tokens/toneferry-tokens.json",
 }
+PLAYBACK = (
+    "back cover fullscreen heart line lyrics motion motion_off muted next note one output "
+    "pause play previous queue repeat saved shuffle source speaker stop warning"
+).split()
+for name in PLAYBACK:
+    asset = f"assets/playback/{name}.svg"
+    EMBEDDED[asset] = asset
 ICONS = {"scalable/apps/" + APP_ID + ".svg": "assets/branding/toneferry-icon.svg"}
 for size in (16, 32, 48, 64, 128, 256):
     ICONS[f"{size}x{size}/apps/{APP_ID}.png"] = f"assets/branding/icon-sizes/toneferry-{size}.png"
@@ -114,6 +123,56 @@ def check_provider_stage(build, stage, config=None):
     raise ValueError("Provider version or archive differs from the verified build")
 
 
+def cache_entry(build, name, kind):
+    cache = (build / "CMakeCache.txt").read_text(encoding="utf-8")
+    match = re.search(rf"^{re.escape(name)}:{kind}=(.+)$", cache, re.MULTILINE)
+    if not match:
+        raise ValueError(f"Missing build setting: {name}")
+    return match[1]
+
+
+def check_local_codec(build, stage):
+    """Check the archives resolved by CMake, including stale or mixed pkg-config prefixes."""
+    prefix = Path(cache_entry(build, "TONEFERRY_FFMPEG_libavformat_PREFIX", "INTERNAL"))
+    installed = stage / "usr/share/licenses/toneferry/ffmpeg"
+    for name in ("COPYING.LGPLv2.1", "LICENSE.md", "local-build.txt"):
+        target = installed / name
+        original = prefix / "share/licenses/ffmpeg" / name
+        if (target.is_symlink() or not target.resolve().is_relative_to(stage.resolve())
+                or not target.is_file() or not target.stat().st_size or target.read_bytes() != original.read_bytes()):
+            raise ValueError(f"Missing or changed local codec notice: {name}")
+    lines = (installed / "local-build.txt").read_text(encoding="utf-8").splitlines()
+    digest = re.search(r"^digest=([0-9a-f]{64})$", (ROOT / "scripts/build_local_ffmpeg.sh").read_text(), re.M)
+    if not digest or lines[:3] != ["FFmpeg 9.1", f"{digest[1]}  ffmpeg-9.1.tar.xz", "CONFIG_NETWORK=0"]:
+        raise ValueError("Unexpected local FFmpeg source or network configuration")
+    archives = []
+    for lib in ("avformat", "avcodec", "avutil", "swresample"):
+        selected = Path(cache_entry(build, "pkgcfg_lib_TONEFERRY_FFMPEG_" + lib, "FILEPATH"))
+        name = f"lib{lib}.a"
+        if selected.resolve() != (prefix / "lib" / name).resolve() or not selected.is_file():
+            raise ValueError(f"Mixed or non-static local FFmpeg library: {lib}")
+        archives.append(f"{hashlib.sha256(selected.read_bytes()).hexdigest()}  {name}")
+    if lines[3:] != archives:
+        raise ValueError("Local FFmpeg archive digest mismatch")
+
+
+def check_provider_pin(build, stage, pin):
+    """Reverify installed bytes using an independently supplied public key and the Core verifier."""
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", pin):
+        raise ValueError("Expected a 32-byte public key in hex")
+    if cache_entry(build, "TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY", "STRING").lower() != pin.lower():
+        raise ValueError("Provider key differs from the configured desktop pin")
+    source = stage / "usr/share/toneferry/plugins/local-file/distributed/local-provider.zip"
+    with tempfile.TemporaryDirectory() as directory:
+        output = Path(directory) / "verified"
+        subprocess.run([build / "toneferry_stage_local_provider", source, pin, output], check=True, timeout=15)
+        selected = output / "distributed"
+        if selected.readlink() != source.parent.readlink() or (selected / source.name).read_bytes() != source.read_bytes():
+            raise ValueError("Installed provider version or bytes differ from fresh verification")
+    print(f"Provider version={source.parent.readlink()} sha256={hashlib.sha256(source.read_bytes()).hexdigest()} "
+          f"signer=sha256:{hashlib.sha256(bytes.fromhex(pin)).hexdigest()}")
+
+
 def check_stage(root, stage, fluent, iguana):
     share = stage / "usr/share"
     licenses = share / "licenses/toneferry"
@@ -147,7 +206,13 @@ def main():
     parser.add_argument("--stage", type=Path, help="staged Arch DESTDIR with prefix /usr")
     parser.add_argument("--fluent-licenses", type=Path, default=Path("/usr/share/licenses/FluentQt"))
     parser.add_argument("--iguana-license", type=Path, default=ROOT / "third_party/iguana/LICENSE")
+    parser.add_argument("--local-codec", action="store_true", help="require offline FFmpeg archives and notices")
+    keys = parser.add_mutually_exclusive_group()
+    keys.add_argument("--provider-pin", help="independently approved signer public key, never the test pin")
+    keys.add_argument("--test-provider", action="store_true", help="require the test signer for isolated CI")
     args = parser.parse_args()
+    if (args.local_codec or args.test_provider or args.provider_pin is not None) and not (args.stage and args.build):
+        parser.error("Provider and codec checks require both --stage and --build")
     try:
         check_sources(ROOT)
         if args.build:
@@ -156,9 +221,18 @@ def main():
             check_stage(ROOT, args.stage, args.fluent_licenses, args.iguana_license)
             if args.build:
                 check_provider_stage(args.build, args.stage, args.config)
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, ET.ParseError) as error:
+                if args.local_codec:
+                    check_local_codec(args.build, args.stage)
+                if args.test_provider or args.provider_pin is not None:
+                    test_pin = "197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61"
+                    if args.test_provider:
+                        print("TEST SIGNER ONLY - NOT FOR DISTRIBUTION")
+                    elif args.provider_pin.lower() == test_pin:
+                        raise ValueError("Test signer forbidden for external verification")
+                    check_provider_pin(args.build, args.stage, test_pin if args.test_provider else args.provider_pin)
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError, ET.ParseError) as error:
         sys.exit(f"Asset audit failed: {error}")
-    print("Asset audit passed for the requested inputs. Provider signature and runtime checks are separate.")
+    print("Asset audit passed for the requested inputs. Runtime dependencies require a separate check.")
 
 
 if __name__ == "__main__":

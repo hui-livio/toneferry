@@ -29,6 +29,20 @@ public:
         return digest_;
     }
 
+    /** en: Borrow the exact signed Manifest bytes for the lifetime of this unmoved package.
+     * zh_CN: 借用签名覆盖的清单原文，有效期至包移动或销毁。 */
+    [[nodiscard]] std::string_view manifest_json() const noexcept
+    {
+        return manifestJson_;
+    }
+
+    /** en: Borrow the verified signer's SHA-256 fingerprint until this package moves or is destroyed.
+     * zh_CN: 借用已核验签名者的 SHA-256 指纹，有效期至包移动或销毁。 */
+    [[nodiscard]] std::string_view signer_fingerprint() const noexcept
+    {
+        return signerFingerprint_;
+    }
+
     /**
      * @brief Shares the immutable bytes of a verified file.
      * zh_CN: 返回的字节共享不可变存储，包对象销毁后仍然有效。
@@ -52,14 +66,18 @@ private:
                                                                                const std::optional<Ed25519PublicKey>&);
     using Files = std::map<std::string, std::string, std::less<>>;
 
-    VerifiedOfficialPlugin(ProviderManifest manifest, PluginPackageDigest digest, Files payload)
-        : manifest_(std::move(manifest)), digest_(digest), payload_(std::make_shared<const Files>(std::move(payload)))
+    VerifiedOfficialPlugin(ProviderManifest manifest, PluginPackageDigest digest, Files payload,
+                           std::string manifestJson, std::string signerFingerprint)
+        : manifest_(std::move(manifest)), digest_(digest), payload_(std::make_shared<const Files>(std::move(payload))),
+          manifestJson_{std::move(manifestJson)}, signerFingerprint_{std::move(signerFingerprint)}
     {
     }
 
     ProviderManifest             manifest_;
     PluginPackageDigest          digest_;
     std::shared_ptr<const Files> payload_;
+    std::string                  manifestJson_;
+    std::string                  signerFingerprint_;
 };
 
 /**

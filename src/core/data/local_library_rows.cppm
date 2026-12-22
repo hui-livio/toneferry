@@ -12,6 +12,7 @@ namespace tone_ferry::core::data
 {
 
 using LibraryRow      = std::tuple<std::string, std::string>;
+using LocalSearchRow  = std::tuple<std::string, std::string, std::string, std::string>;
 using LyricsOffsetRow = std::tuple<std::int64_t>;
 
 namespace
@@ -44,7 +45,8 @@ struct LibraryQuery
     }
 
     template <typename Row>
-        requires std::same_as<Row, LibraryRow> || std::same_as<Row, LyricsOffsetRow>
+        requires std::same_as<Row, LibraryRow> || std::same_as<Row, LyricsOffsetRow> ||
+                 std::same_as<Row, LocalSearchRow>
     std::expected<std::vector<Row>, int> query_s(const std::string& sql, const auto&... values)
     {
         sqlite3_stmt* raw{};
@@ -86,6 +88,45 @@ std::expected<std::vector<LibraryRow>, int> read_local_library_rows(sqlite3* db,
                     "ORDER BY f.created_at DESC,f.rowid DESC"
                   : "SELECT t.track_id,t.title FROM play_history h JOIN tracks t USING(track_id) "
                     "ORDER BY h.started_at DESC,h.rowid DESC LIMIT 50");
+}
+
+std::expected<std::vector<LocalSearchRow>, int> read_local_search_rows(sqlite3* db, const std::string& owner,
+                                                                       const std::string& after, std::string_view query,
+                                                                       std::uint32_t fetch)
+{
+    /* en: Page by authorized source before expanding artists. A match on one artist must return all credits.
+     * zh_CN: 先按授权来源分页再展开艺术家。命中一位艺术家时也应返回完整署名。 */
+    ormpp::dbng<LibraryQuery> reader{db};
+    return reader.query_s<LocalSearchRow>(R"sql(
+        WITH candidates AS (
+            SELECT s.stable_id, t.track_id, t.album_title,
+                   COALESCE(NULLIF(t.title,''), a.display_name) AS label
+            FROM track_sources s
+            JOIN tracks t ON t.track_id=s.track_id
+            JOIN local_assets a ON a.asset_id=s.stable_id AND a.provider_id=s.provider_id
+            WHERE s.provider_id=?1 AND s.account_id IS NULL AND s.stable_id>?2
+              AND a.authorization_state='active'
+        ), page AS (
+            SELECT stable_id, track_id, label, album_title FROM candidates c
+            WHERE instr(label,?3)>0 OR instr(album_title,?3)>0
+               OR EXISTS (SELECT 1 FROM track_artists m
+                          WHERE m.track_id=c.track_id AND instr(m.display_name,?3)>0)
+            ORDER BY stable_id LIMIT ?4
+        )
+        SELECT p.stable_id,p.label,COALESCE(p.album_title,''),COALESCE(a.display_name,'')
+        FROM page p LEFT JOIN track_artists a ON a.track_id=p.track_id
+        ORDER BY p.stable_id,a.artist_index
+    )sql",
+                                          owner, after, query, std::to_string(fetch));
+}
+
+std::expected<std::vector<LibraryRow>, int> read_local_source_route(sqlite3* db, const std::string& stable,
+                                                                    const std::string& owner)
+{
+    ormpp::dbng<LibraryQuery> reader{db};
+    return reader.query_s<LibraryRow>(
+        "SELECT track_id,source_id FROM track_sources WHERE stable_id=?1 AND provider_id=?2 AND account_id IS NULL",
+        stable, owner);
 }
 
 std::expected<std::vector<LibraryRow>, int> read_favorite_route(sqlite3* db, const std::string& track,

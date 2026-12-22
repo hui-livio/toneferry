@@ -19,6 +19,8 @@ struct WorkspaceHost
     QTabWidget&                                           pages_;
     QWidget&                                              homePage_;
     const core::domain::AppearancePreferences&            appearance_;
+    platform::arch::LocalPlaybackSession&                 session_;
+    std::function<void()>                                 wakeSearch_;
     SearchViewModel&                                      searchVM_;
     QueueViewModel<platform::arch::LocalPlaybackSession>& queueVM_;
     std::function<void(core::application::Status)>        submitQueue_;
@@ -49,6 +51,9 @@ public:
     /** en: Refresh only matches of the current query.
     zh_CN: 仅刷新当前查询的结果。 */
     virtual void refresh_search() = 0;
+    /** en: Keep the owner's poll active until all admitted search receipts have settled.
+     * zh_CN: 保持拥有者轮询，直到所有已受理的搜索回执结清。 */
+    [[nodiscard]] virtual bool search_pending() const noexcept = 0;
     /** en: Focus the local query on the UI thread, preserving any active IME composition.
         zh_CN: 在 UI 线程聚焦本地搜索，保留进行中的输入法预编辑。 */
     virtual void focus_search() = 0;

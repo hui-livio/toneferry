@@ -68,6 +68,42 @@
         <translation>继续上次</translation>
     </message>
     <message>
+        <source>Searching local music…</source>
+        <translation>正在搜索本地音乐…</translation>
+    </message>
+    <message>
+        <source>Loading more tracks…</source>
+        <translation>正在加载更多曲目…</translation>
+    </message>
+    <message>
+        <source>No matching local tracks.</source>
+        <translation>没有匹配的本地曲目。</translation>
+    </message>
+    <message>
+        <source>Try another title, artist or album.</source>
+        <translation>试试其他曲名、艺术家或专辑。</translation>
+    </message>
+    <message>
+        <source>More local tracks</source>
+        <translation>更多本地曲目</translation>
+    </message>
+    <message>
+        <source>Retry</source>
+        <translation>重试</translation>
+    </message>
+    <message>
+        <source>Load more</source>
+        <translation>加载更多</translation>
+    </message>
+    <message>
+        <source>This local source does not support search.</source>
+        <translation>此本地音源不支持搜索。</translation>
+    </message>
+    <message>
+        <source>Local search is unavailable.</source>
+        <translation>本地搜索暂时不可用。</translation>
+    </message>
+    <message>
         <source>Search local music</source>
         <translation>搜索本地音乐</translation>
     </message>
@@ -841,12 +877,8 @@
         <translation>本地存储：尚未检查</translation>
     </message>
     <message>
-        <source>Device name not reported</source>
-        <translation>设备未提供名称</translation>
-    </message>
-    <message>
-        <source>No output has been opened</source>
-        <translation>尚未打开输出设备</translation>
+        <source>None</source>
+        <translation>没有</translation>
     </message>
     <message>
         <source>The device is selected when the audio session starts.</source>
@@ -871,10 +903,6 @@
     <message>
         <source>Could not open the default output</source>
         <translation>无法打开默认输出设备</translation>
-    </message>
-    <message>
-        <source>Connect an audio device, set it as the system default, then restart ToneFerry.</source>
-        <translation>请连接音频设备，将其设为系统默认输出设备，然后重启 ToneFerry。</translation>
     </message>
     <message>
         <source>Last output: %1</source>

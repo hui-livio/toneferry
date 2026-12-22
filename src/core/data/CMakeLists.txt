@@ -10,7 +10,7 @@ file(READ "${initial_migration}" initial_sql)
 file(SHA256 "${initial_migration}" initial_checksum)
 configure_file(initial_migration.cppm.in initial_migration.cppm @ONLY)
 
-add_library(toneferry_core_data STATIC database_service.cpp database_preferences.cpp database_queue.cpp database_provider_storage.cpp)
+add_library(toneferry_core_data STATIC database_local_search.cpp database_service.cpp database_preferences.cpp database_queue.cpp database_provider_storage.cpp)
 add_library(toneferry::core_data ALIAS toneferry_core_data)
 target_sources(toneferry_core_data
     PUBLIC FILE_SET CXX_MODULES FILES data_module.cppm data.cppm
