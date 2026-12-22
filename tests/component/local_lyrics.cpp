@@ -270,6 +270,41 @@ TEST_CASE("local lyrics errors do not prevent decoding authorized playback", "[l
     CHECK(frames == 79'380);
 }
 
+TEST_CASE("import metadata rechecks authorization and cancellation before delivery", "[local-lyrics][local-metadata]")
+{
+    LyricsFiles files;
+    const auto  music{files.make_audio("TITLE=Provided")};
+    const auto  directory{files.root() / "data"};
+    const auto  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    auto db{data::DatabaseService::open(directory)};
+    REQUIRE(db);
+    auto       host{durable_host(**db)};
+    auto       context{operation()};
+    const auto grant{host->authorize({music, "Song"}, context)};
+    REQUIRE(grant);
+    bool       invoked{};
+    const auto stale{host->inspect_metadata(grant->assetRef_, operation(), [&](auto&) { invoked = true; })};
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code_ == domain::ErrorCode::Forbidden);
+    CHECK_FALSE(invoked);
+    SECTION("revoked by another host")
+    {
+        auto       revoker{durable_host(**db)};
+        const auto result{host->inspect_metadata(
+            grant->assetRef_, context, [&](auto&) { REQUIRE(revoker->revoke_asset(grant->asset_, operation())); })};
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code_ == domain::ErrorCode::Forbidden);
+    }
+    SECTION("cancelled while reading")
+    {
+        const auto result{
+            host->inspect_metadata(grant->assetRef_, context, [&](auto&) { context.cancellation_.cancel(); })};
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code_ == domain::ErrorCode::Cancelled);
+    }
+}
+
 TEST_CASE("local lyrics refuses stale operations and receipts revoked while reading", "[lyrics][local-lyrics]")
 {
     LyricsFiles files;
