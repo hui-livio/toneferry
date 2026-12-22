@@ -1,7 +1,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <poll.h>
 #include <stdlib.h>
+#include <sys/inotify.h>
 #include <sys/resource.h>
+#include <unistd.h>
 
 import std;
 import ToneFerry.Core.Application;
@@ -123,6 +126,29 @@ TEST_CASE("local lyrics reads embedded tags without discovering an unselected si
     const auto  sibling{files.make_text("Song.lrc", "[00:01]unselected")};
     const auto  unrelated{files.make_text("Other.lrc", "[00:01]unrelated")};
     const auto  audio{files.make_audio("LYRICS=[00:02]内嵌")};
+
+    /* en: RAL-META-02 watches the actual sibling before authorization. The explicit selection
+       below is the positive control for the same watch.
+       zh_CN: RAL-META-02 在授权前监测同名旁文件，随后显式同选作为同一监测点的阳性对照。 */
+    struct Watch
+    {
+        int fd_{::inotify_init1(IN_CLOEXEC | IN_NONBLOCK)};
+
+        Watch()                        = default;
+        Watch(const Watch&)            = delete;
+        Watch& operator=(const Watch&) = delete;
+
+        ~Watch()
+        {
+            if (fd_ >= 0)
+                ::close(fd_);
+        }
+    };
+
+    const Watch watch;
+    REQUIRE(watch.fd_ >= 0);
+    REQUIRE(::inotify_add_watch(watch.fd_, sibling.c_str(), IN_OPEN | IN_ACCESS) >= 0);
+    pollfd events{watch.fd_, POLLIN, 0};
     for (const auto& selected : {std::optional<fs::path>{}, std::optional{unrelated}})
     {
         const auto grant{host->authorize({audio, "Song", selected}, context)};
@@ -133,12 +159,15 @@ TEST_CASE("local lyrics reads embedded tags without discovering an unselected si
         REQUIRE(timeline->lines().size() == 1);
         CHECK(timeline->lines().front().text_ == "内嵌");
         CHECK(timeline->current_line(2000, 0) == 0);
+        REQUIRE(::poll(&events, 1, 0) == 0);
     }
     auto grant{host->authorize({audio, "Song", sibling}, context)};
     REQUIRE(grant);
     const auto chosen{arch::load_local_lyrics(*host, grant->assetRef_, context)};
     REQUIRE(chosen);
     CHECK(chosen->lines().front().text_ == "unselected");
+    REQUIRE(::poll(&events, 1, 0) == 1);
+    CHECK((events.revents & POLLIN) != 0);
 }
 
 TEST_CASE("local lyrics retains only the explicitly authorized sibling across reopening", "[lyrics][local-lyrics]")
@@ -203,6 +232,11 @@ TEST_CASE("local lyrics errors do not prevent decoding authorized playback", "[l
     {
         sidecar = files.make_text("Song.lrc", std::string(app::kMaxLyricsTextBytes + 1, 'a'));
     }
+    SECTION("selected LRC replaced after authorization")
+    {
+        sidecar  = files.make_text("Song.lrc", "[00:01]original");
+        expected = domain::ErrorCode::IntegrityFailure;
+    }
     SECTION("a symlink does not grant access")
     {
         const auto other{files.make_text("Other.lrc", "[00:02]not selected")};
@@ -212,6 +246,11 @@ TEST_CASE("local lyrics errors do not prevent decoding authorized playback", "[l
     }
     const auto grant{host->authorize({music, "Song", sidecar}, context)};
     REQUIRE(grant);
+    if (expected == domain::ErrorCode::IntegrityFailure)
+    {
+        fs::rename(*sidecar, files.root() / "Old.lrc");
+        files.make_text("Song.lrc", "[00:02]replacement");
+    }
     const auto failed{arch::load_local_lyrics(*host, grant->assetRef_, context)};
     REQUIRE_FALSE(failed);
     CHECK(failed.error().code_ == expected);
