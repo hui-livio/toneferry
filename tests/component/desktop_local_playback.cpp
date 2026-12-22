@@ -5503,11 +5503,10 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
     REQUIRE(shell.shutdown());
 }
 
-TEST_CASE("desktop library restores favorites and applies playback history privacy", "[desktop-local-library]")
+void run_library_phases(const QTemporaryDir& directory, std::initializer_list<QString> phases)
 {
-    const QTemporaryDir directory;
     REQUIRE(directory.isValid());
-    for (const auto& phase : {QStringLiteral("write"), QStringLiteral("reopen"), QStringLiteral("shutdown")})
+    for (const auto& phase : phases)
     {
         QProcess child;
         auto     env{QProcessEnvironment::systemEnvironment()};
@@ -5516,11 +5515,32 @@ TEST_CASE("desktop library restores favorites and applies playback history priva
         child.setProcessEnvironment(env);
         child.setProcessChannelMode(QProcess::MergedChannels);
         child.start(QCoreApplication::applicationFilePath(), {QStringLiteral("[local-library-child]")});
-        REQUIRE(child.waitForFinished(7000));
+        const bool finished{child.waitForFinished(10000)};
+        INFO(phase.toStdString());
         INFO(child.readAll().toStdString());
+        REQUIRE(finished);
         REQUIRE(child.exitStatus() == QProcess::NormalExit);
         REQUIRE(child.exitCode() == 0);
     }
+}
+
+TEST_CASE("desktop library restores favorites and applies playback history privacy", "[desktop-local-library]")
+{
+    const QTemporaryDir directory;
+    run_library_phases(directory, {QStringLiteral("write"), QStringLiteral("reopen"), QStringLiteral("shutdown")});
+}
+
+TEST_CASE("RAL-DB-03 history follows playback and favorite removal survives restart", "[.][ral-db-03]")
+{
+    const std::filesystem::path root{qgetenv("TONEFERRY_RAL_DATASET").toStdString()};
+    REQUIRE_FALSE(root.empty());
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    const std::filesystem::path profile{directory.path().toStdString()};
+    REQUIRE(std::filesystem::copy_file(root / "audio/flac/samplelib-3s.flac", profile / "A.flac"));
+    REQUIRE(std::filesystem::copy_file(root / "audio/flac/samplelib-6s.flac", profile / "B.flac"));
+    run_library_phases(directory, {QStringLiteral("history-play"), QStringLiteral("history-remove"),
+                                   QStringLiteral("history-private")});
 }
 
 TEST_CASE("local library restart child", "[.][local-library-child]")
@@ -5528,10 +5548,12 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
     const std::filesystem::path profile{qgetenv("TONEFERRY_LIBRARY_PROFILE").toStdString()};
     const auto                  lock{arch::InstanceLock::acquire(profile)};
     REQUIRE(lock);
-    const auto                 phase{qgetenv("TONEFERRY_LIBRARY_PHASE")};
-    const fixture::FixtureKey  key{1};
-    auto                       output{std::make_unique<RecordingOutput>()};
-    auto&                      device{*output};
+    const auto                phase{qgetenv("TONEFERRY_LIBRARY_PHASE")};
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    const bool                historyScenario{phase.startsWith("history-")};
+    device.manualDrain_ = historyScenario;
     arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
                                        profile};
     desktop::PlaybackViewModel playback{session};
@@ -5590,6 +5612,97 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
     auto* clear{library->findChild<QPushButton*>(QStringLiteral("clearPlayHistory"))};
     REQUIRE((openLibrary && openFile && playSample && addFavorite && removeFavorite && favorites && recent && record &&
              clear));
+
+    if (historyScenario)
+    {
+        using enum arch::LocalPlaybackState;
+        auto* home{window->findChild<fluent::collections::ListView*>("homeRecentPlays")};
+        REQUIRE(home);
+        const auto  db{open_queue_probe(profile)};
+        const auto& state{playback.state().snapshot_};
+        const auto  showLibrary = [&] {
+            openLibrary->click();
+            REQUIRE(wait_for([&] { return library->isVisible() && record->isEnabled(); }));
+        };
+        const auto historyCount = [&](int count) {
+            const auto sql{"SELECT 1 WHERE (SELECT count(*) FROM play_history)=" + std::to_string(count)};
+            CHECK(has_queue_row(db.get(), sql.c_str()));
+        };
+        if (phase == "history-play")
+        {
+            using enum tone_ferry::core::application::QueueInsertion;
+            const auto enqueue = [&](const char* name, std::size_t size) {
+                REQUIRE(session.queue_file(profile / name, name, Append));
+                shell.media_command_accepted(false);
+                REQUIRE(wait_for([&] { return !state.queue_.pending_ && session.queue().size() == size; }));
+            };
+            enqueue("A.flac", 1);
+            historyCount(0);
+            CHECK(device.starts_ == 0);
+            CHECK(home->model()->rowCount() == 0);
+            enqueue("B.flac", 2);
+            const auto rows{session.queue()};
+            /* en: Reuse the same A queue identity. Each real start must add a history row,
+               while an enqueue alone must not count as a play.
+               zh_CN: 两次播放复用同一个 A 队列项。每次实际起播须新增历史，单纯入队不计作播放。 */
+            int count{};
+            for (const auto index : {0, 1, 0})
+            {
+                REQUIRE(session.play_queued(rows[index].id_));
+                shell.media_command_accepted(false);
+                ++count;
+                REQUIRE(wait_for([&] {
+                    return state.state_ == Playing && state.queue_.playbackItem_ == rows[index].id_ &&
+                           home->model()->rowCount() == count;
+                }));
+                CHECK(home->model()->index(0, 0).data().toString() == QString::fromStdString(rows[index].title_));
+                historyCount(count);
+            }
+            CHECK(device.starts_ == 3);
+            showLibrary();
+            REQUIRE(addFavorite->isEnabled());
+            addFavorite->click();
+            REQUIRE(wait_for([&] { return favorites->count() == 1 && record->isEnabled(); }));
+            CHECK(favorites->item(0)->text() == QStringLiteral("A.flac"));
+        }
+        else
+        {
+            REQUIRE(state.state_ == Paused);
+            CHECK(device.starts_ == 0);
+            REQUIRE(wait_for([&] { return home->isVisible() && home->model()->rowCount() == 3; }));
+            CHECK(home->model()->index(0, 0).data().toString() == QStringLiteral("A.flac"));
+            CHECK(home->model()->index(1, 0).data().toString() == QStringLiteral("B.flac"));
+            CHECK(home->model()->index(2, 0).data().toString() == QStringLiteral("A.flac"));
+            showLibrary();
+            REQUIRE(record->isChecked());
+            if (phase == "history-remove")
+            {
+                REQUIRE(favorites->count() == 1);
+                REQUIRE(favorites->item(0)->text() == QStringLiteral("A.flac"));
+                favorites->setCurrentRow(0);
+                REQUIRE(removeFavorite->isEnabled());
+                removeFavorite->click();
+                REQUIRE(wait_for([&] { return favorites->count() == 0 && record->isEnabled(); }));
+            }
+            else
+            {
+                REQUIRE(favorites->count() == 0);
+                CHECK_FALSE(has_queue_row(db.get(), "SELECT 1 FROM favorites"));
+                QTest::keyClick(record, Qt::Key_Space);
+                REQUIRE(wait_for([&] { return record->isEnabled() && !record->isChecked(); }));
+                pages->setCurrentIndex(0);
+                REQUIRE(wait_for([&] { return home->model()->rowCount() == 0 && !home->isVisible(); }));
+                REQUIRE(session.play_restored_from_start());
+                shell.media_command_accepted(false);
+                REQUIRE(wait_for([&] { return state.state_ == Playing && device.starts_ == 1; }));
+                CHECK_FALSE(home->isVisible());
+                CHECK(home->model()->rowCount() == 0);
+            }
+        }
+        REQUIRE(shell.shutdown());
+        historyCount(3);
+        return;
+    }
 
     if (phase == "write")
     {
