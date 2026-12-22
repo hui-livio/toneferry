@@ -1536,7 +1536,8 @@ TEST_CASE("external media commands update both playback views through one UI pum
     CHECK(shell.shutdown());
 }
 
-TEST_CASE("desktop serializes explicit open batches across first-frame commits", "[desktop-queue-navigation]")
+TEST_CASE("RAL-RACE-10 desktop serializes explicit open batches across first-frame commits",
+          "[desktop-queue-navigation]")
 {
     const QTemporaryDir profile;
     REQUIRE(profile.isValid());
@@ -1563,22 +1564,46 @@ TEST_CASE("desktop serializes explicit open batches across first-frame commits",
         REQUIRE(shell.open_files({first}));
         REQUIRE(shell.open_files({second}));
         REQUIRE(wait_for([&] { return device.writes_ > 0; }));
-        const auto action{GENERATE("stopPlayback", "toggleLocalProvider", "close")};
-        CAPTURE(action);
-        if (std::string_view{action} != "close")
+        const std::string_view action{GENERATE("stopPlayback", "toggleLocalProvider", "close")};
+        const bool             lateFrame{GENERATE(false, true)};
+        CAPTURE(action, lateFrame);
+        auto* window{playback_window()};
+        REQUIRE(window);
+        REQUIRE(device.frames_ == 0);
+        if (lateFrame)
         {
-            auto* button{playback_window()->findChild<QPushButton*>(QString::fromLatin1(action))};
+            /* en: Keep the UI pump idle until Audio has returned from its first successful write.
+               The following write proves the start callback ran, but the owner has not accepted it.
+               zh_CN: 暂停界面轮询，等音频域首次成功写入后再次写入。此时首帧回调已经执行，宿主尚未接纳。 */
+            device.block_ = false;
+            const auto deadline{std::chrono::steady_clock::now() + 2s};
+            while (device.frames_ <= 2 && std::chrono::steady_clock::now() < deadline)
+                std::this_thread::sleep_for(1ms);
+            REQUIRE(device.frames_ > 2);
+            REQUIRE(playback.state().snapshot_.state_ == arch::LocalPlaybackState::Opening);
+            REQUIRE(session.queue().empty());
+        }
+        if (action == "close")
+            REQUIRE(window->close());
+        else
+        {
+            auto* button{window->findChild<QPushButton*>(QString::fromLatin1(action.data(), action.size()))};
             REQUIRE(button);
             REQUIRE(button->isEnabled());
             button->click();
             REQUIRE(wait_for([&] { return device.stops_ > 0; }));
             device.block_ = false;
             QTest::qWait(100);
-            CHECK(device.frames_ == 0);
             CHECK(session.queue().empty());
         }
         REQUIRE(shell.shutdown());
-        CHECK(device.frames_ == 0);
+        CHECK(device.starts_ == 1);
+        CHECK(device.closed_);
+        if (!lateFrame)
+            CHECK(device.frames_ == 0);
+        const auto db{open_queue_probe(directory)};
+        CHECK_FALSE(has_queue_row(db.get(), "SELECT 1 FROM queue_items"));
+        CHECK_FALSE(has_queue_row(db.get(), "SELECT 1 FROM play_history"));
         return;
     }
     SECTION("consecutive batches preserve their entries and failed imports leave them intact")
