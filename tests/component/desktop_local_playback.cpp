@@ -1761,6 +1761,129 @@ std::vector<std::byte> signed_lyrics_provider(const fixture::FixtureKey& key)
     }));
 }
 
+void check_current_asset(sqlite3* db, const arch::LocalLyricsSelection& selection, const std::filesystem::path& path)
+{
+    /* en: All scenarios share a basename. Check the committed queue item and its authorized path
+       against the snapshot used for lyrics rather than inferring identity from display text.
+       zh_CN: 场景同名，须按歌词快照核对已提交队列项和授权路径，不能靠显示标题判断身份。 */
+    sqlite3_stmt* raw{};
+    const auto    prepared{
+        sqlite3_prepare_v2(db,
+                           "SELECT i.item_id,i.track_id,s.source_id,a.path_hint FROM queue_state q "
+                           "JOIN queue_items i ON i.item_id=q.current_item_id "
+                           "JOIN track_sources s ON s.source_id=i.selected_source_id AND s.track_id=i.track_id "
+                           "JOIN local_assets a ON a.asset_id=s.stable_id AND a.provider_id=s.provider_id "
+                           "WHERE q.queue_id='local' AND a.authorization_state='active'",
+                           -1, &raw, nullptr)};
+    const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> statement{raw, sqlite3_finalize};
+    REQUIRE(prepared == SQLITE_OK);
+    REQUIRE(sqlite3_step(raw) == SQLITE_ROW);
+    const std::array expected{selection.item_.value().to_string(), selection.track_.value().to_string(),
+                              selection.source_.value().to_string(), path.string()};
+    for (int column{}; column < 4; ++column)
+    {
+        REQUIRE(sqlite3_column_type(raw, column) == SQLITE_TEXT);
+        CHECK(std::string_view{reinterpret_cast<const char*>(sqlite3_column_text(raw, column))} == expected[column]);
+    }
+    CHECK(sqlite3_step(raw) == SQLITE_DONE);
+}
+
+TEST_CASE("RAL-META-01 full-screen metadata belongs to the selected FLAC", "[.][ral-meta-01]")
+{
+    using enum arch::LocalPlaybackState;
+    const std::filesystem::path root{qgetenv("TONEFERRY_RAL_DATASET").toStdString()};
+    REQUIRE_FALSE(root.empty());
+    const bool             withSidecar{GENERATE(false, true)};
+    const std::string_view from{withSidecar
+                                    ? GENERATE("full", "lrc-only")
+                                    : GENERATE("full", "cover-only", "embedded-only", "lrc-only", "bare", "mono")};
+    const std::string_view to{
+        withSidecar ? "bare" : GENERATE("full", "cover-only", "embedded-only", "lrc-only", "bare", "mono")};
+    CAPTURE(withSidecar, from, to);
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_lyrics_provider(key), key.publicKey_,
+                                       std::move(output), directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* expand{window->findChild<QPushButton*>("openFullscreenPlayback")};
+    auto* lines{window->findChild<QListWidget*>("fullscreenLyrics")};
+    auto* cover{window->findChild<QLabel*>("fullscreenArtwork")};
+    auto* artwork{window->findChild<QFrame*>("playbackArtwork")};
+    REQUIRE((expand && lines && cover && artwork));
+    auto* note{artwork->findChild<QLabel*>()};
+    REQUIRE(note);
+    const auto placeholder{note->pixmap().toImage()};
+    REQUIRE_FALSE(placeholder.isNull());
+    const auto  db{open_queue_probe(directory)};
+    const auto& state{playback.state().snapshot_};
+    const auto& lyrics{playback.state().lyrics_};
+    const auto  openScene = [&](std::string_view scene, bool sidecar, unsigned count) {
+        const auto                           path{root / "scenarios/flac" / scene / "star-spangled-banner.flac"};
+        std::optional<std::filesystem::path> lrc;
+        if (sidecar)
+            lrc = path.parent_path() / "star-spangled-banner.lrc";
+        const auto revision{lyrics.revision_};
+        const auto previous{state.queue_.playbackItem_};
+        const auto before{device.frames_.load()};
+        REQUIRE(session.open_file(path, path.filename().string(), arch::LocalFileLifetime::UserSelection, lrc));
+        shell.media_command_accepted(false);
+        REQUIRE(wait_for([&] {
+            return state.state_ == Playing && device.starts_ == count && device.frames_ >= before + 96000 &&
+                   state.lyricsSelection_ && state.queue_.playbackItem_ != previous && session.queue().size() == count;
+        }));
+        REQUIRE(state.queue_.playbackItem_ == state.lyricsSelection_->item_);
+        check_current_asset(db.get(), *state.lyricsSelection_, path);
+        if (count == 1)
+            expand->click();
+        const bool synced{sidecar || scene == "full" || scene == "embedded-only"};
+        const auto phase{synced ? desktop::LyricsPhase::Ready : desktop::LyricsPhase::Missing};
+        REQUIRE(wait_for([&] { return cover->isVisible() && lyrics.revision_ > revision && lyrics.phase_ == phase; }));
+        CHECK(lines->count() == (synced ? 8 : 0));
+        CHECK(lines->isVisible() == synced);
+        REQUIRE(lyrics.document_.has_value() == synced);
+        if (synced)
+        {
+            CHECK(lyrics.document_->item_ == state.lyricsSelection_->item_);
+            CHECK(lyrics.document_->source_ == state.lyricsSelection_->source_);
+        }
+        CHECK_FALSE(lyrics.currentLine_);
+        CHECK(note->pixmap().toImage() == placeholder);
+        const QPixmap brand{QStringLiteral(":/toneferry/assets/playback/cover.svg")};
+        REQUIRE_FALSE(cover->pixmap().isNull());
+        CHECK(cover->pixmap().toImage() ==
+              brand.scaled(cover->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation).toImage());
+    };
+    openScene(from, withSidecar, 1);
+    openScene(to, false, 2);
+    REQUIRE(session.stop());
+    shell.media_command_accepted(true);
+    REQUIRE(wait_for([&] { return state.state_ == Stopped && device.stops_ == 2; }));
+    /* en: Inspect only the stopped output. The mono fixture duplicates samples into both output
+       channels, while the stereo fixtures differ within the first two seconds.
+       zh_CN: 仅查看已停止的输出。单声道样本的两个输出声道一致，立体声样本在前两秒内有差异。 */
+    constexpr std::size_t kFrames{96000};
+    REQUIRE(device.lastPcm_.size() >= kFrames * 2 * sizeof(float));
+    const auto pcm{std::span{device.lastPcm_}.first(kFrames * 2 * sizeof(float))};
+    CHECK(std::ranges::any_of(pcm, [](std::byte value) { return value != std::byte{}; }));
+    const bool stereo{std::ranges::any_of(std::views::iota(std::size_t{}, kFrames), [&](std::size_t i) {
+        const auto frame{pcm.subspan(i * 2 * sizeof(float), 2 * sizeof(float))};
+        return !std::ranges::equal(frame.first(sizeof(float)), frame.last(sizeof(float)));
+    })};
+    CHECK(stereo == (to != "mono"));
+    REQUIRE(shell.shutdown());
+}
+
 TEST_CASE("RAL-META-03 full-screen lyrics follow paused seeks on C", "[.][ral-meta-03]")
 {
     using enum arch::LocalPlaybackState;
