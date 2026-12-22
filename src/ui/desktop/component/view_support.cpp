@@ -18,7 +18,7 @@ module;
 #include <QTimer>
 #include <QVariantAnimation>
 #include <FluentQt/components/basicinput/Button.h>
-#include <FluentQt/components/dialogs_flyouts/Popup.h>
+#include <FluentQt/components/dialogs_flyouts/TeachingTip.h>
 #include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/foundation/ThemeRegistry.h>
 #include <FluentQt/components/foundation/overlay/OverlayGeometry.h>
@@ -39,7 +39,8 @@ using ShellButton = fluent::basicinput::Button;
 class AnchoredMenu final : public fluent::menus_toolbars::FluentMenu
 {
 public:
-    AnchoredMenu(const QString& title, fluent::dialogs_flyouts::Popup& popup) : FluentMenu{title, &popup}, popup_{popup}
+    AnchoredMenu(const QString& title, fluent::dialogs_flyouts::TeachingTip& popup)
+        : FluentMenu{title, popup.contentHost()}, popup_{popup}
     {
         setWindowFlags(Qt::Widget);
         setFocusPolicy(Qt::StrongFocus);
@@ -63,13 +64,11 @@ private:
 
     void update_card_mask()
     {
-        /* en: FluentMenu reserves the horizontal margins for its painted shadow. Clip only
-           that outer area, keeping the SDK's item geometry and opaque-platform mask.
-           zh_CN: FluentMenu 将水平边距留给绘制阴影。仅裁掉卡片外围，保留 SDK 的菜单项布局和不透明平台遮罩。 */
-        const int inset{contentsMargins().left()};
-        if (inset > 0)
-            setMask(fluent::overlay::roundedRectRegion(fluent::overlay::visibleCardRect(rect(), inset),
-                                                       themeRadius().overlay));
+        /* en: TeachingTip owns the outline and tail. Clip the menu inside that outline so
+           its own shadow cannot leak through the rounded corners or cross the tail base.
+           zh_CN: 外框和箭头由 TeachingTip 绘制。菜单裁到外框内侧，避免自身阴影透出圆角或横穿箭头底部。 */
+        const auto card{fluent::overlay::visibleCardRect(rect(), contentsMargins().left())};
+        setMask(fluent::overlay::roundedRectRegion(card.adjusted(2, 2, -2, -2), themeRadius().overlay));
     }
 
     void resizeEvent(QResizeEvent* event) override
@@ -81,9 +80,9 @@ private:
     void showEvent(QShowEvent* event) override
     {
         FluentMenu::showEvent(event);
-        /* en: The same-window Popup already accounts for the shadow inset.
-           zh_CN: 同窗口 Popup 已计算阴影边距，无需菜单再次偏移。 */
-        const int offset{fluent::overlay::defaultShadowMargin() - contentsMargins().left()};
+        /* en: Align the visible menu with the tip content host, excluding the menu shadow.
+           zh_CN: 将可见菜单与提示卡内容区对齐，排除菜单阴影边距。 */
+        const int offset{-contentsMargins().left()};
         move(offset, offset);
         /* en: Fluent-Qt 1.13.5 reveals the labels beyond the partially painted card.
            Finish only this menu's entrance before the first frame, leaving global motion intact.
@@ -103,7 +102,11 @@ QMenu* make_anchored_menu(QWidget& window, QPushButton& anchor, std::function<QA
        popup can expose stale content when switching to the output's fractional scale.
        zh_CN: 菜单与主窗口共用绘制缓冲，避免独立透明弹窗在 Wayland 分数缩放时露出旧画面。 */
     using Popup = fluent::dialogs_flyouts::Popup;
-    auto* popup{new Popup{&window}};
+    using Tip   = fluent::dialogs_flyouts::TeachingTip;
+    auto* popup{new Tip{&window}};
+    popup->setPreferredPlacement(Tip::Bottom);
+    popup->setTailVisible(true);
+    popup->setLightDismissEnabled(true);
     popup->setAnimationEnabled(false);
     popup->setLightDismissConsumesPress(true);
     /* en: The title search is a safe focus destination. Keep consuming outside presses on
@@ -128,11 +131,9 @@ QMenu* make_anchored_menu(QWidget& window, QPushButton& anchor, std::function<QA
         menu->ensurePolished();
         menu->resize(menu->sizeHint());
         const auto card{fluent::overlay::visibleCardSize(menu->size(), menu->contentsMargins().left())};
-        popup->resize(fluent::overlay::outerSizeForVisibleCard(card));
-        popup->setMask(fluent::overlay::roundedRectRegion(fluent::overlay::visibleCardRect(popup->rect()),
-                                                          popup->themeRadius().overlay));
-        popup->setPosition(&anchor, {anchor.width() - card.width(), anchor.height() + menu->themeSpacing().gap.tight});
-        popup->open();
+        popup->setCardSize(card);
+        popup->setPlacementMargin(menu->themeSpacing().gap.tight);
+        popup->showAt(&anchor);
         menu->setActiveAction(initial);
     });
     return menu;
@@ -144,6 +145,18 @@ public:
     using QPushButton::QPushButton;
 
 private:
+    void keyPressEvent(QKeyEvent* event) override
+    {
+        if ((event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) &&
+            (event->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier)
+        {
+            if (!event->isAutoRepeat())
+                click();
+            return;
+        }
+        QPushButton::keyPressEvent(event);
+    }
+
     void initStyleOption(QStyleOptionButton* option) const override;
 };
 
@@ -306,7 +319,7 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVis
     const auto track{mode == fluent::FluentElement::HighContrast ? border : overSurface(secondary, 0.32f)};
     auto       style{
         QStringLiteral(
-            "QFrame#shellHeader { background:%1; border:0; border-bottom:1px solid %2; }"
+            "QFrame#shellHeader { background:%1; border:0; }"
             "QFrame#workspaceNavigation { background:%1; border:0; border-right:1px solid %2; }"
             "QFrame#playbackControls { background:%1; border:0; border-top:1px solid %2; }"
             "QTabWidget#localRoutes::pane { border:0; }"
@@ -330,10 +343,10 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVis
             "QLabel#fullscreenArtwork { background:%3; border:1px solid %2; border-radius:16px; }"
             "QFrame#fullscreenQueuePanel, QFrame#fullscreenSourcePanel { background:%3; border:1px solid %6; "
             "border-radius:12px; }"
-            "QPushButton[toneferryRoute=\"true\"] { text-align:left; padding:8px 12px; border-radius:8px; border:1px "
-            "solid transparent; }"
-            "QFrame#workspaceNavigation QPushButton[toneferryRoute=\"true\"] { padding:8px 5px; }"
-            "QPushButton[toneferryRoute=\"true\"]:checked { background:%3; border-left:3px solid %4; }"
+            "QPushButton[toneferryRoute=\"true\"] { text-align:left; min-height:20px; padding:8px 12px; "
+            "border-radius:8px; border:1px solid transparent; }"
+            "QFrame#workspaceNavigation QPushButton[toneferryRoute=\"true\"] { padding-right:5px; }"
+            "QFrame#workspaceNavigation QPushButton[compactRoute=\"true\"] { text-align:center; padding:8px 0; }"
             "QPushButton[toneferryRoute=\"true\"]:hover { background:%3; }")
             .arg(surface.name(), border.name(), elevated.name(), accent.name(), focus.name(), secondary.name())};
     /* en: Style sheets paint native Qt controls with their own palette roles, including after a theme switch.
@@ -345,10 +358,8 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVis
             "QWidget#settingsContent { "
             "background:%1; }"
             "QLabel[toneferryFallback=\"true\"], "
-            "QListWidget[toneferryFallback=\"true\"], "
-            "QPushButton[toneferryRoute=\"true\"] { color:%2; }"
+            "QListWidget[toneferryFallback=\"true\"] { color:%2; }"
             "QLabel[toneferryMuted=\"true\"] { color:%3; }"
-            "QPushButton[toneferryRoute=\"true\"]:checked { color:%4; }"
             "QComboBox[toneferryFallback=\"true\"] { color:%2; background:%5; border:1px solid %6; border-radius:6px; "
             "padding:4px 22px 4px 8px; }"
             "QComboBox[toneferryFallback=\"true\"] QAbstractItemView { color:%2; background:%5; "
@@ -363,10 +374,8 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVis
                  onAccent.name(), focus.name());
     style +=
         QStringLiteral(
-            "QFrame#workspaceNavigation QPushButton[toneferryRoute=\"true\"] { color:%1; }"
-            "QFrame#workspaceNavigation QPushButton[toneferryRoute=\"true\"]:checked { background:transparent; "
-            "border-left:1px "
-            "solid transparent; color:%4; }"
+            "QPushButton[toneferryRoute=\"true\"] { color:%1; }"
+            "QPushButton[toneferryRoute=\"true\"]:checked { background:transparent; color:%4; }"
             "QFrame#routeSelectionFill { background:%2; border:0; border-radius:8px; }"
             "QFrame#routeSelectionIndicator { background:%3; border:0; border-radius:1px; }"
             "QWidget#localPlaybackWindow[accessibilityMode=\"true\"] QPushButton[toneferryRoute=\"true\"]:focus { "

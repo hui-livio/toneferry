@@ -39,6 +39,7 @@
 #include <QTest>
 #include <QTimer>
 #include <QTranslator>
+#include <QVariantAnimation>
 #include <QtMultimedia/private/qplatformmediaintegration_p.h>
 #include <catch2/catch_session.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -47,6 +48,7 @@
 #include <FluentQt/components/basicinput/ToggleSwitch.h>
 #include <FluentQt/components/collections/ListView.h>
 #include <FluentQt/components/dialogs_flyouts/ContentDialog.h>
+#include <FluentQt/components/dialogs_flyouts/TeachingTip.h>
 #include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/foundation/ThemeRegistry.h>
 #include <FluentQt/components/layout/Card.h>
@@ -2437,29 +2439,92 @@ TEST_CASE("UI-14 route indicator follows activation and retargets in flight", "[
     CHECK(midway > home->geometry().center().y());
     CHECK(midway < queue->geometry().center().y());
     const auto fills{nav->findChildren<QFrame*>("routeSelectionFill")};
-    CHECK(std::ranges::count_if(fills, [](const auto* layer) {
-              const auto* effect{qobject_cast<QGraphicsOpacityEffect*>(layer->graphicsEffect())};
-              return layer->isVisible() && effect && effect->opacity() > 0 && effect->opacity() < 1;
-          }) == 2);
-    REQUIRE(pages->graphicsEffect());
-    if (theme == Theme::HighContrast)
-        CHECK_FALSE(pages->graphicsEffect()->isEnabled());
+    REQUIRE(fills.size() == 1);
+    auto* fill{fills.front()};
+    REQUIRE(fill->isVisible());
+    CHECK(fill->geometry().center().y() == midway);
+    const auto midRow{fill->geometry()};
+    const auto checkOpaquePage{[&] {
+        CHECK_FALSE(pages->graphicsEffect());
+        const auto image{window->grab().toImage()};
+        CHECK(image.pixelColor(pages->mapTo(window, QPoint{8, 8}) * image.devicePixelRatio()).alpha() == 255);
+    }};
+    checkOpaquePage();
     capture("mid");
     QTest::mouseClick(settings, Qt::LeftButton);
     REQUIRE(settings->isChecked());
     CHECK(y() == midway);
+    CHECK(fill->geometry() == midRow);
     REQUIRE(motion->state() == QAbstractAnimation::Running);
     motion->setCurrentTime(motion->duration());
     CHECK(aligned(settings));
-    CHECK_FALSE(pages->graphicsEffect()->isEnabled());
-    CHECK(std::ranges::count_if(fills, [](const auto* layer) { return layer->isVisible(); }) == 1);
+    checkOpaquePage();
+    CHECK(fill->geometry() == settings->geometry());
     capture("settings");
+    if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_MOTION_CAPTURE")}; !path.isEmpty())
+        REQUIRE(window->grab().save(
+            QStringLiteral("%1-%2-%3-routes.png").arg(path).arg(width).arg(static_cast<int>(theme))));
+    if (theme == Theme::HighContrast)
+    {
+        /* en: Isolate the cyan glyph from the marker and the expanded label on the black rail.
+           zh_CN: 在黑色侧栏上排除竖线和展开文字，只测量青色图标。 */
+        const auto image{nav->grab(settings->geometry()).toImage()};
+        const auto scale{image.devicePixelRatio()};
+        QRect      ink;
+        for (int y{}; y < image.height(); ++y)
+            for (int x{qRound(7 * scale)}; x < qRound(34 * scale); ++x)
+                if (image.pixelColor(x, y).green() - image.pixelColor(x, y).red() > 100)
+                    ink |= QRect{x, y, 1, 1};
+        REQUIRE(!ink.isEmpty());
+        if (width < 1200)
+            CHECK(std::abs(ink.center().x() - image.rect().center().x()) <= scale);
+        else
+            CHECK(ink.left() >= 14 * scale);
+    }
+    auto* diagnostics{pages->currentWidget()->findChild<QPushButton*>("diagnosticsCategory")};
+    REQUIRE(diagnostics);
+    auto* categories{diagnostics->parentWidget()};
+    auto* categoryMarker{categories->findChild<QFrame*>("routeSelectionIndicator")};
+    auto* categoryMotion{categories->findChild<QAbstractAnimation*>("routeSelectionMotion")};
+    REQUIRE((categoryMarker && categoryMotion));
+    const auto rows{categories->findChildren<QPushButton*>(QString{}, Qt::FindDirectChildrenOnly)};
+    REQUIRE(rows.size() == 4);
+    const auto startY{categoryMarker->y()};
+    QTest::keyClick(diagnostics, Qt::Key_Return);
+    REQUIRE(diagnostics->isChecked());
+    REQUIRE(categoryMotion->state() == QAbstractAnimation::Running);
+    CHECK(categoryMotion->duration() == motion->duration());
+    categoryMotion->setCurrentTime(45);
+    const auto midY{categoryMarker->y()};
+    CHECK(midY > startY);
+    CHECK(midY < diagnostics->y());
+    const auto layers{categories->findChildren<QFrame*>("routeSelectionFill")};
+    REQUIRE(layers.size() == 1);
+    auto* categoryFill{layers.front()};
+    REQUIRE(categoryFill->isVisible());
+    const auto midCategory{categoryFill->geometry()};
+    CHECK(midCategory.center().y() == categoryMarker->geometry().center().y());
+    if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_MOTION_CAPTURE")}; !path.isEmpty())
+        REQUIRE(categories->grab().save(
+            QStringLiteral("%1-%2-%3-category-mid.png").arg(path).arg(width).arg(static_cast<int>(theme))));
+    rows.at(1)->click();
+    CHECK(categoryMarker->y() == midY);
+    CHECK(categoryFill->geometry() == midCategory);
+    policy.setMode(Mode::Disabled);
+    CHECK(categoryMotion->state() == QAbstractAnimation::Stopped);
+    CHECK(categoryMarker->geometry().center().y() == rows.at(1)->geometry().center().y());
+    CHECK(categoryFill->geometry() == rows.at(1)->geometry());
+    rows.front()->click();
+    CHECK(categoryMarker->y() == startY);
+    CHECK(aligned(settings));
+    policy.setMode(Mode::Full);
     settings->click();
     CHECK(motion->state() == QAbstractAnimation::Stopped);
     home->setFocus();
     QTest::keyClick(home, Qt::Key_Space);
     REQUIRE(home->isChecked());
     REQUIRE(motion->state() == QAbstractAnimation::Running);
+    checkOpaquePage();
     policy.setMode(Mode::Disabled);
     CHECK(motion->state() == QAbstractAnimation::Stopped);
     CHECK(aligned(home));
@@ -2490,20 +2555,22 @@ TEST_CASE("UI-14 route indicator follows activation and retargets in flight", "[
 
     QTest::mouseClick(queue, Qt::LeftButton);
     REQUIRE(wait_for([&] { return aligned(queue) && motion->state() == QAbstractAnimation::Stopped; }));
-    CHECK_FALSE(pages->graphicsEffect()->isEnabled());
+    checkOpaquePage();
 
     /* en: A synchronous policy change during painting must win over the interrupted frame.
        zh_CN: 绘制期间同步改变动效策略时，旧帧不得覆盖中断后的终态。 */
-    auto* effect{qobject_cast<QGraphicsOpacityEffect*>(pages->graphicsEffect())};
-    REQUIRE(effect);
-    QObject::connect(
-        effect, &QGraphicsOpacityEffect::opacityChanged, window, [&policy](qreal) { policy.setMode(Mode::Disabled); },
-        Qt::SingleShotConnection);
+    auto* clock{qobject_cast<QVariantAnimation*>(motion)};
+    REQUIRE(clock);
     home->click();
+    QObject::connect(
+        clock, &QVariantAnimation::valueChanged, window, [&policy] { policy.setMode(Mode::Disabled); },
+        Qt::SingleShotConnection);
+    motion->setCurrentTime(45);
+    CHECK(fill->geometry() == home->geometry());
     CHECK(policy.mode() == Mode::Disabled);
     CHECK(motion->state() == QAbstractAnimation::Stopped);
     CHECK(aligned(home));
-    CHECK_FALSE(effect->isEnabled());
+    checkOpaquePage();
     policy.setMode(Mode::Full);
     REQUIRE(shell.shutdown());
 }
@@ -4958,7 +5025,8 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
     CHECK(homeAction->text() == QStringLiteral("Open queue"));
     if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_MOTION_CAPTURE")}; !path.isEmpty())
     {
-        auto* slide{window->findChild<QAbstractAnimation*>("routeSelectionMotion")};
+        auto* slide{
+            window->findChild<QFrame*>("workspaceNavigation")->findChild<QAbstractAnimation*>("routeSelectionMotion")};
         if (slide)
             slide->setCurrentTime(slide->duration());
         REQUIRE(window->grab().save(path + QStringLiteral("-queued.png")));
@@ -4994,7 +5062,9 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
         return false;
     }};
     CHECK_FALSE(hasFavorite());
-    auto* slide{widget(std::type_identity<QAbstractAnimation>{}, "routeSelectionMotion")};
+    auto* rail{widget(std::type_identity<QFrame>{}, "workspaceNavigation")};
+    auto* slide{rail->findChild<QAbstractAnimation*>("routeSelectionMotion")};
+    REQUIRE(slide);
     if (slide->state() == QAbstractAnimation::Running)
         slide->setCurrentTime(slide->duration());
     auto*      fade{widget(std::type_identity<QAbstractAnimation>{}, "libraryFavoritesFade")};
@@ -5629,12 +5699,17 @@ TEST_CASE("theme popup reopens on the chosen theme and returns focus on Escape",
     REQUIRE(menu->isVisible());
     const auto card{menu->mask().boundingRect()};
     REQUIRE(card.isValid());
-    CHECK(menu->mapTo(window, card.topRight()).x() == skin->mapTo(window, skin->rect().topRight()).x());
+    auto* tip{qobject_cast<fluent::dialogs_flyouts::TeachingTip*>(menu->parentWidget()->parentWidget())};
+    REQUIRE(tip);
+    CHECK(tip->isTailVisible());
+    CHECK(tip->target() == skin);
+    const auto centered{[&] {
+        const auto anchorX{skin->mapTo(window, skin->rect().center()).x()};
+        return menu->isVisible() && std::abs(menu->mapTo(window, card.center()).x() - anchorX) <= 1;
+    }};
+    CHECK(centered());
     window->resize(960, 600);
-    REQUIRE(wait_for([&] {
-        return menu->isVisible() &&
-               menu->mapTo(window, card.topRight()).x() == skin->mapTo(window, skin->rect().topRight()).x();
-    }));
+    REQUIRE(wait_for(centered));
     QTest::mouseClick(window->windowHandle(), Qt::LeftButton, Qt::NoModifier, window->rect().center());
     CHECK_FALSE(menu->isVisible());
     CHECK(menu->actions().at(1)->isChecked());
@@ -5747,6 +5822,8 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
     auto*      expand{window->findChild<QPushButton*>(QStringLiteral("openFullscreenPlayback"))};
     auto*      back{window->findChild<QPushButton*>(QStringLiteral("closeFullscreenPlayback"))};
     REQUIRE((header && player && navigation && expand && back));
+    auto* divider{window->findChild<fluent::layout::Divider*>("titleBarDivider")};
+    REQUIRE(divider);
     using Theme = domain::AppearanceTheme;
     auto* group{window->findChild<fluent::layout::SettingGroup*>()};
     REQUIRE(group);
@@ -5822,7 +5899,9 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
             if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_HEADER_CAPTURE")}; !path.isEmpty())
                 REQUIRE(image.save(path + QStringLiteral("-menu-%1.png").arg(name)));
             const auto card{menu->rect().adjusted(inset, inset, -inset, -inset)};
-            CHECK(menu->mask().boundingRect() == card);
+            /* en: Only the tip paints the outer rim. The menu shadow must stay outside the clip.
+               zh_CN: 外沿仅由提示卡绘制，菜单自身阴影必须被裁掉。 */
+            CHECK(menu->mask().boundingRect() == card.adjusted(2, 2, -2, -2));
             CHECK(image.pixelColor(samplePoint) == QColor{surface});
             for (auto* action : menu->actions())
                 CHECK(menu->mask().contains(menu->actionGeometry(action).center()));
@@ -5861,12 +5940,22 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
         auto* minimize{caption(QStringLiteral("Minimize"))};
         REQUIRE(minimize);
         CHECK(sample(minimize, {6, 10}) == surface.toStdString());
+        const auto border{colors.value("border").toString().toLower().toStdString()};
+        const auto dividerY{divider->rect().center().y()};
+        CHECK(sample(divider, {8, dividerY}) == border);
+        auto* closeButton{caption(QStringLiteral("Close"))};
+        REQUIRE(closeButton);
+        const auto buttonX{closeButton->mapTo(window, closeButton->rect().center()).x()};
+        const auto rightX{buttonX - divider->mapTo(window, QPoint{}).x()};
+        REQUIRE(rightX < divider->width());
+        CHECK(sample(divider, {rightX, dividerY}) == border);
         CHECK(sample(player, {8, 10}) == surface.toStdString());
         CHECK(sample(navigation, {8, 10}) == surface.toStdString());
         CHECK(sample(search, {search->width() / 2, 5}) ==
               colors.value("elevatedSurface").toString().toLower().toStdString());
         expand->click();
         REQUIRE(back->isVisible());
+        CHECK_FALSE(divider->isVisible());
         image = window->grab().toImage();
         const auto stage{design.value("stage").toObject().value("background").toString().toLower()};
         CHECK(sample(player, {8, 10}) == (mode == Theme::HighContrast ? surface : stage).toStdString());
@@ -6635,6 +6724,17 @@ TEST_CASE("desktop without a signed source previews themes from both mouse entry
             {
                 click(button);
                 REQUIRE(button->isChecked());
+                auto* rail{button->parentWidget()};
+                auto* marker{rail->findChild<QFrame*>("routeSelectionIndicator")};
+                auto* motion{rail->findChild<QAbstractAnimation*>("routeSelectionMotion")};
+                REQUIRE(motion);
+                if (motion->state() == QAbstractAnimation::Running)
+                    motion->setCurrentTime(motion->duration());
+                REQUIRE(marker);
+                CHECK(marker->isVisible());
+                CHECK(marker->size() == QSize(3, 20));
+                CHECK(marker->x() == button->x() + 3);
+                CHECK(std::abs(marker->geometry().center().y() - button->geometry().center().y()) <= 1);
                 auto* target{pages->currentWidget()->findChild<QWidget*>(field)};
                 REQUIRE(target);
                 REQUIRE(target->isVisible());
