@@ -57,6 +57,7 @@
 #include <FluentQt/components/layout/Divider.h>
 #include <FluentQt/components/layout/SettingGroup.h>
 #include <FluentQt/components/status_info/ToolTip.h>
+#include <FluentQt/components/textfields/AutoSuggestBox.h>
 #include <FluentQt/components/textfields/Label.h>
 #include <cerrno>
 #include <csignal>
@@ -6832,6 +6833,149 @@ TEST_CASE("B3 a legacy provider keeps playback available after rejecting a submi
     REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "sample.flac"));
     REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Playing; }));
     REQUIRE(session.shutdown());
+}
+
+TEST_CASE("B3 Fluent search actions load more and retry from the keyboard",
+          "[desktop-queue-navigation][local-search][search-actions]")
+{
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    const std::filesystem::path profile{directory.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(profile)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    {
+        arch::LocalPlaybackSession seed{TONE_FERRY_WORKER, signed_search_provider(key), key.publicKey_,
+                                        std::make_unique<RecordingOutput>(), profile};
+        REQUIRE(seed.start());
+        REQUIRE(seed.open_file(TONE_FERRY_SAMPLE, "sample.flac", arch::LocalFileLifetime::UserSelection, {},
+                               std::vector<std::filesystem::path>(20, TONE_FERRY_SAMPLE)));
+        REQUIRE(wait_for([&] { return !seed.poll().queue_.pending_ && seed.queue().size() == 21; }));
+        REQUIRE(seed.stop());
+        REQUIRE(wait_for([&] { return seed.poll().state_ == arch::LocalPlaybackState::Stopped; }));
+        REQUIRE(seed.shutdown());
+    }
+    auto  output{std::make_unique<RecordingOutput>()};
+    auto& device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_search_provider(key), key.publicKey_,
+                                       std::move(output), profile};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* search{window->findChild<fluent::textfields::AutoSuggestBox*>("desktopSearch")};
+    REQUIRE(search);
+    auto* model{search->suggestionModel()};
+    REQUIRE(model);
+    const auto starts{device.starts_.load()};
+    const auto db{open_queue_probe(profile)};
+    REQUIRE(sqlite3_exec(db.get(), "UPDATE tracks SET album_title='needle'", nullptr, nullptr, nullptr) == SQLITE_OK);
+    window->activateWindow();
+    search->setFocus();
+    REQUIRE(wait_for([&] { return search->hasFocus(); }));
+    QSignalSpy requests{search, &fluent::textfields::AutoSuggestBox::suggestionsRequested};
+    QSignalSpy cancelled{search, &fluent::textfields::AutoSuggestBox::suggestionRequestCanceled};
+    using State = fluent::textfields::AutoSuggestBox::LoadState;
+    const auto activate{[&](const QString& action) {
+        if (search->hasFocus())
+            QTest::keyClick(search, Qt::Key_Tab);
+        auto* button{qobject_cast<fluent::basicinput::Button*>(QApplication::focusWidget())};
+        REQUIRE(button);
+        REQUIRE(button->text() == action);
+        REQUIRE(button->isVisible());
+        REQUIRE(button->isEnabled());
+        QTest::keyClick(button, Qt::Key_Space);
+    }};
+    const auto transientFailure{[&](bool fail) {
+        /* en: An invalid display label makes the real Host reject one page. Restore the data before
+         * retrying without changing the search term, source ordering or authorization.
+         * zh_CN: 非法显示标题使真实宿主拒绝该页。重试前恢复数据，不改关键词、来源顺序或授权。 */
+        const auto* sql{
+            fail ? "UPDATE tracks SET title='';UPDATE local_assets SET display_name=''"
+                 : "UPDATE tracks SET title='sample.flac';UPDATE local_assets SET display_name='sample.flac'"};
+        REQUIRE(sqlite3_exec(db.get(), sql, nullptr, nullptr, nullptr) == SQLITE_OK);
+    }};
+    enum class Scenario
+    {
+        FirstFailure,
+        MoreFailure,
+        MoreCancelled,
+        Success
+    };
+    const auto scenario{
+        GENERATE(Scenario::FirstFailure, Scenario::MoreFailure, Scenario::MoreCancelled, Scenario::Success)};
+    CAPTURE(static_cast<int>(scenario));
+    if (scenario == Scenario::FirstFailure)
+        transientFailure(true);
+    QTest::keyClicks(search, "needle");
+    QTest::keyClick(search, Qt::Key_Return);
+    if (scenario == Scenario::FirstFailure)
+    {
+        REQUIRE(wait_for([&] { return search->loadState() == State::Failed; }));
+        CHECK(model->rowCount() == 0);
+        transientFailure(false);
+        activate(search->retryText());
+    }
+    REQUIRE(wait_for([&] { return search->loadState() == State::Ready && search->isSuggestionListOpen(); }));
+    REQUIRE(model->rowCount() == 20);
+    CHECK(search->hasMoreSuggestions());
+    REQUIRE(requests.count() == (scenario == Scenario::FirstFailure ? 2 : 1));
+    CHECK_FALSE(requests.back()[2].toBool());
+    const auto first{model->index(0, 0).data(Qt::UserRole)};
+    if (scenario == Scenario::MoreFailure)
+        transientFailure(true);
+    activate(search->loadMoreText());
+    REQUIRE(requests.back()[2].toBool());
+    if (scenario == Scenario::MoreCancelled)
+    {
+        REQUIRE(search->loadState() == State::Loading);
+        REQUIRE(search->hasFocus());
+        QTest::keyClick(search, Qt::Key_Escape);
+        REQUIRE(cancelled.count() == 1);
+        CHECK(cancelled.front()[0] == requests.back()[1]);
+        CHECK_FALSE(search->isSuggestionListOpen());
+        CHECK(search->hasFocus());
+        CHECK(model->rowCount() == 0);
+        CHECK_FALSE(session.play_search_result(first.toString().toStdString()));
+        search->selectAll();
+        QTest::keyClicks(search, "other");
+        QTest::keyClick(search, Qt::Key_Return);
+        REQUIRE(wait_for([&] { return search->loadState() == State::Ready && search->isSuggestionListOpen(); }));
+        CHECK_FALSE(requests.back()[2].toBool());
+        CHECK(model->rowCount() == 0);
+    }
+    else
+    {
+        if (scenario == Scenario::MoreFailure)
+        {
+            REQUIRE(wait_for([&] { return search->loadState() == State::Failed; }));
+            CHECK(model->rowCount() == 20);
+            CHECK(model->index(0, 0).data(Qt::UserRole) == first);
+            transientFailure(false);
+            activate(search->retryText());
+            CHECK(requests.back()[2].toBool());
+        }
+        REQUIRE(wait_for([&] { return search->loadState() == State::Ready && model->rowCount() == 21; }));
+        CHECK(search->hasFocus());
+        CHECK(search->text() == QStringLiteral("needle"));
+        CHECK(search->isSuggestionListOpen());
+        CHECK_FALSE(search->hasMoreSuggestions());
+        CHECK(model->index(0, 0).data(Qt::UserRole) == first);
+        CHECK(model->index(20, 0).data(Qt::UserRole) != first);
+    }
+    CHECK(device.starts_ == starts);
+    if (scenario == Scenario::Success)
+    {
+        for (int row{}; row < model->rowCount(); ++row)
+            QTest::keyClick(search, Qt::Key_Down);
+        REQUIRE(search->text() == model->index(20, 0).data().toString());
+        QTest::keyClick(search, Qt::Key_Return);
+        REQUIRE(wait_for([&] { return session.queue().size() == 22 && device.starts_ == starts + 1; }));
+        CHECK(requests.count() == 2);
+    }
+    REQUIRE(shell.shutdown());
 }
 
 TEST_CASE("B3 newer requests replace pending queries and paginate current results",
