@@ -306,7 +306,7 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVis
     const auto track{mode == fluent::FluentElement::HighContrast ? border : overSurface(secondary, 0.32f)};
     auto       style{
         QStringLiteral(
-            "QFrame#shellHeader { background:%1; border:0; border-bottom:1px solid %2; }"
+            "QFrame#shellHeader { background:%1; border:0; }"
             "QFrame#workspaceNavigation { background:%1; border:0; border-right:1px solid %2; }"
             "QFrame#playbackControls { background:%1; border:0; border-top:1px solid %2; }"
             "QTabWidget#localRoutes::pane { border:0; }"

@@ -714,7 +714,19 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
     }
     QWidget::setTabOrder({&navHome_, &navQueue_, &navFavorites_, &navSettings_, &navSourceSettings_});
     connect(&navSourceSettings_, &QPushButton::clicked, this, [this] { openSettings_(1); });
-    auto* body{new QHBoxLayout{&workspace_}};
+    /* en: TitleBar reserves the caption buttons outside shellHeader. Keep the divider in the
+       full-width workspace so it also disappears during full-screen playback.
+       zh_CN: TitleBar 在 shellHeader 外预留窗口按钮区。分隔线放在全宽工作区内，全屏播放时一并隐藏。 */
+    auto* canvas{new QVBoxLayout{&workspace_}};
+    canvas->setContentsMargins(0, 0, 0, 0);
+    canvas->setSpacing(0);
+    auto* divider{
+        new fluent::layout::Divider{Qt::Horizontal, &workspace_}
+    };
+    divider->setObjectName(QStringLiteral("titleBarDivider"));
+    canvas->addWidget(divider);
+    auto* body{new QHBoxLayout};
+    canvas->addLayout(body, 1);
     body->setContentsMargins(0, 0, 0, 0);
     body->setSpacing(0);
     body->addWidget(&navigation_);

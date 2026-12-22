@@ -5754,6 +5754,8 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
     auto*      expand{window->findChild<QPushButton*>(QStringLiteral("openFullscreenPlayback"))};
     auto*      back{window->findChild<QPushButton*>(QStringLiteral("closeFullscreenPlayback"))};
     REQUIRE((header && player && navigation && expand && back));
+    auto* divider{window->findChild<fluent::layout::Divider*>("titleBarDivider")};
+    REQUIRE(divider);
     using Theme = domain::AppearanceTheme;
     auto* group{window->findChild<fluent::layout::SettingGroup*>()};
     REQUIRE(group);
@@ -5868,12 +5870,22 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
         auto* minimize{caption(QStringLiteral("Minimize"))};
         REQUIRE(minimize);
         CHECK(sample(minimize, {6, 10}) == surface.toStdString());
+        const auto border{colors.value("border").toString().toLower().toStdString()};
+        const auto dividerY{divider->rect().center().y()};
+        CHECK(sample(divider, {8, dividerY}) == border);
+        auto* closeButton{caption(QStringLiteral("Close"))};
+        REQUIRE(closeButton);
+        const auto buttonX{closeButton->mapTo(window, closeButton->rect().center()).x()};
+        const auto rightX{buttonX - divider->mapTo(window, QPoint{}).x()};
+        REQUIRE(rightX < divider->width());
+        CHECK(sample(divider, {rightX, dividerY}) == border);
         CHECK(sample(player, {8, 10}) == surface.toStdString());
         CHECK(sample(navigation, {8, 10}) == surface.toStdString());
         CHECK(sample(search, {search->width() / 2, 5}) ==
               colors.value("elevatedSurface").toString().toLower().toStdString());
         expand->click();
         REQUIRE(back->isVisible());
+        CHECK_FALSE(divider->isVisible());
         image = window->grab().toImage();
         const auto stage{design.value("stage").toObject().value("background").toString().toLower()};
         CHECK(sample(player, {8, 10}) == (mode == Theme::HighContrast ? surface : stage).toStdString());
