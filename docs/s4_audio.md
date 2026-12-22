@@ -56,3 +56,56 @@ readelf -d /usr/lib/libQt6Multimedia.so.6 | grep NEEDED
 ```
 
 **B4 判断。** 当前两套配置均无法通过 D-032。离线验收开关和 PipeWire 库的存在都不足以证明隔离成功。B1 通过后优先对照仅使用 PipeWire 且移除 Qt Multimedia 链接的安装版，核对默认和固定路由、断开恢复、格式转换及不支持输入后的继续播放。若需更换发布后端或自建 Qt，单列维护成本并重估。此次仅检查 ELF 和加载器解析结果。正式候选须重新固定摘要，核对上述依赖并采集启动、首播及设备切换期间各进程的实际加载记录，含按需加载模块，确认无 Qt Network 后再评估解除阻塞。
+
+## B4 第三轮独立 PipeWire 安装版
+
+Linux 桌面开启 `TONEFERRY_DESKTOP_PIPEWIRE` 时可独立关闭 `TONEFERRY_BUILD_QT_AUDIO_OUTPUT`。两个后端复用 Core 输出缓冲和 PipeWire 编译选项，桌面入口只装配选中的工厂。保留原 Qt 默认配置。双开可继续编译 Qt 对照目标。独立样例预览依赖 Qt Multimedia，此处保持关闭。
+
+本轮使用 Clang Debug、测试签名 1.0.0 和私有 PipeWire 虚拟设备。以下命令在仓库根运行，需可用的 WirePlumber、wpctl、D-Bus 和用户及网络命名空间。
+
+```sh
+set -e
+b="$PWD/build/s4-pipewire"
+prefix="$b/native"
+fixture="$PWD/build/round28-offline/independent-provider"
+mkdir -p "$b"
+cmake --preset debug -B "$b" -DTONEFERRY_DESKTOP_PIPEWIRE=ON \
+  -DTONEFERRY_BUILD_QT_AUDIO_OUTPUT=OFF -DTONEFERRY_BUILD_SAMPLE_PREVIEW=OFF \
+  -DTONEFERRY_BUILD_TESTS=ON -DTONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE=OFF \
+  -DTONEFERRY_LOCAL_PROVIDER_ARCHIVE="$fixture/local-provider.toneplugin" \
+  -DTONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY="$(cat "$fixture/test-public-key.hex")" \
+  -DTONEFERRY_EXPORT_DEPENDENCY_AUDIT=ON --trace-expand --trace-format=json-v1 \
+  --trace-redirect="$b/core-audit-trace.jsonl"
+python3 tools/check_core_dependencies.py "$b"
+cmake --build "$b" -j4 --target toneferry_desktop toneferry-db toneferry_pipewire_tests
+ctest --test-dir "$b" -R '^toneferry\.pipewire\.' --output-on-failure
+cmake --install "$b" --prefix "$prefix"
+python3 tests/e2e/desktop_open.py "$prefix/bin/toneferry" "$PWD/assets/audio/sample.flac"
+unshare --user --map-root-user --net -- dbus-run-session -- scripts/with_ci_audio.sh \
+  python3 tests/e2e/desktop_open.py "$prefix/bin/toneferry" "$PWD/assets/audio/sample.flac" --playback
+export TONEFERRY_CI_PLAYBACK_LIBRARIES="$b/playback.libs"
+unshare --user --map-root-user --net -- dbus-run-session -- scripts/with_ci_audio.sh \
+  python3 tests/e2e/desktop_media.py "$prefix/bin/toneferry" "$PWD/tests/fixtures/keyboard_seek.flac"
+python3 tools/check_runtime_dependencies.py "$prefix/bin" --playback "$b/playback.libs" > "$b/audit.log"
+if grep -E 'Qt6(Network|Multimedia)' "$b/audit.log"; then exit 1; fi
+```
+
+- 桌面 SHA-256 为 `77f5bdb4c00b4cc2745eb317f8210fc34ce2abb6987f4bfd042b7bcd7c7bf94e`。安装包内 local-provider.zip 与独立输入摘要同为 `42af65eb34375568e1b3f46f6f2e1fc05c3011d076b02dcdc18481f08348c88f`。
+- 全新配置未生成 Qt 音频目标，build.ninja 无 Qt6Multimedia 引用。Core 依赖审计通过。PipeWire 无设备、生命周期和固定路由移除 3/3 通过。安装版普通打开、断网打开并播放、断网 MPRIS 均通过。纯 PipeWire 配置未运行依赖 Qt 对照目标的 FIRST-01 和 LOCAL-01。
+- 三个安装程序通过无豁免的运行库检查，直接依赖、传递依赖及桌面播放采样的 170 条库名中均未见 Qt Multimedia 或 Qt Network。系统 FFmpeg 配置下仍见 libcurl、libgnutls、libssh 和 libssh2，须另行复验精简解码依赖。当前仅确认本次构建消除了 Qt 引入的网络库，D-032 正式包复验与 D-002 实机验证保留。
+
+## B4 本地专用构建与格式实测
+
+2026-12-22，按本地音源暂不需要网络库的要求，采用原生 PipeWire 和 [FLAC 专用 FFmpeg 9.1](../scripts/build_local_ffmpeg.sh)。仅启用 FLAC 解复用器、解析器和解码器，关闭网络、协议和自动探测，用自定义 AVIO 从授权流读取。准备源码时使用的下载工具不随应用安装。静态库升级需更新源码摘要、重建并复跑边界检查。预留 1～2 人日复核正式包的维护流程、许可证材料和可重新链接交付物，许可条件及设备适配变更另估。
+
+- [严格离线构建](07-测试与验收文档.md)保留 Qt 音频对照测试，安装入口使用原生输出。Arch Debug，测试签名 1.0.0，429/429 通过。独立关闭 Qt 音频的[本地安装步骤](../plugins/local_file/README.md#桌面-alpha)另跑 392/392，FIRST-01 和 LOCAL-01 仅在前述严格配置执行。Clang 23.1.7 初次编译纯 PipeWire 测试时崩溃，测试目标沿用桌面编译选项后重建通过。
+- 纯 PipeWire 安装版桌面 SHA-256 为 `c62148e795d8721e6f7333b61bb1ec0f295d04fb1bf87210812ba5d58794e67c`。两套安装版均通过 `--local-only` 直接、传递依赖与播放采样检查。私有 PipeWire、网络命名空间和离屏 Qt 环境下各采到 63 个库名，未见 Qt Network、Qt Multimedia、libcurl、libssh 或 libsrt。保留 D-032 正式候选及设备切换采样，不将此结论外推到普通系统 FFmpeg 构建。
+- 按 [RAL-DEC-02/03](22-本地音频系统测试方案.md#ral-dec-02-与-ral-dec-03-复跑) 在 `build/s4-offline` 运行 `scripts/check_flac_boundaries.py`。证据目录 `ral-boundaries-ytsdavru`，7 个样本的解码与桌面两层共 14 项通过。
+
+| CELLAR | 输入 | 观察结果 |
+|---|---|---|
+| 50、56 | S16 双声道，含大图或 JPG | 成功解码、启动输出 |
+| 28、33、37 | 解码输出为 S32 | Unsupported，零帧交付，同进程重播正常 |
+| 41、43 | S16 六或八声道 | Unsupported，零帧交付，同进程重播正常 |
+
+此路线仅覆盖首版 FLAC。新增编码格式须显式评审解码组件、依赖清单和恢复证据。
