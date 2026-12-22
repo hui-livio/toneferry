@@ -106,6 +106,8 @@ def exercise(launcher, sample, root):
             wait_for(primary, lambda: int(get("Position").split()[-1]) > 1999000, "playing after paused seek")
             play("PlayPause")
             expect("PlaybackStatus", 'string "Paused"')
+            # Paused can reflect intent before the audio thread acknowledges the request.
+            expect("CanSeek", "boolean true")
             paused_at = int(get("Position").split()[-1])
             check(current(first.name) == first_id, "media key pause changed the queue item")
             play("PlayPause")
