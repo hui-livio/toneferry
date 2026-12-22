@@ -20,6 +20,15 @@ if(TARGET toneferry_desktop_local_playback_tests)
         "$<TARGET_PROPERTY:toneferry_desktop,BINARY_DIR>" "$<CONFIG>" "${CMAKE_INSTALL_BINDIR}")
     set(signed_desktop "$<BOOL:${TONEFERRY_LOCAL_PROVIDER_ARCHIVE}>")
     find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND AND TARGET toneferry_stage_local_provider)
+        add_test(NAME toneferry.desktop.installed_provider_invalid_signature COMMAND ${stage_desktop}
+            "$<TARGET_FILE:toneferry_desktop_local_playback_tests>" "${signed_desktop}"
+            --invalid-signature "${Python3_EXECUTABLE}")
+        set_tests_properties(toneferry.desktop.installed_provider_invalid_signature PROPERTIES
+            TIMEOUT 30 RESOURCE_LOCK desktop_install)
+        add_test(NAME toneferry.local_media.distribution COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/local_provider_distribution.py" "$<TARGET_FILE:toneferry_stage_local_provider>")
+    endif()
     if(Python3_Interpreter_FOUND AND TARGET toneferry_arch_instance_bus)
         set(open_test "${CMAKE_CURRENT_SOURCE_DIR}/desktop_open.py" "${PROJECT_SOURCE_DIR}/assets/audio/sample.flac")
         add_test(NAME toneferry.desktop.installed_open COMMAND ${stage_desktop}

@@ -40,6 +40,28 @@ if [[ $signed == 1 ]]; then
         shift
         rm -- "$package"
         signed=0
+    elif [[ ${1-} == --invalid-signature ]]; then
+        shift
+        # Keep a readable archive and change only the signature in the private install.
+        "$1" - "$package" <<'PYTHON'
+import json
+import sys
+import zipfile
+
+path = sys.argv[1]
+with zipfile.ZipFile(path) as archive:
+    files = [(entry, archive.read(entry)) for entry in archive.infolist()]
+with zipfile.ZipFile(path, "w") as archive:
+    for entry, content in files:
+        if entry.filename == "signature.json":
+            record = json.loads(content)
+            signature = record["signature"]
+            record["signature"] = ("A" if signature[0] != "A" else "B") + signature[1:]
+            content = json.dumps(record, separators=(",", ":")).encode()
+        archive.writestr(entry, content)
+PYTHON
+        shift
+        signed=0
     fi
 fi
 if [[ ${1-} == --open-files ]]; then
