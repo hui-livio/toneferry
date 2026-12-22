@@ -470,12 +470,22 @@ class DebugTests(unittest.TestCase):
 
 
 class RuntimeTests(unittest.TestCase):
-    def check(self, direct, indirect, allow=True, playback=None, program="toneferry_desktop"):
+    def check(self, direct, indirect, allow=True, playback=None, program="toneferry_desktop", local_only=False):
         def inventory(path):
             return (direct, indirect) if path.name == program else ({"libc.so.6"}, set())
 
         with patch("check_runtime_dependencies.inspect", inventory), redirect_stdout(StringIO()):
-            return audit(Path("bin"), playback, allow)
+            return audit(Path("bin"), playback, allow, local_only)
+
+    def test_local_only_rejects_network_dependencies_and_playback_modules(self):
+        self.assertEqual(self.check({"libpipewire-0.3.so.0"}, {"libcrypto.so.4"}, local_only=True), 0)
+        for library in ("libcurl.so.4", "libssh.so.4", "libssh2.so.1", "libnghttp2.so.14", "libsrt.so.1.5"):
+            self.assertEqual(self.check(set(), {library}, local_only=True), 1)
+        self.assertEqual(self.check({"libQt6Multimedia.so.6"}, {"libQt6Network.so.6"}, local_only=True), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / "playback"
+            report.write_text("libQt6Core.so.6\nlibzmq.so.5.2.5\n")
+            self.assertEqual(self.check(set(), set(), playback=report, local_only=True), 1)
 
     def test_exception_is_limited_to_desktop_multimedia(self):
         multimedia = {"libQt6Multimedia.so.6"}

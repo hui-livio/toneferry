@@ -11,6 +11,11 @@ PROGRAMS = ("toneferry_desktop", "toneferry_quickjs_startup_worker", "toneferry-
 FORBIDDEN = re.compile(r"lib(?:Qt[56]Network|node|bun)\.so(?:\.|$)")
 
 
+# Include protocol libraries pulled in by a distribution build of libavformat.
+NETWORK = re.compile(r"lib(?:curl|ssh2?|ssl|gnutls|srt|zmq|nghttp[23]|ngtcp2(?:_crypto_\w+)?|"
+                     r"rist|rtmp|smbclient|soup-[0-9.]+|quiche|Qt[56]WebSockets)\.so(?:\.|$)")
+
+
 def inspect(binary):
     env = {"PATH": os.defpath, "LC_ALL": "C"}
     header = subprocess.check_output(["readelf", "-d", binary], env=env, text=True)
@@ -23,7 +28,7 @@ def inspect(binary):
     return direct, resolved - direct
 
 
-def audit(bindir, playback, report_only):
+def audit(bindir, playback, report_only, local_only=False):
     blocked = False
     for name in PROGRAMS:
         direct, indirect = inspect(bindir / name)
@@ -36,14 +41,14 @@ def audit(bindir, playback, report_only):
         for group, libraries in groups.items():
             print(f"{name} {group}: {' '.join(sorted(libraries))}")
             for lib in sorted(libraries):
-                if FORBIDDEN.match(lib):
+                if FORBIDDEN.match(lib) or (local_only and NETWORK.match(lib)):
                     # Only the already documented desktop Qt Multimedia dependency
                     # is provisional in development. Direct dependencies always fail.
                     known = (name == "toneferry_desktop" and group != "direct"
                              and "libQt6Multimedia.so.6" in direct
                              and "libQt6Network.so.6" in indirect
                              and re.fullmatch(r"libQt6Network\.so\.6(?:\.\d+)*", lib) is not None)
-                    warn = report_only and known
+                    warn = report_only and known and not local_only
                     blocked |= not warn
                     level = "warning" if warn else "error"
                     print(f"::{level}::D-032 {name} {group}: {lib}")
@@ -55,5 +60,6 @@ if __name__ == "__main__":
     parser.add_argument("bindir", type=Path)
     parser.add_argument("--playback", type=Path)
     parser.add_argument("--allow-known-qt-network", action="store_true")
+    parser.add_argument("--local-only", action="store_true", help="reject network transports on the local playback path")
     args = parser.parse_args()
-    sys.exit(audit(args.bindir, args.playback, args.allow_known_qt_network))
+    sys.exit(audit(args.bindir, args.playback, args.allow_known_qt_network, args.local_only))
