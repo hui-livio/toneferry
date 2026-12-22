@@ -162,3 +162,9 @@ ctest --test-dir build/s4-offline -R '^toneferry\.pipewire\.' --output-on-failur
 Clang Debug 启用测试，5 项连续两轮通过，共 24.68 秒。证据目录为 `t10-jf0pgi0f` 和 `t10-d_ghlqjt`。两次均观察到虚拟耳机实例从 51 变为 75。断开与重现时均为 298 ms，无播放链接，明确继续后观察到 361 ms，最后一条播放位置为 7200 ms，随后会话正常结束。监视器记录到的 4 次输出链接添加均指向测试耳机。听感字段保持空值。
 
 本机 PipeWire 只读枚举结果为 0 个输出节点。WSLg 的 PulseAudio 默认输出为 `RDPSink`，实测可写入 100 ms 静音。设备页和 `--list` 无法取得设备名时，仅在 `PULSE_SERVER` 指向 `/mnt/wslg/PulseServer` 的 WSLg 环境暂显 `default`。其他环境显示“没有”（英文界面为 None）。此占位名不作为固定设备 ID，枚举不到输出时仍不能执行固定路由测试。实机 D-002、T10、LINUX-01 和正式包实际音频路径均保留待验。此入口不覆盖设置选择器、MPRIS 或硬件精确排空。
+
+### T10 第六轮只读复验（2026-12-22）
+
+在 WSL2 上，`/dev/snd` 仅有 `timer`，`pw-dump -N` 返回 0 个 Audio/Sink。当前 `PULSE_SERVER=unix:/mnt/wslg/PulseServer`，`--list` 输出 `default`。本轮未打开播放流。
+
+运行 `python3 tests/architecture/test_pipewire_route.py` 通过 3 项。空列表、缺少工具、超时和无效 JSON 均按端点显示占位，路径后缀相似的端点不匹配。真实节点优先。空列表下指定 `--device default` 被拒绝，缺少工具时固定路由保留错误。D-002 仍需在原生 Arch 上按上述步骤核验耳机身份、无外放和显式恢复，T11 继续等待。
