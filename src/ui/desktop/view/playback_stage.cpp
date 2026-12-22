@@ -207,11 +207,15 @@ void StageView::set_highlight(const QBrush& ink, const QBrush& marker)
     lyricHighlightText_ = ink;
     playback_icon(lyricsSettings_, "lyrics");
     sync_favorite();
-    QFile   file{QStringLiteral(":/toneferry/assets/playback/line.svg")};
-    QPixmap line;
-    if (file.open(QIODevice::ReadOnly) &&
-        line.loadFromData(file.readAll().replace("#43D6C5", marker.color().name().toLatin1()), "SVG"))
-        lyricMarker_ = QIcon{line};
+    const auto icon{[](const QString& path, const QBrush& color) {
+        QFile   file{path};
+        QPixmap image;
+        if (file.open(QIODevice::ReadOnly))
+            image.loadFromData(file.readAll().replace("#000000", color.color().name().toLatin1()), "SVG");
+        return QIcon{image};
+    }};
+    stageTrackSource_.setIcon(icon(QStringLiteral(":/toneferry/assets/playback/source.svg"), ink));
+    lyricMarker_ = icon(QStringLiteral(":/toneferry/assets/playback/line.svg"), marker);
     mark_lyric(shownLine_, true);
 }
 
@@ -252,7 +256,6 @@ void StageView::setup_stage_content(QGridLayout& body)
     stageTrackSource_.setObjectName(QStringLiteral("fullscreenTrackSource"));
     stageTrackSource_.setAccessibleName(text("Show local source"));
     stageTrackSource_.setEnabled(false);
-    stageTrackSource_.setIcon(QIcon{QStringLiteral(":/toneferry/assets/playback/source.svg")});
     stageTrackSource_.setFluentLayout(ShellButton::IconBefore);
     stageFavorite_.setObjectName(QStringLiteral("fullscreenFavorite"));
     stageFavorite_.setCheckable(true);

@@ -18,7 +18,7 @@
 | 漫游主题 | [浅色](svg/toneferry-roaming-v1.svg) | [深色](svg/toneferry-roaming-dark-v1.svg) | 可用主题排成三列，点选后进入全屏播放页，发现的歌曲进入当前队列。 |
 | 设置 · 播放 | [浅色](svg/toneferry-settings-v1.svg) | [深色](svg/toneferry-settings-dark-v1.svg) | 在统一设置内切换分类，播放行为按行呈现。 |
 | 设置 · 外观 | [浅色](svg/toneferry-appearance-v1.svg) | [深色](svg/toneferry-appearance-dark-v1.svg) | 主题独立成组，强调色、字体缩放和减少动态效果集中调整。 |
-| 全屏 2D 歌词 | [舞台](svg/toneferry-immersive-2d-v2.svg) | 共用舞台主题 | 左侧封面、右侧歌词，当前行用字重和边线标识。左上返回工作区。 |
+| 全屏 2D 歌词 | [舞台](svg/toneferry-immersive-2d-v2.svg) | 舞台稿为深色，运行时跟随当前主题 | 左侧封面、右侧歌词，当前行用字重和边线标识。左上返回工作区。 |
 | 音源场景对照 | [浅色](svg/toneferry-source-states-v1.svg) | [深色](svg/toneferry-source-states-dark-v1.svg) | 对比八种场景的首页主操作和搜索反馈。 |
 
 各 SVG 的同名 PNG 在 [png/](png)。浅色和深色共享布局。播放栏在左侧显示曲目信息，中间放传输控制与进度，右侧放音量和相关入口。全屏歌词沿用同一组传输控制。首页没有历史时隐藏「最近播放」。详见 [Bottom Player](../docs/02-UI设计文档.md#bottom-player) 和 [全屏播放页](../docs/02-UI设计文档.md#全屏播放页)。

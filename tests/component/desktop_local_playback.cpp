@@ -6015,9 +6015,16 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
         expand->click();
         REQUIRE(back->isVisible());
         CHECK_FALSE(divider->isVisible());
+        QApplication::processEvents();
         image = window->grab().toImage();
         const auto stage{design.value("stage").toObject().value("background").toString().toLower()};
-        CHECK(sample(player, {8, 10}) == (mode == Theme::HighContrast ? surface : stage).toStdString());
+        auto*      panel{window->findChild<QWidget*>("fullscreenPlayback")};
+        REQUIRE(panel);
+        const auto background{colors.value("background").toString().toLower()};
+        CHECK(sample(panel, {8, 10}) == (mode == Theme::Dark ? stage : background).toStdString());
+        CHECK(sample(player, {8, 10}) == (mode == Theme::Dark ? stage : surface).toStdString());
+        if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_STAGE_THEME_CAPTURE")}; !path.isEmpty())
+            REQUIRE(image.save(path + QStringLiteral("-%1.png").arg(QString::fromLatin1(name))));
         back->click();
         REQUIRE(skin->isVisible());
         image = window->grab().toImage();

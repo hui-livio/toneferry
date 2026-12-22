@@ -419,19 +419,24 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVis
             "QSlider[toneferryFallback=\"true\"]::handle:horizontal:focus { border:1px solid %5; }"
             "QSlider[toneferryFallback=\"true\"]::handle:horizontal:disabled { background:%1; border-color:%1; }")
             .arg(secondary.name(), tint.name(), brand.name(), accent.name(), focus.name(), track.name());
-    if (stageVisible && mode != fluent::FluentElement::HighContrast)
+    if (stageVisible)
     {
-        /* en: The shared transport sits on the stage while it is visible. Use stage text and
-           background roles without overwriting the saved workspace theme or high contrast mode.
-           zh_CN: 共享播放栏在舞台显示期间使用舞台文字与背景色，不改写工作区主题或覆盖高对比模式。 */
+        /* en: The dedicated stage tokens describe the dark artwork. Light and contrast modes
+           retain their own readable text, surface and marker colors.
+           zh_CN: 独立舞台令牌对应深色稿，浅色和高对比模式沿用各自的文字、表面及标记颜色。 */
+        const bool dark{mode == fluent::FluentElement::Dark};
         const auto stage{tokens.value(QStringLiteral("stage")).toObject()};
-        const auto base{stage.value(QStringLiteral("background")).toString()};
-        style += QStringLiteral("QWidget#fullscreenPlayback, QFrame#playbackControls { background:%1; }"
+        const auto stageColor{[&](const char* role, const QColor& fallback) {
+            return dark ? stage.value(QLatin1StringView{role}).toString(fallback.name()) : fallback.name();
+        }};
+        const auto base{stageColor("background", background)};
+        style += QStringLiteral("QWidget#fullscreenPlayback { background:%1; }"
                                 "QLabel#fullscreenTrackTitle { color:%2; }"
-                                "QListWidget#fullscreenLyrics { color:%3; }")
-                     .arg(base, stage.value(QStringLiteral("lyricsPrimary")).toString(),
-                          stage.value(QStringLiteral("lyricsSecondary")).toString());
-        palette.setColor(QPalette::Highlight, QColor{stage.value(QStringLiteral("lyricsHighlight")).toString()});
+                                "QListWidget#fullscreenLyrics { color:%3; }"
+                                "QFrame#playbackControls { background:%4; }")
+                     .arg(base, stageColor("lyricsPrimary", foreground), stageColor("lyricsSecondary", secondary),
+                          dark ? base : surface.name());
+        palette.setColor(QPalette::Highlight, QColor{stageColor("lyricsHighlight", accent)});
     }
     /* en: Fluent and QSS can repolish the window palette. Keep the resolved token colors for SVG updates.
        zh_CN: Fluent 和 QSS 可能重新设置窗口调色板，保留解析后的令牌颜色供 SVG 更新使用。 */

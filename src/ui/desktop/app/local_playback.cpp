@@ -891,7 +891,7 @@ void LocalPlaybackView::update_theme()
 {
     using enum domain::AppearanceTheme;
     const bool stage{stage_->widget().isVisible()};
-    const bool dark{stage || appearance_.theme_ == Dark || (appearance_.theme_ == System && routes_->dark_system())};
+    const bool dark{appearance_.theme_ == Dark || (appearance_.theme_ == System && routes_->dark_system())};
     const auto palette{apply_desktop_theme(*this,
                                            appearance_.theme_ == HighContrast ? QStringLiteral("highContrast")
                                            : dark                             ? QStringLiteral("dark")
