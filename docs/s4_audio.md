@@ -161,4 +161,4 @@ ctest --test-dir build/s4-offline -R '^toneferry\.pipewire\.' --output-on-failur
 
 Clang Debug 启用测试，5 项连续两轮通过，共 24.68 秒。证据目录为 `t10-jf0pgi0f` 和 `t10-d_ghlqjt`。两次均观察到虚拟耳机实例从 51 变为 75。断开与重现时均为 298 ms，无播放链接，明确继续后观察到 361 ms，最后一条播放位置为 7200 ms，随后会话正常结束。监视器记录到的 4 次输出链接添加均指向测试耳机。听感字段保持空值。
 
-本机 PipeWire 只读枚举结果为 0 个输出节点。WSLg 的 PulseAudio 默认输出为 `RDPSink`，实测可写入 100 ms 静音。设备页和 `--list` 在无法取得输出名称时显示 `default`。此占位名不作为固定设备 ID，枚举不到输出时仍不能执行固定路由测试。实机 D-002、T10、LINUX-01 和正式包实际音频路径均保留待验。此入口不覆盖设置选择器、MPRIS 或硬件精确排空。
+本机 PipeWire 只读枚举结果为 0 个输出节点。WSLg 的 PulseAudio 默认输出为 `RDPSink`，实测可写入 100 ms 静音。设备页和 `--list` 无法取得设备名时，仅在 `PULSE_SERVER` 指向 `/mnt/wslg/PulseServer` 的 WSLg 环境暂显 `default`。其他环境显示“没有”（英文界面为 None）。此占位名不作为固定设备 ID，枚举不到输出时仍不能执行固定路由测试。实机 D-002、T10、LINUX-01 和正式包实际音频路径均保留待验。此入口不覆盖设置选择器、MPRIS 或硬件精确排空。

@@ -136,12 +136,12 @@ def main():
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
         if not args.list:
             raise
-        print("default")
-        return
+        sinks = {}
     if args.list:
         if not sinks:
             # Display only. Fixed-route verification still needs real nodes.
-            print("default")
+            server = os.environ.get("PULSE_SERVER", "")
+            print("default" if server in ("unix:/mnt/wslg/PulseServer", "/mnt/wslg/PulseServer") else "没有")
             return
         for name, node in sinks.items():
             print(repr(name), "default" if name in defaults else "fixed candidate",
