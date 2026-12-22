@@ -1097,17 +1097,39 @@ TEST_CASE("RAL-PLAY-01 natural queue advance and long FLAC tail", "[.][ral-play-
     const auto& snapshot{playback.state().snapshot_};
     SECTION("A to B")
     {
-        REQUIRE(shell.open_files({base / "samplelib-3s.flac", base / "samplelib-6s.flac"}));
+        const bool sameName{GENERATE(false, true)};
+        CAPTURE(sameName);
+        auto first{base / "samplelib-3s.flac"};
+        auto second{base / "samplelib-6s.flac"};
+        if (sameName)
+        {
+            /* en: RAL-META-01 keeps the display names identical. Only paths and decoded lengths
+               distinguish the copies during natural advance.
+               zh_CN: RAL-META-01 保持显示名称相同，自然切歌时用路径和解码长度区分副本。 */
+            const auto copy = [&](const std::filesystem::path& source, const char* folder) {
+                const auto target{directory / folder / "same.flac"};
+                REQUIRE(std::filesystem::create_directory(target.parent_path()));
+                REQUIRE(std::filesystem::copy_file(source, target));
+                return target;
+            };
+            first  = copy(first, "A");
+            second = copy(second, "B");
+        }
+        REQUIRE(shell.open_files({first, second}));
         REQUIRE(wait_for([&] { return snapshot.state_ == Playing && snapshot.queue_.canNext_; }));
         const auto rows{session.queue()};
         REQUIRE(rows.size() == 2);
         REQUIRE(rows[0].current_);
+        REQUIRE(rows[0].id_ != rows[1].id_);
+        CHECK((rows[0].title_ == rows[1].title_) == sameName);
         /* en: Consume only the current track. A second start must come from natural completion.
            zh_CN: 只消费当前曲目，第二次启动必须由自然结束触发。 */
         REQUIRE(wait_for([&] { return device.frames_ == 153'392 + 48'000; }));
+        CHECK(snapshot.durationMs_ == 3196);
         device.consume_ = device.frames_.load();
         REQUIRE(wait_for([&] { return snapshot.state_ == Playing && snapshot.queue_.playbackItem_ == rows[1].id_; }));
         REQUIRE(wait_for([&] { return device.frames_ == 153'392 + 306'783 + 96'000; }));
+        CHECK(snapshot.durationMs_ == 6392);
         device.consume_ = 306'783 + 48'000;
         REQUIRE(wait_for([&] { return snapshot.state_ == Finished; }));
         CHECK(device.starts_ == 2);
