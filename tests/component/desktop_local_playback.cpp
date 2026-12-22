@@ -8570,12 +8570,8 @@ TEST_CASE("a failed provider dispose stays unavailable until a fresh lifecycle c
     CHECK(plugins.local_source_state() == Disabled);
 }
 
-TEST_CASE("shutdown cancels an in-flight local source dispose and reaps its worker")
+pid_t playback_worker_pid()
 {
-    const fixture::FixtureKey  key{1};
-    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
-                                       std::make_unique<RecordingOutput>()};
-    REQUIRE(session.start());
     pid_t worker{};
     for (const auto& task : std::filesystem::directory_iterator{"/proc/self/task"})
     {
@@ -8589,6 +8585,77 @@ TEST_CASE("shutdown cancels an in-flight local source dispose and reaps its work
             }
         }
     }
+    return worker;
+}
+
+TEST_CASE("RAL-RACE-08 closing during resolution exits cleanly and reaps the worker")
+{
+    QProcess child;
+    child.setProcessChannelMode(QProcess::MergedChannels);
+    child.start(QCoreApplication::applicationFilePath(), {QStringLiteral("[close-resolution-child]")});
+    const bool finished{child.waitForFinished(7000)};
+    INFO(child.readAll().toStdString());
+    REQUIRE(finished);
+    REQUIRE(child.exitStatus() == QProcess::NormalExit);
+    REQUIRE(child.exitCode() == 0);
+}
+
+TEST_CASE("close resolution child", "[.][close-resolution-child]")
+{
+    const fixture::FixtureKey  key{1};
+    auto                       output{std::make_unique<RecordingOutput>()};
+    auto&                      device{*output};
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output)};
+    {
+        desktop::PlaybackViewModel playback{session};
+        desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+        REQUIRE(shell.start());
+        auto* window{playback_window()};
+        REQUIRE(window);
+        const auto worker{playback_worker_pid()};
+        REQUIRE(worker > 0);
+        REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "A", arch::LocalFileLifetime::TemporarySample));
+        /* en: Keep the owner off the event loop until Plugin holds the resolved stream. Closing the
+           window must drain the pending result without handing it to Audio.
+           zh_CN: 在插件域持有解析后的文件流之前不运行宿主事件循环。关窗须收回待交付结果，不得交给音频域。 */
+        const auto streamOpen = [] {
+            for (const auto& entry : std::filesystem::directory_iterator{"/proc/self/fd"})
+            {
+                std::error_code error;
+                if (std::filesystem::read_symlink(entry.path(), error) == TONE_FERRY_SAMPLE)
+                    return true;
+            }
+            return false;
+        };
+        const auto deadline{std::chrono::steady_clock::now() + 2s};
+        bool       retained{};
+        while (!retained && std::chrono::steady_clock::now() < deadline)
+        {
+            const bool opened{streamOpen()};
+            std::this_thread::sleep_for(2ms);
+            retained = opened && streamOpen();
+        }
+        REQUIRE(retained);
+        REQUIRE(session.media_snapshot().playback_.state_ == tone_ferry::core::application::PlaybackState::Resolving);
+        REQUIRE(window->close());
+        REQUIRE(session.poll().state_ == arch::LocalPlaybackState::OutputClosed);
+        CHECK_FALSE(streamOpen());
+        siginfo_t info{};
+        CHECK((::waitid(P_PID, static_cast<id_t>(worker), &info, WEXITED | WNOHANG | WNOWAIT) < 0 && errno == ECHILD));
+    }
+    QApplication::processEvents();
+    CHECK(session.poll().state_ == arch::LocalPlaybackState::OutputClosed);
+    CHECK(device.starts_ == 0);
+    CHECK(device.writes_ == 0);
+}
+
+TEST_CASE("shutdown cancels an in-flight local source dispose and reaps its worker")
+{
+    const fixture::FixtureKey  key{1};
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
+                                       std::make_unique<RecordingOutput>()};
+    REQUIRE(session.start());
+    const auto worker{playback_worker_pid()};
     REQUIRE(worker > 0);
     REQUIRE(::kill(worker, SIGSTOP) == 0);
     REQUIRE(session.plugins().set_local_source_enabled(false));
