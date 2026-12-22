@@ -102,5 +102,197 @@
     "license": "Apache-2.0",
     "attribution": "ToneFerry contributors",
     "sha256": "3c06f5712cd23985e38ccfa99ecfabd3b9cee6228803f96c35bf8ea1b4299755"
+  },
+  {
+    "path": "assets/playback/back.svg",
+    "source": "ToneFerry",
+    "revision": "50e1749",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "870643b1b29123d7afd7dee618cf46c8afc11c233c8aff180069499a7832dd97"
+  },
+  {
+    "path": "assets/playback/cover.svg",
+    "source": "ToneFerry",
+    "revision": "1de429e",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "f5e89c306d3cf6efb4779e40ab86dc57f424170ebc1149d623ffebc621c38827"
+  },
+  {
+    "path": "assets/playback/fullscreen.svg",
+    "source": "ToneFerry",
+    "revision": "72e6f50",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "bd12020b307c38aefd5f0dce6a641b9db215ad8b6733e2084f2cffe58ede6e2d"
+  },
+  {
+    "path": "assets/playback/heart.svg",
+    "source": "ToneFerry",
+    "revision": "72e6f50",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "16c18ad7187c8ce1796989f54de5f56cec4d8db2752f34575d09c3b4eeceb452"
+  },
+  {
+    "path": "assets/playback/line.svg",
+    "source": "ToneFerry",
+    "revision": "549bcb3",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "489d8daf59825fb54954815c0eeec884ae6666cc583ed21558f48eabfea1ae16"
+  },
+  {
+    "path": "assets/playback/lyrics.svg",
+    "source": "ToneFerry",
+    "revision": "1de429e",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "776f97f4d42ae93ceb80ea89d0cb90d11a3f804a655abd265559f815b99fc186"
+  },
+  {
+    "path": "assets/playback/motion.svg",
+    "source": "ToneFerry",
+    "revision": "50e1749",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "4770c1527a507a69f7cd7799c3960519505346a3cfa0b1ce21ee896d04eb230e"
+  },
+  {
+    "path": "assets/playback/motion_off.svg",
+    "source": "ToneFerry",
+    "revision": "50e1749",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "1501f328c7e2564dc102cef7b7223f1e4fb1700bae932d92ed913d57126a119e"
+  },
+  {
+    "path": "assets/playback/muted.svg",
+    "source": "ToneFerry",
+    "revision": "72e6f50",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "ab5344f87f31771350b678ac5df258b2600db877f6b8e7cc1c4811ed739f8414"
+  },
+  {
+    "path": "assets/playback/next.svg",
+    "source": "ToneFerry",
+    "revision": "72e6f50",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "04264478f6bdc4cf326782b65e81c718b18fb77b2a6631aeeec85ef689d72fd1"
+  },
+  {
+    "path": "assets/playback/note.svg",
+    "source": "ToneFerry",
+    "revision": "72e6f50",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "66047db80ca3ac7c9c212ded6d1cc42b6a51c29517f36afd4649635e4530f3dd"
+  },
+  {
+    "path": "assets/playback/one.svg",
+    "source": "ToneFerry",
+    "revision": "72e6f50",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "ce3cf5cc02d11625ae978f526debf230726ba6c860cdf11b3f840d403003cbb4"
+  },
+  {
+    "path": "assets/playback/output.svg",
+    "source": "ToneFerry",
+    "revision": "72e6f50",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "25640075eb2c5fb7048bd7540c9e4c4dbfd7f57a54320b89d75ff1bdeee876e7"
+  },
+  {
+    "path": "assets/playback/pause.svg",
+    "source": "ToneFerry",
+    "revision": "72e6f50",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "5d67b259e2303d1cb2c32634d8208f2a7861e968455df3f98dbd2a3cacfe052c"
+  },
+  {
+    "path": "assets/playback/play.svg",
+    "source": "ToneFerry",
+    "revision": "72e6f50",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "c7236551490f1912f9a58b6bcce6ce758bc8b07815b58b0c19ec6d17a644f3ac"
+  },
+  {
+    "path": "assets/playback/previous.svg",
+    "source": "ToneFerry",
+    "revision": "72e6f50",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "a7997822e1c1cbdc8062c865e4ca302595729ed27b4a7716adb78cc9ce0e3c22"
+  },
+  {
+    "path": "assets/playback/queue.svg",
+    "source": "ToneFerry",
+    "revision": "72e6f50",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "6c971b38a676414d62612a21338cd0790fc655439f875b78db7a45bcafe0196d"
+  },
+  {
+    "path": "assets/playback/repeat.svg",
+    "source": "ToneFerry",
+    "revision": "72e6f50",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "38e4e43c4dbdbf82dc41ce42e09960a33ea19e3a32c0911b0fbb029aed09580c"
+  },
+  {
+    "path": "assets/playback/saved.svg",
+    "source": "ToneFerry",
+    "revision": "72e6f50",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "be4716fcd87e901e0ccf86424c4bed7a173fb7b370b4edb29976c4cb3b8a4ef5"
+  },
+  {
+    "path": "assets/playback/shuffle.svg",
+    "source": "ToneFerry",
+    "revision": "72e6f50",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "ad489bf714020f5a1381def919bfc514f4ab2964874199c96939f3e1545beb05"
+  },
+  {
+    "path": "assets/playback/source.svg",
+    "source": "ToneFerry",
+    "revision": "549bcb3",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "fc06ce691f9da9cb32749cc589652b4a0e1c0450d3e1e132b19e060fff5772a1"
+  },
+  {
+    "path": "assets/playback/speaker.svg",
+    "source": "ToneFerry",
+    "revision": "72e6f50",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "130d1480d90aab6138fc44b4d84f86e99b1d9e2f49b9e40f5990c2aee6bef6c8"
+  },
+  {
+    "path": "assets/playback/stop.svg",
+    "source": "ToneFerry",
+    "revision": "72e6f50",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "dee827ad1c4ec94b03edc97e55c99b24ffa9b538757321e4a16f4e0dddc2a8c6"
+  },
+  {
+    "path": "assets/playback/warning.svg",
+    "source": "ToneFerry",
+    "revision": "72e6f50",
+    "license": "Apache-2.0",
+    "attribution": "ToneFerry contributors",
+    "sha256": "96e2968e6ed09b29a6f8c52360e453f802f519a83396de93f210ae04ec8cb4e3"
   }
 ]
