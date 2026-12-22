@@ -2,6 +2,7 @@
 
 from contextlib import chdir, redirect_stdout
 from io import StringIO
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,7 +17,7 @@ import xml.etree.ElementTree as ET
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from check_ci_report import ACCEPTANCE, REQUIRED, summarize, verify
-from check_runtime_dependencies import audit
+from check_runtime_dependencies import audit, check_phases
 from check_docs import broken_links
 from ci_scope import changes, plan, select_changes
 import ci_tidy
@@ -476,6 +477,31 @@ class RuntimeTests(unittest.TestCase):
 
         with patch("check_runtime_dependencies.inspect", inventory), redirect_stdout(StringIO()):
             return audit(Path("bin"), playback, allow, local_only)
+
+    def test_phase_inventory_requires_the_same_binary_and_all_samples(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "toneferry_desktop"
+            binary.write_bytes(b"desktop")
+            inventory = Path(tmp) / "playback-libs.txt"
+            inventory.write_text("libQt6Core.so.6\nlibcurl.so.4\n")
+            phases = {name: ["libQt6Core.so.6"] for name in
+                      ("startup", "playing", "paused_seek", "track_change", "stopped", "restart")}
+            phases["restart"].append("libcurl.so.4")
+            evidence = {"desktop_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(), "phases": phases}
+            report = inventory.with_suffix(".json")
+            report.write_text(json.dumps(evidence))
+            check_phases(binary, inventory)
+            self.assertEqual(self.check(set(), set(), playback=inventory, local_only=True), 1)
+            inventory.write_text("libQt6Core.so.6\n")
+            with self.assertRaisesRegex(ValueError, "inventory differs"):
+                check_phases(binary, inventory)
+            del phases["restart"]
+            report.write_text(json.dumps(evidence))
+            with self.assertRaisesRegex(ValueError, "Incomplete"):
+                check_phases(binary, inventory)
+            binary.write_bytes(b"different")
+            with self.assertRaisesRegex(ValueError, "different desktop"):
+                check_phases(binary, inventory)
 
     def test_local_only_rejects_network_dependencies_and_playback_modules(self):
         self.assertEqual(self.check({"libpipewire-0.3.so.0"}, {"libcrypto.so.4"}, local_only=True), 0)
