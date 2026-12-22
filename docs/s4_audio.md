@@ -130,3 +130,35 @@ QT_QPA_PLATFORM=offscreen QT_STYLE_OVERRIDE=Fusion "$b/toneferry_desktop_local_p
 ```
 
 **仍待验。** 当前默认输出依赖 WirePlumber 迁移，尚未验证应用层主动重建新播放代次及重建失败处理。D-002 需在原生 Arch 验证实体耳机拔出、扬声器静音、同设备重新识别、显式恢复、实际曲尾和 MPRIS 状态。虚拟链接只能证明本次图中没有默认外放路由。
+
+## T10 第五轮设备证据采集
+
+2026-12-22，新增[路由采集脚本](../scripts/check_pipewire_route.py)。它调用[原生 PipeWire 会话测试](../tests/component/pipewire_playback_session.cpp)，使用测试签名 JS 包和项目样例。测试在临时目录以 FFmpeg 将样例振幅降至原来的十分之一并重复，避免拿静音定位夹具做听感验证。脚本只读取设备图和链接，不更改系统默认值、系统音量或真实节点配置。仅[私有夹具](../tests/component/pipewire_route.sh)在隔离服务中创建、移除虚拟节点。
+
+### 在原生 Arch 上复跑
+
+准备 PipeWire、WirePlumber、Python 3.11 以上、FFmpeg 命令行工具、可拔插耳机和独立的默认输出。关闭其他 ToneFerry 播放会话。在 B4 已配置的测试目录运行以下命令。先只读枚举，再把示例中的名称换成实际非默认耳机的完整 `node.name`。
+
+```sh
+b=build/s4-offline
+cmake --build "$b" -j4 --target toneferry_pipewire_session_tests
+python3 scripts/check_pipewire_route.py "$b/toneferry_pipewire_session_tests" --list
+python3 scripts/check_pipewire_route.py "$b/toneferry_pipewire_session_tests" --device '耳机的 node.name'
+```
+
+1. 核对输出和安全音量，输入 `play`。约 16 秒的样例开始后按提示拔出耳机，记录默认扬声器有无漏音。等待提示再插回同一设备。
+2. 设备名称须唯一且与原选择相同，PipeWire 实例编号须变化。若可取得硬件序列号或总线路径，则比对其摘要。若设备仅切换端口而原节点仍存在，此用例不能判定为节点拔插成功。无硬件标识时须人工核实设备身份。
+3. 确认同名新实例未自播、扬声器无声后输入 `resume`，检查从原位置继续，听到自然曲尾再输入 `yes`。任一步异常均保留报告并停止确认。脚本检测旁路链接，物理漏音和尾帧完整性仍须由人判断。
+
+每次运行在测试程序旁新建 `t10-*/route.json`，记录 UTC、模式、程序及输入摘要、设备名称摘要、实例变化、各阶段位置、链接目标及听感确认。报告中的 `route_passed` 仅表示采集的链路和会话检查通过。仅人工模式可填写 `listening_confirmed`。
+
+### 私有设备回归
+
+```sh
+cmake --build build/s4-offline -j4 --target toneferry_pipewire_tests toneferry_pipewire_session_tests
+ctest --test-dir build/s4-offline -R '^toneferry\.pipewire\.' --output-on-failure --repeat until-fail:2
+```
+
+Clang Debug 启用测试，5 项连续两轮通过，共 24.68 秒。证据目录为 `t10-jf0pgi0f` 和 `t10-d_ghlqjt`。两次均观察到虚拟耳机实例从 51 变为 75。断开与重现时均为 298 ms，无播放链接，明确继续后观察到 361 ms，最后一条播放位置为 7200 ms，随后会话正常结束。监视器记录到的 4 次输出链接添加均指向测试耳机。听感字段保持空值。
+
+本机只读枚举结果为 0 个输出节点。实机 D-002、T10、LINUX-01 和正式包实际音频路径均保留待验。此入口不覆盖设置选择器、MPRIS 或硬件精确排空。

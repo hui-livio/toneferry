@@ -18,7 +18,11 @@ create_sink
 stdbuf -oL pw-link -lm >links &
 monitor=$!
 trap 'kill "$monitor" 2>/dev/null || :; cat links' EXIT
-"$1" '[pw-route]' &
+if [[ ${2:-} == evidence ]]; then
+    python3 "$3" "$1" --fixture --device toneferry_headphones &
+else
+    "$1" '[pw-route]' &
+fi
 player=$!
 until [[ -f playing ]] && grep -q 'toneferry_headphones:playback_FR' links; do
     kill -0 "$monitor"
@@ -48,6 +52,7 @@ if grep -q 'toneferry_ci:playback_' links; then
     echo 'Fixed stream reached the default output' >&2
     exit 1
 fi
+if [[ ${2:-} == evidence ]]; then exit 0; fi
 # Only allow default playback after checking the fixed stream for fallback.
 "$1" '[pw-default]' &
 player=$!

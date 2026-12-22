@@ -16,22 +16,23 @@ using tone_ferry::core::domain::ErrorCode;
 using State = arch::LocalPlaybackState;
 using namespace std::chrono_literals;
 
-bool wait_for(auto predicate)
+bool wait_for(auto predicate, std::chrono::seconds timeout = 5s, std::chrono::milliseconds interval = 10ms)
 {
-    const auto deadline{std::chrono::steady_clock::now() + 5s};
+    const auto deadline{std::chrono::steady_clock::now() + timeout};
     do
     {
         if (predicate())
             return true;
-        std::this_thread::sleep_for(10ms);
+        std::this_thread::sleep_for(interval);
     }
     while (std::chrono::steady_clock::now() < deadline);
     return false;
 }
 
-arch::LocalPlaybackSession make_session()
+arch::LocalPlaybackSession make_session(bool supervised = false)
 {
-    REQUIRE(std::getenv("TONEFERRY_TEST_PIPEWIRE_SOCKET") != nullptr);
+    if (!supervised)
+        REQUIRE(std::getenv("TONEFERRY_TEST_PIPEWIRE_SOCKET") != nullptr);
     const fixture::FixtureKey key{1};
     std::ifstream             provider{TONE_FERRY_PROVIDER, std::ios::binary};
     REQUIRE(provider);
@@ -124,5 +125,65 @@ TEST_CASE("Following the default keeps session progress through policy change an
             std::ofstream{"default-switched"} << "ready";
     }
     REQUIRE(session.shutdown());
+}
+
+TEST_CASE("T10 records fixed route interruption and natural track end", "[.][pw-evidence]")
+{
+    const auto* device{std::getenv("TONEFERRY_ROUTE_DEVICE")};
+    const auto* sample{std::getenv("TONEFERRY_ROUTE_SAMPLE")};
+    REQUIRE(device);
+    REQUIRE(sample);
+    const auto probe{arch::make_pipewire_audio_output()};
+    const auto matches = [&] {
+        return std::ranges::count(probe->enumerate_devices(), device, &audio::OutputDeviceView::deviceId_);
+    };
+    REQUIRE(matches() == 1);
+    auto session{make_session(true)};
+    REQUIRE(session.start({audio::DeviceRouteMode::Fixed, device}));
+    REQUIRE(session.open_file(sample, "T10", arch::LocalFileLifetime::TemporarySample));
+    REQUIRE(wait_for([&] { return session.poll().positionMs_ >= 200; }));
+    const auto start{session.poll()};
+    REQUIRE(start.state_ == State::Playing);
+    REQUIRE(start.durationMs_ > 0);
+    std::cout << "T10 playing " << start.positionMs_ << std::endl;
+    REQUIRE(wait_for(
+        [&] {
+            const auto view{session.poll()};
+            return view.state_ == State::Paused && view.error_ == ErrorCode::AudioDeviceUnavailable;
+        },
+        20s));
+    const auto position{session.poll().positionMs_};
+    REQUIRE(position >= start.positionMs_);
+    REQUIRE(matches() == 0);
+    std::cout << "T10 detached " << position << std::endl;
+    REQUIRE(wait_for([&] { return matches() == 1; }, 60s, 200ms));
+    /* en: The supervisor checks the replacement identity before allowing an explicit resume.
+     * zh_CN: 监督脚本在允许显式继续之前核对重连设备的身份。 */
+    std::cout << "T10 present " << position << std::endl;
+    std::string command;
+    REQUIRE(std::getline(std::cin, command));
+    REQUIRE(command == "resume");
+    const auto retained{session.poll()};
+    REQUIRE(retained.state_ == State::Paused);
+    REQUIRE(retained.error_ == ErrorCode::AudioDeviceUnavailable);
+    REQUIRE(retained.positionMs_ == position);
+    REQUIRE(session.resume());
+    REQUIRE(wait_for([&] {
+        const auto view{session.poll()};
+        return view.state_ == State::Playing && !view.error_ && view.positionMs_ > position;
+    }));
+    std::cout << "T10 resumed " << session.poll().positionMs_ << std::endl;
+    auto last{position};
+    REQUIRE(wait_for(
+        [&] {
+            const auto view{session.poll()};
+            if (view.state_ == State::Playing)
+                last = view.positionMs_;
+            return view.state_ == State::Finished && !view.error_;
+        },
+        25s));
+    REQUIRE(last + 100 >= start.durationMs_);
+    REQUIRE(session.shutdown());
+    std::cout << "T10 finished " << last << std::endl;
 }
 } /* namespace */
