@@ -7,9 +7,14 @@ unshare --user --map-root-user --net -- true || {
     echo 'Strict acceptance requires isolated user and network namespaces.' >&2
     exit 1
 }
+export PKG_CONFIG_PATH="${TONEFERRY_LOCAL_FFMPEG_PREFIX:-/opt/local-ffmpeg}/lib/pkgconfig"
+test -f "$PKG_CONFIG_PATH/libavformat.pc" || {
+    echo 'Prepare the offline FFmpeg prefix with scripts/build_local_ffmpeg.sh first.' >&2
+    exit 1
+}
 provider="$build/independent-provider"
 python3 plugins/local_file/package.py --test --output "$provider"
-cmake --preset debug -B "$build" -DTONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE=ON \
+cmake --preset debug -B "$build" -DTONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE=ON -DTONEFERRY_DESKTOP_PIPEWIRE=ON \
     -DTONEFERRY_LOCAL_PROVIDER_ARCHIVE="$provider/local-provider.toneplugin" \
     -DTONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY="$(cat "$provider/test-public-key.hex")"
 cmake --build "$build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
@@ -22,4 +27,4 @@ trap 'rm -rf -- "$prefix"' EXIT
 cmake --install "$build" --prefix "$prefix" --component ToneFerryDesktop
 cmp "$provider/local-provider.toneplugin" "$prefix/share/toneferry/plugins/local-file/distributed/local-provider.zip"
 python3 tools/check_runtime_dependencies.py "$prefix/bin" --playback "$TONEFERRY_CI_PLAYBACK_LIBRARIES" \
-    --allow-known-qt-network | tee "$build/runtime-libraries.txt"
+    --local-only | tee "$build/runtime-libraries.txt"

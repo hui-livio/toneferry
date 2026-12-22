@@ -41,16 +41,18 @@ python3 plugins/local_file/package.py --output "$PWD/build/provider-external" \
 
 ## 桌面 Alpha
 
-准备可信发布方签名的 ZIP 和预置 Ed25519 公钥（64 个十六进制字符）。在仓库根目录执行以下命令，将播放器与独立音源安装到同一个临时前缀。
+本地音源只使用宿主授权流。先按[离线验收说明](../../docs/07-测试与验收文档.md)准备关闭网络协议的精简 FFmpeg，设置 `TONEFERRY_LOCAL_FFMPEG_PREFIX`。此路径采用原生 PipeWire，普通调试配置仍保留 Qt 音频对照。准备可信发布方签名的 ZIP 和预置 Ed25519 公钥（64 个十六进制字符）。在仓库根目录执行以下命令，将播放器与独立音源安装到同一个临时前缀。
 
 ```sh
-cmake --preset quickjs -DTONEFERRY_BUILD_DESKTOP=ON \
-  -DTONEFERRY_BUILD_FFMPEG_ADAPTER=ON -DTONEFERRY_BUILD_QT_AUDIO_OUTPUT=ON \
+export PKG_CONFIG_PATH="${TONEFERRY_LOCAL_FFMPEG_PREFIX:?}/lib/pkgconfig"
+cmake --preset quickjs -B build/local-only -DTONEFERRY_BUILD_DESKTOP=ON \
+  -DTONEFERRY_BUILD_FFMPEG_ADAPTER=ON -DTONEFERRY_BUILD_QT_AUDIO_OUTPUT=OFF -DTONEFERRY_DESKTOP_PIPEWIRE=ON \
   -DTONEFERRY_LOCAL_PROVIDER_ARCHIVE=/absolute/path/to/local-provider.toneplugin \
   -DTONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY="YOUR_64_HEX_PUBLIC_KEY"
-cmake --build --preset quickjs
-cmake --install build/quickjs --prefix "$PWD/stage" --component ToneFerryDesktop
-QT_AUDIO_BACKEND=pipewire ./stage/bin/toneferry
+cmake --build build/local-only
+cmake --install build/local-only --prefix "$PWD/stage" --component ToneFerryDesktop
+python3 tools/check_runtime_dependencies.py "$PWD/stage/bin" --local-only
+./stage/bin/toneferry
 ```
 
 公钥占位符须替换为可信值。构建时校验官方 ID、公钥、签名、完整性和版本兼容性。安装后的 `share/toneferry/plugins/local-file/distributed` 相对链接指向签名版本目录，其中含 `local-provider.zip`。[加载器](../../src/ui/desktop/services/local_provider_package.cpp)从可执行目录定位它并复核签名与目录版本。Worker 位于程序同目录，执行前再次校验。缺包、版本不符或未配置时窗口显示音源不可用。样例音频仍作为 Qt 资源随程序构建。
