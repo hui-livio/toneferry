@@ -4877,12 +4877,13 @@ TEST_CASE("second desktop exits before creating a database")
     CHECK_FALSE(std::filesystem::exists(profile / "toneferry.db"));
 }
 
-TEST_CASE("QUEUE-01 DB-03 DB-14 DB-15 recover the local queue across desktop processes", "[desktop-queue-restart]")
+void check_queue_restart(const std::filesystem::path& selected)
 {
     const QTemporaryDir profile;
     REQUIRE(profile.isValid());
     const std::filesystem::path directory{profile.path().toStdString()};
-    for (const auto* name : {"first.flac", "selected.flac", "next.flac"})
+    REQUIRE(std::filesystem::copy_file(selected, directory / "selected.flac"));
+    for (const auto* name : {"first.flac", "next.flac"})
         REQUIRE(std::filesystem::copy_file(TONE_FERRY_SAMPLE, directory / name));
     const auto start{[&](QProcess& process, const QString& phase) {
         auto env{QProcessEnvironment::systemEnvironment()};
@@ -4950,6 +4951,18 @@ TEST_CASE("QUEUE-01 DB-03 DB-14 DB-15 recover the local queue across desktop pro
     restart(QStringLiteral("idle"));
 }
 
+TEST_CASE("QUEUE-01 DB-03 DB-14 DB-15 recover the local queue across desktop processes", "[desktop-queue-restart]")
+{
+    check_queue_restart(TONE_FERRY_SAMPLE);
+}
+
+TEST_CASE("RAL-DB-01 restores G after clean shutdown and process termination", "[.][ral-db-01]")
+{
+    const std::filesystem::path root{qgetenv("TONEFERRY_RAL_DATASET").toStdString()};
+    REQUIRE_FALSE(root.empty());
+    check_queue_restart(root / "audio/flac/filesamples-sample1.flac");
+}
+
 TEST_CASE("local queue restart child", "[.][queue-restart-child]")
 {
     const std::filesystem::path directory{qgetenv("TONEFERRY_QUEUE_PROFILE").toStdString()};
@@ -4965,6 +4978,18 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
     const auto                 started{session.start()};
     if (!started)
         FAIL(started.error().messageKey_);
+    /* en: Preserve the committed identities outside SQLite before killing the writer. The restart
+       must recover those same rows even when titles and positions alone would match a rebuilt queue.
+       zh_CN: 终止写进程前在 SQLite 外保存已提交的身份。重启须恢复原行，不能只靠标题和位置判断。 */
+    const auto snapshotPath{directory / "committed.txt"};
+    const auto identities = [&] {
+        const auto revision{session.poll().queue_.revision_};
+        REQUIRE(revision);
+        std::string result{std::to_string(*revision)};
+        for (const auto& row : session.queue())
+            result += "|" + row.id_.value().to_string();
+        return result;
+    };
     if (phase == "write" || phase == "save")
     {
         using enum tone_ferry::core::application::QueueInsertion;
@@ -4994,6 +5019,12 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
             static_cast<void>(session.poll());
             return has_queue_row(probe.get(), "SELECT 1 FROM favorites");
         }));
+        {
+            std::ofstream saved{snapshotPath};
+            REQUIRE(saved << identities());
+            saved.close();
+            REQUIRE(saved);
+        }
         if (phase == "save")
         {
             REQUIRE(session.shutdown());
@@ -5003,7 +5034,8 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
          * zh_CN: 崩溃进程中保留一笔未提交的新写入，重启只能读到前一次提交。 */
         REQUIRE(sqlite3_exec(probe.get(),
                              "BEGIN IMMEDIATE; UPDATE queue_resume_checkpoint SET position_ms=200;"
-                             "UPDATE queue_state SET revision=revision+1 WHERE queue_id='local'",
+                             "DELETE FROM favorites; UPDATE queue_state SET revision=revision+1, "
+                             "volume=0.75, muted=0, last_nonzero_volume=0.75, repeat_mode='off' WHERE queue_id='local'",
                              nullptr, nullptr, nullptr) == SQLITE_OK);
         REQUIRE(sqlite3_db_cacheflush(probe.get()) == SQLITE_OK);
         std::cout << "local checkpoint committed\n" << std::flush;
@@ -5017,6 +5049,19 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
     CHECK(restored.options_.lastNonzeroVolume_ == 0.375F);
     CHECK(restored.options_.muted_);
     const auto persisted = open_queue_probe(directory);
+    if (phase == "resume" || phase == "navigate")
+    {
+        std::ifstream saved{snapshotPath};
+        std::string   expected;
+        REQUIRE(std::getline(saved, expected));
+        CHECK(identities() == expected);
+        CHECK(has_queue_row(
+            persisted.get(),
+            "SELECT 1 FROM queue_state s JOIN queue_resume_checkpoint c "
+            "ON s.queue_id=c.queue_id AND s.current_item_id=c.item_id JOIN favorites f ON f.track_id=c.track_id "
+            "WHERE s.queue_id='local' AND c.position_ms=100 AND s.volume=0 AND s.muted=1 "
+            "AND s.last_nonzero_volume=0.375 AND s.repeat_mode='one' AND s.shuffle=1"));
+    }
     REQUIRE(
         has_queue_row(persisted.get(), "SELECT 1 FROM favorites JOIN queue_items USING(track_id) WHERE position=1"));
     REQUIRE(has_queue_row(persisted.get(), "SELECT 1 FROM queue_items WHERE position=0 AND shuffle_rank=2"));
