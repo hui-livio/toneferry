@@ -1,4 +1,4 @@
-"""T10 device discovery must keep display fallbacks out of fixed routes."""
+"""T10 fixed routes must exclude display fallbacks and speaker links."""
 
 from contextlib import redirect_stdout
 from io import StringIO
@@ -8,7 +8,8 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import check_pipewire_route as route
@@ -55,6 +56,61 @@ class PipeWireRouteTest(unittest.TestCase):
             self.invoke(server, "[]", "--device", "default")
         with self.assertRaisesRegex(FileNotFoundError, "missing pw-dump"):
             self.invoke(server, FileNotFoundError("missing pw-dump"), "--device", "default")
+
+    def test_exclusive_route_across_reconnection(self):
+        def graph(instance, *targets):
+            def node(index, name, **props):
+                return {"id": index, "type": "PipeWire:Interface:Node",
+                        "info": {"props": {"node.name": name, **props}}}
+
+            objects = [
+                node(1, "ToneFerry"), node(2, "other"),
+                node(3, "speaker", **{"media.class": "Audio/Sink", "object.serial": 30}),
+                {"id": 5, "type": "PipeWire:Interface:Metadata", "props": {"metadata.name": "default"},
+                 "metadata": [{"key": "default.audio.sink", "subject": 0, "value": {"name": "speaker"}}]},
+            ]
+            if instance:
+                objects.append(node(4, "headphones", **{"media.class": "Audio/Sink", "object.serial": instance}))
+            # Unrelated playback on the default sink must not count as a ToneFerry link.
+            for index, (source, target) in enumerate([(2, 3), *((1, t) for t in targets)], 6):
+                objects.append({"id": index, "type": "PipeWire:Interface:Link",
+                                "info": {"output-node-id": source, "input-node-id": target}})
+            return json.dumps(objects)
+
+        def run(playing, detached, present, resumed):
+            frames = [graph(40), playing, detached, present, graph(41), resumed, graph(41)]
+            args = SimpleNamespace(device="headphones", binary="unused", fixture=True)
+            report = {"selected": {"id": 4, "instance": 40, "hardware": None}, "events": []}
+            player = Mock(stdin=StringIO(), stdout=StringIO(
+                "T10 playing 100\nT10 detached 150\nT10 present 150\nT10 resumed 200\nT10 finished 7200\n"))
+            player.wait.return_value = 0
+            with (
+                patch.object(subprocess, "check_output", side_effect=frames),
+                patch.object(subprocess, "Popen", return_value=player),
+                patch.object(Path, "touch"),
+                patch.object(route.time, "sleep"),
+            ):
+                route.exercise(args, report, Path("unused"), Mock(poll=lambda: None))
+            self.assertEqual(player.stdin.getvalue(), "resume\n")
+
+        clean = dict(playing=graph(40, 4, 4), detached=graph(None), present=graph(41), resumed=graph(41, 4))
+        run(**clean)
+        for phase, frame, error in [
+            ("playing", graph(40, 4, 3), "Unexpected playback route"),
+            ("detached", graph(None, 3), "Fixed route was not released"),
+            ("present", graph(41, 4), "Playback restarted without permission"),
+            ("resumed", graph(41, 3), "Unexpected playback route"),
+        ]:
+            with self.subTest(phase=phase), self.assertRaisesRegex(RuntimeError, error):
+                run(**{**clean, phase: frame})
+
+    def test_transient_speaker_link_between_snapshots(self):
+        log = ("*ToneFerry:output_FL\n+  |-> headphones:playback_FL\n"
+               "*ToneFerry:output_FR\n+  |-> headphones:playback_FR\n")
+        self.assertEqual(route.check_links(StringIO(log), "headphones"), 2)
+        transient = "+  |-> speaker:playback_FR\n-  |-> speaker:playback_FR\n"
+        with self.assertRaisesRegex(RuntimeError, "Unexpected output link"):
+            route.check_links(StringIO(log + transient), "headphones")
 
 
 if __name__ == "__main__":
