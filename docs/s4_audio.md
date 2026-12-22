@@ -137,10 +137,11 @@ QT_QPA_PLATFORM=offscreen QT_STYLE_OVERRIDE=Fusion "$b/toneferry_desktop_local_p
 
 ### 在原生 Arch 上复跑
 
-准备 PipeWire、WirePlumber、Python 3.11 以上、FFmpeg 命令行工具、可拔插耳机和独立的默认输出。关闭其他 ToneFerry 播放会话。在 B4 已配置的测试目录运行以下命令。先只读枚举，再把示例中的名称换成实际非默认耳机的完整 `node.name`。
+准备 PipeWire、WirePlumber、Python 3.11 以上、FFmpeg 命令行工具、可拔插耳机和独立的默认输出。关闭其他 ToneFerry 播放会话。已有 B4 构建时沿用其目录。新环境装好项目构建依赖后可用下方独立 Debug 配置，测试程序自行生成临时测试签名，无需正式公钥。先只读枚举，再把示例中的名称换成实际非默认耳机的完整 `node.name`。
 
 ```sh
-b=build/s4-offline
+b=build/t10-arch
+cmake --preset debug -B "$b" -DTONEFERRY_DESKTOP_PIPEWIRE=ON -DTONEFERRY_BUILD_QT_AUDIO_OUTPUT=OFF
 cmake --build "$b" -j4 --target toneferry_pipewire_session_tests
 python3 scripts/check_pipewire_route.py "$b/toneferry_pipewire_session_tests" --list
 ```
@@ -157,6 +158,8 @@ python3 scripts/check_pipewire_route.py "$b/toneferry_pipewire_session_tests" --
 2. 按提示在 **25 秒内**手动将系统默认输出切到耳机，确认声音转到耳机、扬声器停止播放。只切换系统默认输出，勿单独移动应用音频流。
 3. 收到下一次提示后，在 **25 秒内**切回原默认扬声器，确认耳机停止播放、扬声器接续播放。两次切换都应保持进度，无重播或意外停播。
 4. 仅在听感符合预期时输入 `yes`。保存测试程序旁的 `t10-*/route.json`，核对 `mode` 为 `manual`、`policy` 为 `follow`，且 `route_passed` 和 `listening_confirmed` 均为 `true`。中途失败时记录异常，保留已有报告并手动恢复原默认输出。
+
+跟随模式在三个稳定阶段检查默认节点、两端身份、播放链接与进度。切回后继续播放至少约 2 秒再结束。快照不能排除切换瞬间的短暂异常，请另记听到的停顿、重播或双路出声。
 
 #### 固定耳机断开与显式恢复
 
@@ -177,8 +180,8 @@ python3 scripts/check_pipewire_route.py "$b/toneferry_pipewire_session_tests" --
 第八轮增加 `toneferry.pipewire.follow_evidence`，在私有服务中切换两次默认输出。虚拟设备结果不能代替两项实机听感确认。
 
 ```sh
-cmake --build build/s4-offline -j4 --target toneferry_pipewire_tests toneferry_pipewire_session_tests
-ctest --test-dir build/s4-offline -R '^toneferry\.pipewire\.' --output-on-failure --repeat until-fail:2
+cmake --build "$b" -j4 --target toneferry_pipewire_tests toneferry_pipewire_session_tests
+ctest --test-dir "$b" --no-tests=error -R '^toneferry\.pipewire\.' --output-on-failure --repeat until-fail:2
 ```
 
 第五轮 Clang Debug 启用测试，5 项连续两轮通过，共 24.68 秒。证据目录为 `t10-jf0pgi0f` 和 `t10-d_ghlqjt`。两次均观察到虚拟耳机实例从 51 变为 75。断开与重现时均为 298 ms，无播放链接，明确继续后观察到 361 ms，最后一条播放位置为 7200 ms，随后会话正常结束。监视器记录到的 4 次输出链接添加均指向测试耳机。听感字段保持空值。
