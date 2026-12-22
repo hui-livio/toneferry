@@ -48,6 +48,7 @@
 #include <FluentQt/components/basicinput/ToggleSwitch.h>
 #include <FluentQt/components/collections/ListView.h>
 #include <FluentQt/components/dialogs_flyouts/ContentDialog.h>
+#include <FluentQt/components/dialogs_flyouts/TeachingTip.h>
 #include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/foundation/ThemeRegistry.h>
 #include <FluentQt/components/layout/Card.h>
@@ -5698,12 +5699,17 @@ TEST_CASE("theme popup reopens on the chosen theme and returns focus on Escape",
     REQUIRE(menu->isVisible());
     const auto card{menu->mask().boundingRect()};
     REQUIRE(card.isValid());
-    CHECK(menu->mapTo(window, card.topRight()).x() == skin->mapTo(window, skin->rect().topRight()).x());
+    auto* tip{qobject_cast<fluent::dialogs_flyouts::TeachingTip*>(menu->parentWidget()->parentWidget())};
+    REQUIRE(tip);
+    CHECK(tip->isTailVisible());
+    CHECK(tip->target() == skin);
+    const auto centered{[&] {
+        const auto anchorX{skin->mapTo(window, skin->rect().center()).x()};
+        return menu->isVisible() && std::abs(menu->mapTo(window, card.center()).x() - anchorX) <= 1;
+    }};
+    CHECK(centered());
     window->resize(960, 600);
-    REQUIRE(wait_for([&] {
-        return menu->isVisible() &&
-               menu->mapTo(window, card.topRight()).x() == skin->mapTo(window, skin->rect().topRight()).x();
-    }));
+    REQUIRE(wait_for(centered));
     QTest::mouseClick(window->windowHandle(), Qt::LeftButton, Qt::NoModifier, window->rect().center());
     CHECK_FALSE(menu->isVisible());
     CHECK(menu->actions().at(1)->isChecked());
@@ -5893,7 +5899,9 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
             if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_HEADER_CAPTURE")}; !path.isEmpty())
                 REQUIRE(image.save(path + QStringLiteral("-menu-%1.png").arg(name)));
             const auto card{menu->rect().adjusted(inset, inset, -inset, -inset)};
-            CHECK(menu->mask().boundingRect() == card);
+            /* en: Only the tip paints the outer rim. The menu shadow must stay outside the clip.
+               zh_CN: 外沿仅由提示卡绘制，菜单自身阴影必须被裁掉。 */
+            CHECK(menu->mask().boundingRect() == card.adjusted(2, 2, -2, -2));
             CHECK(image.pixelColor(samplePoint) == QColor{surface});
             for (auto* action : menu->actions())
                 CHECK(menu->mask().contains(menu->actionGeometry(action).center()));

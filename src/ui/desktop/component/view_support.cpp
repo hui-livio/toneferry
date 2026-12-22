@@ -18,7 +18,7 @@ module;
 #include <QTimer>
 #include <QVariantAnimation>
 #include <FluentQt/components/basicinput/Button.h>
-#include <FluentQt/components/dialogs_flyouts/Popup.h>
+#include <FluentQt/components/dialogs_flyouts/TeachingTip.h>
 #include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/foundation/ThemeRegistry.h>
 #include <FluentQt/components/foundation/overlay/OverlayGeometry.h>
@@ -39,7 +39,8 @@ using ShellButton = fluent::basicinput::Button;
 class AnchoredMenu final : public fluent::menus_toolbars::FluentMenu
 {
 public:
-    AnchoredMenu(const QString& title, fluent::dialogs_flyouts::Popup& popup) : FluentMenu{title, &popup}, popup_{popup}
+    AnchoredMenu(const QString& title, fluent::dialogs_flyouts::TeachingTip& popup)
+        : FluentMenu{title, popup.contentHost()}, popup_{popup}
     {
         setWindowFlags(Qt::Widget);
         setFocusPolicy(Qt::StrongFocus);
@@ -63,13 +64,11 @@ private:
 
     void update_card_mask()
     {
-        /* en: FluentMenu reserves the horizontal margins for its painted shadow. Clip only
-           that outer area, keeping the SDK's item geometry and opaque-platform mask.
-           zh_CN: FluentMenu 将水平边距留给绘制阴影。仅裁掉卡片外围，保留 SDK 的菜单项布局和不透明平台遮罩。 */
-        const int inset{contentsMargins().left()};
-        if (inset > 0)
-            setMask(fluent::overlay::roundedRectRegion(fluent::overlay::visibleCardRect(rect(), inset),
-                                                       themeRadius().overlay));
+        /* en: TeachingTip owns the outline and tail. Clip the menu inside that outline so
+           its own shadow cannot leak through the rounded corners or cross the tail base.
+           zh_CN: 外框和箭头由 TeachingTip 绘制。菜单裁到外框内侧，避免自身阴影透出圆角或横穿箭头底部。 */
+        const auto card{fluent::overlay::visibleCardRect(rect(), contentsMargins().left())};
+        setMask(fluent::overlay::roundedRectRegion(card.adjusted(2, 2, -2, -2), themeRadius().overlay));
     }
 
     void resizeEvent(QResizeEvent* event) override
@@ -81,9 +80,9 @@ private:
     void showEvent(QShowEvent* event) override
     {
         FluentMenu::showEvent(event);
-        /* en: The same-window Popup already accounts for the shadow inset.
-           zh_CN: 同窗口 Popup 已计算阴影边距，无需菜单再次偏移。 */
-        const int offset{fluent::overlay::defaultShadowMargin() - contentsMargins().left()};
+        /* en: Align the visible menu with the tip content host, excluding the menu shadow.
+           zh_CN: 将可见菜单与提示卡内容区对齐，排除菜单阴影边距。 */
+        const int offset{-contentsMargins().left()};
         move(offset, offset);
         /* en: Fluent-Qt 1.13.5 reveals the labels beyond the partially painted card.
            Finish only this menu's entrance before the first frame, leaving global motion intact.
@@ -103,7 +102,11 @@ QMenu* make_anchored_menu(QWidget& window, QPushButton& anchor, std::function<QA
        popup can expose stale content when switching to the output's fractional scale.
        zh_CN: 菜单与主窗口共用绘制缓冲，避免独立透明弹窗在 Wayland 分数缩放时露出旧画面。 */
     using Popup = fluent::dialogs_flyouts::Popup;
-    auto* popup{new Popup{&window}};
+    using Tip   = fluent::dialogs_flyouts::TeachingTip;
+    auto* popup{new Tip{&window}};
+    popup->setPreferredPlacement(Tip::Bottom);
+    popup->setTailVisible(true);
+    popup->setLightDismissEnabled(true);
     popup->setAnimationEnabled(false);
     popup->setLightDismissConsumesPress(true);
     /* en: The title search is a safe focus destination. Keep consuming outside presses on
@@ -128,11 +131,9 @@ QMenu* make_anchored_menu(QWidget& window, QPushButton& anchor, std::function<QA
         menu->ensurePolished();
         menu->resize(menu->sizeHint());
         const auto card{fluent::overlay::visibleCardSize(menu->size(), menu->contentsMargins().left())};
-        popup->resize(fluent::overlay::outerSizeForVisibleCard(card));
-        popup->setMask(fluent::overlay::roundedRectRegion(fluent::overlay::visibleCardRect(popup->rect()),
-                                                          popup->themeRadius().overlay));
-        popup->setPosition(&anchor, {anchor.width() - card.width(), anchor.height() + menu->themeSpacing().gap.tight});
-        popup->open();
+        popup->setCardSize(card);
+        popup->setPlacementMargin(menu->themeSpacing().gap.tight);
+        popup->showAt(&anchor);
         menu->setActiveAction(initial);
     });
     return menu;
