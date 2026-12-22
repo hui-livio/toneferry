@@ -41,6 +41,7 @@ import ToneFerry.Core.Audio;
 import ToneFerry.Core.Domain;
 import ToneFerry.UI.Desktop.LocalRoutes;
 import ToneFerry.UI.Desktop.ViewSupport;
+import ToneFerry.UI.Desktop.RouteNavigation;
 import ToneFerry.Platform.Arch.LocalPlaybackSession;
 
 namespace tone_ferry::ui::desktop::view_detail
@@ -117,13 +118,14 @@ private:
     void set_appearance_busy(bool busy);
     void save_appearance(domain::AppearancePreferences requested);
 
-    SettingsHost                  host_;
-    SettingsViewModel             settingsVM_;
-    domain::AppearancePreferences appearance_{};
-    bool                          startupSucceeded_{};
-    bool                          closing_{};
-    QStackedWidget                settingsCategories_{this};
-    std::array<QPushButton*, 4>   categories_{
+    SettingsHost                     host_;
+    SettingsViewModel                settingsVM_;
+    domain::AppearancePreferences    appearance_{};
+    bool                             startupSucceeded_{};
+    bool                             closing_{};
+    std::unique_ptr<RouteNavigation> categoryNavigation_;
+    QStackedWidget                   settingsCategories_{this};
+    std::array<QPushButton*, 4>      categories_{
         make_route_button(text("Appearance"), this), make_route_button(text("Sources"), this),
         make_route_button(text("Devices"), this), make_route_button(text("Diagnostics"), this)};
     fluent::textfields::Label         deviceName_{this};
@@ -279,13 +281,11 @@ void SettingsView::setup_settings()
     auto* categories{card(content)};
     auto* categoryList{new QVBoxLayout{categories}};
     categoryList->setContentsMargins(8, 8, 8, 8);
-    categoryList->setSpacing(4);
+    categoryList->setSpacing(6);
     const auto& buttons{categories_};
     for (std::size_t index{}; index < buttons.size(); ++index)
     {
         auto* button{buttons[index]};
-        button->setProperty("toneferryRoute", true);
-        button->setCheckable(true);
         categoryList->addWidget(button);
         /* en: Keep categories contiguous even when playback controls are constructed between them.
            zh_CN: 即使播放控件穿插构造，也让分类在焦点链中保持连续。 */
@@ -294,6 +294,7 @@ void SettingsView::setup_settings()
         connect(button, &QPushButton::clicked, this,
                 [this, index] { show_settings_category(static_cast<int>(index)); });
     }
+    categoryNavigation_ = make_route_navigation(*categories, buttons);
     columns->addWidget(categories, 0, Qt::AlignTop);
     columns->addWidget(&settingsCategories_, 1);
     layout->addStretch(1);
@@ -494,8 +495,7 @@ void SettingsView::arrange_theme_tiles(int viewportWidth)
 void SettingsView::show_settings_category(int index)
 {
     settingsCategories_.setCurrentIndex(index);
-    for (int i{}; i < static_cast<int>(categories_.size()); ++i)
-        categories_[i]->setChecked(index == i);
+    categoryNavigation_->select(*categories_[index]);
     if (index == 3)
         refresh_diagnostics();
 }

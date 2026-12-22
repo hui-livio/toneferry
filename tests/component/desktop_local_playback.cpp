@@ -39,6 +39,7 @@
 #include <QTest>
 #include <QTimer>
 #include <QTranslator>
+#include <QVariantAnimation>
 #include <QtMultimedia/private/qplatformmediaintegration_p.h>
 #include <catch2/catch_session.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -2437,10 +2438,11 @@ TEST_CASE("UI-14 route indicator follows activation and retargets in flight", "[
     CHECK(midway > home->geometry().center().y());
     CHECK(midway < queue->geometry().center().y());
     const auto fills{nav->findChildren<QFrame*>("routeSelectionFill")};
-    CHECK(std::ranges::count_if(fills, [](const auto* layer) {
-              const auto* effect{qobject_cast<QGraphicsOpacityEffect*>(layer->graphicsEffect())};
-              return layer->isVisible() && effect && effect->opacity() > 0 && effect->opacity() < 1;
-          }) == 2);
+    REQUIRE(fills.size() == 1);
+    auto* fill{fills.front()};
+    REQUIRE(fill->isVisible());
+    CHECK(fill->geometry().center().y() == midway);
+    const auto midRow{fill->geometry()};
     const auto checkOpaquePage{[&] {
         CHECK_FALSE(pages->graphicsEffect());
         const auto image{window->grab().toImage()};
@@ -2451,12 +2453,70 @@ TEST_CASE("UI-14 route indicator follows activation and retargets in flight", "[
     QTest::mouseClick(settings, Qt::LeftButton);
     REQUIRE(settings->isChecked());
     CHECK(y() == midway);
+    CHECK(fill->geometry() == midRow);
     REQUIRE(motion->state() == QAbstractAnimation::Running);
     motion->setCurrentTime(motion->duration());
     CHECK(aligned(settings));
     checkOpaquePage();
-    CHECK(std::ranges::count_if(fills, [](const auto* layer) { return layer->isVisible(); }) == 1);
+    CHECK(fill->geometry() == settings->geometry());
     capture("settings");
+    if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_MOTION_CAPTURE")}; !path.isEmpty())
+        REQUIRE(window->grab().save(
+            QStringLiteral("%1-%2-%3-routes.png").arg(path).arg(width).arg(static_cast<int>(theme))));
+    if (theme == Theme::HighContrast)
+    {
+        /* en: Isolate the cyan glyph from the marker and the expanded label on the black rail.
+           zh_CN: 在黑色侧栏上排除竖线和展开文字，只测量青色图标。 */
+        const auto image{nav->grab(settings->geometry()).toImage()};
+        const auto scale{image.devicePixelRatio()};
+        QRect      ink;
+        for (int y{}; y < image.height(); ++y)
+            for (int x{qRound(7 * scale)}; x < qRound(34 * scale); ++x)
+                if (image.pixelColor(x, y).green() - image.pixelColor(x, y).red() > 100)
+                    ink |= QRect{x, y, 1, 1};
+        REQUIRE(!ink.isEmpty());
+        if (width < 1200)
+            CHECK(std::abs(ink.center().x() - image.rect().center().x()) <= scale);
+        else
+            CHECK(ink.left() >= 14 * scale);
+    }
+    auto* diagnostics{pages->currentWidget()->findChild<QPushButton*>("diagnosticsCategory")};
+    REQUIRE(diagnostics);
+    auto* categories{diagnostics->parentWidget()};
+    auto* categoryMarker{categories->findChild<QFrame*>("routeSelectionIndicator")};
+    auto* categoryMotion{categories->findChild<QAbstractAnimation*>("routeSelectionMotion")};
+    REQUIRE((categoryMarker && categoryMotion));
+    const auto rows{categories->findChildren<QPushButton*>(QString{}, Qt::FindDirectChildrenOnly)};
+    REQUIRE(rows.size() == 4);
+    const auto startY{categoryMarker->y()};
+    QTest::keyClick(diagnostics, Qt::Key_Return);
+    REQUIRE(diagnostics->isChecked());
+    REQUIRE(categoryMotion->state() == QAbstractAnimation::Running);
+    CHECK(categoryMotion->duration() == motion->duration());
+    categoryMotion->setCurrentTime(45);
+    const auto midY{categoryMarker->y()};
+    CHECK(midY > startY);
+    CHECK(midY < diagnostics->y());
+    const auto layers{categories->findChildren<QFrame*>("routeSelectionFill")};
+    REQUIRE(layers.size() == 1);
+    auto* categoryFill{layers.front()};
+    REQUIRE(categoryFill->isVisible());
+    const auto midCategory{categoryFill->geometry()};
+    CHECK(midCategory.center().y() == categoryMarker->geometry().center().y());
+    if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_MOTION_CAPTURE")}; !path.isEmpty())
+        REQUIRE(categories->grab().save(
+            QStringLiteral("%1-%2-%3-category-mid.png").arg(path).arg(width).arg(static_cast<int>(theme))));
+    rows.at(1)->click();
+    CHECK(categoryMarker->y() == midY);
+    CHECK(categoryFill->geometry() == midCategory);
+    policy.setMode(Mode::Disabled);
+    CHECK(categoryMotion->state() == QAbstractAnimation::Stopped);
+    CHECK(categoryMarker->geometry().center().y() == rows.at(1)->geometry().center().y());
+    CHECK(categoryFill->geometry() == rows.at(1)->geometry());
+    rows.front()->click();
+    CHECK(categoryMarker->y() == startY);
+    CHECK(aligned(settings));
+    policy.setMode(Mode::Full);
     settings->click();
     CHECK(motion->state() == QAbstractAnimation::Stopped);
     home->setFocus();
@@ -2498,15 +2558,14 @@ TEST_CASE("UI-14 route indicator follows activation and retargets in flight", "[
 
     /* en: A synchronous policy change during painting must win over the interrupted frame.
        zh_CN: 绘制期间同步改变动效策略时，旧帧不得覆盖中断后的终态。 */
-    const auto selectedFill{std::ranges::find_if(fills, [](const auto* layer) { return layer->isVisible(); })};
-    REQUIRE(selectedFill != fills.end());
-    auto* effect{qobject_cast<QGraphicsOpacityEffect*>((*selectedFill)->graphicsEffect())};
-    REQUIRE(effect);
-    QObject::connect(
-        effect, &QGraphicsOpacityEffect::opacityChanged, window, [&policy](qreal) { policy.setMode(Mode::Disabled); },
-        Qt::SingleShotConnection);
+    auto* clock{qobject_cast<QVariantAnimation*>(motion)};
+    REQUIRE(clock);
     home->click();
+    QObject::connect(
+        clock, &QVariantAnimation::valueChanged, window, [&policy] { policy.setMode(Mode::Disabled); },
+        Qt::SingleShotConnection);
     motion->setCurrentTime(45);
+    CHECK(fill->geometry() == home->geometry());
     CHECK(policy.mode() == Mode::Disabled);
     CHECK(motion->state() == QAbstractAnimation::Stopped);
     CHECK(aligned(home));
@@ -4965,7 +5024,8 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
     CHECK(homeAction->text() == QStringLiteral("Open queue"));
     if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_MOTION_CAPTURE")}; !path.isEmpty())
     {
-        auto* slide{window->findChild<QAbstractAnimation*>("routeSelectionMotion")};
+        auto* slide{
+            window->findChild<QFrame*>("workspaceNavigation")->findChild<QAbstractAnimation*>("routeSelectionMotion")};
         if (slide)
             slide->setCurrentTime(slide->duration());
         REQUIRE(window->grab().save(path + QStringLiteral("-queued.png")));
@@ -5001,7 +5061,9 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
         return false;
     }};
     CHECK_FALSE(hasFavorite());
-    auto* slide{widget(std::type_identity<QAbstractAnimation>{}, "routeSelectionMotion")};
+    auto* rail{widget(std::type_identity<QFrame>{}, "workspaceNavigation")};
+    auto* slide{rail->findChild<QAbstractAnimation*>("routeSelectionMotion")};
+    REQUIRE(slide);
     if (slide->state() == QAbstractAnimation::Running)
         slide->setCurrentTime(slide->duration());
     auto*      fade{widget(std::type_identity<QAbstractAnimation>{}, "libraryFavoritesFade")};
@@ -6654,6 +6716,17 @@ TEST_CASE("desktop without a signed source previews themes from both mouse entry
             {
                 click(button);
                 REQUIRE(button->isChecked());
+                auto* rail{button->parentWidget()};
+                auto* marker{rail->findChild<QFrame*>("routeSelectionIndicator")};
+                auto* motion{rail->findChild<QAbstractAnimation*>("routeSelectionMotion")};
+                REQUIRE(motion);
+                if (motion->state() == QAbstractAnimation::Running)
+                    motion->setCurrentTime(motion->duration());
+                REQUIRE(marker);
+                CHECK(marker->isVisible());
+                CHECK(marker->size() == QSize(3, 20));
+                CHECK(marker->x() == button->x() + 3);
+                CHECK(std::abs(marker->geometry().center().y() - button->geometry().center().y()) <= 1);
                 auto* target{pages->currentWidget()->findChild<QWidget*>(field)};
                 REQUIRE(target);
                 REQUIRE(target->isVisible());

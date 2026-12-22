@@ -39,6 +39,7 @@ import ToneFerry.Core.Application;
 import ToneFerry.UI.Desktop.LocalRoutes;
 import ToneFerry.Platform.Arch.LocalPlaybackSession;
 import ToneFerry.UI.Desktop.ViewSupport;
+import ToneFerry.UI.Desktop.RouteNavigation;
 
 namespace tone_ferry::ui::desktop::view_detail
 {
@@ -52,14 +53,6 @@ class WorkspaceView final : public QObject, public Workspace, private WorkspaceH
 public:
     explicit WorkspaceView(WorkspaceHost host) : WorkspaceHost{std::move(host)}
     {
-    }
-
-    ~WorkspaceView() override
-    {
-        /* en: Navigation owns the buttons and can hide them after the marker has been destroyed.
-           zh_CN: 导航栏持有按钮，可能在指示条析构后才隐藏它们。 */
-        for (auto* button : {&navHome_, &navQueue_, &navFavorites_, &navSettings_, &navSourceSettings_})
-            button->removeEventFilter(this);
     }
 
     void setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget& library, QWidget& settings) override;
@@ -101,33 +94,16 @@ public:
 
 private:
     void setup_search();
-    void position_indicator(bool animate);
-    void render_transition(qreal progress);
-    bool eventFilter(QObject* watched, QEvent* event) override;
-    QFrame                    shellHeader_{&window_};
-    fluent::textfields::Label brand_{QStringLiteral("ToneFerry"), &shellHeader_};
-    QFrame                    navigation_{&workspace_};
-    QPushButton&              navHome_{*make_route_button(text("Home"), &navigation_)};
-    QPushButton&              navQueue_{*make_route_button(text("Queue"), &navigation_)};
-    QPushButton&              navFavorites_{*make_route_button(text("Favorites"), &navigation_)};
-    QPushButton&              navSettings_{*make_route_button(text("Settings"), &navigation_)};
-    QPushButton&              navSourceSettings_{*make_route_button(text("Manage sources"), &navigation_)};
-    QFrame                    indicator_{&navigation_};
-
-    struct RowFill
-    {
-        QPushButton*            button_;
-        QFrame*                 layer_;
-        QGraphicsOpacityEffect* opacity_;
-        qreal                   from_{};
-    };
-
-    std::vector<RowFill>    fills_;
-    QVariantAnimation       slide_{&indicator_};
-    std::uint64_t           transitionRevision_{};
-    QPoint                  origin_{};
-    QPoint                  destination_{};
-    QPushButton*            selected_{};
+    QFrame                           shellHeader_{&window_};
+    fluent::textfields::Label        brand_{QStringLiteral("ToneFerry"), &shellHeader_};
+    QFrame                           navigation_{&workspace_};
+    QPushButton&                     navHome_{*make_route_button(text("Home"), &navigation_)};
+    QPushButton&                     navQueue_{*make_route_button(text("Queue"), &navigation_)};
+    QPushButton&                     navFavorites_{*make_route_button(text("Favorites"), &navigation_)};
+    QPushButton&                     navSettings_{*make_route_button(text("Settings"), &navigation_)};
+    QPushButton&                     navSourceSettings_{*make_route_button(text("Manage sources"), &navigation_)};
+    std::unique_ptr<RouteNavigation> routes_{
+        make_route_navigation(navigation_, std::array{&navHome_, &navQueue_, &navFavorites_, &navSettings_})};
     ShellButton             skin_{&shellHeader_};
     std::array<QAction*, 4> themeActions_{};
     Qt::ColorScheme         systemScheme_{Qt::ColorScheme::Unknown};
@@ -650,21 +626,6 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
 
     workspace_.setObjectName(QStringLiteral("workspaceCanvas"));
     navigation_.setObjectName(QStringLiteral("workspaceNavigation"));
-    indicator_.setObjectName(QStringLiteral("routeSelectionIndicator"));
-    indicator_.setFixedSize(3, 20);
-    indicator_.setAttribute(Qt::WA_TransparentForMouseEvents);
-    indicator_.hide();
-    slide_.setObjectName(QStringLiteral("routeSelectionMotion"));
-    slide_.setEasingCurve(Animation::getEasing(Animation::EasingType::Decelerate));
-    slide_.setStartValue(0.0);
-    slide_.setEndValue(1.0);
-    connect(&slide_, &QVariantAnimation::valueChanged, this,
-            [this](const QVariant& value) { render_transition(value.toReal()); });
-    /* en: Settle the layers even when the final tick brings no distinct interpolated value.
-       zh_CN: 即使末帧没有产生不同的插值，也要将各层明确置于终态。 */
-    connect(&slide_, &QVariantAnimation::finished, this, [this] { render_transition(1.0); });
-    connect(&fluent::MotionPolicy::instance(), &fluent::MotionPolicy::modeChanged, this,
-            [this] { position_indicator(false); });
     auto* nav{new QVBoxLayout{&navigation_}};
     nav->setContentsMargins(12, 18, 12, 16);
     nav->setSpacing(6);
@@ -676,22 +637,6 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
     };
     for (const auto& [button, page] : links)
     {
-        button->setProperty("toneferryRoute", true);
-        button->setCheckable(true);
-        /* en: Animate the fill behind the row, leaving the icon, focus ring and input target intact.
-           zh_CN: 仅过渡行后方的底色层，图标、焦点框和输入目标保持不变。 */
-        auto* fill{new QFrame{&navigation_}};
-        fill->setObjectName(QStringLiteral("routeSelectionFill"));
-        fill->setAttribute(Qt::WA_TransparentForMouseEvents);
-        fill->lower();
-        fill->hide();
-        auto* opacity{new QGraphicsOpacityEffect{fill}};
-        opacity->setOpacity(0.0);
-        fill->setGraphicsEffect(opacity);
-        fills_.push_back({button, fill, opacity});
-        /* en: Auto-exclusive buttons share one Tab stop. Let the current route own selection
-           so each visible destination remains independently reachable by keyboard.
-           zh_CN: 自动互斥按钮共用一个 Tab 停靠点。由当前路由决定选中状态，让每个可见入口都能独立聚焦。 */
         button->setMinimumWidth(136);
         nav->addWidget(button);
         connect(button, &QPushButton::clicked, this, [this, button, page] {
@@ -707,7 +652,6 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
     nav->addWidget(&navSourceSettings_);
     for (auto* button : navigation_.findChildren<QPushButton*>())
     {
-        button->installEventFilter(this);
         button->setAccessibleName(button->text());
         button->setToolTip(button->text());
         button->setIconSize({20, 20});
@@ -747,102 +691,15 @@ void WorkspaceView::resize_navigation(int width)
     const bool compact{width < 1200};
     if (compact != navHome_.text().isEmpty())
     {
-        position_indicator(false);
+        routes_->settle();
         navigation_.setMinimumWidth(compact ? 64 : 0);
         navigation_.setMaximumWidth(compact ? 64 : QWIDGETSIZE_MAX);
         for (auto* button : navigation_.findChildren<QPushButton*>())
         {
             button->setMinimumWidth(compact ? 0 : 136);
             button->setText(compact ? QString{} : button->accessibleName());
+            set_frame_state(*button, "compactRoute", compact);
         }
-    }
-}
-
-bool WorkspaceView::eventFilter(QObject* watched, QEvent* event)
-{
-    if (event->type() == QEvent::KeyPress)
-    {
-        const auto* key{static_cast<QKeyEvent*>(event)};
-        if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) &&
-            (key->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier)
-        {
-            if (!key->isAutoRepeat())
-                static_cast<QPushButton*>(watched)->click();
-            return true;
-        }
-    }
-    if (watched == selected_)
-    {
-        switch (event->type())
-        {
-        case QEvent::Move:
-        case QEvent::Resize:
-        case QEvent::FontChange:
-        case QEvent::Show:
-        case QEvent::Hide:
-            position_indicator(false);
-            break;
-        default:
-            break;
-        }
-    }
-    return false;
-}
-
-void WorkspaceView::position_indicator(bool animate)
-{
-    /* en: Stop at the displayed position before retargeting. Old coordinates expire on reflow.
-       zh_CN: 改换目标前停在当前显示位置。重排后旧坐标失效。 */
-    /* en: Layout and opacity changes can synchronously retarget the indicator. A superseded
-       frame must not restart its clock after cancellation.
-       zh_CN: 布局和透明度变化可同步触发指示条重新定位。被取代的帧不得在取消后重启时钟。 */
-    const auto revision{++transitionRevision_};
-    slide_.stop();
-    if (!selected_ || !selected_->isVisible())
-    {
-        indicator_.hide();
-        for (const auto& fill : fills_)
-            fill.layer_->hide();
-        return;
-    }
-    for (auto& fill : fills_)
-    {
-        fill.from_ = fill.opacity_->opacity();
-        fill.layer_->setGeometry(fill.button_->geometry());
-    }
-    const auto row{selected_->geometry()};
-    origin_      = indicator_.pos();
-    destination_ = QPoint{row.left() + 3, row.center().y() - indicator_.rect().center().y()};
-    const int duration{fluent::MotionPolicy::instance().resolvedDuration(Animation::Duration::Fast,
-                                                                         animate && indicator_.isVisible())};
-    if (duration == 0 || origin_ == destination_)
-    {
-        render_transition(1.0);
-        indicator_.show();
-        return;
-    }
-    slide_.setDuration(duration);
-    render_transition(0.0);
-    if (revision == transitionRevision_)
-        slide_.start();
-}
-
-void WorkspaceView::render_transition(qreal progress)
-{
-    /* en: Limit opacity changes to the rail. Fading the page host also fades its background
-       on translucent windows.
-       zh_CN: 只调整侧栏的透明度。在透明窗口上淡化页面宿主会使背景一起透出。 */
-    const auto revision{transitionRevision_};
-    indicator_.move(origin_ + (destination_ - origin_) * progress);
-    for (const auto& fill : fills_)
-    {
-        if (revision != transitionRevision_)
-            return;
-        const qreal opacity{std::lerp(fill.from_, fill.button_ == selected_ ? 1.0 : 0.0, progress)};
-        fill.opacity_->setOpacity(opacity);
-        if (revision != transitionRevision_)
-            return;
-        fill.layer_->setVisible(opacity > 0 && fill.button_->isVisible());
     }
 }
 
@@ -855,23 +712,16 @@ void WorkspaceView::refresh_navigation()
     pagePolicy.setVerticalPolicy(active == queueSection_ ? QSizePolicy::Preferred : QSizePolicy::Ignored);
     if (pagePolicy != pages_.sizePolicy())
         pages_.setSizePolicy(pagePolicy);
-    navHome_.setChecked(active == &homePage_);
-    navQueue_.setChecked(active == queueSection_);
-    navFavorites_.setChecked(active == libraryPage_);
-    navSettings_.setChecked(active == settingsPage_);
+    if (active == &homePage_)
+        routes_->select(navHome_);
+    else if (active == queueSection_)
+        routes_->select(navQueue_);
+    else if (active == libraryPage_)
+        routes_->select(navFavorites_);
+    else if (active == settingsPage_)
+        routes_->select(navSettings_);
     navQueue_.setVisible(pages_.isTabVisible(pages_.indexOf(queueSection_)));
     navFavorites_.setVisible(pages_.isTabVisible(pages_.indexOf(libraryPage_)));
-    /* en: Only committed page changes move the marker. Focus and data refreshes leave a running slide alone.
-       zh_CN: 仅已生效的页面切换移动指示条。焦点变化和数据刷新不打断滑动。 */
-    for (auto* button : {&navHome_, &navQueue_, &navFavorites_, &navSettings_})
-    {
-        if (button->isChecked() && selected_ != button)
-        {
-            selected_ = button;
-            position_indicator(true);
-            break;
-        }
-    }
 }
 
 } /* namespace */

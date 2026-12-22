@@ -144,6 +144,18 @@ public:
     using QPushButton::QPushButton;
 
 private:
+    void keyPressEvent(QKeyEvent* event) override
+    {
+        if ((event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) &&
+            (event->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier)
+        {
+            if (!event->isAutoRepeat())
+                click();
+            return;
+        }
+        QPushButton::keyPressEvent(event);
+    }
+
     void initStyleOption(QStyleOptionButton* option) const override;
 };
 
@@ -330,10 +342,10 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVis
             "QLabel#fullscreenArtwork { background:%3; border:1px solid %2; border-radius:16px; }"
             "QFrame#fullscreenQueuePanel, QFrame#fullscreenSourcePanel { background:%3; border:1px solid %6; "
             "border-radius:12px; }"
-            "QPushButton[toneferryRoute=\"true\"] { text-align:left; padding:8px 12px; border-radius:8px; border:1px "
-            "solid transparent; }"
-            "QFrame#workspaceNavigation QPushButton[toneferryRoute=\"true\"] { padding:8px 5px; }"
-            "QPushButton[toneferryRoute=\"true\"]:checked { background:%3; border-left:3px solid %4; }"
+            "QPushButton[toneferryRoute=\"true\"] { text-align:left; min-height:20px; padding:8px 12px; "
+            "border-radius:8px; border:1px solid transparent; }"
+            "QFrame#workspaceNavigation QPushButton[toneferryRoute=\"true\"] { padding-right:5px; }"
+            "QFrame#workspaceNavigation QPushButton[compactRoute=\"true\"] { text-align:center; padding:8px 0; }"
             "QPushButton[toneferryRoute=\"true\"]:hover { background:%3; }")
             .arg(surface.name(), border.name(), elevated.name(), accent.name(), focus.name(), secondary.name())};
     /* en: Style sheets paint native Qt controls with their own palette roles, including after a theme switch.
@@ -345,10 +357,8 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVis
             "QWidget#settingsContent { "
             "background:%1; }"
             "QLabel[toneferryFallback=\"true\"], "
-            "QListWidget[toneferryFallback=\"true\"], "
-            "QPushButton[toneferryRoute=\"true\"] { color:%2; }"
+            "QListWidget[toneferryFallback=\"true\"] { color:%2; }"
             "QLabel[toneferryMuted=\"true\"] { color:%3; }"
-            "QPushButton[toneferryRoute=\"true\"]:checked { color:%4; }"
             "QComboBox[toneferryFallback=\"true\"] { color:%2; background:%5; border:1px solid %6; border-radius:6px; "
             "padding:4px 22px 4px 8px; }"
             "QComboBox[toneferryFallback=\"true\"] QAbstractItemView { color:%2; background:%5; "
@@ -363,10 +373,8 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVis
                  onAccent.name(), focus.name());
     style +=
         QStringLiteral(
-            "QFrame#workspaceNavigation QPushButton[toneferryRoute=\"true\"] { color:%1; }"
-            "QFrame#workspaceNavigation QPushButton[toneferryRoute=\"true\"]:checked { background:transparent; "
-            "border-left:1px "
-            "solid transparent; color:%4; }"
+            "QPushButton[toneferryRoute=\"true\"] { color:%1; }"
+            "QPushButton[toneferryRoute=\"true\"]:checked { background:transparent; color:%4; }"
             "QFrame#routeSelectionFill { background:%2; border:0; border-radius:8px; }"
             "QFrame#routeSelectionIndicator { background:%3; border:0; border-radius:1px; }"
             "QWidget#localPlaybackWindow[accessibilityMode=\"true\"] QPushButton[toneferryRoute=\"true\"]:focus { "
