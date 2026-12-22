@@ -36,6 +36,10 @@ if [[ $signed == 1 ]]; then
     source_dir=${version_dir%/*}
     [[ -f $package && ! -L $package && $source_dir == */toneferry/plugins/local-file &&
        $(readlink -- "$source_dir/distributed") == "${version_dir##*/}" ]]
+    if [[ ${1-} == --provider-slots ]]; then
+        "$runner" -B "$2" "$bin/toneferry" "$package"
+        exit 0
+    fi
     if [[ ${1-} == --remove-provider ]]; then
         shift
         rm -- "$package"

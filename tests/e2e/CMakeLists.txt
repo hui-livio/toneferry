@@ -27,6 +27,13 @@ if(TARGET toneferry_desktop_local_playback_tests)
             --invalid-signature "${Python3_EXECUTABLE}")
         set_tests_properties(toneferry.desktop.installed_provider_invalid_signature PROPERTIES
             TIMEOUT 30 RESOURCE_LOCK desktop_install)
+        if(TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY STREQUAL "197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61")
+            add_test(NAME toneferry.desktop.installed_provider_slots COMMAND ${stage_desktop}
+                "${Python3_EXECUTABLE}" "${signed_desktop}" --provider-slots
+                "${CMAKE_CURRENT_SOURCE_DIR}/installed_provider_slots.py")
+            set_tests_properties(toneferry.desktop.installed_provider_slots PROPERTIES
+                TIMEOUT 60 RESOURCE_LOCK desktop_install)
+        endif()
         add_test(NAME toneferry.local_media.distribution COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/local_provider_distribution.py" "$<TARGET_FILE:toneferry_stage_local_provider>")
     endif()
