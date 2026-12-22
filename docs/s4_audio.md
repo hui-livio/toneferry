@@ -30,3 +30,29 @@
 ctest --test-dir build/release -R 'LocalMediaHost|playback references cannot|quickjs.a playback reference|quickjs.cancelling a local provider' --output-on-failure
 ctest --test-dir build/release -R 'local FLAC|RAL-RACE-01' --output-on-failure
 ```
+
+## A2 期间的 B4 依赖对照
+
+2026-12-22，复用现有产物，将 round28-offline 安装至独立临时前缀。安装版桌面 SHA-256 为 `1d2140d7e3e21615b6c345429d95c486b37e93fbdde85048e7bef30ce418c1f9`，Release 摘要与上文一致。两套缓存均开启测试和 TONEFERRY_BUILD_QT_AUDIO_OUTPUT，关闭 TONEFERRY_DESKTOP_PIPEWIRE。
+
+| 检查对象 | 配置与结果 |
+|---|---|
+| 安装目录 bin/toneferry_desktop | Debug，TONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE=ON。18 个直接依赖，ldd 解析出 167 个不同库名 |
+| build/release/toneferry_desktop | Release，TONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE=OFF。直接依赖和 ldd 库名集合均与安装版相同 |
+| 安装目录 bin/toneferry_quickjs_startup_worker 和 bin/toneferry-db | ldd 分别解析出 17 和 7 个不同库名，均未见 Qt Multimedia 或 Qt Network |
+
+两个桌面程序均直接依赖 libpipewire-0.3.so.0 和 libQt6Multimedia.so.6，后者仍引入 libQt6Network.so.6。上述对象均无缺失库。复验命令如下，库名按 ldd 含箭头的行去重统计。
+
+```sh
+prefix=$(mktemp -d)
+cmake --install build/round28-offline --prefix "$prefix"
+for exe in "$prefix"/bin/toneferry_desktop "$prefix"/bin/toneferry_quickjs_startup_worker "$prefix"/bin/toneferry-db build/release/toneferry_desktop
+do
+    sha256sum "$exe"
+    readelf -d "$exe" | grep NEEDED
+    ldd "$exe" | awk '/=>/ {print $1}' | sort -u
+done
+readelf -d /usr/lib/libQt6Multimedia.so.6 | grep NEEDED
+```
+
+**B4 判断。** 当前两套配置均无法通过 D-032。离线验收开关和 PipeWire 库的存在都不足以证明隔离成功。B1 通过后优先对照仅使用 PipeWire 且移除 Qt Multimedia 链接的安装版，核对默认和固定路由、断开恢复、格式转换及不支持输入后的继续播放。若需更换发布后端或自建 Qt，单列维护成本并重估。此次仅检查 ELF 和加载器解析结果。正式候选须重新固定摘要，核对上述依赖并采集启动、首播及设备切换期间各进程的实际加载记录，含按需加载模块，确认无 Qt Network 后再评估解除阻塞。
