@@ -423,6 +423,16 @@ public:
     search_local_sources(std::string_view query, std::uint32_t limit, const domain::OperationContext& request,
                          std::optional<domain::LocalAssetId> after = std::nullopt) const;
 
+    /** en: On Database, use a public Provider context and recheck the selected active asset in the queue
+     * transaction. Reuse its original track and source, select the fresh entry and clear the checkpoint.
+     * A stale revision returns Conflict. Missing authorization, cancellation or failure leaves the queue unchanged.
+     * zh_CN: 在 Database 域使用公共音源上下文，在队列事务中重验选中的活动资产。复用原曲目和来源，
+     * 选中新队列项并清除检查点。修订过期返回 Conflict。授权失效、取消或失败均不改变队列。 */
+    [[nodiscard]] domain::Result<LocalQueueSnapshot> play_local_source(domain::LocalAssetId            stable,
+                                                                       domain::QueueItemId             item,
+                                                                       domain::AggregateRevision       expected,
+                                                                       const domain::OperationContext& current);
+
     /** en: Read the last public source of an existing favorite for this provider on Database. Identifiers grant no access.
      * zh_CN: 在 Database 域读取现存收藏在指定音源下最新的公共来源；标识不授予访问权限。 */
     [[nodiscard]] domain::Result<LocalQueueSelection> local_favorite_source(domain::TrackId           track,

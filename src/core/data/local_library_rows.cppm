@@ -120,6 +120,15 @@ std::expected<std::vector<LocalSearchRow>, int> read_local_search_rows(sqlite3* 
                                           owner, after, query, std::to_string(fetch));
 }
 
+std::expected<std::vector<LibraryRow>, int> read_local_source_route(sqlite3* db, const std::string& stable,
+                                                                    const std::string& owner)
+{
+    ormpp::dbng<LibraryQuery> reader{db};
+    return reader.query_s<LibraryRow>(
+        "SELECT track_id,source_id FROM track_sources WHERE stable_id=?1 AND provider_id=?2 AND account_id IS NULL",
+        stable, owner);
+}
+
 std::expected<std::vector<LibraryRow>, int> read_favorite_route(sqlite3* db, const std::string& track,
                                                                 const std::string& owner)
 {

@@ -188,7 +188,7 @@ Result<LocalQueueSnapshot> DatabaseService::reselect_local_favorite(domain::Trac
 namespace
 {
 Result<void> insert_queue_row(sqlite3* db, const LocalQueueItem& item, domain::LocalAssetId asset,
-                              domain::SourceId source, const domain::ProviderId& owner, bool favorite,
+                              domain::SourceId source, const domain::ProviderId& owner, bool favorite, bool reuse,
                               std::int64_t index, std::int64_t now, const LocalTrackMetadata& tags)
 {
     const auto itemId{item.id_.value().to_string()};
@@ -208,7 +208,7 @@ Result<void> insert_queue_row(sqlite3* db, const LocalQueueItem& item, domain::L
         if (latest->source_ != source || latest->stableId_ != assetId)
             return failure(ErrorCode::Conflict, "library.favoriteSourceChanged");
     }
-    else
+    else if (!reuse)
     {
         /* en: Keep the authorized filename as fallback only. Tags and source must commit together.
          * zh_CN: 授权文件名仅作标题回退。元数据与来源必须一同提交。 */
@@ -250,6 +250,155 @@ Result<void> insert_queue_row(sqlite3* db, const LocalQueueItem& item, domain::L
 }
 } /* namespace */
 
+namespace
+{
+Result<LocalQueueSnapshot> insert_queue_batch(sqlite3* db, const LocalQueueItem& item, domain::LocalAssetId asset,
+                                              domain::SourceId source, const domain::ProviderId& owner,
+                                              domain::AggregateRevision expectedRevision,
+                                              domain::SteadyTimePoint deadline, domain::CancellationView cancellation,
+                                              LocalQueueInsertMode                  mode,
+                                              std::span<const domain::LocalAssetId> following,
+                                              std::span<const LocalTrackMetadata> metadata, bool reuse)
+{
+    const bool favorite{mode == LocalQueueInsertMode::PlayFavorite || mode == LocalQueueInsertMode::AppendFavorite};
+    const auto previous{read_local_queue(db)};
+    if (!previous)
+        return std::unexpected{previous.error()};
+    const auto& snapshot{previous->snapshot_};
+    if (snapshot.revision_ != expectedRevision)
+        return failure(ErrorCode::Conflict, "queue.conflict");
+    if (expectedRevision >= std::numeric_limits<std::int64_t>::max())
+        return failure(ErrorCode::StorageFailure, "queue.revisionOverflow");
+    const auto next{expectedRevision + 1};
+    if (auto active{check_queue_write(deadline, cancellation)}; !active)
+        return std::unexpected{std::move(active.error())};
+    const bool selectItem{mode == LocalQueueInsertMode::PlayNow || mode == LocalQueueInsertMode::PlayFavorite};
+    auto       index{static_cast<std::int64_t>(snapshot.items_.size())};
+    if (mode != LocalQueueInsertMode::Append && mode != LocalQueueInsertMode::AppendFavorite && snapshot.current_)
+        index =
+            std::ranges::find(snapshot.items_, *snapshot.current_, &LocalQueueItem::id_) - snapshot.items_.begin() + 1;
+    const auto now{
+        std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now()).time_since_epoch().count()};
+    const auto itemId{item.id_.value().to_string()};
+    /* en: Only selecting a new current item invalidates its predecessor's checkpoint.
+         * zh_CN: 只有选中新当前项时才清除旧项的检查点。 */
+    if (selectItem)
+        if (auto cleared{edit_local_queue(db, "DELETE FROM queue_resume_checkpoint WHERE queue_id=?1")}; !cleared)
+            return std::unexpected{std::move(cleared.error())};
+    if (auto state{edit_local_queue(
+            db,
+            "INSERT INTO "
+            "queue_state(queue_id,revision,current_item_id,repeat_mode,shuffle,volume,muted,updated_at) "
+            "VALUES(?1,?2,NULL,'off',0,1.0,0,?3) ON CONFLICT(queue_id) DO UPDATE SET "
+            "current_item_id=CASE WHEN ?4 THEN NULL ELSE queue_state.current_item_id END,"
+            "revision=excluded.revision,updated_at=excluded.updated_at",
+            next, now, static_cast<int>(selectItem))};
+        !state)
+        return std::unexpected{std::move(state.error())};
+    if (sqlite3_changes(db) != 1)
+        return failure(ErrorCode::InvalidState, "queue.protectedState");
+    /* en: Make one gap for the whole selection. A negative temporary position avoids collisions
+         * while SQLite checks the unique index on each row, including during the second update.
+         * zh_CN: 为整组选件一次腾出连续位置。临时负序号避免 SQLite 在两次逐行更新中触发唯一索引冲突。 */
+    const auto tailSize{static_cast<std::int64_t>(following.size())};
+    if (auto moved{edit_local_queue(
+            db, "UPDATE queue_items SET position=-position-1 WHERE queue_id=?1 AND position>=?2", index)};
+        !moved)
+        return std::unexpected{std::move(moved.error())};
+    if (auto moved{edit_local_queue(db, "UPDATE queue_items SET position=-position+?2 WHERE queue_id=?1 AND position<0",
+                                    tailSize)};
+        !moved)
+        return std::unexpected{std::move(moved.error())};
+    std::vector<LocalQueueItem> batch{item};
+    for (std::size_t i{}; i < following.size(); ++i)
+        batch.emplace_back(domain::QueueItemId{domain::Uuid::random_v4()}, domain::TrackId{domain::Uuid::random_v4()});
+    const LocalTrackMetadata emptyTags{};
+    for (std::size_t i{}; i < batch.size(); ++i)
+    {
+        if (auto active{check_queue_write(deadline, cancellation)}; !active)
+            return std::unexpected{std::move(active.error())};
+        const auto selectedAsset{i == 0 ? asset : following[i - 1]};
+        const auto selectedSource{i == 0 ? source : domain::SourceId{selectedAsset.value()}};
+        auto       added{insert_queue_row(db, batch[i], selectedAsset, selectedSource, owner, favorite, reuse,
+                                          index + static_cast<std::int64_t>(i), now,
+                                          metadata.empty() ? emptyTags : metadata[i])};
+        if (!added)
+            return std::unexpected{std::move(added.error())};
+    }
+    if (snapshot.options_.shuffle_)
+    {
+        auto order = shuffle_order(snapshot);
+        auto at    = order.end();
+        if (snapshot.current_)
+        {
+            at = std::next(std::ranges::find(order, *snapshot.current_));
+            if (mode == LocalQueueInsertMode::Append || mode == LocalQueueInsertMode::AppendFavorite)
+            {
+                std::mt19937 random{std::random_device{}()};
+                at += std::uniform_int_distribution<std::ptrdiff_t>{0, order.end() - at}(random);
+            }
+        }
+        order.insert_range(at, batch | std::views::transform(&LocalQueueItem::id_));
+        if (auto stored = store_shuffle_order(db, order); !stored)
+            return std::unexpected{stored.error()};
+    }
+    if (selectItem)
+        if (auto selected{edit_local_queue(db, "UPDATE queue_state SET current_item_id=?2 WHERE queue_id=?1", itemId)};
+            !selected)
+            return std::unexpected{std::move(selected.error())};
+    auto saved{read_local_queue(db)};
+    if (!saved)
+        return std::unexpected{saved.error()};
+    auto items{snapshot.items_};
+    items.insert(items.begin() + index, batch.begin(), batch.end());
+    const auto& result{saved->snapshot_};
+    if (result.revision_ != next || result.current_ != (selectItem ? std::optional{item.id_} : snapshot.current_) ||
+        result.items_ != items || (selectItem && result.checkpoint_))
+        return failure(ErrorCode::StorageFailure, "queue.write");
+    for (std::size_t i{}; i < batch.size(); ++i)
+    {
+        const auto& row{result.items_[static_cast<std::size_t>(index) + i]};
+        const auto  selectedAsset{i == 0 ? asset : following[i - 1]};
+        const auto  selectedSource{i == 0 ? source : domain::SourceId{selectedAsset.value()}};
+        if (row.unavailable_ || !row.selection_ || row.selection_->source_ != selectedSource ||
+            row.selection_->provider_ != owner || row.selection_->stableId_ != selectedAsset.value().to_string())
+            return failure(ErrorCode::StorageFailure, "queue.write");
+    }
+    if (auto active{check_queue_write(deadline, cancellation)}; !active)
+        return std::unexpected{std::move(active.error())};
+    return std::move(saved->snapshot_);
+}
+} /* namespace */
+
+Result<LocalQueueSnapshot> DatabaseService::play_local_source(domain::LocalAssetId stable, domain::QueueItemId item,
+                                                              domain::AggregateRevision       expected,
+                                                              const domain::OperationContext& current)
+{
+    if (auto active{current.check_active(domain::SteadyTimePoint::clock::now())}; !active)
+        return std::unexpected{active.error()};
+    if (!current.provider_ || current.provider_->value().empty() || current.account_)
+        return failure(ErrorCode::Forbidden, "local_media.search_scope");
+    return transact(impl_->db_, TransactionMode::Write, [&](sqlite3* db) -> Result<LocalQueueSnapshot> {
+        /* en: Resolve only the selected source, never a favorite or another version of the track.
+         * insert_queue_row rechecks active ownership under this same write lock.
+         * zh_CN: 只解析选中的原始来源，不改用收藏或其他版本。insert_queue_row 在同一写锁内复核活动授权。 */
+        const auto rows{read_local_source_route(db, stable.value().to_string(), current.provider_->value())};
+        if (!rows)
+            return sqlite_failure(rows.error(), "local_media.search_read");
+        if (rows->empty())
+            return failure(ErrorCode::NotFound, "local_media.source_missing");
+        const auto& [track, source]{rows->front()};
+        const auto trackId{domain::Uuid::parse(track)};
+        const auto sourceId{domain::Uuid::parse(source)};
+        if (rows->size() != 1 || !trackId || !sourceId || trackId->to_string() != track ||
+            sourceId->to_string() != source)
+            return failure(ErrorCode::StorageFailure, "local_media.search_row");
+        return insert_queue_batch(db, LocalQueueItem{item, domain::TrackId{*trackId}}, stable,
+                                  domain::SourceId{*sourceId}, *current.provider_, expected, current.deadline_,
+                                  current.cancellation_.observe(), LocalQueueInsertMode::PlayNow, {}, {}, true);
+    });
+}
+
 Result<LocalQueueSnapshot>
 DatabaseService::insert_local_playback(const LocalQueueItem& item, domain::LocalAssetId asset, domain::SourceId source,
                                        const domain::ProviderId& owner, domain::AggregateRevision expectedRevision,
@@ -273,115 +422,9 @@ DatabaseService::insert_local_playback(const LocalQueueItem& item, domain::Local
         return failure(ErrorCode::InvalidArgument, "queue.invalidInsertMode");
     if (auto active{check_queue_write(deadline, cancellation)}; !active)
         return std::unexpected{std::move(active.error())};
-    return transact(impl_->db_, TransactionMode::Write, [&](sqlite3* db) -> Result<LocalQueueSnapshot> {
-        const auto previous{read_local_queue(db)};
-        if (!previous)
-            return std::unexpected{previous.error()};
-        const auto& snapshot{previous->snapshot_};
-        if (snapshot.revision_ != expectedRevision)
-            return failure(ErrorCode::Conflict, "queue.conflict");
-        if (expectedRevision >= std::numeric_limits<std::int64_t>::max())
-            return failure(ErrorCode::StorageFailure, "queue.revisionOverflow");
-        const auto next{expectedRevision + 1};
-        if (auto active{check_queue_write(deadline, cancellation)}; !active)
-            return std::unexpected{std::move(active.error())};
-        const bool selectItem{mode == LocalQueueInsertMode::PlayNow || mode == LocalQueueInsertMode::PlayFavorite};
-        auto       index{static_cast<std::int64_t>(snapshot.items_.size())};
-        if (mode != LocalQueueInsertMode::Append && mode != LocalQueueInsertMode::AppendFavorite && snapshot.current_)
-            index = std::ranges::find(snapshot.items_, *snapshot.current_, &LocalQueueItem::id_) -
-                    snapshot.items_.begin() + 1;
-        const auto now{
-            std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now()).time_since_epoch().count()};
-        const auto itemId{item.id_.value().to_string()};
-        /* en: Only selecting a new current item invalidates its predecessor's checkpoint.
-         * zh_CN: 只有选中新当前项时才清除旧项的检查点。 */
-        if (selectItem)
-            if (auto cleared{edit_local_queue(db, "DELETE FROM queue_resume_checkpoint WHERE queue_id=?1")}; !cleared)
-                return std::unexpected{std::move(cleared.error())};
-        if (auto state{edit_local_queue(
-                db,
-                "INSERT INTO "
-                "queue_state(queue_id,revision,current_item_id,repeat_mode,shuffle,volume,muted,updated_at) "
-                "VALUES(?1,?2,NULL,'off',0,1.0,0,?3) ON CONFLICT(queue_id) DO UPDATE SET "
-                "current_item_id=CASE WHEN ?4 THEN NULL ELSE queue_state.current_item_id END,"
-                "revision=excluded.revision,updated_at=excluded.updated_at",
-                next, now, static_cast<int>(selectItem))};
-            !state)
-            return std::unexpected{std::move(state.error())};
-        if (sqlite3_changes(db) != 1)
-            return failure(ErrorCode::InvalidState, "queue.protectedState");
-        /* en: Make one gap for the whole selection. A negative temporary position avoids collisions
-         * while SQLite checks the unique index on each row, including during the second update.
-         * zh_CN: 为整组选件一次腾出连续位置。临时负序号避免 SQLite 在两次逐行更新中触发唯一索引冲突。 */
-        const auto tailSize{static_cast<std::int64_t>(following.size())};
-        if (auto moved{edit_local_queue(
-                db, "UPDATE queue_items SET position=-position-1 WHERE queue_id=?1 AND position>=?2", index)};
-            !moved)
-            return std::unexpected{std::move(moved.error())};
-        if (auto moved{edit_local_queue(
-                db, "UPDATE queue_items SET position=-position+?2 WHERE queue_id=?1 AND position<0", tailSize)};
-            !moved)
-            return std::unexpected{std::move(moved.error())};
-        std::vector<LocalQueueItem> batch{item};
-        for (std::size_t i{}; i < following.size(); ++i)
-            batch.emplace_back(domain::QueueItemId{domain::Uuid::random_v4()},
-                               domain::TrackId{domain::Uuid::random_v4()});
-        const LocalTrackMetadata emptyTags{};
-        for (std::size_t i{}; i < batch.size(); ++i)
-        {
-            if (auto active{check_queue_write(deadline, cancellation)}; !active)
-                return std::unexpected{std::move(active.error())};
-            const auto selectedAsset{i == 0 ? asset : following[i - 1]};
-            const auto selectedSource{i == 0 ? source : domain::SourceId{selectedAsset.value()}};
-            auto       added{insert_queue_row(db, batch[i], selectedAsset, selectedSource, owner, favorite,
-                                              index + static_cast<std::int64_t>(i), now,
-                                              metadata.empty() ? emptyTags : metadata[i])};
-            if (!added)
-                return std::unexpected{std::move(added.error())};
-        }
-        if (snapshot.options_.shuffle_)
-        {
-            auto order = shuffle_order(snapshot);
-            auto at    = order.end();
-            if (snapshot.current_)
-            {
-                at = std::next(std::ranges::find(order, *snapshot.current_));
-                if (mode == LocalQueueInsertMode::Append || mode == LocalQueueInsertMode::AppendFavorite)
-                {
-                    std::mt19937 random{std::random_device{}()};
-                    at += std::uniform_int_distribution<std::ptrdiff_t>{0, order.end() - at}(random);
-                }
-            }
-            order.insert_range(at, batch | std::views::transform(&LocalQueueItem::id_));
-            if (auto stored = store_shuffle_order(db, order); !stored)
-                return std::unexpected{stored.error()};
-        }
-        if (selectItem)
-            if (auto selected{
-                    edit_local_queue(db, "UPDATE queue_state SET current_item_id=?2 WHERE queue_id=?1", itemId)};
-                !selected)
-                return std::unexpected{std::move(selected.error())};
-        auto saved{read_local_queue(db)};
-        if (!saved)
-            return std::unexpected{saved.error()};
-        auto items{snapshot.items_};
-        items.insert(items.begin() + index, batch.begin(), batch.end());
-        const auto& result{saved->snapshot_};
-        if (result.revision_ != next || result.current_ != (selectItem ? std::optional{item.id_} : snapshot.current_) ||
-            result.items_ != items || (selectItem && result.checkpoint_))
-            return failure(ErrorCode::StorageFailure, "queue.write");
-        for (std::size_t i{}; i < batch.size(); ++i)
-        {
-            const auto& row{result.items_[static_cast<std::size_t>(index) + i]};
-            const auto  selectedAsset{i == 0 ? asset : following[i - 1]};
-            const auto  selectedSource{i == 0 ? source : domain::SourceId{selectedAsset.value()}};
-            if (row.unavailable_ || !row.selection_ || row.selection_->source_ != selectedSource ||
-                row.selection_->provider_ != owner || row.selection_->stableId_ != selectedAsset.value().to_string())
-                return failure(ErrorCode::StorageFailure, "queue.write");
-        }
-        if (auto active{check_queue_write(deadline, cancellation)}; !active)
-            return std::unexpected{std::move(active.error())};
-        return std::move(saved->snapshot_);
+    return transact(impl_->db_, TransactionMode::Write, [&](sqlite3* db) {
+        return insert_queue_batch(db, item, asset, source, owner, expectedRevision, deadline, cancellation, mode,
+                                  following, metadata, false);
     });
 }
 
