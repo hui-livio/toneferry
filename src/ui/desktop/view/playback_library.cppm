@@ -22,6 +22,8 @@ struct LibraryHost
     QWidget&                                                 homePage_;
     std::function<void()>                                    refreshHomeRows_;
     QPushButton&                                             libraryButton_;
+    QPushButton&                                             favoriteCurrent_;
+    std::function<void(const QString&)>                      showStatus_;
     QTimer&                                                  pump_;
     const bool&                                              closing_;
     platform::arch::LocalPlaybackSession&                    session_;

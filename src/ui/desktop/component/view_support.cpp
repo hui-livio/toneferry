@@ -2,7 +2,6 @@ module;
 
 #include <QAccessible>
 #include <QApplication>
-#include <QCheckBox>
 #include <QFile>
 #include <QFrame>
 #include <QGraphicsOpacityEffect>
@@ -24,6 +23,7 @@ module;
 #include <FluentQt/components/foundation/overlay/OverlayGeometry.h>
 #include <FluentQt/components/layout/Card.h>
 #include <FluentQt/components/menus_toolbars/Menu.h>
+#include <FluentQt/components/status_info/ToolTip.h>
 #include <FluentQt/components/textfields/Label.h>
 
 module ToneFerry.UI.Desktop.ViewSupport;
@@ -175,6 +175,47 @@ void RouteButton::initStyleOption(QStyleOptionButton* option) const
             option->state |= QStyle::State_MouseOver;
         option->state.setFlag(QStyle::State_HasFocus, false);
     }
+}
+
+void set_tooltip(QWidget& target, const QString& message)
+{
+    /* en: Avoid restarting hover feedback on every clock update. The SDK reuses the attachment
+       and synchronizes the widget's accessible help with the displayed text.
+       zh_CN: 避免每次时钟更新都重启悬停反馈。SDK 复用已有提示，并同步控件帮助文本与显示内容。 */
+    if (target.toolTip() != message)
+        fluent::status_info::ToolTip::attach(&target, message);
+}
+
+void playback_icon(QPushButton& button, const char* name, bool active)
+{
+    auto&      control{dynamic_cast<ShellButton&>(button)};
+    const bool primary{control.fluentStyle() == ShellButton::Accent};
+    const auto palette{control.window()->property("playbackPalette").value<QPalette>()};
+    const auto ink{!control.isEnabled() ? palette.placeholderText()
+                   : primary            ? palette.highlightedText()
+                   : active             ? palette.highlight()
+                                        : palette.text()};
+    const auto key{QString::fromLatin1(name) + ink.color().name()};
+    if (control.property("playbackIcon").toString() == key)
+        return;
+    QFile   file{QStringLiteral(":/toneferry/assets/playback/%1.svg").arg(QString::fromLatin1(name))};
+    QPixmap image;
+    if (!file.open(QIODevice::ReadOnly) ||
+        !image.loadFromData(file.readAll().replace("#000000", ink.color().name().toLatin1()), "SVG"))
+        return;
+    control.setProperty("playbackIcon", key);
+    control.setIcon(QIcon{image});
+    control.setFluentLayout(ShellButton::IconOnly);
+    control.setIconSize(QSize{20, 20});
+    if (primary)
+        control.setCornerRadii(QMargins{20, 20, 20, 20});
+    else
+        control.setFluentStyle(ShellButton::Subtle);
+    control.setFluentSize(ShellButton::Small);
+    control.setMinimumSize(primary ? QSize{40, 40} : QSize{36, 36});
+    control.setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    if (control.toolTip().isEmpty())
+        set_tooltip(control, control.text());
 }
 
 void accent_button(ShellButton& button, bool primary)
@@ -331,7 +372,7 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVis
             "QFrame[toneferryThemeTile=\"true\"][toneferrySelected=\"true\"] { border-color:%4; }"
             "QFrame[toneferryThemeTile=\"true\"][toneferryFocused=\"true\"] { border-color:%5; }"
             "QWidget#fullscreenPlayback { border:2px solid transparent; }"
-            "QWidget#fullscreenPlayback:focus { border-color:%5; }"
+            "QWidget#fullscreenPlayback[toneferryFocused=\"true\"]:focus { border-color:%5; }"
             "QListWidget#fullscreenLyrics { border:0; background:transparent; }"
             "QListWidget#fullscreenLyrics::item { padding:8px 12px; }"
             "QListWidget#fullscreenLyrics:focus { border:1px solid %5; }"
@@ -388,20 +429,28 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVis
             "QSlider[toneferryFallback=\"true\"]::handle:horizontal:focus { border:1px solid %5; }"
             "QSlider[toneferryFallback=\"true\"]::handle:horizontal:disabled { background:%1; border-color:%1; }")
             .arg(secondary.name(), tint.name(), brand.name(), accent.name(), focus.name(), track.name());
-    if (stageVisible && mode != fluent::FluentElement::HighContrast)
+    if (stageVisible)
     {
-        /* en: The shared transport sits on the stage while it is visible. Use stage text and
-           background roles without overwriting the saved workspace theme or high contrast mode.
-           zh_CN: 共享播放栏在舞台显示期间使用舞台文字与背景色，不改写工作区主题或覆盖高对比模式。 */
+        /* en: The dedicated stage tokens describe the dark artwork. Light and contrast modes
+           retain their own readable text, surface and marker colors.
+           zh_CN: 独立舞台令牌对应深色稿，浅色和高对比模式沿用各自的文字、表面及标记颜色。 */
+        const bool dark{mode == fluent::FluentElement::Dark};
         const auto stage{tokens.value(QStringLiteral("stage")).toObject()};
-        const auto base{stage.value(QStringLiteral("background")).toString()};
-        style += QStringLiteral("QWidget#fullscreenPlayback, QFrame#playbackControls { background:%1; }"
+        const auto stageColor{[&](const char* role, const QColor& fallback) {
+            return dark ? stage.value(QLatin1StringView{role}).toString(fallback.name()) : fallback.name();
+        }};
+        const auto base{stageColor("background", background)};
+        style += QStringLiteral("QWidget#fullscreenPlayback { background:%1; }"
                                 "QLabel#fullscreenTrackTitle { color:%2; }"
-                                "QListWidget#fullscreenLyrics { color:%3; }")
-                     .arg(base, stage.value(QStringLiteral("lyricsPrimary")).toString(),
-                          stage.value(QStringLiteral("lyricsSecondary")).toString());
-        palette.setColor(QPalette::Highlight, QColor{stage.value(QStringLiteral("lyricsHighlight")).toString()});
+                                "QListWidget#fullscreenLyrics { color:%3; }"
+                                "QFrame#playbackControls { background:%4; }")
+                     .arg(base, stageColor("lyricsPrimary", foreground), stageColor("lyricsSecondary", secondary),
+                          dark ? base : surface.name());
+        palette.setColor(QPalette::Highlight, QColor{stageColor("lyricsHighlight", accent)});
     }
+    /* en: Fluent and QSS can repolish the window palette. Keep the resolved token colors for SVG updates.
+       zh_CN: Fluent 和 QSS 可能重新设置窗口调色板，保留解析后的令牌颜色供 SVG 更新使用。 */
+    window.setProperty("playbackPalette", palette);
     window.setStyleSheet(style);
     return palette;
 }
@@ -492,7 +541,7 @@ public:
     /** en: On the UI thread, borrow the window and its widgets until destruction; any visible panel blocks fading.
          * zh_CN: 在界面线程借用窗口及其控件直至析构；任一面板可见时阻止淡出。 */
     StageFade(QWidget& owner, QWidget& slot, QWidget& frame, QWidget& stage, std::array<QWidget*, 3> panels,
-              QCheckBox& reduceMotion);
+              QPushButton& reduceMotion);
 
     ~StageFade() override;
 
@@ -524,7 +573,7 @@ private:
     QWidget&                frame_;
     QWidget&                stage_;
     std::array<QWidget*, 3> panels_;
-    const QCheckBox&        reduceMotion_;
+    const QPushButton&      reduceMotion_;
     QGraphicsOpacityEffect* effect_{new QGraphicsOpacityEffect{&frame_}};
     QPropertyAnimation      fade_{effect_, "opacity"};
     QTimer                  idle_{this};
@@ -535,7 +584,7 @@ private:
 };
 
 StageFade::StageFade(QWidget& owner, QWidget& slot, QWidget& frame, QWidget& stage, std::array<QWidget*, 3> panels,
-                     QCheckBox& reduceMotion)
+                     QPushButton& reduceMotion)
     : QObject{&owner}, owner_{owner}, slot_{slot}, frame_{frame}, stage_{stage}, panels_{panels},
       reduceMotion_{reduceMotion}
 {
@@ -569,7 +618,7 @@ StageFade::StageFade(QWidget& owner, QWidget& slot, QWidget& frame, QWidget& sta
         else
             reveal();
     });
-    connect(&reduceMotion_, &QCheckBox::toggled, this, [this] { activity(); });
+    connect(&reduceMotion_, &QPushButton::toggled, this, [this] { activity(); });
     connect(&fluent::MotionPolicy::instance(), &fluent::MotionPolicy::modeChanged, this, [this] { activity(); });
     connect(qApp, &QApplication::focusChanged, this, [this](QWidget* from, QWidget* to) {
         if (belongs(from) || belongs(to))
@@ -704,7 +753,7 @@ void StageFade::begin_fade()
 }
 
 std::unique_ptr<StageControls> make_stage_controls(QWidget& owner, QWidget& slot, QWidget& frame, QWidget& stage,
-                                                   std::array<QWidget*, 3> panels, QCheckBox& reduceMotion)
+                                                   std::array<QWidget*, 3> panels, QPushButton& reduceMotion)
 {
     return std::make_unique<StageFade>(owner, slot, frame, stage, panels, reduceMotion);
 }

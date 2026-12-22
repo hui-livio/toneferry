@@ -11,6 +11,8 @@
 
 import std;
 import ToneFerry.Core.Domain;
+import ToneFerry.Core.Application;
+import ToneFerry.Platform.Arch.MediaControl;
 import ToneFerry.Platform.Arch.Mpris;
 
 namespace
@@ -226,6 +228,33 @@ TEST_CASE("DESKTOP-03 DESKTOP-12 MPRIS hands off one action for each valid reque
         CHECK(error.type() == QDBusMessage::ErrorMessage);
         CHECK_FALSE(error.errorMessage().contains("secret"));
     }
+}
+
+TEST_CASE("RAL-RACE-09 queued SetPosition retains the original track across handoff", "[mpris]")
+{
+    using tone_ferry::core::application::SeekCommand;
+    using tone_ferry::platform::arch::resolve_media_seek;
+    Fixture f;
+    f.start();
+    const auto send = [](const QString& path) {
+        REQUIRE(call(kPlayer, "SetPosition", {QVariant::fromValue(QDBusObjectPath{path}), 2356789LL}).type() ==
+                QDBusMessage::ReplyMessage);
+    };
+    send(kTrack);
+    REQUIRE(f.commands_.size() == 1);
+    REQUIRE(f.commands_.front().item_ == f.state_.item_);
+    /* en: Defer dispatch across the item change. Both items allow the target, so only the ID can reject it.
+       zh_CN: 暂缓分发直到当前项改变。两项均允许该位置，只有标识不匹配才能拒绝旧请求。 */
+    f.state_.item_       = domain::QueueItemId{domain::Uuid::parse("11111111-1111-2222-aaaa-bbccddeeff00").value()};
+    f.state_.positionMs_ = 750;
+    REQUIRE(std::holds_alternative<std::monostate>(resolve_media_seek(f.state_, f.commands_.front())));
+    CHECK(get("Position").toLongLong() == 750000);
+    send(QStringLiteral("/ToneFerry/QueueItem/1111111111112222aaaabbccddeeff00"));
+    REQUIRE(f.commands_.size() == 2);
+    const auto accepted{resolve_media_seek(f.state_, f.commands_.back())};
+    REQUIRE(std::holds_alternative<SeekCommand>(accepted));
+    CHECK(std::get<SeekCommand>(accepted).expectedItem_ == f.state_.item_);
+    CHECK(std::get<SeekCommand>(accepted).positionMs_ == 2356);
 }
 
 TEST_CASE("AUDIO-08 MPRIS retains the interrupted position until resume is confirmed", "[mpris]")

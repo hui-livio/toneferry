@@ -28,6 +28,7 @@ struct Transport
     QPushButton&                                                  stop_;
     QLabel&                                                       status_;
     QLabel&                                                       time_;
+    QLabel&                                                       duration_;
     QFileDialog&                                                  picker_;
     QPushButton*&                                                 returnFocus_;
     std::optional<bool>&                                          sourceRequest_;

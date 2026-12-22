@@ -27,9 +27,9 @@ struct QueueHost
     PlaybackViewModel<platform::arch::LocalPlaybackSession>& playback_;
     QueueViewModel<platform::arch::LocalPlaybackSession>&    queueVM_;
     QWidget&                                                 optionsBar_;
-    QCheckBox&                                               shuffle_;
-    QCheckBox&                                               muted_;
-    QComboBox&                                               repeat_;
+    QPushButton&                                             shuffle_;
+    QPushButton&                                             muted_;
+    QPushButton&                                             repeat_;
     QSlider&                                                 volume_;
     QPushButton&                                             previous_;
     QPushButton&                                             next_;
@@ -37,8 +37,8 @@ struct QueueHost
     QPushButton&                                             openFile_;
     QPushButton&                                             resumeSaved_;
     QLabel&                                                  time_;
+    QLabel&                                                  duration_;
     std::function<void()>                                    refreshNavigation_;
-    std::function<void()>                                    arrangePlayerColumns_;
     std::function<void()>                                    updateFavoriteActions_;
     std::function<void()>                                    refreshSearch_;
     std::function<void()>                                    focusSearch_;

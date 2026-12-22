@@ -11,6 +11,36 @@ using tone_ferry::core::application::LyricsKind;
 using tone_ferry::core::application::LyricsTimeline;
 using tone_ferry::core::domain::ErrorCode;
 
+TEST_CASE("RAL-META-03 C changes lines exactly at each timestamp", "[.][ral-meta-03]")
+{
+    const auto* root{std::getenv("TONEFERRY_RAL_DATASET")};
+    REQUIRE(root);
+    REQUIRE(*root);
+    std::ifstream file{std::filesystem::path{root} / "audio/flac/star-spangled-banner.lrc", std::ios::binary};
+    REQUIRE(file);
+    const std::string text{std::istreambuf_iterator<char>{file}, {}};
+    const auto        timeline{LyricsTimeline::parse(text)};
+    REQUIRE(timeline);
+    constexpr std::array times{1490U, 10740U, 21220U, 30670U, 41780U, 51000U, 60730U, 71710U};
+    REQUIRE(timeline->lines().size() == times.size());
+    for (std::size_t i{}; i < times.size(); ++i)
+    {
+        CAPTURE(i);
+        const auto at{times[i]};
+        CHECK(timeline->lines()[i].timeMs_ == at);
+        const auto before{timeline->current_line(at - 1, 0)};
+        if (i == 0)
+            CHECK_FALSE(before);
+        else
+            CHECK(before == i - 1);
+        CHECK(timeline->current_line(at, 0) == i);
+        CHECK(timeline->current_line(at + 1, 0) == i);
+    }
+    CHECK(timeline->current_line(41280, 500) == 4);
+    CHECK(timeline->current_line(41780, -500) == 3);
+    CHECK(timeline->current_line(88106, 0) == 7);
+}
+
 TEST_CASE("lyrics timeline sorts repeated and equal LRC timestamps", "[lyrics]")
 {
     const auto timeline{LyricsTimeline::parse("\xef\xbb\xbf[ti:标题]\r\nintro\r\n[00:05.1][00:01.02]你好\r\n"

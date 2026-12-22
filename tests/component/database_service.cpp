@@ -7,6 +7,9 @@
 #include <unistd.h>
 
 import std;
+import ToneFerry.Core.Application;
+import ToneFerry.Test.PlayerClockSample;
+import ToneFerry.Test.VirtualClock;
 import ToneFerry.Core.Data;
 import ToneFerry.Core.Domain;
 import ToneFerry.Platform.Arch.InstanceLock;
@@ -2204,4 +2207,79 @@ TEST_CASE("Local storage health check observes the deadline while SQLite waits f
                 &defaultTimeout, nullptr) == SQLITE_OK);
     CHECK(defaultTimeout == 3000);
     CHECK((*service)->health());
+}
+
+TEST_CASE("RAL-RACE-05 deleted playback cannot advance its successor", "[database][local-queue]")
+{
+    const DatabaseDirectory directory;
+    const auto              opened{data::DatabaseService::open(directory.data_directory())};
+    REQUIRE(opened);
+    auto&      db{**opened};
+    Probe      sql{directory.database_path()};
+    const auto track{domain::TrackId{domain::Uuid::random_v4()}};
+    sql.execute(("INSERT INTO tracks(track_id,title,version_json,created_at,updated_at) VALUES ('" +
+                 track.value().to_string() + "','Fixture','{}',0,0)")
+                    .c_str());
+    namespace app = tone_ferry::core::application;
+    using tone_ferry::test::clock_at;
+    const domain::QueueItemId a{domain::Uuid::random_v4()}, b{domain::Uuid::random_v4()}, c{domain::Uuid::random_v4()};
+    const std::array          items{
+        data::LocalQueueItem{a, track},
+        data::LocalQueueItem{b, track},
+        data::LocalQueueItem{c, track}
+    };
+    REQUIRE(db.replace_local_queue(items, a, 0) == 1);
+    tone_ferry::test::VirtualClock time;
+    app::PlayerService             player{[&] { return time.now(); }};
+    const app::PlaybackSource      source{domain::SourceId{domain::Uuid::random_v4()}, true};
+    player.set_queue({
+        {{a, track, 1000, source}, false},
+        {{b, track, 1000, source}, false},
+        {{c, track, 1000, source}, false}
+    });
+    const auto start = [&] {
+        const auto ctx{player.event_context()};
+        REQUIRE(player.handle(app::BufferingStarted{ctx}));
+        REQUIRE(player.handle(app::PlaybackStarted{ctx, time.now(), 0, source}));
+        REQUIRE(player.snapshot().state_ == app::PlaybackState::Playing);
+        return ctx;
+    };
+    REQUIRE(player.handle(app::LoadCommand{
+        {a, track, 1000, source},
+        true
+    }));
+    const auto old{start()};
+    time.advance_by(std::chrono::seconds{1});
+    const app::PlaybackClockUpdated tick{old, clock_at(old, time.now(), 0, 999)};
+    const app::PlaybackEnded        eof{
+        old, app::DrainedOutput{clock_at(old, time.now(), 0, 1000), 1000}
+    };
+    /* en: Mirror the session's commit callback. All rows share a track so only the queue identity distinguishes them.
+       zh_CN: 按会话提交回调的顺序执行。三行共用曲目，只能通过队列项身份区分。 */
+    const auto target{player.current_after_remove(a, a)};
+    REQUIRE(target == b);
+    const auto saved{
+        db.edit_local_queue_selection(target, a, 1, domain::SteadyTimePoint::clock::now() + std::chrono::seconds{5})};
+    REQUIRE(saved);
+    REQUIRE(saved->current_ == b);
+    REQUIRE(player.handle(app::RemoveQueueItemCommand{a}));
+    REQUIRE(old.cancellation_.is_cancelled());
+    const auto current{start()};
+    const auto revision{player.snapshot().revision_};
+    REQUIRE(player.handle(tick));
+    CHECK(player.snapshot().revision_ == revision);
+    REQUIRE(player.handle(eof));
+    const auto after{player.snapshot()};
+    CHECK(after.revision_ == revision);
+    CHECK(after.currentItem_ == b);
+    CHECK(after.session_ == current.session_);
+    CHECK(after.state_ == app::PlaybackState::Playing);
+    CHECK(player.natural_target() == c);
+    const auto persisted{db.load_local_queue()};
+    REQUIRE(persisted);
+    CHECK(persisted->revision_ == 2);
+    CHECK(persisted->current_ == b);
+    REQUIRE(persisted->items_.size() == 2);
+    CHECK(persisted->items_[0].id_ == b);
+    CHECK(persisted->items_[1].id_ == c);
 }

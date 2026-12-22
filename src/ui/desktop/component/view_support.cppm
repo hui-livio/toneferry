@@ -7,6 +7,14 @@ import ToneFerry.UI.Desktop.ViewTypes;
 
 export namespace tone_ferry::ui::desktop::view_detail
 {
+/** en: Attach or update a Fluent hint on a borrowed UI-thread widget. Empty text clears the hint.
+ * zh_CN: 在 UI 线程为借用控件挂载或更新 Fluent 提示，空文本清除提示。 */
+void set_tooltip(QWidget& target, const QString& message);
+
+/** en: Apply a bundled SVG to a borrowed Fluent button on the UI thread. Keep text if loading fails.
+ * zh_CN: 在 UI 线程为借用的 Fluent 按钮应用内置 SVG，加载失败时保留文字。 */
+void playback_icon(QPushButton& button, const char* name, bool active = false);
+
 /** en: Translate a non-null literal in the local player's context on the UI thread.
     zh_CN: 在 UI 线程按本地播放器上下文翻译非空字符串常量。 */
 [[nodiscard]] QString text(const char* message);
@@ -79,9 +87,9 @@ public:
     virtual void set_accessibility_mode(bool enabled) = 0;
 };
 
-/** en: Build after mounting the stage. Destroy before any borrowed panel or control.
-    zh_CN: 挂载舞台后创建，在任何借用面板和控件之前销毁。 */
+/** en: Build after mounting the stage. A checked motion button keeps controls visible. Destroy before borrowed widgets.
+    zh_CN: 挂载舞台后创建，动效按钮选中时保持控制栏可见，在借用控件之前销毁。 */
 [[nodiscard]] std::unique_ptr<StageControls> make_stage_controls(QWidget& owner, QWidget& slot, QWidget& frame,
                                                                  QWidget& stage, std::array<QWidget*, 3> panels,
-                                                                 QCheckBox& reduceMotion);
+                                                                 QPushButton& reduceMotion);
 } /* namespace tone_ferry::ui::desktop::view_detail */

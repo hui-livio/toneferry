@@ -16,6 +16,7 @@
 #include <QFileInfo>
 #include <QFrame>
 #include <QGraphicsEffect>
+#include <QHelpEvent>
 #include <QInputMethodEvent>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -38,6 +39,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
+#include <QToolTip>
 #include <QTranslator>
 #include <QVariantAnimation>
 #include <QtMultimedia/private/qplatformmediaintegration_p.h>
@@ -912,6 +914,124 @@ TEST_CASE("RAL-DEC-02/03 desktop opens a real FLAC and recovers in the same sess
     REQUIRE(shell.shutdown());
 }
 
+void check_flac_recovery(const std::filesystem::path& input, const std::filesystem::path& recovery,
+                         std::size_t expectedFrames, std::string_view failureKey = {}, bool truncated = false)
+{
+    using enum arch::LocalPlaybackState;
+    CAPTURE(input);
+    REQUIRE(std::filesystem::is_regular_file(input));
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>(8 * 48000)};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* title{window->findChild<QLabel*>("playbackTitle")};
+    REQUIRE(title);
+    const auto& state{playback.state().snapshot_};
+    REQUIRE(shell.open_files({recovery}));
+    REQUIRE(wait_for([&] { return state.state_ == Playing && session.queue().size() == 1; }));
+    REQUIRE(session.stop());
+    REQUIRE(wait_for([&] { return state.state_ == Stopped; }));
+    const auto original{session.queue()};
+    /* en: Compare accepted frames before draining. Each complete stream includes one second of output padding.
+       zh_CN: 在排空前核对已接收帧，每条完整音频流含一秒输出填充。 */
+    const auto finish = [&](const std::filesystem::path& path, std::size_t mediaFrames) {
+        const auto before{device.frames_.load()};
+        const auto total{mediaFrames + 48000};
+        const auto starts{device.starts_.load()};
+        const auto stops{device.stops_.load()};
+        REQUIRE(shell.open_files({path}));
+        REQUIRE(wait_for([&] { return state.state_ == Playing && device.frames_ >= before + total; }));
+        REQUIRE(device.frames_ == before + total);
+        CHECK(title->text() == QString::fromStdString(path.filename().string()));
+        CHECK(session.media_snapshot().title_ == path.filename().string());
+        device.consume_ = total;
+        REQUIRE(wait_for([&] { return state.state_ == Finished; }));
+        CHECK_FALSE(state.error_);
+        CHECK(device.starts_ == starts + 1);
+        CHECK(device.stops_ == stops + 1);
+    };
+    if (expectedFrames)
+    {
+        finish(input, expectedFrames);
+        REQUIRE(session.queue().size() == 2);
+        CHECK(session.queue().back().title_ == input.filename().string());
+    }
+    else
+    {
+        const auto before{device.frames_.load()};
+        REQUIRE(shell.open_files({input}));
+        REQUIRE(wait_for([&] { return state.state_ == Failed; }));
+        CHECK(state.error_ == domain::ErrorCode::DecodeFailed);
+        CHECK(state.messageKey_ == failureKey);
+        CHECK_FALSE(session.media_snapshot().playback_.atConfirmedEnd_);
+        if (truncated)
+            CHECK(device.frames_ > before);
+        else
+        {
+            CHECK(device.frames_ == before);
+            CHECK(session.queue() == original);
+        }
+    }
+    finish(recovery, 306783);
+    REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("RAL-ERR-01 faulty FLAC leaves the desktop able to replay B", "[.][ral-err-01]")
+{
+    const std::filesystem::path root{qgetenv("TONEFERRY_RAL_DATASET").toStdString()};
+    REQUIRE_FALSE(root.empty());
+    const auto        recovery{root / "audio/flac/samplelib-6s.flac"};
+    const std::string name{GENERATE("03 - wrong bit depth.flac", "06 - missing streaminfo metadata block.flac",
+                                    "10 - invalid vorbis comment metadata block.flac")};
+    CAPTURE(name);
+    const auto input{root / "edge_cases/faulty" / name};
+    if (name.starts_with("10"))
+        check_flac_recovery(input, recovery, 238558);
+    else
+        check_flac_recovery(input, recovery, 0,
+                            name.starts_with("03") ? "audio.flac_decode_failed" : "audio.flac_open_failed");
+}
+
+TEST_CASE("RAL-ERR-02 desktop recovers from invalid and very short inputs", "[.][ral-err-02]")
+{
+    const std::filesystem::path root{qgetenv("TONEFERRY_RAL_DATASET").toStdString()};
+    REQUIRE_FALSE(root.empty());
+    const auto          base{root / "audio/flac"};
+    const auto          recovery{base / "samplelib-6s.flac"};
+    const QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const auto input{std::filesystem::path{temporary.path().toStdString()} / "input.flac"};
+    SECTION("empty or disguised")
+    {
+        const bool empty{GENERATE(true, false)};
+        CAPTURE(empty);
+        std::ofstream{input, std::ios::binary} << (empty ? "" : "plain text");
+        check_flac_recovery(input, recovery, 0, "audio.flac_incomplete");
+    }
+    SECTION("truncated G")
+    {
+        REQUIRE(std::filesystem::copy_file(base / "filesamples-sample1.flac", input));
+        std::filesystem::resize_file(input, 128 * 1024);
+        check_flac_recovery(input, recovery, 0, "audio.flac_decode_failed", true);
+    }
+    SECTION("ten milliseconds")
+    {
+        check_flac_recovery(std::filesystem::path{TONE_FERRY_SEEK_FIXTURES} / "ten_ms.flac", recovery, 480);
+    }
+}
+
 TEST_CASE("RAL-PLAY-02 exact endpoint finishes play and permits a paused rewind")
 {
     using enum arch::LocalPlaybackState;
@@ -977,17 +1097,39 @@ TEST_CASE("RAL-PLAY-01 natural queue advance and long FLAC tail", "[.][ral-play-
     const auto& snapshot{playback.state().snapshot_};
     SECTION("A to B")
     {
-        REQUIRE(shell.open_files({base / "samplelib-3s.flac", base / "samplelib-6s.flac"}));
+        const bool sameName{GENERATE(false, true)};
+        CAPTURE(sameName);
+        auto first{base / "samplelib-3s.flac"};
+        auto second{base / "samplelib-6s.flac"};
+        if (sameName)
+        {
+            /* en: RAL-META-01 keeps the display names identical. Only paths and decoded lengths
+               distinguish the copies during natural advance.
+               zh_CN: RAL-META-01 保持显示名称相同，自然切歌时用路径和解码长度区分副本。 */
+            const auto copy = [&](const std::filesystem::path& source, const char* folder) {
+                const auto target{directory / folder / "same.flac"};
+                REQUIRE(std::filesystem::create_directory(target.parent_path()));
+                REQUIRE(std::filesystem::copy_file(source, target));
+                return target;
+            };
+            first  = copy(first, "A");
+            second = copy(second, "B");
+        }
+        REQUIRE(shell.open_files({first, second}));
         REQUIRE(wait_for([&] { return snapshot.state_ == Playing && snapshot.queue_.canNext_; }));
         const auto rows{session.queue()};
         REQUIRE(rows.size() == 2);
         REQUIRE(rows[0].current_);
+        REQUIRE(rows[0].id_ != rows[1].id_);
+        CHECK((rows[0].title_ == rows[1].title_) == sameName);
         /* en: Consume only the current track. A second start must come from natural completion.
            zh_CN: 只消费当前曲目，第二次启动必须由自然结束触发。 */
         REQUIRE(wait_for([&] { return device.frames_ == 153'392 + 48'000; }));
+        CHECK(snapshot.durationMs_ == 3196);
         device.consume_ = device.frames_.load();
         REQUIRE(wait_for([&] { return snapshot.state_ == Playing && snapshot.queue_.playbackItem_ == rows[1].id_; }));
         REQUIRE(wait_for([&] { return device.frames_ == 153'392 + 306'783 + 96'000; }));
+        CHECK(snapshot.durationMs_ == 6392);
         device.consume_ = 306'783 + 48'000;
         REQUIRE(wait_for([&] { return snapshot.state_ == Finished; }));
         CHECK(device.starts_ == 2);
@@ -1412,7 +1554,7 @@ TEST_CASE("external media commands update both playback views through one UI pum
     auto* pause{window->findChild<QPushButton*>("pausePlayback")};
     auto* progress{window->findChild<QSlider*>("playbackProgress")};
     auto* volume{window->findChild<QSlider*>("playbackVolume")};
-    auto* mute{window->findChild<QCheckBox*>("playbackMuted")};
+    auto* mute{window->findChild<QPushButton*>("playbackMuted")};
     auto* title{window->findChild<QLabel*>("playbackTitle")};
     auto* stageTitle{window->findChild<QLabel*>("fullscreenTrackTitle")};
     auto* expand{window->findChild<QPushButton*>("openFullscreenPlayback")};
@@ -1534,7 +1676,8 @@ TEST_CASE("external media commands update both playback views through one UI pum
     CHECK(shell.shutdown());
 }
 
-TEST_CASE("desktop serializes explicit open batches across first-frame commits", "[desktop-queue-navigation]")
+TEST_CASE("RAL-RACE-10 desktop serializes explicit open batches across first-frame commits",
+          "[desktop-queue-navigation]")
 {
     const QTemporaryDir profile;
     REQUIRE(profile.isValid());
@@ -1561,22 +1704,46 @@ TEST_CASE("desktop serializes explicit open batches across first-frame commits",
         REQUIRE(shell.open_files({first}));
         REQUIRE(shell.open_files({second}));
         REQUIRE(wait_for([&] { return device.writes_ > 0; }));
-        const auto action{GENERATE("stopPlayback", "toggleLocalProvider", "close")};
-        CAPTURE(action);
-        if (std::string_view{action} != "close")
+        const std::string_view action{GENERATE("stopPlayback", "toggleLocalProvider", "close")};
+        const bool             lateFrame{GENERATE(false, true)};
+        CAPTURE(action, lateFrame);
+        auto* window{playback_window()};
+        REQUIRE(window);
+        REQUIRE(device.frames_ == 0);
+        if (lateFrame)
         {
-            auto* button{playback_window()->findChild<QPushButton*>(QString::fromLatin1(action))};
+            /* en: Keep the UI pump idle until Audio has returned from its first successful write.
+               The following write proves the start callback ran, but the owner has not accepted it.
+               zh_CN: 暂停界面轮询，等音频域首次成功写入后再次写入。此时首帧回调已经执行，宿主尚未接纳。 */
+            device.block_ = false;
+            const auto deadline{std::chrono::steady_clock::now() + 2s};
+            while (device.frames_ <= 2 && std::chrono::steady_clock::now() < deadline)
+                std::this_thread::sleep_for(1ms);
+            REQUIRE(device.frames_ > 2);
+            REQUIRE(playback.state().snapshot_.state_ == arch::LocalPlaybackState::Opening);
+            REQUIRE(session.queue().empty());
+        }
+        if (action == "close")
+            REQUIRE(window->close());
+        else
+        {
+            auto* button{window->findChild<QPushButton*>(QString::fromLatin1(action.data(), action.size()))};
             REQUIRE(button);
             REQUIRE(button->isEnabled());
             button->click();
             REQUIRE(wait_for([&] { return device.stops_ > 0; }));
             device.block_ = false;
             QTest::qWait(100);
-            CHECK(device.frames_ == 0);
             CHECK(session.queue().empty());
         }
         REQUIRE(shell.shutdown());
-        CHECK(device.frames_ == 0);
+        CHECK(device.starts_ == 1);
+        CHECK(device.closed_);
+        if (!lateFrame)
+            CHECK(device.frames_ == 0);
+        const auto db{open_queue_probe(directory)};
+        CHECK_FALSE(has_queue_row(db.get(), "SELECT 1 FROM queue_items"));
+        CHECK_FALSE(has_queue_row(db.get(), "SELECT 1 FROM play_history"));
         return;
     }
     SECTION("consecutive batches preserve their entries and failed imports leave them intact")
@@ -1604,6 +1771,188 @@ TEST_CASE("desktop serializes explicit open batches across first-frame commits",
         REQUIRE_FALSE(late);
         CHECK(late.error().code_ == domain::ErrorCode::Busy);
     }
+}
+
+std::vector<std::byte> signed_lyrics_provider(const fixture::FixtureKey& key)
+{
+    std::ifstream provider{TONE_FERRY_PROVIDER, std::ios::binary};
+    REQUIRE(provider);
+    std::string code{std::istreambuf_iterator<char>{provider}, {}};
+    return fixture::archive_bytes(fixture::sign_lyrics_files(key, {
+                                                                      {"index.js", std::move(code)}
+    }));
+}
+
+void check_current_asset(sqlite3* db, const arch::LocalLyricsSelection& selection, const std::filesystem::path& path)
+{
+    /* en: All scenarios share a basename. Check the committed queue item and its authorized path
+       against the snapshot used for lyrics rather than inferring identity from display text.
+       zh_CN: 场景同名，须按歌词快照核对已提交队列项和授权路径，不能靠显示标题判断身份。 */
+    sqlite3_stmt* raw{};
+    const auto    prepared{
+        sqlite3_prepare_v2(db,
+                           "SELECT i.item_id,i.track_id,s.source_id,a.path_hint FROM queue_state q "
+                           "JOIN queue_items i ON i.item_id=q.current_item_id "
+                           "JOIN track_sources s ON s.source_id=i.selected_source_id AND s.track_id=i.track_id "
+                           "JOIN local_assets a ON a.asset_id=s.stable_id AND a.provider_id=s.provider_id "
+                           "WHERE q.queue_id='local' AND a.authorization_state='active'",
+                           -1, &raw, nullptr)};
+    const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> statement{raw, sqlite3_finalize};
+    REQUIRE(prepared == SQLITE_OK);
+    REQUIRE(sqlite3_step(raw) == SQLITE_ROW);
+    const std::array expected{selection.item_.value().to_string(), selection.track_.value().to_string(),
+                              selection.source_.value().to_string(), path.string()};
+    for (int column{}; column < 4; ++column)
+    {
+        REQUIRE(sqlite3_column_type(raw, column) == SQLITE_TEXT);
+        CHECK(std::string_view{reinterpret_cast<const char*>(sqlite3_column_text(raw, column))} == expected[column]);
+    }
+    CHECK(sqlite3_step(raw) == SQLITE_DONE);
+}
+
+TEST_CASE("RAL-META-01 full-screen metadata belongs to the selected FLAC", "[.][ral-meta-01]")
+{
+    using enum arch::LocalPlaybackState;
+    const std::filesystem::path root{qgetenv("TONEFERRY_RAL_DATASET").toStdString()};
+    REQUIRE_FALSE(root.empty());
+    const bool             withSidecar{GENERATE(false, true)};
+    const std::string_view from{withSidecar
+                                    ? GENERATE("full", "lrc-only")
+                                    : GENERATE("full", "cover-only", "embedded-only", "lrc-only", "bare", "mono")};
+    const std::string_view to{
+        withSidecar ? "bare" : GENERATE("full", "cover-only", "embedded-only", "lrc-only", "bare", "mono")};
+    CAPTURE(withSidecar, from, to);
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_lyrics_provider(key), key.publicKey_,
+                                       std::move(output), directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* expand{window->findChild<QPushButton*>("openFullscreenPlayback")};
+    auto* lines{window->findChild<QListWidget*>("fullscreenLyrics")};
+    auto* cover{window->findChild<QLabel*>("fullscreenArtwork")};
+    auto* artwork{window->findChild<QFrame*>("playbackArtwork")};
+    REQUIRE((expand && lines && cover && artwork));
+    auto* note{artwork->findChild<QLabel*>()};
+    REQUIRE(note);
+    const auto placeholder{note->pixmap().toImage()};
+    REQUIRE_FALSE(placeholder.isNull());
+    const auto  db{open_queue_probe(directory)};
+    const auto& state{playback.state().snapshot_};
+    const auto& lyrics{playback.state().lyrics_};
+    const auto  openScene = [&](std::string_view scene, bool sidecar, unsigned count) {
+        const auto                           path{root / "scenarios/flac" / scene / "star-spangled-banner.flac"};
+        std::optional<std::filesystem::path> lrc;
+        if (sidecar)
+            lrc = path.parent_path() / "star-spangled-banner.lrc";
+        const auto revision{lyrics.revision_};
+        const auto previous{state.queue_.playbackItem_};
+        const auto before{device.frames_.load()};
+        REQUIRE(session.open_file(path, path.filename().string(), arch::LocalFileLifetime::UserSelection, lrc));
+        shell.media_command_accepted(false);
+        REQUIRE(wait_for([&] {
+            return state.state_ == Playing && device.starts_ == count && device.frames_ >= before + 96000 &&
+                   state.lyricsSelection_ && state.queue_.playbackItem_ != previous && session.queue().size() == count;
+        }));
+        REQUIRE(state.queue_.playbackItem_ == state.lyricsSelection_->item_);
+        check_current_asset(db.get(), *state.lyricsSelection_, path);
+        if (count == 1)
+            expand->click();
+        const bool synced{sidecar || scene == "full" || scene == "embedded-only"};
+        const auto phase{synced ? desktop::LyricsPhase::Ready : desktop::LyricsPhase::Missing};
+        REQUIRE(wait_for([&] { return cover->isVisible() && lyrics.revision_ > revision && lyrics.phase_ == phase; }));
+        CHECK(lines->count() == (synced ? 8 : 0));
+        CHECK(lines->isVisible() == synced);
+        REQUIRE(lyrics.document_.has_value() == synced);
+        if (synced)
+        {
+            CHECK(lyrics.document_->item_ == state.lyricsSelection_->item_);
+            CHECK(lyrics.document_->source_ == state.lyricsSelection_->source_);
+        }
+        CHECK_FALSE(lyrics.currentLine_);
+        CHECK(note->pixmap().toImage() == placeholder);
+        const QPixmap brand{QStringLiteral(":/toneferry/assets/playback/cover.svg")};
+        REQUIRE_FALSE(cover->pixmap().isNull());
+        CHECK(cover->pixmap().toImage() ==
+              brand.scaled(cover->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation).toImage());
+    };
+    openScene(from, withSidecar, 1);
+    openScene(to, false, 2);
+    REQUIRE(session.stop());
+    shell.media_command_accepted(true);
+    REQUIRE(wait_for([&] { return state.state_ == Stopped && device.stops_ == 2; }));
+    /* en: Inspect only the stopped output. The mono fixture duplicates samples into both output
+       channels, while the stereo fixtures differ within the first two seconds.
+       zh_CN: 仅查看已停止的输出。单声道样本的两个输出声道一致，立体声样本在前两秒内有差异。 */
+    constexpr std::size_t kFrames{96000};
+    REQUIRE(device.lastPcm_.size() >= kFrames * 2 * sizeof(float));
+    const auto pcm{std::span{device.lastPcm_}.first(kFrames * 2 * sizeof(float))};
+    CHECK(std::ranges::any_of(pcm, [](std::byte value) { return value != std::byte{}; }));
+    const bool stereo{std::ranges::any_of(std::views::iota(std::size_t{}, kFrames), [&](std::size_t i) {
+        const auto frame{pcm.subspan(i * 2 * sizeof(float), 2 * sizeof(float))};
+        return !std::ranges::equal(frame.first(sizeof(float)), frame.last(sizeof(float)));
+    })};
+    CHECK(stereo == (to != "mono"));
+    REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("RAL-META-03 full-screen lyrics follow paused seeks on C", "[.][ral-meta-03]")
+{
+    using enum arch::LocalPlaybackState;
+    const std::filesystem::path root{qgetenv("TONEFERRY_RAL_DATASET").toStdString()};
+    REQUIRE_FALSE(root.empty());
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_lyrics_provider(key), key.publicKey_,
+                                       std::move(output), directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* expand{window->findChild<QPushButton*>("openFullscreenPlayback")};
+    auto* lines{window->findChild<QListWidget*>("fullscreenLyrics")};
+    auto* progress{window->findChild<QSlider*>("playbackProgress")};
+    auto* pause{window->findChild<QPushButton*>("pausePlayback")};
+    REQUIRE((expand && lines && progress && pause));
+    const auto& state{playback.state().snapshot_};
+    const auto& lyrics{playback.state().lyrics_};
+    REQUIRE(shell.open_files({root / "audio/flac/star-spangled-banner.flac"}));
+    REQUIRE(wait_for([&] { return state.state_ == Playing && expand->isEnabled(); }));
+    expand->click();
+    REQUIRE(wait_for([&] { return lines->isVisible() && lines->count() == 8 && progress->isEnabled(); }));
+    pause->click();
+    REQUIRE(wait_for([&] { return state.state_ == Paused && progress->isEnabled(); }));
+    const auto frames{device.frames_.load()};
+    progress->setValue(45000);
+    REQUIRE(wait_for([&] {
+        return state.state_ == Paused && state.positionMs_ == 45000 && lyrics.currentLine_ == 4 &&
+               lines->item(4)->font().bold();
+    }));
+    progress->setValue(0);
+    REQUIRE(wait_for([&] { return state.state_ == Paused && state.positionMs_ == 0 && !lyrics.currentLine_; }));
+    REQUIRE(lines->count() == 8);
+    for (int i{}; i < lines->count(); ++i)
+        CHECK_FALSE(lines->item(i)->font().bold());
+    CHECK(device.frames_ == frames);
+    REQUIRE(shell.shutdown());
 }
 
 TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting playback", "[desktop-local-lyrics]")
@@ -1637,15 +1986,9 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
             REQUIRE(file << std::format("[00:{:02}]后续歌词\n", second));
     }
     const fixture::FixtureKey key{1};
-    std::ifstream             provider{TONE_FERRY_PROVIDER, std::ios::binary};
-    REQUIRE(provider);
-    std::string code{std::istreambuf_iterator<char>{provider}, {}};
-    auto        archive{
-        fixture::archive_bytes(fixture::sign_lyrics_files(key, {{"index.js", std::move(code)}}
-         ))
-    };
-    auto  output{std::make_unique<RecordingOutput>()};
-    auto& device{*output};
+    auto                      archive{signed_lyrics_provider(key)};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
     device.manualDrain_ = true;
     std::optional<domain::Result<arch::LocalLyricsDocument>> old, current;
     std::optional<tone_ferry::core::application::Status>     lateSave;
@@ -1659,6 +2002,19 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     REQUIRE(window);
     auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
     REQUIRE(open);
+    window->activateWindow();
+    REQUIRE(QTest::qWaitForWindowFocused(window));
+    /* en: RAL-META-02 rejects an unrelated sidecar before playback. Reuse the picker to prove
+       the rejected selection cannot affect the matching pair that follows.
+       zh_CN: RAL-META-02 在起播前拒绝不同名的旁文件。复用选择器确认拒绝后仍可正常同选。 */
+    REQUIRE(select_file(*open, music, plainSidecar));
+    auto* selectionStatus{window->findChild<QLabel*>("playbackStatus")};
+    REQUIRE(selectionStatus);
+    CHECK(selectionStatus->text() == QStringLiteral("The .lrc file must share the FLAC file's name and folder."));
+    CHECK(session.poll().state_ == Idle);
+    CHECK(session.queue().empty());
+    CHECK(device.starts_ == 0);
+    CHECK(device.writes_ == 0);
     window->activateWindow();
     REQUIRE(QTest::qWaitForWindowFocused(window));
     REQUIRE(select_file(*open, music, sidecar));
@@ -1831,7 +2187,7 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     REQUIRE(size->currentIndex() == 2);
     const auto large{fontSize(lines->font())};
     CHECK(large > medium);
-    CHECK(fontSize(lines->item(1)->font()) == large);
+    CHECK(fontSize(lines->item(1)->font()) > large);
     CHECK(lines->item(1)->font().bold());
     CHECK(playback.state().lyrics_.revision_ == lyricsRevision);
     CHECK(playback.state().snapshot_.state_ == Paused);
@@ -1913,8 +2269,30 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     REQUIRE(wait_for([&] { return !offsetPanel->isVisible(); }));
     CHECK(fullscreen->isVisible());
     CHECK(window->focusWidget() == timing);
+    const auto originalSize{window->size()};
+    window->resize(1440, 900);
+    QApplication::processEvents();
+    auto* cover{window->findChild<QLabel*>("fullscreenArtwork")};
+    auto* heart{window->findChild<QPushButton*>("fullscreenFavorite")};
+    REQUIRE((cover && heart));
+    CHECK(cover->width() == cover->height());
+    CHECK(cover->width() >= 320);
+    CHECK(cover->mapTo(window, cover->rect().topRight()).x() < lines->mapTo(window, QPoint{}).x());
+    CHECK_FALSE(lines->item(0)->icon().isNull());
+    CHECK(lines->item(1)->icon().isNull());
+    CHECK_FALSE(back->icon().isNull());
+    CHECK_FALSE(timing->icon().isNull());
+    auto* barHeart{window->findChild<QPushButton*>("favoritePlayback")};
+    REQUIRE(barHeart);
+    REQUIRE(wait_for([&] { return heart->isEnabled(); }));
+    heart->click();
+    REQUIRE(wait_for([&] { return heart->isEnabled() && heart->isChecked() && barHeart->isChecked(); }));
+    barHeart->click();
+    REQUIRE(wait_for([&] { return heart->isEnabled() && !heart->isChecked() && !barHeart->isChecked(); }));
     if (const auto capture{qEnvironmentVariable("TONEFERRY_TEST_FULLSCREEN_CAPTURE")}; !capture.isEmpty())
         REQUIRE(window->grab().save(capture));
+    window->resize(originalSize);
+    QApplication::processEvents();
     const auto startsAtExit{device.starts_.load()};
     window->activateWindow();
     REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
@@ -2022,7 +2400,8 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     CHECK(window->windowState() == modeBeforeShortcut);
     CHECK(lines->count() == 0);
     CHECK_FALSE(lines->isVisible());
-    CHECK_FALSE(timing->isVisible());
+    CHECK(timing->isVisible());
+    CHECK_FALSE(timing->isEnabled());
     CHECK(device.starts_ == startsBeforeChange + 1);
     source->click();
     REQUIRE(files->isVisible());
@@ -2099,7 +2478,8 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     progress->setValue(1400);
     REQUIRE(wait_for([&] { return lines->count() == 24 && lines->item(1)->font().bold(); }));
     REQUIRE(lines->item(1)->foreground().style() != Qt::NoBrush);
-    REQUIRE(lines->item(1)->background().style() != Qt::NoBrush);
+    REQUIRE_FALSE(lines->item(1)->icon().isNull());
+    CHECK(lines->item(1)->background().style() == Qt::NoBrush);
     REQUIRE(scroll->maximum() > scroll->minimum());
     scroll->setValue(scroll->maximum());
     REQUIRE(session.load_current_lyrics([&](auto&& result) noexcept {
@@ -2600,9 +2980,21 @@ TEST_CASE("UI-14 keeps navigation and inline volume usable across desktop breakp
     auto* scale{window->findChild<QComboBox*>(QStringLiteral("fontScale"))};
     auto* expand{window->findChild<QPushButton*>(QStringLiteral("openFullscreenPlayback"))};
     auto* back{window->findChild<QPushButton*>(QStringLiteral("closeFullscreenPlayback"))};
-    auto* volumeIcon{frame ? frame->findChild<QLabel*>(QStringLiteral("playbackVolumeIcon")) : nullptr};
+    auto* volumeIcon{frame ? frame->findChild<QPushButton*>(QStringLiteral("playbackMuted")) : nullptr};
     REQUIRE((frame && nav && volume && volumeIcon && scale && expand && back));
-    CHECK_FALSE(volumeIcon->pixmap().isNull());
+    CHECK_FALSE(volumeIcon->icon().isNull());
+    for (const auto* id : {"previousPlayback", "pausePlayback", "nextPlayback", "playbackRepeat", "playbackShuffle",
+                           "openOutputSettings", "openFullscreenPlayback", "openPlaybackQueue", "stopPlayback"})
+    {
+        CAPTURE(id);
+        auto* control{frame->findChild<QPushButton*>(QString::fromLatin1(id))};
+        REQUIRE(control);
+        CHECK_FALSE(control->icon().isNull());
+        CHECK_FALSE(control->toolTip().isEmpty());
+        auto* hint{control->findChild<fluent::status_info::ToolTip*>(Qt::FindDirectChildrenOnly)};
+        REQUIRE(hint);
+        CHECK(hint->text() == control->toolTip());
+    }
     const auto links{nav->findChildren<QPushButton*>()};
     REQUIRE(links.size() == 5);
     CHECK(window->minimumSize() == QSize(960, 600));
@@ -2748,6 +3140,15 @@ TEST_CASE("UI-14 keeps navigation and inline volume usable across desktop breakp
             CHECK(title->text() == name);
             CHECK(title->height() >= title->heightForWidth(title->width()));
         }
+        auto* heart{frame->findChild<QPushButton*>(QStringLiteral("favoritePlayback"))};
+        REQUIRE(heart);
+        REQUIRE(wait_for([&] { return heart->isEnabled() && !heart->isChecked(); }));
+        heart->click();
+        REQUIRE(wait_for([&] { return heart->isEnabled() && heart->isChecked(); }));
+        CHECK(heart->accessibleName() == QStringLiteral("Remove current track from favorites"));
+        heart->click();
+        REQUIRE(wait_for([&] { return heart->isEnabled() && !heart->isChecked(); }));
+        CHECK(playback.state().snapshot_.state_ == arch::LocalPlaybackState::Paused);
         library->click();
         REQUIRE(wait_for([&] { return recent->model()->rowCount() == 1 && add->isEnabled() && clear->isEnabled(); }));
         QApplication::processEvents();
@@ -2791,7 +3192,7 @@ TEST_CASE("UI-18 preserves inline volume and mute across fullscreen transitions"
     auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
     auto* frame{window->findChild<QFrame*>(QStringLiteral("playbackControls"))};
     auto* volume{window->findChild<QSlider*>(QStringLiteral("playbackVolume"))};
-    auto* mute{window->findChild<QCheckBox*>(QStringLiteral("playbackMuted"))};
+    auto* mute{window->findChild<QPushButton*>(QStringLiteral("playbackMuted"))};
     auto* expand{window->findChild<QPushButton*>(QStringLiteral("openFullscreenPlayback"))};
     auto* back{window->findChild<QPushButton*>(QStringLiteral("closeFullscreenPlayback"))};
     REQUIRE((open && frame && volume && mute && expand && back));
@@ -3031,7 +3432,7 @@ TEST_CASE("fullscreen controls fade only when idle and unpinned", "[desktop-full
     auto* back{window->findChild<QPushButton*>(QStringLiteral("closeFullscreenPlayback"))};
     auto* queue{window->findChild<QPushButton*>(QStringLiteral("openPlaybackQueue"))};
     auto* closeQueue{window->findChild<QPushButton*>(QStringLiteral("closeFullscreenQueue"))};
-    auto* reduceMotion{window->findChild<QCheckBox*>(QStringLiteral("fullscreenReduceMotion"))};
+    auto* reduceMotion{window->findChild<fluent::basicinput::Button*>(QStringLiteral("fullscreenReduceMotion"))};
     REQUIRE((frame && idle && stage && expand && back && queue && closeQueue && reduceMotion));
     CHECK_FALSE(idle->isActive());
     expand->setFocus();
@@ -3068,8 +3469,20 @@ TEST_CASE("fullscreen controls fade only when idle and unpinned", "[desktop-full
     CHECK(queue->hasFocus());
     CHECK_FALSE(idle->isActive());
 
+    auto* leave{window->findChild<fluent::basicinput::Button*>("closeFullscreenPlayback")};
+    REQUIRE(leave);
+    for (auto* action : {leave, reduceMotion})
+    {
+        CHECK(action->fluentLayout() == fluent::basicinput::Button::IconOnly);
+        CHECK_FALSE(action->icon().isNull());
+        CHECK_FALSE(action->accessibleName().isEmpty());
+        CHECK_FALSE(action->toolTip().isEmpty());
+    }
     reduceMotion->setFocus();
+    const auto motionIcon{reduceMotion->icon().cacheKey()};
     reduceMotion->setChecked(true);
+    CHECK(reduceMotion->icon().cacheKey() != motionIcon);
+    CHECK(reduceMotion->toolTip() == QStringLiteral("Restore motion"));
     CHECK_FALSE(idle->isActive());
     REQUIRE(QMetaObject::invokeMethod(idle, "timeout"));
     CHECK(frame->isVisible());
@@ -3154,7 +3567,8 @@ TEST_CASE("fullscreen queue panel shares committed rows and separates focus from
     expand->setFocus();
     QTest::keyClick(expand, Qt::Key_Space);
     REQUIRE(stage->isVisible());
-    CHECK_FALSE(source->isVisible());
+    CHECK(source->isVisible());
+    CHECK_FALSE(source->isEnabled());
     REQUIRE(QTest::qWaitForWindowFocused(window));
     openQueue->setFocus();
     REQUIRE(openQueue->hasFocus());
@@ -3504,14 +3918,18 @@ TEST_CASE("desktop edits the ordered queue, advances at EOF and switches silentl
     REQUIRE(wait_for([&] { return device.frames_ == kTrackWithTail; }));
     if (GENERATE(false, true))
     {
-        auto* repeat  = window->findChild<QComboBox*>(QStringLiteral("playbackRepeat"));
-        auto* shuffle = window->findChild<QCheckBox*>(QStringLiteral("playbackShuffle"));
-        auto* mute    = window->findChild<QCheckBox*>(QStringLiteral("playbackMuted"));
+        auto* repeat  = window->findChild<QPushButton*>(QStringLiteral("playbackRepeat"));
+        auto* shuffle = window->findChild<QPushButton*>(QStringLiteral("playbackShuffle"));
+        auto* mute    = window->findChild<QPushButton*>(QStringLiteral("playbackMuted"));
         auto* volume  = window->findChild<QSlider*>(QStringLiteral("playbackVolume"));
         REQUIRE((repeat && shuffle && mute && volume));
         const auto& view = playback.state().snapshot_;
         shuffle->click();
         REQUIRE(wait_for([&] { return view.options_.shuffle_ && repeat->isEnabled(); }));
+        REQUIRE_FALSE(repeat->icon().isNull());
+        repeat->click();
+        REQUIRE(wait_for([&] { return view.options_.repeat_ == domain::RepeatMode::All && repeat->isEnabled(); }));
+        CHECK(repeat->accessibleName() == QStringLiteral("Repeat all"));
         QTest::keyClick(repeat, Qt::Key_End);
         REQUIRE(wait_for([&] { return view.options_.repeat_ == domain::RepeatMode::One && volume->isEnabled(); }));
         volume->setValue(45);
@@ -3543,6 +3961,15 @@ TEST_CASE("desktop edits the ordered queue, advances at EOF and switches silentl
                   .contains(QStringLiteral("could not be saved")));
         CHECK(volume->value() == 25);
         CHECK(device.gain_ == 0.25F);
+        /* en: RAL-DB-02 must replay the committed item at its saved gain, even on the first output start.
+           zh_CN: RAL-DB-02 须按已提交模式重播原项，从输出启动时就使用已保存的增益。 */
+        CHECK(device.startGain_ == 0.25F);
+        CHECK(view.queue_.playbackItem_ == order[0].id_);
+        CHECK(view.options_.repeat_ == domain::RepeatMode::One);
+        const auto committed{"SELECT 1 FROM queue_state WHERE queue_id='local' AND volume=0.25 AND muted=0 "
+                             "AND repeat_mode='one' AND current_item_id='" +
+                             order[0].id_.value().to_string() + "'"};
+        CHECK(has_queue_row(db.get(), committed.c_str()));
         REQUIRE(sqlite3_exec(db.get(), "DROP TRIGGER reject_gain", nullptr, nullptr, nullptr) == SQLITE_OK);
         next->click();
         REQUIRE(wait_for([&] {
@@ -3779,7 +4206,8 @@ TEST_CASE("RAL-QUEUE-05 clear requires confirmation and resets playback", "[desk
     CHECK_FALSE(has_queue_row(probe.get(), "SELECT 1 FROM queue_resume_checkpoint"));
 }
 
-TEST_CASE("failed queue commits leave the active playback and committed view unchanged", "[desktop-queue-navigation]")
+TEST_CASE("RAL-RACE-06 failed queue commits leave the active playback and committed view unchanged",
+          "[desktop-queue-navigation]")
 {
     using enum arch::LocalPlaybackState;
     const QTemporaryDir         profile;
@@ -3800,21 +4228,39 @@ TEST_CASE("failed queue commits leave the active playback and committed view unc
     REQUIRE(session.queue_file(nextPath, "Next", tone_ferry::core::application::QueueInsertion::Append));
     REQUIRE(wait_for([&] { return session.poll().queue_.canNext_; }));
     const auto committed{session.queue()};
-    sqlite3*   raw{};
-    const auto opened{sqlite3_open_v2((directory / "toneferry.db").c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr)};
-    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db{raw, sqlite3_close};
-    REQUIRE(opened == SQLITE_OK);
-    REQUIRE(sqlite3_exec(raw, "UPDATE queue_state SET revision=revision+1 WHERE queue_id='local'", nullptr, nullptr,
-                         nullptr) == SQLITE_OK);
+    const auto revision{session.poll().queue_.revision_};
+    REQUIRE(revision);
+    const auto db{open_queue_probe(directory)};
+    const bool conflict{GENERATE(false, true)};
+    CAPTURE(conflict);
+    REQUIRE(sqlite3_exec(db.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK);
     REQUIRE(session.next());
-    bool conflict{};
+    REQUIRE(session.poll().queue_.pending_);
+    CHECK(session.queue() == committed);
+    CHECK(device.starts_ == 1);
+    CHECK(device.stopAttempts_ == 0);
+    /* en: Release the writer only after the competing revision or failure trigger becomes visible.
+       zh_CN: 让竞争修订或失败触发器随事务提交可见，再放行等待中的写入。 */
+    const auto injection{conflict ? "UPDATE queue_state SET revision=revision+1 WHERE queue_id='local'"
+                                  : "CREATE TRIGGER block_next BEFORE UPDATE OF current_item_id ON queue_state "
+                                    "BEGIN SELECT RAISE(ABORT,'blocked'); END"};
+    REQUIRE(sqlite3_exec(db.get(), injection, nullptr, nullptr, nullptr) == SQLITE_OK);
+    REQUIRE(sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr) == SQLITE_OK);
+    auto state{session.poll()};
     REQUIRE(wait_for([&] {
-        const auto snapshot{session.poll()};
-        if (snapshot.queue_.error_)
-            conflict = snapshot.queue_.error_->code_ == domain::ErrorCode::Conflict &&
-                       snapshot.queue_.error_->messageKey_ == "queue.conflictRefreshed";
-        return conflict;
+        if (state.queue_.pending_)
+            state = session.poll();
+        return !state.queue_.pending_;
     }));
+    REQUIRE(state.queue_.error_);
+    CHECK(state.queue_.error_->code_ == (conflict ? domain::ErrorCode::Conflict : domain::ErrorCode::StorageFailure));
+    if (conflict)
+        CHECK(state.queue_.error_->messageKey_ == "queue.conflictRefreshed");
+    const auto expected{*revision + (conflict ? 1 : 0)};
+    CHECK(state.queue_.revision_ == expected);
+    const auto query{"SELECT 1 FROM queue_state WHERE queue_id='local' AND revision=" + std::to_string(expected) +
+                     " AND current_item_id=(SELECT item_id FROM queue_items WHERE position=0 AND queue_id='local')"};
+    CHECK(has_queue_row(db.get(), query.c_str()));
     CHECK(session.poll().state_ == Playing);
     CHECK(session.queue() == committed);
     CHECK(device.starts_ == 1);
@@ -4651,12 +5097,13 @@ TEST_CASE("second desktop exits before creating a database")
     CHECK_FALSE(std::filesystem::exists(profile / "toneferry.db"));
 }
 
-TEST_CASE("QUEUE-01 DB-03 DB-14 DB-15 recover the local queue across desktop processes", "[desktop-queue-restart]")
+void check_queue_restart(const std::filesystem::path& selected)
 {
     const QTemporaryDir profile;
     REQUIRE(profile.isValid());
     const std::filesystem::path directory{profile.path().toStdString()};
-    for (const auto* name : {"first.flac", "selected.flac", "next.flac"})
+    REQUIRE(std::filesystem::copy_file(selected, directory / "selected.flac"));
+    for (const auto* name : {"first.flac", "next.flac"})
         REQUIRE(std::filesystem::copy_file(TONE_FERRY_SAMPLE, directory / name));
     const auto start{[&](QProcess& process, const QString& phase) {
         auto env{QProcessEnvironment::systemEnvironment()};
@@ -4724,6 +5171,18 @@ TEST_CASE("QUEUE-01 DB-03 DB-14 DB-15 recover the local queue across desktop pro
     restart(QStringLiteral("idle"));
 }
 
+TEST_CASE("QUEUE-01 DB-03 DB-14 DB-15 recover the local queue across desktop processes", "[desktop-queue-restart]")
+{
+    check_queue_restart(TONE_FERRY_SAMPLE);
+}
+
+TEST_CASE("RAL-DB-01 restores G after clean shutdown and process termination", "[.][ral-db-01]")
+{
+    const std::filesystem::path root{qgetenv("TONEFERRY_RAL_DATASET").toStdString()};
+    REQUIRE_FALSE(root.empty());
+    check_queue_restart(root / "audio/flac/filesamples-sample1.flac");
+}
+
 TEST_CASE("local queue restart child", "[.][queue-restart-child]")
 {
     const std::filesystem::path directory{qgetenv("TONEFERRY_QUEUE_PROFILE").toStdString()};
@@ -4739,6 +5198,18 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
     const auto                 started{session.start()};
     if (!started)
         FAIL(started.error().messageKey_);
+    /* en: Preserve the committed identities outside SQLite before killing the writer. The restart
+       must recover those same rows even when titles and positions alone would match a rebuilt queue.
+       zh_CN: 终止写进程前在 SQLite 外保存已提交的身份。重启须恢复原行，不能只靠标题和位置判断。 */
+    const auto snapshotPath{directory / "committed.txt"};
+    const auto identities = [&] {
+        const auto revision{session.poll().queue_.revision_};
+        REQUIRE(revision);
+        std::string result{std::to_string(*revision)};
+        for (const auto& row : session.queue())
+            result += "|" + row.id_.value().to_string();
+        return result;
+    };
     if (phase == "write" || phase == "save")
     {
         using enum tone_ferry::core::application::QueueInsertion;
@@ -4768,6 +5239,12 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
             static_cast<void>(session.poll());
             return has_queue_row(probe.get(), "SELECT 1 FROM favorites");
         }));
+        {
+            std::ofstream saved{snapshotPath};
+            REQUIRE(saved << identities());
+            saved.close();
+            REQUIRE(saved);
+        }
         if (phase == "save")
         {
             REQUIRE(session.shutdown());
@@ -4777,7 +5254,8 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
          * zh_CN: 崩溃进程中保留一笔未提交的新写入，重启只能读到前一次提交。 */
         REQUIRE(sqlite3_exec(probe.get(),
                              "BEGIN IMMEDIATE; UPDATE queue_resume_checkpoint SET position_ms=200;"
-                             "UPDATE queue_state SET revision=revision+1 WHERE queue_id='local'",
+                             "DELETE FROM favorites; UPDATE queue_state SET revision=revision+1, "
+                             "volume=0.75, muted=0, last_nonzero_volume=0.75, repeat_mode='off' WHERE queue_id='local'",
                              nullptr, nullptr, nullptr) == SQLITE_OK);
         REQUIRE(sqlite3_db_cacheflush(probe.get()) == SQLITE_OK);
         std::cout << "local checkpoint committed\n" << std::flush;
@@ -4791,6 +5269,19 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
     CHECK(restored.options_.lastNonzeroVolume_ == 0.375F);
     CHECK(restored.options_.muted_);
     const auto persisted = open_queue_probe(directory);
+    if (phase == "resume" || phase == "navigate")
+    {
+        std::ifstream saved{snapshotPath};
+        std::string   expected;
+        REQUIRE(std::getline(saved, expected));
+        CHECK(identities() == expected);
+        CHECK(has_queue_row(
+            persisted.get(),
+            "SELECT 1 FROM queue_state s JOIN queue_resume_checkpoint c "
+            "ON s.queue_id=c.queue_id AND s.current_item_id=c.item_id JOIN favorites f ON f.track_id=c.track_id "
+            "WHERE s.queue_id='local' AND c.position_ms=100 AND s.volume=0 AND s.muted=1 "
+            "AND s.last_nonzero_volume=0.375 AND s.repeat_mode='one' AND s.shuffle=1"));
+    }
     REQUIRE(
         has_queue_row(persisted.get(), "SELECT 1 FROM favorites JOIN queue_items USING(track_id) WHERE position=1"));
     REQUIRE(has_queue_row(persisted.get(), "SELECT 1 FROM queue_items WHERE position=0 AND shuffle_rank=2"));
@@ -5223,11 +5714,10 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
     REQUIRE(shell.shutdown());
 }
 
-TEST_CASE("desktop library restores favorites and applies playback history privacy", "[desktop-local-library]")
+void run_library_phases(const QTemporaryDir& directory, std::initializer_list<QString> phases)
 {
-    const QTemporaryDir directory;
     REQUIRE(directory.isValid());
-    for (const auto& phase : {QStringLiteral("write"), QStringLiteral("reopen"), QStringLiteral("shutdown")})
+    for (const auto& phase : phases)
     {
         QProcess child;
         auto     env{QProcessEnvironment::systemEnvironment()};
@@ -5236,11 +5726,32 @@ TEST_CASE("desktop library restores favorites and applies playback history priva
         child.setProcessEnvironment(env);
         child.setProcessChannelMode(QProcess::MergedChannels);
         child.start(QCoreApplication::applicationFilePath(), {QStringLiteral("[local-library-child]")});
-        REQUIRE(child.waitForFinished(7000));
+        const bool finished{child.waitForFinished(10000)};
+        INFO(phase.toStdString());
         INFO(child.readAll().toStdString());
+        REQUIRE(finished);
         REQUIRE(child.exitStatus() == QProcess::NormalExit);
         REQUIRE(child.exitCode() == 0);
     }
+}
+
+TEST_CASE("desktop library restores favorites and applies playback history privacy", "[desktop-local-library]")
+{
+    const QTemporaryDir directory;
+    run_library_phases(directory, {QStringLiteral("write"), QStringLiteral("reopen"), QStringLiteral("shutdown")});
+}
+
+TEST_CASE("RAL-DB-03 history follows playback and favorite removal survives restart", "[.][ral-db-03]")
+{
+    const std::filesystem::path root{qgetenv("TONEFERRY_RAL_DATASET").toStdString()};
+    REQUIRE_FALSE(root.empty());
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    const std::filesystem::path profile{directory.path().toStdString()};
+    REQUIRE(std::filesystem::copy_file(root / "audio/flac/samplelib-3s.flac", profile / "A.flac"));
+    REQUIRE(std::filesystem::copy_file(root / "audio/flac/samplelib-6s.flac", profile / "B.flac"));
+    run_library_phases(directory, {QStringLiteral("history-play"), QStringLiteral("history-remove"),
+                                   QStringLiteral("history-private")});
 }
 
 TEST_CASE("local library restart child", "[.][local-library-child]")
@@ -5248,10 +5759,12 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
     const std::filesystem::path profile{qgetenv("TONEFERRY_LIBRARY_PROFILE").toStdString()};
     const auto                  lock{arch::InstanceLock::acquire(profile)};
     REQUIRE(lock);
-    const auto                 phase{qgetenv("TONEFERRY_LIBRARY_PHASE")};
-    const fixture::FixtureKey  key{1};
-    auto                       output{std::make_unique<RecordingOutput>()};
-    auto&                      device{*output};
+    const auto                phase{qgetenv("TONEFERRY_LIBRARY_PHASE")};
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    const bool                historyScenario{phase.startsWith("history-")};
+    device.manualDrain_ = historyScenario;
     arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
                                        profile};
     desktop::PlaybackViewModel playback{session};
@@ -5310,6 +5823,97 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
     auto* clear{library->findChild<QPushButton*>(QStringLiteral("clearPlayHistory"))};
     REQUIRE((openLibrary && openFile && playSample && addFavorite && removeFavorite && favorites && recent && record &&
              clear));
+
+    if (historyScenario)
+    {
+        using enum arch::LocalPlaybackState;
+        auto* home{window->findChild<fluent::collections::ListView*>("homeRecentPlays")};
+        REQUIRE(home);
+        const auto  db{open_queue_probe(profile)};
+        const auto& state{playback.state().snapshot_};
+        const auto  showLibrary = [&] {
+            openLibrary->click();
+            REQUIRE(wait_for([&] { return library->isVisible() && record->isEnabled(); }));
+        };
+        const auto historyCount = [&](int count) {
+            const auto sql{"SELECT 1 WHERE (SELECT count(*) FROM play_history)=" + std::to_string(count)};
+            CHECK(has_queue_row(db.get(), sql.c_str()));
+        };
+        if (phase == "history-play")
+        {
+            using enum tone_ferry::core::application::QueueInsertion;
+            const auto enqueue = [&](const char* name, std::size_t size) {
+                REQUIRE(session.queue_file(profile / name, name, Append));
+                shell.media_command_accepted(false);
+                REQUIRE(wait_for([&] { return !state.queue_.pending_ && session.queue().size() == size; }));
+            };
+            enqueue("A.flac", 1);
+            historyCount(0);
+            CHECK(device.starts_ == 0);
+            CHECK(home->model()->rowCount() == 0);
+            enqueue("B.flac", 2);
+            const auto rows{session.queue()};
+            /* en: Reuse the same A queue identity. Each real start must add a history row,
+               while an enqueue alone must not count as a play.
+               zh_CN: 两次播放复用同一个 A 队列项。每次实际起播须新增历史，单纯入队不计作播放。 */
+            int count{};
+            for (const auto index : {0, 1, 0})
+            {
+                REQUIRE(session.play_queued(rows[index].id_));
+                shell.media_command_accepted(false);
+                ++count;
+                REQUIRE(wait_for([&] {
+                    return state.state_ == Playing && state.queue_.playbackItem_ == rows[index].id_ &&
+                           home->model()->rowCount() == count;
+                }));
+                CHECK(home->model()->index(0, 0).data().toString() == QString::fromStdString(rows[index].title_));
+                historyCount(count);
+            }
+            CHECK(device.starts_ == 3);
+            showLibrary();
+            REQUIRE(addFavorite->isEnabled());
+            addFavorite->click();
+            REQUIRE(wait_for([&] { return favorites->count() == 1 && record->isEnabled(); }));
+            CHECK(favorites->item(0)->text() == QStringLiteral("A.flac"));
+        }
+        else
+        {
+            REQUIRE(state.state_ == Paused);
+            CHECK(device.starts_ == 0);
+            REQUIRE(wait_for([&] { return home->isVisible() && home->model()->rowCount() == 3; }));
+            CHECK(home->model()->index(0, 0).data().toString() == QStringLiteral("A.flac"));
+            CHECK(home->model()->index(1, 0).data().toString() == QStringLiteral("B.flac"));
+            CHECK(home->model()->index(2, 0).data().toString() == QStringLiteral("A.flac"));
+            showLibrary();
+            REQUIRE(record->isChecked());
+            if (phase == "history-remove")
+            {
+                REQUIRE(favorites->count() == 1);
+                REQUIRE(favorites->item(0)->text() == QStringLiteral("A.flac"));
+                favorites->setCurrentRow(0);
+                REQUIRE(removeFavorite->isEnabled());
+                removeFavorite->click();
+                REQUIRE(wait_for([&] { return favorites->count() == 0 && record->isEnabled(); }));
+            }
+            else
+            {
+                REQUIRE(favorites->count() == 0);
+                CHECK_FALSE(has_queue_row(db.get(), "SELECT 1 FROM favorites"));
+                QTest::keyClick(record, Qt::Key_Space);
+                REQUIRE(wait_for([&] { return record->isEnabled() && !record->isChecked(); }));
+                pages->setCurrentIndex(0);
+                REQUIRE(wait_for([&] { return home->model()->rowCount() == 0 && !home->isVisible(); }));
+                REQUIRE(session.play_restored_from_start());
+                shell.media_command_accepted(false);
+                REQUIRE(wait_for([&] { return state.state_ == Playing && device.starts_ == 1; }));
+                CHECK_FALSE(home->isVisible());
+                CHECK(home->model()->rowCount() == 0);
+            }
+        }
+        REQUIRE(shell.shutdown());
+        historyCount(3);
+        return;
+    }
 
     if (phase == "write")
     {
@@ -5524,7 +6128,7 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
         CHECK(accessibility->property("isOn").toBool() == restart);
         using Motion = domain::ReducedMotion;
         auto* motion{window->findChild<fluent::basicinput::ToggleSwitch*>(QStringLiteral("settingsAnimations"))};
-        auto* reduce{window->findChild<QCheckBox*>(QStringLiteral("fullscreenReduceMotion"))};
+        auto* reduce{window->findChild<fluent::basicinput::Button*>(QStringLiteral("fullscreenReduceMotion"))};
         REQUIRE(motion);
         REQUIRE(reduce);
         const auto check_motion{[&](Motion expected) {
@@ -5911,8 +6515,8 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
         /* en: Fluent widgets share base classes with native controls. Only explicit fallbacks
            should receive the window's type-specific style rules.
            zh_CN: Fluent 控件与原生控件共享基类，窗口中的类型样式只能命中明确保留的回退控件。 */
-        for (const auto* id :
-             {"desktopBrand", "settingsFontScale", "settingsAnimations", "fullscreenLyricsSize", "playbackShuffle"})
+        for (const auto* id : {"desktopBrand", "settingsFontScale", "settingsAnimations", "fullscreenLyricsSize",
+                               "playbackShuffle", "playbackRepeat"})
         {
             CAPTURE(id);
             auto* control{window->findChild<QWidget*>(QString::fromLatin1(id))};
@@ -5920,7 +6524,7 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
             control->ensurePolished();
             CHECK_FALSE(control->testAttribute(Qt::WA_StyleSheetTarget));
         }
-        for (const auto* id : {"localPlaybackQueue", "playbackRepeat"})
+        for (const auto* id : {"localPlaybackQueue"})
         {
             CAPTURE(id);
             auto* control{window->findChild<QWidget*>(QString::fromLatin1(id))};
@@ -5956,9 +6560,16 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
         expand->click();
         REQUIRE(back->isVisible());
         CHECK_FALSE(divider->isVisible());
+        QApplication::processEvents();
         image = window->grab().toImage();
         const auto stage{design.value("stage").toObject().value("background").toString().toLower()};
-        CHECK(sample(player, {8, 10}) == (mode == Theme::HighContrast ? surface : stage).toStdString());
+        auto*      panel{window->findChild<QWidget*>("fullscreenPlayback")};
+        REQUIRE(panel);
+        const auto background{colors.value("background").toString().toLower()};
+        CHECK(sample(panel, {8, 10}) == (mode == Theme::Dark ? stage : background).toStdString());
+        CHECK(sample(player, {8, 10}) == (mode == Theme::Dark ? stage : surface).toStdString());
+        if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_STAGE_THEME_CAPTURE")}; !path.isEmpty())
+            REQUIRE(image.save(path + QStringLiteral("-%1.png").arg(QString::fromLatin1(name))));
         back->click();
         REQUIRE(skin->isVisible());
         image = window->grab().toImage();
@@ -6547,7 +7158,7 @@ TEST_CASE("desktop settings apply committed Fluent motion to menus switches and 
         auto* pages{window->findChild<QTabWidget*>("localRoutes")};
         auto* settings{window->findChild<QWidget*>("localSettingsPage")};
         auto* motion{window->findChild<fluent::basicinput::ToggleSwitch*>("settingsAnimations")};
-        auto* reduce{window->findChild<QCheckBox*>("fullscreenReduceMotion")};
+        auto* reduce{window->findChild<fluent::basicinput::Button*>("fullscreenReduceMotion")};
         auto* expand{window->findChild<QPushButton*>("openFullscreenPlayback")};
         auto* back{window->findChild<QPushButton*>("closeFullscreenPlayback")};
         auto* idle{window->findChild<QTimer*>("fullscreenControlsIdle")};
@@ -6708,6 +7319,53 @@ TEST_CASE("desktop without a signed source previews themes from both mouse entry
     auto*      primary{window->findChild<QPushButton*>("homePrimaryAction")};
     REQUIRE(primary);
     CHECK(primary->text() == QStringLiteral("View source settings"));
+    auto* bar{window->findChild<QFrame*>("playbackControls")};
+    REQUIRE(bar);
+    for (const auto* id :
+         {"previousPlayback", "pausePlayback", "nextPlayback", "stopPlayback", "playbackShuffle", "playbackRepeat",
+          "playbackMuted", "playbackVolume", "playbackProgress", "openPlaybackQueue", "favoritePlayback"})
+    {
+        CAPTURE(id);
+        auto* control{bar->findChild<QWidget*>(QString::fromLatin1(id))};
+        REQUIRE(control);
+        CHECK(control->isVisible());
+        CHECK_FALSE(control->isEnabled());
+        CHECK(control->visibleRegion().boundingRect() == control->rect());
+    }
+    for (const auto* id : {"openOutputSettings", "openFullscreenPlayback"})
+    {
+        auto* action{bar->findChild<QPushButton*>(QString::fromLatin1(id))};
+        REQUIRE(action);
+        CHECK(action->isVisible());
+        CHECK(action->isEnabled());
+    }
+    if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_NO_SOURCE_CAPTURE")}; !path.isEmpty())
+        REQUIRE(bar->grab().save(path));
+    click(bar->findChild<QPushButton*>("openFullscreenPlayback"));
+    for (const auto* id : {"fullscreenFavorite", "fullscreenTrackSource", "fullscreenLyricsTiming"})
+    {
+        CAPTURE(id);
+        auto* action{window->findChild<QPushButton*>(QString::fromLatin1(id))};
+        REQUIRE(action);
+        CHECK(action->isVisible());
+        CHECK_FALSE(action->isEnabled());
+    }
+    auto* stage{window->findChild<QWidget*>("fullscreenPlayback")};
+    REQUIRE(stage);
+    QTest::mouseClick(stage, Qt::LeftButton, Qt::NoModifier, QPoint{10, 100});
+    REQUIRE(stage->hasFocus());
+    if (!QAccessible::isActive() && !window->property("accessibilityMode").toBool())
+        CHECK_FALSE(stage->property("toneferryFocused").toBool());
+    auto* leave{window->findChild<QPushButton*>("closeFullscreenPlayback")};
+    REQUIRE(leave);
+    leave->setFocus();
+    QTest::keyClick(leave, Qt::Key_Backtab);
+    REQUIRE(stage->hasFocus());
+    CHECK(stage->property("toneferryFocused").toBool());
+    leave->setFocus();
+    if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_EMPTY_STAGE_CAPTURE")}; !path.isEmpty())
+        REQUIRE(window->grab().save(path));
+    click(window->findChild<QPushButton*>("closeFullscreenPlayback"));
     click(primary);
     auto* source{window->findChild<QLabel*>("settingsSourceState")};
     REQUIRE(source);
@@ -6832,7 +7490,7 @@ TEST_CASE("desktop settings gate all appearance controls until the shared save s
     auto* menu{window->findChild<QMenu*>("themeMenu")};
     auto* skin{window->findChild<QPushButton*>("desktopTheme")};
     auto* motion{window->findChild<fluent::basicinput::ToggleSwitch*>("settingsAnimations")};
-    auto* stageMotion{window->findChild<QCheckBox*>("fullscreenReduceMotion")};
+    auto* stageMotion{window->findChild<fluent::basicinput::Button*>("fullscreenReduceMotion")};
     auto* follow{window->findChild<QCheckBox*>("settingsFollowSystemMotion")};
     REQUIRE(follow);
     auto* scale{window->findChild<QComboBox*>("settingsFontScale")};
@@ -7296,6 +7954,23 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
     auto* sample{window->findChild<QPushButton*>(QStringLiteral("playSample"))};
     auto* stop{window->findChild<QPushButton*>(QStringLiteral("stopPlayback"))};
     REQUIRE((devices && diagnostics && copy && name && details && sample && stop));
+    using Hint = fluent::status_info::ToolTip;
+    auto* outputHint{devices->findChild<Hint*>(Qt::FindDirectChildrenOnly)};
+    REQUIRE(outputHint);
+    const auto center{devices->rect().center()};
+    QHelpEvent hover{QEvent::ToolTip, center, devices->mapToGlobal(center)};
+    QApplication::sendEvent(devices, &hover);
+    REQUIRE(wait_for([&] { return outputHint->isVisible(); }));
+    CHECK_FALSE(QToolTip::isVisible());
+    CHECK(outputHint->text() == devices->accessibleDescription());
+    if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_TOOLTIP_CAPTURE")}; !path.isEmpty())
+    {
+        QTest::qWait(250);
+        REQUIRE(outputHint->grab().save(path));
+    }
+    QEvent leave{QEvent::Leave};
+    QApplication::sendEvent(devices, &leave);
+    REQUIRE(wait_for([&] { return !outputHint->isVisible(); }));
     const auto checkSummary{[&](const QString& expected) {
         CAPTURE(expected.toStdString());
         auto* accessible{QAccessible::queryAccessibleInterface(devices)};
@@ -7303,6 +7978,8 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
         CHECK(accessible->text(QAccessible::Description).toStdString() == expected.toStdString());
         CHECK(summaryStatus->text().toStdString() == expected.toStdString());
         CHECK(devices->toolTip().toStdString() == expected.toStdString());
+        CHECK(devices->findChildren<Hint*>(Qt::FindDirectChildrenOnly).size() == 1);
+        CHECK(outputHint->text() == expected);
         diagnostics->click();
         REQUIRE(copy->isVisible());
         if (QApplication::platformName() == QStringLiteral("offscreen"))
@@ -7351,12 +8028,19 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
     CHECK(name->text() == QStringLiteral("Opened output: <Private headphones>"));
     CHECK(details->text().contains(QStringLiteral("Hz")));
     checkSummary(QStringLiteral("Audio output: Opened"));
+    /* en: Warning and output SVGs share a slot. Verify the icon changes without moving its neighbors.
+       zh_CN: 警告和输出 SVG 共用同一位置，验证图标变化时相邻控件不移位。 */
     const int deviceWidth{devices->minimumSizeHint().width()};
+    REQUIRE_FALSE(devices->icon().isNull());
+    const auto openedIcon{devices->icon().cacheKey()};
     recording->block_ = true;
     sample->click();
     REQUIRE(wait_for([&] { return recording->frames_ > 0; }));
     recording->failWrites_ = true;
-    REQUIRE(wait_for([&] { return sample->isEnabled() && devices->minimumSizeHint().width() > deviceWidth; }));
+    REQUIRE(wait_for([&] {
+        return sample->isEnabled() && devices->minimumSizeHint().width() == deviceWidth &&
+               devices->icon().cacheKey() != openedIcon;
+    }));
     checkSummary(QStringLiteral("Audio output: Interrupted"));
     devices->click();
     CHECK(name->text() == QStringLiteral("Last output: <Private headphones>"));
@@ -7408,16 +8092,24 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
         }
     }
 
+    const auto warningIcon{devices->icon().cacheKey()};
     recording->frames_     = 0;
     recording->failWrites_ = false;
     sample->click();
-    REQUIRE(wait_for([&] { return recording->frames_ > 0 && devices->minimumSizeHint().width() == deviceWidth; }));
+    REQUIRE(wait_for([&] {
+        return recording->frames_ > 0 && devices->minimumSizeHint().width() == deviceWidth &&
+               devices->icon().cacheKey() != warningIcon;
+    }));
     CHECK(name->text() == QStringLiteral("Opened output: <Private headphones>"));
     CHECK(details->text().contains(QStringLiteral("Hz")));
     checkSummary(QStringLiteral("Audio output: Opened"));
+    const auto recoveredIcon{devices->icon().cacheKey()};
     recording->failStop_ = true;
     stop->click();
-    REQUIRE(wait_for([&] { return recording->closed_ && devices->minimumSizeHint().width() > deviceWidth; }));
+    REQUIRE(wait_for([&] {
+        return recording->closed_ && devices->minimumSizeHint().width() == deviceWidth &&
+               devices->icon().cacheKey() != recoveredIcon;
+    }));
     devices->click();
     CHECK_FALSE(sample->isEnabled());
     CHECK(name->text() == QStringLiteral("Audio output closed"));
@@ -8399,12 +9091,8 @@ TEST_CASE("a failed provider dispose stays unavailable until a fresh lifecycle c
     CHECK(plugins.local_source_state() == Disabled);
 }
 
-TEST_CASE("shutdown cancels an in-flight local source dispose and reaps its worker")
+pid_t playback_worker_pid()
 {
-    const fixture::FixtureKey  key{1};
-    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
-                                       std::make_unique<RecordingOutput>()};
-    REQUIRE(session.start());
     pid_t worker{};
     for (const auto& task : std::filesystem::directory_iterator{"/proc/self/task"})
     {
@@ -8418,6 +9106,77 @@ TEST_CASE("shutdown cancels an in-flight local source dispose and reaps its work
             }
         }
     }
+    return worker;
+}
+
+TEST_CASE("RAL-RACE-08 closing during resolution exits cleanly and reaps the worker")
+{
+    QProcess child;
+    child.setProcessChannelMode(QProcess::MergedChannels);
+    child.start(QCoreApplication::applicationFilePath(), {QStringLiteral("[close-resolution-child]")});
+    const bool finished{child.waitForFinished(7000)};
+    INFO(child.readAll().toStdString());
+    REQUIRE(finished);
+    REQUIRE(child.exitStatus() == QProcess::NormalExit);
+    REQUIRE(child.exitCode() == 0);
+}
+
+TEST_CASE("close resolution child", "[.][close-resolution-child]")
+{
+    const fixture::FixtureKey  key{1};
+    auto                       output{std::make_unique<RecordingOutput>()};
+    auto&                      device{*output};
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output)};
+    {
+        desktop::PlaybackViewModel playback{session};
+        desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+        REQUIRE(shell.start());
+        auto* window{playback_window()};
+        REQUIRE(window);
+        const auto worker{playback_worker_pid()};
+        REQUIRE(worker > 0);
+        REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "A", arch::LocalFileLifetime::TemporarySample));
+        /* en: Keep the owner off the event loop until Plugin holds the resolved stream. Closing the
+           window must drain the pending result without handing it to Audio.
+           zh_CN: 在插件域持有解析后的文件流之前不运行宿主事件循环。关窗须收回待交付结果，不得交给音频域。 */
+        const auto streamOpen = [] {
+            for (const auto& entry : std::filesystem::directory_iterator{"/proc/self/fd"})
+            {
+                std::error_code error;
+                if (std::filesystem::read_symlink(entry.path(), error) == TONE_FERRY_SAMPLE)
+                    return true;
+            }
+            return false;
+        };
+        const auto deadline{std::chrono::steady_clock::now() + 2s};
+        bool       retained{};
+        while (!retained && std::chrono::steady_clock::now() < deadline)
+        {
+            const bool opened{streamOpen()};
+            std::this_thread::sleep_for(2ms);
+            retained = opened && streamOpen();
+        }
+        REQUIRE(retained);
+        REQUIRE(session.media_snapshot().playback_.state_ == tone_ferry::core::application::PlaybackState::Resolving);
+        REQUIRE(window->close());
+        REQUIRE(session.poll().state_ == arch::LocalPlaybackState::OutputClosed);
+        CHECK_FALSE(streamOpen());
+        siginfo_t info{};
+        CHECK((::waitid(P_PID, static_cast<id_t>(worker), &info, WEXITED | WNOHANG | WNOWAIT) < 0 && errno == ECHILD));
+    }
+    QApplication::processEvents();
+    CHECK(session.poll().state_ == arch::LocalPlaybackState::OutputClosed);
+    CHECK(device.starts_ == 0);
+    CHECK(device.writes_ == 0);
+}
+
+TEST_CASE("shutdown cancels an in-flight local source dispose and reaps its worker")
+{
+    const fixture::FixtureKey  key{1};
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
+                                       std::make_unique<RecordingOutput>()};
+    REQUIRE(session.start());
+    const auto worker{playback_worker_pid()};
     REQUIRE(worker > 0);
     REQUIRE(::kill(worker, SIGSTOP) == 0);
     REQUIRE(session.plugins().set_local_source_enabled(false));
@@ -8461,6 +9220,50 @@ TEST_CASE("tail progress follows consumed media but not silence")
     CHECK(session.poll().state_ == arch::LocalPlaybackState::Playing);
     device.consume_ = 38'400;
     REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
+}
+
+TEST_CASE("RAL-RACE-07 reconnecting a paused fixed output requires explicit resume")
+{
+    using enum arch::LocalPlaybackState;
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.requireFixed_   = true;
+    device.manualDrain_    = true;
+    device.blockFromFrame_ = 24000;
+    device.block_          = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output)};
+    REQUIRE(session.start({audio::DeviceRouteMode::Fixed, "mock-default"}));
+    REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "A"));
+    REQUIRE(wait_for([&] { return session.poll().state_ == Playing && device.frames_ >= device.blockFromFrame_; }));
+    device.consume_ = 12000;
+    REQUIRE(wait_for([&] { return session.poll().positionMs_ == 250; }));
+    REQUIRE(session.pause());
+    REQUIRE(wait_for([&] { return session.poll().state_ == Paused && device.pauses_ == 1; }));
+    const auto frames{device.frames_.load()};
+    const auto writes{device.writes_.load()};
+    /* en: Unblock media before losing timing so backpressure cannot mask an unintended restart.
+       zh_CN: 在时钟断开前解除写入阻塞，避免背压掩盖意外重播。 */
+    device.block_      = false;
+    device.missing_    = true;
+    device.failTiming_ = true;
+    REQUIRE(wait_for(
+        [&] { return session.poll().error_ == domain::ErrorCode::AudioDeviceUnavailable && device.stops_ == 1; }));
+    device.failTiming_ = false;
+    device.missing_    = false;
+    const auto restored{session.poll()};
+    REQUIRE(restored.state_ == Paused);
+    CHECK(restored.positionMs_ == 250);
+    CHECK(device.starts_ == 1);
+    CHECK(device.opens_ == 1);
+    CHECK(device.writes_ == writes);
+    CHECK(device.frames_ == frames);
+    REQUIRE(session.resume());
+    REQUIRE(wait_for([&] { return session.poll().state_ == Playing && device.frames_ > frames; }));
+    CHECK(device.opens_ == 2);
+    CHECK(device.starts_ == 2);
+    CHECK(session.poll().positionMs_ == 250);
+    REQUIRE(session.shutdown());
 }
 
 TEST_CASE("fixed output timing loss reports the interruption and never restarts implicitly")

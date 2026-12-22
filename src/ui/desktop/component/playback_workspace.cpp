@@ -191,11 +191,6 @@ void WorkspaceView::apply_palette(const QPalette& palette)
     navFavorites_.setIcon(routeIcon(Typography::Icons::Heart));
     navSettings_.setIcon(routeIcon(Typography::Icons::Settings));
     navSourceSettings_.setIcon(routeIcon(Typography::Icons::Folder));
-    volumeIcon_.setPixmap(icon(
-        [](QPainter& painter) {
-            Typography::Icons::paintGlyph(painter, QRectF{0, 0, 24, 24}, Typography::Icons::Speaker, 20);
-        },
-        secondary));
 }
 
 class LocalSearch final : public fluent::textfields::AutoSuggestBox
@@ -494,7 +489,7 @@ void WorkspaceView::setup_search()
     auto* search{new LocalSearch{&shellHeader_}};
     searchField_ = search;
     search->setObjectName(QStringLiteral("desktopSearch"));
-    search->setToolTip(text("Search songs, artists or albums"));
+    set_tooltip(*search, text("Search songs, artists or albums"));
     search->setAccessibleName(text("Search local music"));
     search->setTrailingText(QStringLiteral("Ctrl+K"));
     search->setQueryButtonPlacement(Search::QueryButtonPlacement::Left);
@@ -592,7 +587,7 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
     header->addWidget(trailing, 0, 3);
     skin_.setObjectName(QStringLiteral("desktopTheme"));
     skin_.setAccessibleName(text("Appearance theme"));
-    skin_.setToolTip(skin_.accessibleName());
+    set_tooltip(skin_, skin_.accessibleName());
     skin_.setFluentStyle(ShellButton::Subtle);
     skin_.setFluentLayout(ShellButton::IconOnly);
     skin_.setIconSize({22, 22});
@@ -653,7 +648,7 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
     for (auto* button : navigation_.findChildren<QPushButton*>())
     {
         button->setAccessibleName(button->text());
-        button->setToolTip(button->text());
+        set_tooltip(*button, button->text());
         button->setIconSize({20, 20});
     }
     QWidget::setTabOrder({&navHome_, &navQueue_, &navFavorites_, &navSettings_, &navSourceSettings_});

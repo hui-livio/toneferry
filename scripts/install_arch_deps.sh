@@ -28,7 +28,7 @@ if [[ ${GITHUB_ACTIONS:-} == true && ${TONEFERRY_CI_ARCH_UPGRADED:-} == 1 ]]; th
 fi
 "${pacman_cmd[@]}" "$sync" --needed "${confirm[@]}" base-devel git cmake ninja clang llvm compiler-rt python \
     pkgconf util-linux util-linux-libs sqlite catch2 libsodium libzip libarchive \
-    dbus qt6-base qt6-multimedia qt6-multimedia-ffmpeg ffmpeg libpipewire quickjs-ng curl \
+    dbus qt6-base qt6-svg qt6-multimedia qt6-multimedia-ffmpeg ffmpeg libpipewire quickjs-ng curl \
     noto-fonts noto-fonts-cjk
 
 git submodule update --init third_party/iguana third_party/ormpp

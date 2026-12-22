@@ -161,7 +161,7 @@ if(TARGET toneferry_arch_mpris)
     add_executable(toneferry_mpris_tests mpris.cpp)
     set_target_properties(toneferry_mpris_tests PROPERTIES AUTOMOC ON)
     add_dependencies(toneferry_tests toneferry_mpris_tests)
-    target_link_libraries(toneferry_mpris_tests PRIVATE toneferry_arch_mpris Qt6::DBus Catch2::Catch2)
+    target_link_libraries(toneferry_mpris_tests PRIVATE toneferry_arch_media_control Qt6::DBus Catch2::Catch2)
     toneferry_enable_warnings(toneferry_mpris_tests)
     add_test(NAME toneferry.desktop.mpris
         COMMAND "${TONEFERRY_DBUS_RUN_SESSION}" -- "$<TARGET_FILE:toneferry_mpris_tests>" "[mpris]")

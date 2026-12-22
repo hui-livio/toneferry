@@ -24,7 +24,7 @@ QPushButton* make_settings_menu(QWidget* content, QWidget& window, QPushButton& 
     };
     more->setObjectName(QStringLiteral("settingsAppMenu"));
     more->setAccessibleName(text("Application menu"));
-    more->setToolTip(more->accessibleName());
+    set_tooltip(*more, more->accessibleName());
     auto* menu{make_anchored_menu(window, *more, [&open](QMenu& popup) {
         const auto actions{popup.actions()};
         actions.first()->setEnabled(open.isEnabled());

@@ -4,7 +4,8 @@ module;
 #include <QApplication>
 #include <QBoxLayout>
 #include <QBrush>
-#include <QCheckBox>
+#include <QFile>
+#include <QFocusEvent>
 #include <QFontMetrics>
 #include <QFrame>
 #include <QGraphicsOpacityEffect>
@@ -20,7 +21,6 @@ module;
 #include <QTimer>
 #include <QVariantAnimation>
 #include <FluentQt/components/basicinput/Button.h>
-#include <FluentQt/components/basicinput/CheckBox.h>
 #include <FluentQt/components/basicinput/ComboBox.h>
 #include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/scrolling/ScrollBar.h>
@@ -81,12 +81,12 @@ public:
         return lyricsSettingsPanel_;
     }
 
-    QCheckBox& reduce_motion() override
+    QPushButton& reduce_motion() override
     {
         return reduceStageMotion_;
     }
 
-    void setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player) override;
+    void setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player, QPushButton& favorite) override;
     void show_fullscreen(bool visible, QWidget* opener = nullptr) override;
 
     void set_queue_overlay(bool visible) override
@@ -110,7 +110,7 @@ public:
     void set_title(const QString& displayTitle, bool hasTrack) override;
     void update_stage_title() override;
     void refresh_fullscreen() override;
-    void set_highlight(const QBrush& ink, const QBrush& surface) override;
+    void set_highlight(const QBrush& ink, const QBrush& marker) override;
     void update_lyrics_font() override;
     void shutdown() override;
 
@@ -122,6 +122,8 @@ private:
     void settle_detail();
     void setup_stage_content(QGridLayout& body);
     void arrange_stage();
+    void sync_favorite();
+    void sync_motion_icon();
     bool eventFilter(QObject* target, QEvent* event) override;
     void request_lyrics();
     void adjust_lyrics_offset(std::optional<std::int32_t> step);
@@ -129,51 +131,53 @@ private:
     void mark_lyric(std::optional<std::size_t> line, bool current);
     void follow_current_lyric();
 
-    StageHost                    host_;
-    QString                      trackTitle_{text("No track playing")};
-    QWidget                      fullscreen_{&host_.window_};
-    ShellButton                  openFullscreen_{text("Full-screen playback"), &host_.window_};
-    ShellButton                  closeFullscreen_{text("Back to workspace"), &fullscreen_};
-    QWidget                      stageBody_{&fullscreen_};
-    QWidget                      stageContent_{&stageBody_};
-    QWidget                      stageTrack_{&stageContent_};
-    QLabel                       stageArtwork_{&stageTrack_};
-    QWidget                      stageTrackDetails_{&stageTrack_};
-    QLabel                       stageTrackTitle_{&stageTrackDetails_};
-    ShellButton                  stageTrackSource_{text("Local source"), &stageTrackDetails_};
-    QBoxLayout*                  stageTrackLayout_{};
-    QBoxLayout*                  stageContentLayout_{};
-    QWidget                      stageLyrics_{&stageContent_};
-    QLabel                       lyricsStatus_{&stageLyrics_};
-    QListWidget                  lyricsList_{&stageLyrics_};
-    ShellButton                  retryLyrics_{text("Retry lyrics"), &stageLyrics_};
-    QFrame                       stageSource_{&stageBody_};
-    ShellButton                  closeStageSource_{text("Close sources"), &stageSource_};
-    QLabel                       stageSourceState_{&stageSource_};
-    QListWidget                  stageSourceList_{&stageSource_};
-    ShellButton                  lyricsSettings_{text("Lyrics settings…"), &fullscreen_};
-    fluent::basicinput::CheckBox reduceStageMotion_{text("Reduce motion"), &fullscreen_};
-    QScrollArea                  lyricsSettingsPanel_{&stageBody_};
-    ShellComboBox                lyricsSize_{&lyricsSettingsPanel_};
-    QWidget                      lyricsOffsetControls_{&lyricsSettingsPanel_};
-    QLabel                       lyricsOffsetValue_{&lyricsOffsetControls_};
-    QLabel                       lyricsOffsetStatus_{&lyricsOffsetControls_};
-    ShellButton                  lyricsEarlier_{text("Earlier +100 ms"), &lyricsOffsetControls_};
-    ShellButton                  lyricsLater_{text("Later −100 ms"), &lyricsOffsetControls_};
-    ShellButton                  resetLyricsOffset_{text("Reset"), &lyricsOffsetControls_};
-    QShortcut                    fullscreenShortcut_{QKeySequence{Qt::CTRL | Qt::SHIFT | Qt::Key_F}, &host_.window_};
-    QShortcut                    leaveFullscreenShortcut_{QKeySequence{Qt::Key_Escape}, &host_.window_};
-    QShortcut                    windowFullscreenShortcut_{QKeySequence{Qt::Key_F11}, &host_.window_};
-    QPointer<QWidget>            workspaceFocus_;
-    QPointer<QWidget>            offsetFocus_;
-    QTimer                       followLyrics_;
-    QLabel                       detailExit_{&stageBody_};
-    QVariantAnimation            detailMotion_{&stageBody_};
-    QWidget*                     detailPanel_{};
-    QBrush                       lyricHighlightText_;
-    QBrush                       lyricHighlightSurface_;
-    std::uint64_t                shownLyricsRevision_{};
-    std::optional<std::size_t>   shownLine_;
+    StageHost                  host_;
+    QString                    trackTitle_{text("No track playing")};
+    QWidget                    fullscreen_{&host_.window_};
+    ShellButton                openFullscreen_{text("Full-screen playback"), &host_.window_};
+    ShellButton                closeFullscreen_{text("Back to workspace"), &fullscreen_};
+    QWidget                    stageBody_{&fullscreen_};
+    QWidget                    stageContent_{&stageBody_};
+    QWidget                    stageTrack_{&stageContent_};
+    QLabel                     stageArtwork_{&stageTrack_};
+    QWidget                    stageTrackDetails_{&stageTrack_};
+    QLabel                     stageTrackTitle_{&stageTrackDetails_};
+    QPushButton*               favoriteAction_{};
+    ShellButton                stageFavorite_{&stageTrackDetails_};
+    ShellButton                stageTrackSource_{text("Local source"), &stageTrackDetails_};
+    QBoxLayout*                stageTrackLayout_{};
+    QBoxLayout*                stageContentLayout_{};
+    QWidget                    stageLyrics_{&stageContent_};
+    QLabel                     lyricsStatus_{&stageLyrics_};
+    QListWidget                lyricsList_{&stageLyrics_};
+    ShellButton                retryLyrics_{text("Retry lyrics"), &stageLyrics_};
+    QFrame                     stageSource_{&stageBody_};
+    ShellButton                closeStageSource_{text("Close sources"), &stageSource_};
+    QLabel                     stageSourceState_{&stageSource_};
+    QListWidget                stageSourceList_{&stageSource_};
+    ShellButton                lyricsSettings_{text("Lyrics settings…"), &fullscreen_};
+    ShellButton                reduceStageMotion_{text("Reduce motion"), &fullscreen_};
+    QScrollArea                lyricsSettingsPanel_{&stageBody_};
+    ShellComboBox              lyricsSize_{&lyricsSettingsPanel_};
+    QWidget                    lyricsOffsetControls_{&lyricsSettingsPanel_};
+    QLabel                     lyricsOffsetValue_{&lyricsOffsetControls_};
+    QLabel                     lyricsOffsetStatus_{&lyricsOffsetControls_};
+    ShellButton                lyricsEarlier_{text("Earlier +100 ms"), &lyricsOffsetControls_};
+    ShellButton                lyricsLater_{text("Later −100 ms"), &lyricsOffsetControls_};
+    ShellButton                resetLyricsOffset_{text("Reset"), &lyricsOffsetControls_};
+    QShortcut                  fullscreenShortcut_{QKeySequence{Qt::CTRL | Qt::SHIFT | Qt::Key_F}, &host_.window_};
+    QShortcut                  leaveFullscreenShortcut_{QKeySequence{Qt::Key_Escape}, &host_.window_};
+    QShortcut                  windowFullscreenShortcut_{QKeySequence{Qt::Key_F11}, &host_.window_};
+    QPointer<QWidget>          workspaceFocus_;
+    QPointer<QWidget>          offsetFocus_;
+    QTimer                     followLyrics_;
+    QLabel                     detailExit_{&stageBody_};
+    QVariantAnimation          detailMotion_{&stageBody_};
+    QWidget*                   detailPanel_{};
+    QBrush                     lyricHighlightText_;
+    QIcon                      lyricMarker_;
+    std::uint64_t              shownLyricsRevision_{};
+    std::optional<std::size_t> shownLine_;
 };
 
 void StageView::shutdown()
@@ -184,6 +188,9 @@ void StageView::shutdown()
        必须先移除所有过滤器和滚动回调。 */
     settle_detail();
     followLyrics_.stop();
+    if (favoriteAction_)
+        favoriteAction_->removeEventFilter(this);
+    reduceStageMotion_.removeEventFilter(this);
     host_.progress_.removeEventFilter(this);
     fullscreen_.removeEventFilter(this);
     stageContent_.removeEventFilter(this);
@@ -193,10 +200,23 @@ void StageView::shutdown()
     disconnect(lyricsList_.verticalScrollBar(), nullptr, this, nullptr);
 }
 
-void StageView::set_highlight(const QBrush& ink, const QBrush& surface)
+void StageView::set_highlight(const QBrush& ink, const QBrush& marker)
 {
-    lyricHighlightText_    = ink;
-    lyricHighlightSurface_ = surface;
+    playback_icon(openFullscreen_, "fullscreen");
+    playback_icon(closeFullscreen_, "back");
+    sync_motion_icon();
+    lyricHighlightText_ = ink;
+    playback_icon(lyricsSettings_, "lyrics");
+    sync_favorite();
+    const auto icon{[](const QString& path, const QBrush& color) {
+        QFile   file{path};
+        QPixmap image;
+        if (file.open(QIODevice::ReadOnly))
+            image.loadFromData(file.readAll().replace("#000000", color.color().name().toLatin1()), "SVG");
+        return QIcon{image};
+    }};
+    stageTrackSource_.setIcon(icon(QStringLiteral(":/toneferry/assets/playback/source.svg"), ink));
+    lyricMarker_ = icon(QStringLiteral(":/toneferry/assets/playback/line.svg"), marker);
     mark_lyric(shownLine_, true);
 }
 
@@ -222,7 +242,8 @@ void StageView::set_title(const QString& displayTitle, bool hasTrack)
 {
     trackTitle_ = displayTitle;
     update_stage_title();
-    stageTrackSource_.setVisible(hasTrack);
+    if (!hasTrack)
+        stageTrackSource_.setEnabled(false);
 }
 
 void StageView::setup_stage_content(QGridLayout& body)
@@ -230,20 +251,26 @@ void StageView::setup_stage_content(QGridLayout& body)
     stageArtwork_.setObjectName(QStringLiteral("fullscreenArtwork"));
     stageArtwork_.setAlignment(Qt::AlignCenter);
     stageTrackTitle_.setObjectName(QStringLiteral("fullscreenTrackTitle"));
-    stageTrackTitle_.setProperty("toneferryHeadingScale", 1.85);
+    stageTrackTitle_.setProperty("toneferryHeadingScale", 2.0);
     stageTrackTitle_.setTextFormat(Qt::PlainText);
     stageTrackTitle_.setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     stageTrackSource_.setObjectName(QStringLiteral("fullscreenTrackSource"));
     stageTrackSource_.setAccessibleName(text("Show local source"));
     stageTrackSource_.setEnabled(false);
-    stageTrackSource_.hide();
+    stageTrackSource_.setFluentLayout(ShellButton::IconBefore);
+    stageFavorite_.setObjectName(QStringLiteral("fullscreenFavorite"));
+    stageFavorite_.setCheckable(true);
     auto* details{
         new QBoxLayout{QBoxLayout::TopToBottom, &stageTrackDetails_}
     };
     details->setContentsMargins(0, 0, 0, 0);
     details->setSpacing(4);
     details->addWidget(&stageTrackTitle_, 1);
-    details->addWidget(&stageTrackSource_, 0, Qt::AlignLeft);
+    auto* actions{new QHBoxLayout{}};
+    actions->addWidget(&stageFavorite_);
+    actions->addWidget(&stageTrackSource_);
+    actions->addStretch();
+    details->addLayout(actions);
     stageTrackLayout_ = new QBoxLayout{QBoxLayout::LeftToRight, &stageTrack_};
     stageTrackLayout_->setContentsMargins(0, 0, 0, 0);
     stageTrackLayout_->addWidget(&stageArtwork_, 0, Qt::AlignVCenter);
@@ -262,15 +289,20 @@ void StageView::setup_stage_content(QGridLayout& body)
 
 void StageView::arrange_stage()
 {
-    constexpr int kSideBySideWidth{920};
+    constexpr int kSideBySideWidth{850};
     constexpr int kSideBySideHeight{420};
     const auto    area{stageContent_.size()};
     /* en: On short windows prioritize the lyrics viewport over a tall cover. Change only the layouts,
        so the lyrics model, selection and queue overlay stay attached to the same stage.
        zh_CN: 矮窗口中优先给歌词视口留空间，不强制显示大封面。只重排布局，歌词模型、选中状态和队列浮层仍挂在原舞台。 */
     const bool wide{area.width() >= kSideBySideWidth && area.height() >= kSideBySideHeight};
-    const int  side{wide ? std::min(area.width() / 4, area.height() / 2) : 64};
-    const int  inset{wide ? area.width() / 16 : 0};
+    /* en: Center five normal lyric rows on the wide stage. Keep the full viewport for compact layouts.
+       zh_CN: 宽舞台居中呈现五行标准歌词，紧凑布局保留整个可用阅读区域。 */
+    const int lineHeight{lyricsList_.fontMetrics().height() + 18};
+    stageLyrics_.setMaximumHeight(wide ? 5 * lineHeight : QWIDGETSIZE_MAX);
+    const int side{wide ? std::min((area.width() + 48) / 4, area.height() - stageTrackDetails_.sizeHint().height() - 48)
+                        : 64};
+    const int inset{wide ? area.width() / 13 : 0};
     stageContentLayout_->setDirection(wide ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
     stageContentLayout_->setContentsMargins(inset, wide ? 20 : 0, inset, 0);
     stageContentLayout_->setAlignment(&stageTrack_, wide ? Qt::AlignVCenter : Qt::Alignment{});
@@ -280,17 +312,39 @@ void StageView::arrange_stage()
        source beside the elidable title instead of reducing either font or shrinking the viewport.
        zh_CN: 大字号下 Fluent 窗框可能让歌词不足一行。将来源移至可省略的曲名旁，不缩小字号或压缩歌词视口。 */
     const bool compact{!wide && area.height() < 4 * stageTrackTitle_.fontMetrics().height()};
-    stageContentLayout_->setSpacing(wide ? 48 : (compact ? 4 : 12));
+    stageContentLayout_->setSpacing(wide ? area.width() / 13 : (compact ? 4 : 12));
     auto* details{static_cast<QBoxLayout*>(stageTrackDetails_.layout())};
     details->setDirection(compact ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
     stageTrack_.setMaximumWidth(wide ? side : QWIDGETSIZE_MAX);
     if (stageArtwork_.width() != side || stageArtwork_.height() != side)
     {
         stageArtwork_.setFixedSize(side, side);
-        static const QPixmap cover{QStringLiteral(":/toneferry/assets/branding/toneferry-icon-preview.png")};
-        stageArtwork_.setPixmap(
-            cover.scaled(side * 2 / 3, side * 2 / 3, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        static const QPixmap cover{QStringLiteral(":/toneferry/assets/playback/cover.svg")};
+        stageArtwork_.setPixmap(cover.scaled(side, side, Qt::KeepAspectRatio, Qt::SmoothTransformation));
     }
+}
+
+void StageView::sync_motion_icon()
+{
+    /* en: Reflect the effective preference, including system changes and failed-save rollback.
+       zh_CN: 跟随实际生效的偏好，包括系统变化及保存失败后的回滚。 */
+    const bool reduced{reduceStageMotion_.isChecked()};
+    playback_icon(reduceStageMotion_, reduced ? "motion_off" : "motion", reduced);
+    set_tooltip(reduceStageMotion_, reduced ? text("Restore motion") : text("Reduce motion"));
+}
+
+void StageView::sync_favorite()
+{
+    if (!favoriteAction_)
+        return;
+    const bool saved{favoriteAction_->isChecked()};
+    stageFavorite_.setChecked(saved);
+    stageFavorite_.setEnabled(favoriteAction_->isEnabled());
+    const auto label{saved ? text("Remove current track from favorites") : text("Add current track to favorites")};
+    stageFavorite_.setText(label);
+    stageFavorite_.setAccessibleName(label);
+    set_tooltip(stageFavorite_, label);
+    playback_icon(stageFavorite_, saved ? "saved" : "heart");
 }
 
 void StageView::update_stage_title()
@@ -300,11 +354,18 @@ void StageView::update_stage_title()
                                                                          stageTrackTitle_.contentsRect().width())};
     stageTrackTitle_.setText(visible);
     stageTrackTitle_.setAccessibleName(title);
-    stageTrackTitle_.setToolTip(visible != title ? QStringLiteral("<p>%1</p>").arg(title.toHtmlEscaped()) : QString{});
+    set_tooltip(stageTrackTitle_, visible != title ? title : QString{});
 }
 
-void StageView::setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player)
+void StageView::setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player, QPushButton& favorite)
 {
+    /* en: Both hearts invoke the same action, including its pending-write lock and rollback.
+       zh_CN: 两个收藏入口共用同一操作及其等待写入时的禁用与回滚行为。 */
+    favoriteAction_ = &favorite;
+    favorite.installEventFilter(this);
+    connect(&favorite, &QPushButton::toggled, this, [this] { sync_favorite(); });
+    connect(&stageFavorite_, &QPushButton::clicked, &favorite, &QPushButton::click);
+    closeFullscreen_.setAccessibleName(closeFullscreen_.text());
     fullscreen_.setObjectName(QStringLiteral("fullscreenPlayback"));
     fullscreen_.setAccessibleName(text("Full-screen playback"));
     fullscreen_.setFocusPolicy(Qt::StrongFocus);
@@ -320,7 +381,7 @@ void StageView::setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player)
     lyricsSize_.setObjectName(QStringLiteral("fullscreenLyricsSize"));
     lyricsSize_.setAccessibleName(text("Lyrics font size"));
     lyricsSize_.addItem(text("Small"), 1.30);
-    lyricsSize_.addItem(text("Medium"), 1.65);
+    lyricsSize_.addItem(text("Medium"), 1.80);
     lyricsSize_.addItem(text("Large"), 2.00);
     lyricsSize_.setCurrentIndex(1);
     lyricsSettingsPanel_.setObjectName(QStringLiteral("fullscreenLyricsOffsetPanel"));
@@ -341,6 +402,8 @@ void StageView::setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player)
     lyricsList_.setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     lyricsList_.viewport()->installEventFilter(this);
     lyricsList_.installEventFilter(this);
+    lyricsStatus_.setAlignment(Qt::AlignCenter);
+    lyricsStatus_.setProperty("toneferryMuted", true);
     lyricsStatus_.setTextFormat(Qt::PlainText);
     lyricsStatus_.setWordWrap(true);
     /* en: The full reading interval starts on release; holding the thumb must never recenter the list.
@@ -357,10 +420,15 @@ void StageView::setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player)
     auto* header{new QHBoxLayout{}};
     header->addWidget(&closeFullscreen_);
     header->addStretch();
-    header->addWidget(new QLabel{text("Now playing"), &fullscreen_});
-    header->addWidget(&lyricsSettings_);
+    lyricsSettings_.setEnabled(false);
+    lyricsSettings_.hide();
     reduceStageMotion_.setObjectName(QStringLiteral("fullscreenReduceMotion"));
-    reduceStageMotion_.setToolTip(text("Keep playback controls visible while using full-screen playback"));
+    reduceStageMotion_.setCheckable(true);
+    reduceStageMotion_.setAccessibleName(reduceStageMotion_.text());
+    reduceStageMotion_.setAccessibleDescription(
+        text("Keep playback controls visible while using full-screen playback"));
+    reduceStageMotion_.installEventFilter(this);
+    connect(&reduceStageMotion_, &QPushButton::toggled, this, &StageView::sync_motion_icon);
     header->addWidget(&reduceStageMotion_);
     stage->addLayout(header);
     /* en: Share width, not height, with the lyrics. Scroll the settings rather than compressing actions.
@@ -438,7 +506,8 @@ void StageView::setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player)
     stage->addWidget(&stageBody_, 1);
     shell.addWidget(&fullscreen_, 1);
     fullscreen_.hide();
-    player.addWidget(&openFullscreen_);
+    player.insertWidget(player.count() - 1, &openFullscreen_);
+    player.insertWidget(player.count() - 1, &lyricsSettings_);
     connect(&openFullscreen_, &QPushButton::clicked, this, [this] { show_fullscreen(true, &openFullscreen_); });
     connect(&closeFullscreen_, &QPushButton::clicked, this, [this] { show_fullscreen(false); });
     connect(&fullscreenShortcut_, &QShortcut::activated, this, [this] { show_fullscreen(!fullscreen_.isVisible()); });
@@ -497,6 +566,27 @@ void StageView::setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player)
 
 bool StageView::eventFilter(QObject* target, QEvent* event)
 {
+    /* en: Keep the stage as the Space/seek target after a pointer click. Show the panel outline
+       only for keyboard navigation, or when explicit accessibility feedback is requested.
+       zh_CN: 鼠标点击后舞台仍接收空格和定位键，仅在键盘导航或明确开启无障碍反馈时显示面板焦点框。 */
+    if (target == &fullscreen_)
+    {
+        const auto type{event->type()};
+        if (type == QEvent::FocusIn || type == QEvent::MouseButtonPress || type == QEvent::KeyPress)
+        {
+            const bool keyboard{
+                type == QEvent::KeyPress ||
+                (type == QEvent::FocusIn && static_cast<QFocusEvent*>(event)->reason() != Qt::MouseFocusReason)};
+            const bool outline{keyboard || host_.window_.property("accessibilityMode").toBool() ||
+                               QAccessible::isActive()};
+            if (fullscreen_.property("toneferryFocused").toBool() != outline)
+                set_frame_state(fullscreen_, "toneferryFocused", outline);
+        }
+    }
+    if (target == &reduceStageMotion_ && event->type() == QEvent::EnabledChange)
+        sync_motion_icon();
+    if (target == favoriteAction_ && event->type() == QEvent::EnabledChange)
+        sync_favorite();
     if (target == &fullscreen_ && (event->type() == QEvent::Resize || event->type() == QEvent::Hide))
         settle_detail();
     if (event->type() == QEvent::Resize)
@@ -555,13 +645,19 @@ void StageView::show_fullscreen(bool visible, QWidget* opener)
     if (visible)
         workspaceFocus_ = opener ? opener : host_.window_.focusWidget();
     openFullscreen_.setVisible(!visible);
+    lyricsSettings_.setVisible(visible);
     fullscreen_.setVisible(visible);
     leaveFullscreenShortcut_.setEnabled(visible);
     host_.setStageActive_(visible);
     if (visible)
     {
         closeFullscreen_.setFocus();
-        host_.pollSnapshot_();
+        /* en: Polling an unstarted session would replace the home recovery action with an idle snapshot.
+           zh_CN: 轮询未启动的会话会用空闲快照覆盖首页的恢复入口。 */
+        if (host_.playback_.state().snapshot_.queue_.revision_)
+            host_.pollSnapshot_();
+        else
+            refresh_fullscreen();
         follow_current_lyric();
     }
     else
@@ -699,7 +795,11 @@ void StageView::refresh_lyrics_settings()
         lyricsSettingsPanel_.hide();
         offsetFocus_.clear();
     }
-    lyricsSettings_.setVisible(ready);
+    if (lyricsSettings_.isEnabled() != ready)
+    {
+        lyricsSettings_.setEnabled(ready);
+        playback_icon(lyricsSettings_, "lyrics");
+    }
     lyricsOffsetControls_.setVisible(synced);
     if (!synced)
         return;
@@ -763,7 +863,10 @@ void StageView::refresh_fullscreen()
         break;
     }
     if (lyricsStatus_.text() != message)
+    {
         lyricsStatus_.setText(message);
+        lyricsList_.setAccessibleDescription(message);
+    }
     retryLyrics_.setVisible(lyrics.phase_ == LyricsPhase::Failed);
     refresh_lyrics_settings();
     if (shownLyricsRevision_ != lyrics.revision_ || (ready && lyricsList_.count() == 0))
@@ -780,6 +883,7 @@ void StageView::refresh_fullscreen()
             for (const auto& line : lyrics.document_->timeline_.lines())
                 lyricsList_.addItem(QString::fromUtf8(line.text_));
     }
+    lyricsStatus_.setVisible(!ready);
     lyricsList_.setVisible(ready);
     if (shownLine_ != lyrics.currentLine_)
     {
@@ -802,7 +906,11 @@ void StageView::update_lyrics_font()
         scaled.setPixelSize(qRound(scaled.pixelSize() * factor));
     else if (scaled.pointSizeF() > 0)
         scaled.setPointSizeF(scaled.pointSizeF() * factor);
+    scaled.setWeight(QFont::Medium);
     lyricsList_.setFont(scaled);
+    lyricsList_.setIconSize(QSize{4, QFontMetrics{scaled}.height()});
+    if (stageContentLayout_)
+        arrange_stage();
     mark_lyric(shownLine_, true);
     if (shownLine_ && !followLyrics_.isActive())
         follow_current_lyric();
@@ -817,9 +925,15 @@ void StageView::mark_lyric(std::optional<std::size_t> line, bool current)
     if (auto* item{lyricsList_.item(static_cast<int>(*line))})
     {
         auto font{lyricsList_.font()};
-        font.setBold(true);
+        font.setWeight(QFont::Bold);
+        if (font.pixelSize() > 0)
+            font.setPixelSize(qRound(font.pixelSize() * 1.12));
+        else if (font.pointSizeF() > 0)
+            font.setPointSizeF(font.pointSizeF() * 1.12);
         item->setData(Qt::FontRole, current ? QVariant{font} : QVariant{});
-        item->setBackground(current ? lyricHighlightSurface_ : QBrush{});
+        /* en: Mark playback independently of selection so keyboard reading never moves the indicator.
+           zh_CN: 播放标记独立于选中状态，键盘阅读不会改变当前歌词标记。 */
+        item->setIcon(current ? lyricMarker_ : QIcon{});
         item->setForeground(current ? lyricHighlightText_ : QBrush{});
     }
 }

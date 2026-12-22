@@ -337,6 +337,22 @@
         <translation>已保存的本地曲目</translation>
     </message>
     <message>
+        <source>Back to workspace</source>
+        <translation>返回工作区</translation>
+    </message>
+    <message>
+        <source>Reduce motion</source>
+        <translation>减少动效</translation>
+    </message>
+    <message>
+        <source>Restore motion</source>
+        <translation>恢复动效</translation>
+    </message>
+    <message>
+        <source>Keep playback controls visible while using full-screen playback</source>
+        <translation>全屏播放时保持控制栏可见</translation>
+    </message>
+    <message>
         <source>Now playing</source>
         <translation>正在播放</translation>
     </message>
@@ -599,6 +615,10 @@
     <message>
         <source>&amp;Recent plays</source>
         <translation>最近播放(&amp;R)</translation>
+    </message>
+    <message>
+        <source>Remove current track from favorites</source>
+        <translation>取消收藏当前曲目</translation>
     </message>
     <message>
         <source>Add current track to favorites</source>

@@ -5,7 +5,6 @@ module;
 #if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
 #include <QAccessibilityHints>
 #endif
-#include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QFile>
@@ -24,7 +23,6 @@ module;
 #include <QVBoxLayout>
 #include <FluentQt/FluentQt.h>
 #include <FluentQt/components/basicinput/Button.h>
-#include <FluentQt/components/basicinput/CheckBox.h>
 #include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/foundation/ThemeRegistry.h>
 #include <FluentQt/components/windowing/TitleBar.h>
@@ -145,12 +143,14 @@ private:
     QLabel                                     fontScaleLabel_{text("&Font size"), this};
     QComboBox                                  fontScale_{this};
     QLabel                                     fontScaleStatus_{this};
+    ShellButton                                favoriteCurrent_{text("Add current track to favorites"), this};
     ShellButton                                libraryButton_{text("Favorites and recent plays…"), this};
     ShellButton                                resumeSaved_{text("Resume saved playback"), this};
-    ShellButton                                pause_{text("Pause"), this};
+    ShellButton                                pause_{text("Play"), this};
     ShellButton                                stop_{text("Stop playback"), this};
     QPushButton*                               returnFocus_{};
     QLabel                                     time_{this};
+    QLabel                                     duration_{this};
     QShortcut                                  openShortcut_{QKeySequence::Open, this};
     QFileDialog                                picker_{this, text("Open local FLAC and optional lyrics")};
     QTimer                                     pump_;
@@ -160,11 +160,10 @@ private:
     bool                                       retryDisable_{};
     bool                                       closing_{};
     QWidget                                    optionsBar_{this};
-    QComboBox                                  repeat_{&optionsBar_};
-    fluent::basicinput::CheckBox               shuffle_{text("Shuffle"), &optionsBar_};
-    QLabel                                     volumeIcon_{&optionsBar_};
+    ShellButton                                repeat_{text("Repeat off"), this};
+    ShellButton                                shuffle_{text("Shuffle"), this};
     QSlider                                    volume_{Qt::Horizontal, &optionsBar_};
-    fluent::basicinput::CheckBox               muted_{text("Mute"), &optionsBar_};
+    ShellButton                                muted_{text("Mute"), &optionsBar_};
     ShellButton                                openQueue_{text("Queue"), this};
     ShellButton                                previous_{text("Previous"), this};
     ShellButton                                next_{text("Next"), this};
@@ -242,7 +241,6 @@ LocalPlaybackView::LocalPlaybackView(arch::LocalPlaybackSession& session, LocalP
     for (auto* label : body->findChildren<QLabel*>())
         if (label->metaObject() == &QLabel::staticMetaObject)
             label->setProperty("toneferryFallback", true);
-    repeat_.setProperty("toneferryFallback", true);
     fontScale_.setProperty("toneferryFallback", true);
     volume_.setProperty("toneferryFallback", true);
     routes_->refresh_navigation();
@@ -307,6 +305,7 @@ void LocalPlaybackView::update_motion()
 void LocalPlaybackView::resizeEvent(QResizeEvent* event)
 {
     fluent::windowing::Window::resizeEvent(event);
+    titleBar()->setVisible(!stage_ || stage_->widget().isHidden());
     if (routes_)
         routes_->resize_navigation(width());
     if (bar_)
@@ -328,7 +327,6 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
         .workspace_    = workspace_,
         .pages_        = pages_,
         .homePage_     = homePage_,
-        .volumeIcon_   = volumeIcon_,
         .appearance_   = appearance_,
         .searchVM_     = searchVM_,
         .queueVM_      = queueVM_,
@@ -344,8 +342,9 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
         .playback_          = playback_,
         .closing_           = closing_,
         .time_              = time_,
+        .duration_          = duration_,
+        .favoriteCurrent_   = favoriteCurrent_,
         .status_            = status_,
-        .volumeIcon_        = volumeIcon_,
         .resumeSaved_       = resumeSaved_,
         .previous_          = previous_,
         .pause_             = pause_,
@@ -406,8 +405,8 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
         .openFile_              = open_,
         .resumeSaved_           = resumeSaved_,
         .time_                  = time_,
+        .duration_              = duration_,
         .refreshNavigation_     = [this] { routes_->refresh_navigation(); },
-        .arrangePlayerColumns_  = arrange,
         .updateFavoriteActions_ = [this] { library_->update_favorite_actions(); },
         .refreshSearch_         = refreshSearch,
         .focusSearch_           = [this] { routes_->focus_search(); },
@@ -450,6 +449,8 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
         .homePage_        = homePage_,
         .refreshHomeRows_ = [this] { home_->show_recent(homeVM_); },
         .libraryButton_   = libraryButton_,
+        .favoriteCurrent_ = favoriteCurrent_,
+        .showStatus_      = status,
         .pump_            = pump_,
         .closing_         = closing_,
         .session_         = session_,
@@ -530,6 +531,7 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
         .stop_          = stop_,
         .status_        = status_,
         .time_          = time_,
+        .duration_      = duration_,
         .picker_        = picker_,
         .returnFocus_   = returnFocus_,
         .sourceRequest_ = sourceRequest_,
@@ -560,7 +562,7 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
     settings_->setup_settings();
     library_->setup_library();
     queue_->setup_queue();
-    stage_->setup_fullscreen(shell, bar_->setup());
+    stage_->setup_fullscreen(shell, bar_->setup(), favoriteCurrent_);
     shell.addWidget(&bar_->slot());
     shell.addWidget(&queue_->status_widget());
     connect(&fontScale_, &QComboBox::activated, &bindings_,
@@ -703,7 +705,8 @@ void LocalPlaybackView::set_enabled(bool enabled)
 
 void LocalPlaybackView::show_time(int positionMs)
 {
-    time_.setText(text("%1 / %2").arg(playback_time(positionMs), playback_time(bar_->progress().maximum())));
+    time_.setText(playback_time(positionMs));
+    duration_.setText(playback_time(bar_->progress().maximum()));
 }
 
 void LocalPlaybackView::park_focus()
@@ -727,6 +730,7 @@ void LocalPlaybackView::show_restored(std::uint32_t positionMs)
     const auto id{playback_.state().snapshot_.queue_.playbackItem_};
     const auto row{std::ranges::find(queueVM_.rows(), id, &arch::LocalQueueRowView::id_)};
     set_playback_title(row == queueVM_.rows().end() ? text("Saved queue item") : QString::fromUtf8(row->title_));
+    duration_.clear();
     time_.setText(positionMs ? playback_time(positionMs) : QString{});
     transport_->show_primary();
     resumeSaved_.setVisible(positionMs != 0);
@@ -887,15 +891,16 @@ void LocalPlaybackView::update_theme()
 {
     using enum domain::AppearanceTheme;
     const bool stage{stage_->widget().isVisible()};
-    const bool dark{stage || appearance_.theme_ == Dark || (appearance_.theme_ == System && routes_->dark_system())};
+    const bool dark{appearance_.theme_ == Dark || (appearance_.theme_ == System && routes_->dark_system())};
     const auto palette{apply_desktop_theme(*this,
                                            appearance_.theme_ == HighContrast ? QStringLiteral("highContrast")
                                            : dark                             ? QStringLiteral("dark")
                                                                               : QStringLiteral("light"),
                                            stage)};
     routes_->apply_palette(palette);
+    bar_->refresh_icons();
     settings_->apply_caption_color(palette.text().color());
-    stage_->set_highlight(palette.highlight(), palette.alternateBase());
+    stage_->set_highlight(palette.text(), palette.highlight());
 }
 
 void LocalPlaybackView::apply_font_scale(int percent)

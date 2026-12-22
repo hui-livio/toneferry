@@ -37,7 +37,31 @@ if(TARGET toneferry_arch_local_playback_session)
     qt_add_resources(toneferry_desktop_local_playback toneferry_desktop_design
         PREFIX "/toneferry" BASE "${PROJECT_SOURCE_DIR}"
         FILES "${PROJECT_SOURCE_DIR}/design/tokens/toneferry-tokens.json"
-              "${PROJECT_SOURCE_DIR}/assets/branding/toneferry-icon-preview.png")
+              "${PROJECT_SOURCE_DIR}/assets/branding/toneferry-icon-preview.png"
+              "${PROJECT_SOURCE_DIR}/assets/playback/fullscreen.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/motion.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/motion_off.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/muted.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/next.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/note.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/one.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/output.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/pause.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/play.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/previous.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/queue.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/repeat.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/shuffle.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/speaker.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/stop.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/heart.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/saved.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/back.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/lyrics.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/source.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/line.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/cover.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/warning.svg")
     toneferry_enable_warnings(toneferry_desktop_local_playback)
     set_target_properties(toneferry_desktop_local_playback PROPERTIES AUTOMOC OFF AUTOUIC OFF)
 endif()

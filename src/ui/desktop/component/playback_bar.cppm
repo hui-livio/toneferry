@@ -21,8 +21,9 @@ struct BarHost
     PlaybackViewModel<platform::arch::LocalPlaybackSession>& playback_;
     const bool&                                              closing_;
     QLabel&                                                  time_;
+    QLabel&                                                  duration_;
+    QPushButton&                                             favoriteCurrent_;
     QLabel&                                                  status_;
-    QLabel&                                                  volumeIcon_;
     QPushButton&                                             resumeSaved_;
     QPushButton&                                             previous_;
     QPushButton&                                             pause_;
@@ -31,9 +32,9 @@ struct BarHost
     QPushButton&                                             openDevices_;
     QPushButton&                                             openQueue_;
     QWidget&                                                 optionsBar_;
-    QComboBox&                                               repeat_;
-    QCheckBox&                                               shuffle_;
-    QCheckBox&                                               muted_;
+    QPushButton&                                             repeat_;
+    QPushButton&                                             shuffle_;
+    QPushButton&                                             muted_;
     QSlider&                                                 volume_;
     std::function<void(core::domain::PlaybackOptionsPatch)>  changeOptions_;
     std::function<void(core::application::Status)>           submitQueue_;
@@ -67,6 +68,9 @@ public:
     /** en: Copy the full title. Pass false for a placeholder so the first track appears immediately.
      * zh_CN: 复制完整标题。使用占位文字时传入 false，确保首曲立即显示。 */
     virtual void set_title(const QString& displayTitle, bool hasTrack) = 0;
+    /** en: Recolor mounted playback icons after the window palette changes.
+     * zh_CN: 窗口调色板变化后更新已挂载的播放图标颜色。 */
+    virtual void refresh_icons() = 0;
     /** en: Reflow the current controls without recreating a pending seek gesture.
      * zh_CN: 原地重排现有控件，保留进行中的定位手势。 */
     virtual void arrange_player_columns() = 0;

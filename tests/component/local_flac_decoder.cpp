@@ -6,6 +6,7 @@
 #endif
 
 import std;
+import ToneFerry.Core.Application;
 import ToneFerry.Core.Audio;
 import ToneFerry.Core.Domain;
 import ToneFerry.Platform.FFmpeg.LocalFlacDecoder;
@@ -47,10 +48,15 @@ public:
     }
 
     std::uint64_t bytesRead_{};
+    bool          failReads_{};
 
 private:
     domain::Result<audio::ReadResult> read_raw(std::span<std::byte> buffer) override
     {
+        if (failReads_)
+            return std::unexpected(domain::ServiceError{.code_        = domain::ErrorCode::StreamOpenFailed,
+                                                        .messageKey_  = "test.read_interrupted",
+                                                        .safeDetails_ = {}});
         auto result{source_.read(buffer)};
         if (result)
             bytesRead_ += result->bytes_;
@@ -677,3 +683,178 @@ TEST_CASE("local FLAC rechecks operation after waiting for output control", "[au
 }
 
 } /* namespace */
+
+TEST_CASE("RAL-RACE-01 queue navigation cancels decoded FLAC before the first write", "[audio][ffmpeg]")
+{
+    namespace app = tone_ferry::core::application;
+    app::PlayerService player{[] { return domain::SteadyTimePoint::clock::now(); }};
+    const auto         makeItem{[] {
+        return app::PlaybackItem{
+            domain::QueueItemId{domain::Uuid::random_v4()},
+            domain::TrackId{domain::Uuid::random_v4()},
+            1800,
+            app::PlaybackSource{domain::SourceId{domain::Uuid::random_v4()}, true}
+        };
+    }};
+    const auto         first{makeItem()};
+    const auto         second{makeItem()};
+    player.set_queue({
+        {first,  false},
+        {second, false}
+    });
+    REQUIRE(player.handle(app::LoadCommand{first, true}));
+    const auto old{player.event_context()};
+    REQUIRE(player.handle(app::BufferingStarted{old}));
+    std::ifstream file{TONE_FERRY_LOCAL_MEDIA_SAMPLE, std::ios::binary};
+    REQUIRE(file.is_open());
+    const std::vector<char>     encoded{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
+    const auto                  bytes{std::as_bytes(std::span{encoded})};
+    audio::test::MockByteStream stream{
+        std::vector<std::byte>{bytes.begin(), bytes.end()}
+    };
+    constexpr audio::PcmFormat   kFormat{.sampleRate_ = 48000};
+    audio::test::MockAudioOutput output{200000, {}};
+    REQUIRE(output.open({}, kFormat));
+    REQUIRE(output.start());
+    const domain::OperationContext context{.operationId_ = domain::OperationId{domain::Uuid::random_v4()},
+                                           .deadline_ = domain::SteadyTimePoint::clock::now() + std::chrono::seconds{2},
+                                           .cancellation_ = old.cancellation_.child(),
+                                           .retryBudget_{}};
+    const bool                     beforeWrite{GENERATE(false, true)};
+    CAPTURE(beforeWrite);
+    unsigned    starts{};
+    bool        switched{};
+    std::size_t bytesAtSwitch{};
+    /* en: Use the output gate and first accepted write to order Next without timing assumptions.
+       zh_CN: 通过输出检查点和首次接收写入控制切歌顺序，避免依赖运行时长。 */
+    const auto advance{[&] {
+        bytesAtSwitch = output.captured_bytes().size();
+        switched      = player.handle(app::NextCommand{}).has_value();
+    }};
+    const auto result{submit_local_flac(
+        stream, output, kFormat, context,
+        [&] {
+            ++starts;
+            if (!beforeWrite)
+                advance();
+        },
+        [&]() -> audio::Status {
+            if (beforeWrite && !switched)
+                advance();
+            return {};
+        })};
+    REQUIRE(switched);
+    REQUIRE_FALSE(result);
+    CHECK(result.error().code_ == domain::ErrorCode::Cancelled);
+    CHECK(player.snapshot().currentItem_ == second.queueItem_);
+    CHECK(starts == (beforeWrite ? 0U : 1U));
+    CHECK(output.captured_bytes().empty() == beforeWrite);
+    CHECK(output.captured_bytes().size() == bytesAtSwitch);
+}
+
+TEST_CASE("RAL-ERR-01 faulty FLAC reports the expected decoder and metadata outcomes", "[.][ral-err-01]")
+{
+    const auto* root{std::getenv("TONEFERRY_RAL_DATASET")};
+    REQUIRE(root);
+    const std::string name{GENERATE("03 - wrong bit depth.flac", "06 - missing streaminfo metadata block.flac",
+                                    "10 - invalid vorbis comment metadata block.flac")};
+    CAPTURE(name);
+    const auto    path{std::filesystem::path{root} / "edge_cases/faulty" / name};
+    std::ifstream source{path, std::ios::binary};
+    REQUIRE(source);
+    std::vector<std::byte> encoded(std::filesystem::file_size(path));
+    REQUIRE(source.read(reinterpret_cast<char*>(encoded.data()), static_cast<std::streamsize>(encoded.size())));
+    audio::test::MockByteStream stream{std::move(encoded)};
+    constexpr audio::PcmFormat  kMono{24000, audio::ChannelLayout::Mono, audio::SampleType::Signed16};
+    std::size_t                 frames{};
+    const auto                  decoded{decode_local_flac(stream, {}, [&](audio::PcmFormat format, audio::PcmView pcm) {
+        REQUIRE(format == kMono);
+        frames += pcm.frameCount_;
+        return audio::Status{};
+    })};
+    if (!name.starts_with("10"))
+    {
+        REQUIRE_FALSE(decoded);
+        CHECK(decoded.error().code_ == domain::ErrorCode::DecodeFailed);
+        CHECK(decoded.error().messageKey_ ==
+              (name.starts_with("03") ? "audio.flac_decode_failed" : "audio.flac_open_failed"));
+        CHECK(frames == 0);
+        return;
+    }
+    /* en: A malformed comment must not become lyrics even when the entire audio stream decodes.
+       zh_CN: 即使音频流完整解码，也不能将损坏的评论作为歌词返回。 */
+    REQUIRE(decoded);
+    CHECK(frames == 119279);
+    REQUIRE(stream.seek({audio::SeekOrigin::Begin, 0}));
+    const domain::OperationContext context{.operationId_ = domain::OperationId{domain::Uuid::random_v4()},
+                                           .deadline_ = domain::SteadyTimePoint::clock::now() + std::chrono::seconds{2},
+                                           .cancellation_{},
+                                           .retryBudget_{}};
+    const auto                     lyrics{tone_ferry::platform::ffmpeg::read_local_flac_lyrics(stream, context, 65536)};
+    REQUIRE_FALSE(lyrics);
+    CHECK(lyrics.error().code_ == domain::ErrorCode::NotFound);
+    CHECK(lyrics.error().messageKey_ == "lyrics.embedded_missing");
+}
+
+TEST_CASE("RAL-ERR-02 interrupted reads and short FLAC preserve first frame and recovery", "[.][ral-err-02]")
+{
+    const auto* root{std::getenv("TONEFERRY_RAL_DATASET")};
+    REQUIRE(root);
+    REQUIRE(*root);
+    const auto                   base{std::filesystem::path{root} / "audio/flac"};
+    const auto                   recovery{base / "samplelib-6s.flac"};
+    constexpr audio::PcmFormat   kFormat{48000, audio::ChannelLayout::Stereo, audio::SampleType::Signed16};
+    audio::test::MockAudioOutput output{
+        8 * 48000, {2, 0, 7}
+    };
+    REQUIRE(output.open({}, kFormat) == kFormat);
+    const auto submit = [&](const std::filesystem::path& path, bool interrupt, std::size_t expected) {
+        CAPTURE(path);
+        std::ifstream file{path, std::ios::binary};
+        REQUIRE(file);
+        std::vector<std::byte> bytes(std::filesystem::file_size(path));
+        REQUIRE(file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())));
+        audio::test::MockByteStream    source{std::move(bytes)};
+        MeasuredInput                  stream{source};
+        const domain::OperationContext context{.operationId_ = domain::OperationId{domain::Uuid::random_v4()},
+                                               .deadline_ =
+                                                   domain::SteadyTimePoint::clock::now() + std::chrono::seconds{3},
+                                               .cancellation_{},
+                                               .retryBudget_{}};
+        REQUIRE(output.start());
+        unsigned starts{};
+        /* en: Arm the next read failure only after real PCM reaches the output, independent of AVIO read-ahead.
+           zh_CN: 仅在实际输出接收 PCM 后才让下一次读取失败，避免依赖 AVIO 的预读量。 */
+        const auto result{submit_local_flac(stream, output, kFormat, context, [&] {
+            ++starts;
+            stream.failReads_ = interrupt;
+        })};
+        CHECK(starts == 1);
+        const auto frames{output.captured_bytes().size() / kFormat.bytes_per_frame()};
+        if (interrupt)
+        {
+            REQUIRE_FALSE(result);
+            CHECK(result.error().code_ == domain::ErrorCode::StreamOpenFailed);
+            CHECK(result.error().messageKey_ == "test.read_interrupted");
+            CHECK(frames > 0);
+        }
+        else
+        {
+            REQUIRE(result);
+            CHECK(frames == expected);
+            CHECK(output.advance_frames(frames) == frames);
+        }
+        REQUIRE(output.stop());
+    };
+    submit(recovery, false, 306783);
+    SECTION("read failure after first frame")
+    {
+        submit(base / "filesamples-sample1.flac", true, 0);
+    }
+    SECTION("a complete ten millisecond stream")
+    {
+        submit(std::filesystem::path{TONE_FERRY_FLAC_FIXTURES} / "ten_ms.flac", false, 480);
+    }
+    submit(recovery, false, 306783);
+    output.close();
+}

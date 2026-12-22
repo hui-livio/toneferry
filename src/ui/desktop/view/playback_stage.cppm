@@ -45,12 +45,12 @@ public:
     /** en: The nonmodal lyrics panel, shared with queue and playback controls.
      * zh_CN: 非模态歌词面板，供队列与播放栏借用。 */
     virtual QWidget& lyrics_panel() = 0;
-    /** en: Borrow the reduced-motion editor for appearance synchronization.
-     * zh_CN: 借用减少动效控件以同步外观偏好。 */
-    virtual QCheckBox& reduce_motion() = 0;
-    /** en: Mount once after constructing the queue. Both layouts must outlive this component.
-     * zh_CN: 队列构造后挂载一次，两个布局均须长于组件寿命。 */
-    virtual void setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player) = 0;
+    /** en: Borrow the checkable motion button on the UI thread until stage teardown. Checked means reduced motion.
+     * zh_CN: 在 UI 线程借用动效按钮至舞台销毁。选中表示减少动效。 */
+    virtual QPushButton& reduce_motion() = 0;
+    /** en: Mount once after constructing the queue. Both layouts and the borrowed favorite action must outlive this component.
+     * zh_CN: 队列构造后挂载一次，两个布局和借用的收藏按钮均须长于组件寿命。 */
+    virtual void setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player, QPushButton& favorite) = 0;
     /** en: Change the playback view without changing playback. Borrow opener for focus restoration.
      * zh_CN: 只切换播放视图，不改变播放；借用入口以恢复焦点。 */
     virtual void show_fullscreen(bool visible, QWidget* opener = nullptr) = 0;
@@ -63,8 +63,8 @@ public:
     /** en: Display one saved queue source or clear the previous source when saved is false.
      * zh_CN: 显示一条已保存队列来源，未保存时清除上一条来源。 */
     virtual void set_queue_source(bool saved, const QString& title) = 0;
-    /** en: Copy the resolved display title, hiding the source entry if no track exists.
-     * zh_CN: 复制已解析的显示标题，无曲目时隐藏来源入口。 */
+    /** en: Copy the resolved display title, disabling the source entry if no track exists.
+     * zh_CN: 复制已解析的显示标题，无曲目时禁用来源入口。 */
     virtual void set_title(const QString& displayTitle, bool hasTrack) = 0;
     /** en: Recompute elision after font or geometry changes.
      * zh_CN: 字体或尺寸变化后重新计算标题省略。 */
@@ -72,9 +72,9 @@ public:
     /** en: Refresh lyrics from the committed VM state; schedule polling only for admitted requests.
      * zh_CN: 按已提交的 VM 状态更新歌词，仅为已受理请求安排轮询。 */
     virtual void refresh_fullscreen() = 0;
-    /** en: Apply the current theme brushes to the active lyric.
-     * zh_CN: 将当前主题画刷应用于高亮歌词。 */
-    virtual void set_highlight(const QBrush& ink, const QBrush& surface) = 0;
+    /** en: Apply the current theme text and marker colors to the active lyric.
+     * zh_CN: 将当前主题文字色和标记色应用于高亮歌词。 */
+    virtual void set_highlight(const QBrush& ink, const QBrush& marker) = 0;
     /** en: Recompute lyrics size from the window font and the independent reader scale.
      * zh_CN: 从窗口字体和独立阅读比例重新计算歌词字号。 */
     virtual void update_lyrics_font() = 0;

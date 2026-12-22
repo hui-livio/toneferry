@@ -272,6 +272,15 @@ public:
         std::variant<Item, Track> target_;
     };
 
+    /** en: Query the latest shared library receipt on the owner thread. Unknown until a read succeeds.
+     * zh_CN: 在拥有者线程查询最新的共享曲库回执，读取成功前状态未知。 */
+    [[nodiscard]] std::optional<bool> favorite(Track track) const
+    {
+        if (!libraryReady_)
+            return std::nullopt;
+        return std::ranges::contains(library_.favorites_, track, &core::domain::LocalLibraryTrack::track_);
+    }
+
     /** en: Follow the latest library request independently of the page. Privacy writes immediately
      * invalidate cached results, even if the user leaves before completion.
      * zh_CN: 独立于页面跟踪最新资料库请求。隐私写入立即使缓存失效，即使用户在完成前切页。 */
@@ -280,7 +289,8 @@ public:
         ticket_ = ticket;
         if (privacyChange)
         {
-            library_ = {};
+            libraryReady_ = false;
+            library_      = {};
             matches_.clear();
         }
     }
@@ -292,6 +302,7 @@ public:
         if (ticket != ticket_)
             return false;
         library_.favorites_ = library.favorites_;
+        libraryReady_       = true;
         if (library.recordPlayHistory_)
             library_.recentPlays_ = library.recentPlays_;
         else
@@ -368,6 +379,7 @@ public:
 
 private:
     std::uint64_t      ticket_{};
+    bool               libraryReady_{};
     Library            library_;
     std::vector<Match> matches_;
 };

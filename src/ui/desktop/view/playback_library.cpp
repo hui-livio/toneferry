@@ -86,6 +86,7 @@ private:
     void fade_favorites();
     void finish_favorites_fade();
     void use_favorite(bool play);
+    void update_current_favorite();
     void change_favorite(domain::TrackId track, bool favorite);
     void request_library(const LocalLibraryCommand& command);
 
@@ -152,6 +153,17 @@ void LibraryView::setup_library()
 {
     host_.libraryButton_.setObjectName(QStringLiteral("openLocalLibrary"));
     host_.libraryButton_.hide();
+    host_.favoriteCurrent_.setObjectName(QStringLiteral("favoritePlayback"));
+    host_.favoriteCurrent_.setCheckable(true);
+    host_.favoriteCurrent_.setEnabled(false);
+    connect(&host_.favoriteCurrent_, &QPushButton::clicked, this, [this](bool requested) {
+        /* en: Capture the playing track independently of the selected library row. Wait for the write receipt.
+           zh_CN: 独立于收藏页选中行获取播放曲目，等待写入回执后再改变收藏状态。 */
+        const auto track{host_.session_.saved_track()};
+        update_current_favorite();
+        if (track && host_.favoriteCurrent_.isEnabled())
+            change_favorite(*track, requested);
+    });
     setObjectName(QStringLiteral("localFavoritesPage"));
     auto* layout{new QVBoxLayout{this}};
     auto* controls{new QVBoxLayout{&libraryControls_}};
@@ -356,8 +368,26 @@ void LibraryView::use_favorite(bool play)
         host_.submitQueue_(host_.queueVM_.use_favorite(*track, play));
 }
 
+void LibraryView::update_current_favorite()
+{
+    const auto track{host_.session_.saved_track()};
+    const auto saved{track ? host_.searchVM_.favorite(*track) : std::nullopt};
+    auto&      action{host_.favoriteCurrent_};
+    action.setEnabled(saved.has_value() && !libraryPump_.isActive() && !host_.closing_);
+    const bool checked{saved.value_or(false)};
+    if (action.isChecked() == checked && !action.accessibleName().isEmpty())
+        return;
+    action.setChecked(checked);
+    const auto label{checked ? text("Remove current track from favorites") : text("Add current track to favorites")};
+    action.setText(label);
+    action.setAccessibleName(label);
+    set_tooltip(action, label);
+    playback_icon(action, checked ? "saved" : "heart");
+}
+
 void LibraryView::update_favorite_actions()
 {
+    update_current_favorite();
     const bool selected = favoritesVM_.selected(favorites_.currentRow()).has_value();
     removeFavorite_.setEnabled(selected);
     for (auto* action : {&playFavorite_, &enqueueFavorite_, &reselectFavorite_})
@@ -385,7 +415,9 @@ void LibraryView::request_library(const LocalLibraryCommand& command)
     libraryControls_.setEnabled(false);
     libraryStatus_.setText(text("Reading local library…"));
     libraryPump_.start(10);
-    const auto complete{[page = QPointer<LibraryView>{this}, token,
+    host_.favoriteCurrent_.setEnabled(false);
+    const auto complete{[page          = QPointer<LibraryView>{this}, token,
+                         favoriteWrite = std::holds_alternative<SetLocalFavorite>(command),
                          focus](domain::Result<domain::LocalLibrarySnapshot>&& result) noexcept {
         if (!page || page->host_.closing_)
             return;
@@ -396,6 +428,9 @@ void LibraryView::request_library(const LocalLibraryCommand& command)
            zh_CN: 搜索跨路由共享；仅因切页不能丢弃最新的全局数据。 */
         if (result && page->host_.searchVM_.apply_library(token, *result))
             page->host_.refreshSearch_();
+        page->update_current_favorite();
+        if (!result && favoriteWrite && page->host_.pages_.currentWidget() != page)
+            page->host_.showStatus_(text("Favorites and recent plays could not be updated."));
         /* en: Old page receipts may settle writes but cannot update the new page, focus or playback.
          * zh_CN: 旧页面的回执可结清写入，但不能更新新页面、焦点或播放。 */
         if (!receipt.current_)

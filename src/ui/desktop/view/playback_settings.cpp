@@ -375,8 +375,8 @@ void SettingsView::setup_settings()
     animations->setFocusPolicy(Qt::StrongFocus);
     animations->setOnContent(text("On"));
     animations->setOffContent(text("Off"));
-    animations->setToolTip(
-        text("Turn interface animations on or off. Changing this switch stops following the system."));
+    set_tooltip(*animations,
+                text("Turn interface animations on or off. Changing this switch stops following the system."));
     animations->setAccessibleDescription(animations->toolTip());
     motionLabel->setBuddy(animations);
     motionRow->addWidget(motionLabel, 1);
@@ -399,7 +399,7 @@ void SettingsView::setup_settings()
                                                  : domain::ReducedMotion::On;
         save_appearance(requested);
     });
-    connect(&host_.reduceStageMotion_, &QCheckBox::clicked, this, [this](bool checked) {
+    connect(&host_.reduceStageMotion_, &QPushButton::clicked, this, [this](bool checked) {
         auto requested{appearance_};
         requested.motion_ = checked ? domain::ReducedMotion::On : domain::ReducedMotion::Off;
         save_appearance(requested);
@@ -417,7 +417,7 @@ void SettingsView::setup_settings()
     toggle->setFocusPolicy(Qt::StrongFocus);
     toggle->setOnContent(text("On"));
     toggle->setOffContent(text("Off"));
-    toggle->setToolTip(text("Show navigation focus outlines and keep full-screen playback controls visible."));
+    set_tooltip(*toggle, text("Show navigation focus outlines and keep full-screen playback controls visible."));
     toggle->setAccessibleDescription(toggle->toolTip());
     label->setBuddy(toggle);
     accessibilityRow->addWidget(label, 1);
@@ -717,14 +717,13 @@ void SettingsView::refresh_device_settings()
     {
         diagnosticOutput_.setText(summary);
         host_.openDevices_.setAccessibleDescription(summary);
-        host_.openDevices_.setToolTip(summary);
+        set_tooltip(host_.openDevices_, summary);
         deviceGuidance_.setVisible(output != nullptr);
         deviceGuidance_.setText(error ? text("Restart ToneFerry to reopen the device.")
                                       : text("To switch devices, change the system default and restart ToneFerry."));
         /* en: A long error caption would squeeze the adjacent volume and full-screen controls at 200%.
            zh_CN: 200% 字号下，过长的错误文案会挤压相邻的音量和全屏控件。 */
-        if (auto* button{qobject_cast<fluent::basicinput::Button*>(&host_.openDevices_)})
-            button->setIconGlyph(error ? Typography::Icons::Warning : QString{});
+        playback_icon(host_.openDevices_, error ? "warning" : "output");
         host_.arrangePlayer_();
     }
 }
@@ -864,6 +863,7 @@ void SettingsView::sync_motion(bool disabled)
 
 void SettingsView::apply_caption_color(const QColor& foreground)
 {
+    playback_icon(host_.openDevices_, host_.outputUnavailable_() ? "warning" : "output");
     /* en: Keep short switch captions legible while an appearance write disables both switches.
        zh_CN: 外观写入期间两个开关都会禁用，保持短状态文字清晰可读。 */
     const QJsonObject caption{
