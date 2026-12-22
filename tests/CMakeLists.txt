@@ -44,6 +44,8 @@ if(Python3_Interpreter_FOUND)
              "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_module_layout.py")
     add_test(NAME toneferry.architecture.playback_comments COMMAND "${Python3_EXECUTABLE}"
              "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_playback_comments.py")
+    add_test(NAME toneferry.local_media.authorized_sources COMMAND "${Python3_EXECUTABLE}"
+             "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_authorized_local_sources.py")
     add_test(NAME toneferry.DB-06.storage_schema COMMAND "${Python3_EXECUTABLE}"
              "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_plugin_storage_schema.py")
     add_test(NAME toneferry.DB-15.schema COMMAND "${Python3_EXECUTABLE}"
