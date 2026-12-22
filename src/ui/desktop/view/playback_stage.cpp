@@ -5,6 +5,7 @@ module;
 #include <QBoxLayout>
 #include <QBrush>
 #include <QFile>
+#include <QFocusEvent>
 #include <QFontMetrics>
 #include <QFrame>
 #include <QGraphicsOpacityEffect>
@@ -565,6 +566,23 @@ void StageView::setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player, QPushBu
 
 bool StageView::eventFilter(QObject* target, QEvent* event)
 {
+    /* en: Keep the stage as the Space/seek target after a pointer click. Show the panel outline
+       only for keyboard navigation, or when explicit accessibility feedback is requested.
+       zh_CN: 鼠标点击后舞台仍接收空格和定位键，仅在键盘导航或明确开启无障碍反馈时显示面板焦点框。 */
+    if (target == &fullscreen_)
+    {
+        const auto type{event->type()};
+        if (type == QEvent::FocusIn || type == QEvent::MouseButtonPress || type == QEvent::KeyPress)
+        {
+            const bool keyboard{
+                type == QEvent::KeyPress ||
+                (type == QEvent::FocusIn && static_cast<QFocusEvent*>(event)->reason() != Qt::MouseFocusReason)};
+            const bool outline{keyboard || host_.window_.property("accessibilityMode").toBool() ||
+                               QAccessible::isActive()};
+            if (fullscreen_.property("toneferryFocused").toBool() != outline)
+                set_frame_state(fullscreen_, "toneferryFocused", outline);
+        }
+    }
     if (target == &reduceStageMotion_ && event->type() == QEvent::EnabledChange)
         sync_motion_icon();
     if (target == favoriteAction_ && event->type() == QEvent::EnabledChange)

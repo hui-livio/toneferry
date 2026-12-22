@@ -6805,6 +6805,19 @@ TEST_CASE("desktop without a signed source previews themes from both mouse entry
         CHECK(action->isVisible());
         CHECK_FALSE(action->isEnabled());
     }
+    auto* stage{window->findChild<QWidget*>("fullscreenPlayback")};
+    REQUIRE(stage);
+    QTest::mouseClick(stage, Qt::LeftButton, Qt::NoModifier, QPoint{10, 100});
+    REQUIRE(stage->hasFocus());
+    if (!QAccessible::isActive() && !window->property("accessibilityMode").toBool())
+        CHECK_FALSE(stage->property("toneferryFocused").toBool());
+    auto* leave{window->findChild<QPushButton*>("closeFullscreenPlayback")};
+    REQUIRE(leave);
+    leave->setFocus();
+    QTest::keyClick(leave, Qt::Key_Backtab);
+    REQUIRE(stage->hasFocus());
+    CHECK(stage->property("toneferryFocused").toBool());
+    leave->setFocus();
     if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_EMPTY_STAGE_CAPTURE")}; !path.isEmpty())
         REQUIRE(window->grab().save(path));
     click(window->findChild<QPushButton*>("closeFullscreenPlayback"));
