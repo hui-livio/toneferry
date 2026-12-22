@@ -128,6 +128,7 @@ def exercise_invalid_tail(primary, launch, database, first, second, launch_env):
     check([(title, current) for _, title, current in rows] ==
           [(second.name, 0), *((path.name, int(i == 0)) for i, path in enumerate(batch))],
           "batch selection must be ordered, atomic and deduplicated")
+    return batch, rows
 
 
 def exercise_playback(primary, launch, database, first, second):
@@ -223,7 +224,7 @@ def run(args, root, *, invalid_tail=False):
             launch([])
             launch([], success=False, bus=False)
             if invalid_tail:
-                exercise_invalid_tail(primary, launch, database, first, second, env)
+                batch, original = exercise_invalid_tail(primary, launch, database, first, second, env)
             elif args.playback:
                 exercise_playback(primary, launch, database, first, second)
         finally:
@@ -240,15 +241,28 @@ def run(args, root, *, invalid_tail=False):
     with lock.open("rb") as stream:
         check_lock(stream, False)
 
-    if args.playback and not invalid_tail:
+    if args.playback:
         # Restart the same profile with a relative filename, without a session bus.
         with (root / "restart").open("w+b") as output:
-            restarted = subprocess.Popen([args.launcher, first.name], cwd=media,
+            names = [path.name for path in batch] + [batch[0].as_uri()] if invalid_tail else [first.name]
+            restarted = subprocess.Popen([args.launcher, *names], cwd=media,
                                          env=dict(env, DBUS_SESSION_BUS_ADDRESS=NO_BUS),
                                          stdout=output, stderr=subprocess.STDOUT)
             try:
-                rows = wait_for(restarted, lambda: queue_rows(database, 4), "offline restart with a file")
-                check([title for _, title, current in rows if current] == [first.name], "wrong initial selection")
+                if invalid_tail:
+                    # A new request reuses authorized files but must allocate fresh queue items.
+                    count = len(original) + len(batch)
+                    rows = wait_for(restarted, lambda: queue_rows(database, count), "reopen authorized batch")
+                    inserted = rows[2:2 + len(batch)]
+                    check([(title, current) for _, title, current in inserted] ==
+                          [(path.name, int(i == 0)) for i, path in enumerate(batch)],
+                          "reopened batch lost order, selection or request-local deduplication")
+                    check(rows[:2] + rows[2 + len(batch):] == [(key, title, 0) for key, title, _ in original],
+                          "restart changed the original queue items")
+                    check(len({row[0] for row in rows}) == count, "reused a queue item across requests")
+                else:
+                    rows = wait_for(restarted, lambda: queue_rows(database, 4), "offline restart with a file")
+                    check([title for _, title, current in rows if current] == [first.name], "wrong initial selection")
                 with no_new_connections(database):
                     invoke([], success=False, bus=False)
                 with lock.open("rb") as stream:

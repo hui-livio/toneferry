@@ -30,6 +30,8 @@ add_test(NAME toneferry.core.host COMMAND toneferry_core_test_host)
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+        add_test(NAME toneferry.architecture.pipewire_route COMMAND "${Python3_EXECUTABLE}" -B
+                 "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_pipewire_route.py")
         add_test(NAME toneferry.architecture.audio_dataset COMMAND "${Python3_EXECUTABLE}" -B
                  "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_audio_dataset.py")
     endif()
