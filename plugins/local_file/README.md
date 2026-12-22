@@ -1,6 +1,6 @@
 # 官方本地文件 Provider
 
-[`manifest.json.in`](manifest.json.in) 是插件清单源。签名前由打包方填入受信任的 `@SIGNER_KEY_ID@`，与签名记录中的 keyId 一致。只有测试构建填入 `toneferry.test`。清单不携带公钥，宿主仍按官方 ID 和预置公钥验签。独立打包及正式签名待交付，见[官方本地包门禁](../../docs/06-JS音源插件与扩展设计.md#v02-官方本地包加载门禁)。
+[`manifest.json.in`](manifest.json.in) 是插件清单源。签名前由打包方填入受信任的 `@SIGNER_KEY_ID@`，与签名记录中的 keyId 一致。只有测试构建填入 `toneferry.test`。清单不携带公钥，宿主仍按官方 ID 和预置公钥验签。正式签名待交付，见[官方本地包门禁](../../docs/06-JS音源插件与扩展设计.md#v02-官方本地包加载门禁)。
 
 Worker 加载 [`index.js`](index.js) 的默认导出。下表各媒体方法接收 `(ctx, { assetRef })`，只使用当次调用的授权引用。Host 返回失败时，方法原样转交结构化错误。路径、文件描述符、媒体字节和歌词正文始终留在宿主。
 
@@ -14,6 +14,31 @@ Worker 加载 [`index.js`](index.js) 的默认导出。下表各媒体方法接�
 
 初始化、导入、播放解析和关停可通过 `ctx.logger.info` 上报各自的固定事件名。宿主补齐关联信息，事件只包含白名单字段。
 
+## 独立打包与复验
+
+在仓库根使用 Python 3 和系统 libsodium，无需构建宿主或测试夹具。打包器只接受本目录的官方本地清单字段、稳定版三段版本号和单个入口。相同输入字节和签名生成相同的 ZIP，命令打印整包 SHA-256。测试和外部签名请使用不同的输出目录，每个目录一次只运行一个打包进程。命令失败时停止后续安装，目录内可能保留上次产物。
+
+以下测试包使用公开的固定种子，只供隔离验收。最后三条命令需已构建的生产暂存工具，`build` 指向相应构建目录。
+
+```sh
+out="$(mktemp -d)"
+python3 plugins/local_file/package.py --test --output "$out"
+build=build/round28-offline
+"$build/toneferry_stage_local_provider" "$out/local-provider.toneplugin" \
+  "$(cat "$out/test-public-key.hex")" "$out/stage"
+cmp "$out/local-provider.toneplugin" "$out/stage/distributed/local-provider.zip"
+sha256sum "$out/local-provider.toneplugin" "$out/stage/distributed/local-provider.zip"
+```
+
+外部签名由受信任的可执行程序负责。设置签名程序路径、发布方 ID 和从可信渠道获得的 64 位十六进制公钥后执行以下命令。
+
+```sh
+python3 plugins/local_file/package.py --output "$PWD/build/provider-external" \
+  --signer "$SIGNER" --key-id "$SIGNER_KEY_ID" --public-key "$PINNED_PUBLIC_KEY"
+```
+
+程序通过标准输入读取完整的 `ToneFerry-Plugin-Signature-V1` 二进制消息，向标准输出仅写入 64 字节 Ed25519 原始签名，成功时退出码为零。私钥由外部程序保管。打包器拒绝测试 ID 和内置测试公钥，按给定公钥验签后才写入归档。外部签名接通本身不代表正式信任已获批准。使用预置公钥按上述暂存流程复验，安装时将 `.toneplugin` 的原始字节复制为 `local-provider.zip`，禁止重压缩。
+
 ## 桌面 Alpha
 
 准备可信发布方签名的 ZIP 和预置 Ed25519 公钥（64 个十六进制字符）。在仓库根目录执行以下命令，将播放器与独立音源安装到同一个临时前缀。
@@ -21,7 +46,7 @@ Worker 加载 [`index.js`](index.js) 的默认导出。下表各媒体方法接�
 ```sh
 cmake --preset quickjs -DTONEFERRY_BUILD_DESKTOP=ON \
   -DTONEFERRY_BUILD_FFMPEG_ADAPTER=ON -DTONEFERRY_BUILD_QT_AUDIO_OUTPUT=ON \
-  -DTONEFERRY_LOCAL_PROVIDER_ARCHIVE=/absolute/path/to/local-provider.zip \
+  -DTONEFERRY_LOCAL_PROVIDER_ARCHIVE=/absolute/path/to/local-provider.toneplugin \
   -DTONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY="YOUR_64_HEX_PUBLIC_KEY"
 cmake --build --preset quickjs
 cmake --install build/quickjs --prefix "$PWD/stage" --component ToneFerryDesktop
