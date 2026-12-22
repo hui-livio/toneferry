@@ -2,7 +2,6 @@ module;
 
 #include <QAccessible>
 #include <QApplication>
-#include <QCheckBox>
 #include <QFile>
 #include <QFrame>
 #include <QGraphicsOpacityEffect>
@@ -527,7 +526,7 @@ public:
     /** en: On the UI thread, borrow the window and its widgets until destruction; any visible panel blocks fading.
          * zh_CN: 在界面线程借用窗口及其控件直至析构；任一面板可见时阻止淡出。 */
     StageFade(QWidget& owner, QWidget& slot, QWidget& frame, QWidget& stage, std::array<QWidget*, 3> panels,
-              QCheckBox& reduceMotion);
+              QPushButton& reduceMotion);
 
     ~StageFade() override;
 
@@ -559,7 +558,7 @@ private:
     QWidget&                frame_;
     QWidget&                stage_;
     std::array<QWidget*, 3> panels_;
-    const QCheckBox&        reduceMotion_;
+    const QPushButton&      reduceMotion_;
     QGraphicsOpacityEffect* effect_{new QGraphicsOpacityEffect{&frame_}};
     QPropertyAnimation      fade_{effect_, "opacity"};
     QTimer                  idle_{this};
@@ -570,7 +569,7 @@ private:
 };
 
 StageFade::StageFade(QWidget& owner, QWidget& slot, QWidget& frame, QWidget& stage, std::array<QWidget*, 3> panels,
-                     QCheckBox& reduceMotion)
+                     QPushButton& reduceMotion)
     : QObject{&owner}, owner_{owner}, slot_{slot}, frame_{frame}, stage_{stage}, panels_{panels},
       reduceMotion_{reduceMotion}
 {
@@ -604,7 +603,7 @@ StageFade::StageFade(QWidget& owner, QWidget& slot, QWidget& frame, QWidget& sta
         else
             reveal();
     });
-    connect(&reduceMotion_, &QCheckBox::toggled, this, [this] { activity(); });
+    connect(&reduceMotion_, &QPushButton::toggled, this, [this] { activity(); });
     connect(&fluent::MotionPolicy::instance(), &fluent::MotionPolicy::modeChanged, this, [this] { activity(); });
     connect(qApp, &QApplication::focusChanged, this, [this](QWidget* from, QWidget* to) {
         if (belongs(from) || belongs(to))
@@ -739,7 +738,7 @@ void StageFade::begin_fade()
 }
 
 std::unique_ptr<StageControls> make_stage_controls(QWidget& owner, QWidget& slot, QWidget& frame, QWidget& stage,
-                                                   std::array<QWidget*, 3> panels, QCheckBox& reduceMotion)
+                                                   std::array<QWidget*, 3> panels, QPushButton& reduceMotion)
 {
     return std::make_unique<StageFade>(owner, slot, frame, stage, panels, reduceMotion);
 }

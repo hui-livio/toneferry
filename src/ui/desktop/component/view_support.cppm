@@ -83,9 +83,9 @@ public:
     virtual void set_accessibility_mode(bool enabled) = 0;
 };
 
-/** en: Build after mounting the stage. Destroy before any borrowed panel or control.
-    zh_CN: 挂载舞台后创建，在任何借用面板和控件之前销毁。 */
+/** en: Build after mounting the stage. A checked motion button keeps controls visible. Destroy before borrowed widgets.
+    zh_CN: 挂载舞台后创建，动效按钮选中时保持控制栏可见，在借用控件之前销毁。 */
 [[nodiscard]] std::unique_ptr<StageControls> make_stage_controls(QWidget& owner, QWidget& slot, QWidget& frame,
                                                                  QWidget& stage, std::array<QWidget*, 3> panels,
-                                                                 QCheckBox& reduceMotion);
+                                                                 QPushButton& reduceMotion);
 } /* namespace tone_ferry::ui::desktop::view_detail */

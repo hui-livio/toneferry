@@ -45,9 +45,9 @@ public:
     /** en: The nonmodal lyrics panel, shared with queue and playback controls.
      * zh_CN: 非模态歌词面板，供队列与播放栏借用。 */
     virtual QWidget& lyrics_panel() = 0;
-    /** en: Borrow the reduced-motion editor for appearance synchronization.
-     * zh_CN: 借用减少动效控件以同步外观偏好。 */
-    virtual QCheckBox& reduce_motion() = 0;
+    /** en: Borrow the checkable motion button on the UI thread until stage teardown. Checked means reduced motion.
+     * zh_CN: 在 UI 线程借用动效按钮至舞台销毁。选中表示减少动效。 */
+    virtual QPushButton& reduce_motion() = 0;
     /** en: Mount once after constructing the queue. Both layouts and the borrowed favorite action must outlive this component.
      * zh_CN: 队列构造后挂载一次，两个布局和借用的收藏按钮均须长于组件寿命。 */
     virtual void setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player, QPushButton& favorite) = 0;

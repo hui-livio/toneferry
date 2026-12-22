@@ -39,6 +39,8 @@ if(TARGET toneferry_arch_local_playback_session)
         FILES "${PROJECT_SOURCE_DIR}/design/tokens/toneferry-tokens.json"
               "${PROJECT_SOURCE_DIR}/assets/branding/toneferry-icon-preview.png"
               "${PROJECT_SOURCE_DIR}/assets/playback/fullscreen.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/motion.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/motion_off.svg"
               "${PROJECT_SOURCE_DIR}/assets/playback/muted.svg"
               "${PROJECT_SOURCE_DIR}/assets/playback/next.svg"
               "${PROJECT_SOURCE_DIR}/assets/playback/note.svg"

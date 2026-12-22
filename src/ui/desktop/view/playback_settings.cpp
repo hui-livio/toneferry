@@ -399,7 +399,7 @@ void SettingsView::setup_settings()
                                                  : domain::ReducedMotion::On;
         save_appearance(requested);
     });
-    connect(&host_.reduceStageMotion_, &QCheckBox::clicked, this, [this](bool checked) {
+    connect(&host_.reduceStageMotion_, &QPushButton::clicked, this, [this](bool checked) {
         auto requested{appearance_};
         requested.motion_ = checked ? domain::ReducedMotion::On : domain::ReducedMotion::Off;
         save_appearance(requested);

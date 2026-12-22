@@ -25,7 +25,7 @@ struct SettingsHost
     QComboBox&                                               fontScale_;
     QLabel&                                                  fontScaleStatus_;
     QLabel&                                                  status_;
-    QCheckBox&                                               reduceStageMotion_;
+    QPushButton&                                             reduceStageMotion_;
     std::array<QAction*, 4>&                                 themeActions_;
     std::function<void()>                                    showSettings_;
     std::function<void()>                                    pollIfIdle_;

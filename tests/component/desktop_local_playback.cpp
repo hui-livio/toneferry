@@ -3073,7 +3073,7 @@ TEST_CASE("fullscreen controls fade only when idle and unpinned", "[desktop-full
     auto* back{window->findChild<QPushButton*>(QStringLiteral("closeFullscreenPlayback"))};
     auto* queue{window->findChild<QPushButton*>(QStringLiteral("openPlaybackQueue"))};
     auto* closeQueue{window->findChild<QPushButton*>(QStringLiteral("closeFullscreenQueue"))};
-    auto* reduceMotion{window->findChild<QCheckBox*>(QStringLiteral("fullscreenReduceMotion"))};
+    auto* reduceMotion{window->findChild<fluent::basicinput::Button*>(QStringLiteral("fullscreenReduceMotion"))};
     REQUIRE((frame && idle && stage && expand && back && queue && closeQueue && reduceMotion));
     CHECK_FALSE(idle->isActive());
     expand->setFocus();
@@ -3110,8 +3110,20 @@ TEST_CASE("fullscreen controls fade only when idle and unpinned", "[desktop-full
     CHECK(queue->hasFocus());
     CHECK_FALSE(idle->isActive());
 
+    auto* leave{window->findChild<fluent::basicinput::Button*>("closeFullscreenPlayback")};
+    REQUIRE(leave);
+    for (auto* action : {leave, reduceMotion})
+    {
+        CHECK(action->fluentLayout() == fluent::basicinput::Button::IconOnly);
+        CHECK_FALSE(action->icon().isNull());
+        CHECK_FALSE(action->accessibleName().isEmpty());
+        CHECK_FALSE(action->toolTip().isEmpty());
+    }
     reduceMotion->setFocus();
+    const auto motionIcon{reduceMotion->icon().cacheKey()};
     reduceMotion->setChecked(true);
+    CHECK(reduceMotion->icon().cacheKey() != motionIcon);
+    CHECK(reduceMotion->toolTip() == QStringLiteral("Restore motion"));
     CHECK_FALSE(idle->isActive());
     REQUIRE(QMetaObject::invokeMethod(idle, "timeout"));
     CHECK(frame->isVisible());
@@ -5571,7 +5583,7 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
         CHECK(accessibility->property("isOn").toBool() == restart);
         using Motion = domain::ReducedMotion;
         auto* motion{window->findChild<fluent::basicinput::ToggleSwitch*>(QStringLiteral("settingsAnimations"))};
-        auto* reduce{window->findChild<QCheckBox*>(QStringLiteral("fullscreenReduceMotion"))};
+        auto* reduce{window->findChild<fluent::basicinput::Button*>(QStringLiteral("fullscreenReduceMotion"))};
         REQUIRE(motion);
         REQUIRE(reduce);
         const auto check_motion{[&](Motion expected) {
@@ -6594,7 +6606,7 @@ TEST_CASE("desktop settings apply committed Fluent motion to menus switches and 
         auto* pages{window->findChild<QTabWidget*>("localRoutes")};
         auto* settings{window->findChild<QWidget*>("localSettingsPage")};
         auto* motion{window->findChild<fluent::basicinput::ToggleSwitch*>("settingsAnimations")};
-        auto* reduce{window->findChild<QCheckBox*>("fullscreenReduceMotion")};
+        auto* reduce{window->findChild<fluent::basicinput::Button*>("fullscreenReduceMotion")};
         auto* expand{window->findChild<QPushButton*>("openFullscreenPlayback")};
         auto* back{window->findChild<QPushButton*>("closeFullscreenPlayback")};
         auto* idle{window->findChild<QTimer*>("fullscreenControlsIdle")};
@@ -6913,7 +6925,7 @@ TEST_CASE("desktop settings gate all appearance controls until the shared save s
     auto* menu{window->findChild<QMenu*>("themeMenu")};
     auto* skin{window->findChild<QPushButton*>("desktopTheme")};
     auto* motion{window->findChild<fluent::basicinput::ToggleSwitch*>("settingsAnimations")};
-    auto* stageMotion{window->findChild<QCheckBox*>("fullscreenReduceMotion")};
+    auto* stageMotion{window->findChild<fluent::basicinput::Button*>("fullscreenReduceMotion")};
     auto* follow{window->findChild<QCheckBox*>("settingsFollowSystemMotion")};
     REQUIRE(follow);
     auto* scale{window->findChild<QComboBox*>("settingsFontScale")};
