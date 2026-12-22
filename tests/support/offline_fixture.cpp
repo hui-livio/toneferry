@@ -22,7 +22,7 @@ TEST_CASE("Stage a test-only local provider for isolated offline acceptance")
     fixture::Files            payload{
         {"index.js", std::move(script)}
     };
-    const auto    archive{fixture::archive_bytes(fixture::sign_lyrics_files(key, std::move(payload)))};
+    const auto    archive{fixture::archive_bytes(fixture::sign_search_files(key, std::move(payload)))};
     std::ofstream zip{directory / "test-provider.zip", std::ios::binary};
     zip.write(reinterpret_cast<const char*>(archive.data()), static_cast<std::streamsize>(archive.size()));
     zip.close();

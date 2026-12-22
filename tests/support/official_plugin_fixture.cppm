@@ -58,6 +58,10 @@ Files sign_files(const FixtureKey& key, Files files, FixtureManifest fixture = {
  * zh_CN: 为测试载荷附加本地歌词能力后签名，不改变旧测试包。 */
 Files sign_lyrics_files(const FixtureKey& key, Files files);
 
+/** en: Sign an API 1.1 fixture declaring the official search capability.
+ * zh_CN: 签署声明官方搜索能力的 API 1.1 测试包。 */
+Files sign_search_files(const FixtureKey& key, Files files);
+
 Files signed_files(const FixtureKey& key, FixtureManifest fixture = {});
 
 /**

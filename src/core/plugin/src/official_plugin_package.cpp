@@ -327,9 +327,10 @@ domain::Result<VerifiedOfficialPlugin> verify_official_local_plugin(std::span<co
      * zh_CN: 宿主和 Worker 共用此入口，只接受本地会话能实际分派的能力。 */
     const auto& capabilities{manifest->capabilities_};
     using enum ProviderCapability;
-    if (!std::ranges::contains(capabilities, Playback) ||
+    const bool searchApi{manifest->api_.host_ == "1.1" && manifest->api_.provider_ == "1.1"};
+    if (std::ranges::contains(capabilities, Search) != searchApi || !std::ranges::contains(capabilities, Playback) ||
         !std::ranges::all_of(capabilities, [](ProviderCapability capability) {
-            return capability == ImportLocal || capability == Playback || capability == Lyrics;
+            return capability == ImportLocal || capability == Playback || capability == Lyrics || capability == Search;
         }))
     {
         return reject<VerifiedOfficialPlugin>("plugin.package_official_capabilities_invalid");

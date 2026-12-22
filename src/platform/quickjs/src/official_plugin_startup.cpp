@@ -395,6 +395,10 @@ struct LocalProviderSession::State
         return worker_.stop();
     }
 
+    [[nodiscard]] domain::Result<void>
+    read_page(detail::SessionCommand command, const domain::OperationContext& operation,
+              const std::function<domain::Result<void>(const domain::OperationContext&)>& loader);
+
     template <typename HostCall>
     [[nodiscard]] domain::Result<void> call(detail::SessionCommand command, const WorkerWait& wait, HostCall hostCall);
 };
@@ -631,11 +635,11 @@ domain::Result<void> LocalProviderSession::State::call(detail::SessionCommand co
     bool                  complete{};
     bool                  dispatched{};
     detail::StartupReply  reply{};
-    const std::uint8_t    grant{
-        command == detail::SessionCommand::GetLyrics
-            ? std::uint8_t{0}
-            : static_cast<std::uint8_t>((scope_ ? detail::kStorageRead : 0) | (writer_ ? detail::kStorageWrite : 0))};
-    bool commitUnconfirmed{};
+    const bool readOnly{command == detail::SessionCommand::GetLyrics || command == detail::SessionCommand::Search};
+    const std::uint8_t grant{readOnly ? std::uint8_t{0}
+                                      : static_cast<std::uint8_t>((scope_ ? detail::kStorageRead : 0) |
+                                                                  (writer_ ? detail::kStorageWrite : 0))};
+    bool               commitUnconfirmed{};
     if (send(command) && send(ticket) && send(grant))
     {
         while (receive(event) && wait.active())
@@ -652,9 +656,9 @@ domain::Result<void> LocalProviderSession::State::call(detail::SessionCommand co
                     break;
                 continue;
             }
-            /* en: A lyrics request is read-only even when the signed provider also has storage grants.
-               zh_CN: 即使已签名音源另有存储授权，歌词请求仍是只读。 */
-            if (command == detail::SessionCommand::GetLyrics)
+            /* en: Lyrics and search are read-only even when the signed provider also has storage grants.
+               zh_CN: 即使已签名音源另有存储授权，歌词与搜索请求仍是只读。 */
+            if (readOnly)
                 break;
             if (event == detail::ProviderEvent::StorageApply)
             {
@@ -826,17 +830,35 @@ domain::Result<void>
 LocalProviderSession::get_lyrics(const domain::OperationContext&                                             operation,
                                  const std::function<domain::Result<void>(const domain::OperationContext&)>& loader)
 {
+    return state_->read_page(detail::SessionCommand::GetLyrics, operation, loader);
+}
+
+domain::Result<void>
+LocalProviderSession::search(const domain::OperationContext&                                             operation,
+                             const std::function<domain::Result<void>(const domain::OperationContext&)>& loader)
+{
+    return state_->read_page(detail::SessionCommand::Search, operation, loader);
+}
+
+domain::Result<void> LocalProviderSession::State::read_page(
+    detail::SessionCommand command, const domain::OperationContext& operation,
+    const std::function<domain::Result<void>(const domain::OperationContext&)>& loader)
+{
     auto context{operation};
     context.deadline_ = std::min(context.deadline_, Clock::now() + kLifecycleLimit);
     const WorkerWait wait{
         .operation_ = operation, .deadline_ = context.deadline_, .deadlineKey_ = "plugin.runtime_provider_deadline"};
+    if (command == detail::SessionCommand::Search && operation.account_)
+        return wait.fail(domain::ErrorCode::Forbidden, "local_media.search_scope");
     if (!loader)
-        return wait.fail(domain::ErrorCode::InvalidArgument, "lyrics.reader_missing");
+        return wait.fail(domain::ErrorCode::InvalidArgument, command == detail::SessionCommand::Search
+                                                                 ? "local_media.query_missing"
+                                                                 : "lyrics.reader_missing");
     std::optional<domain::Result<void>> reply;
-    auto                                status{state_->call(detail::SessionCommand::GetLyrics, wait, [&] {
+    auto                                status{call(command, wait, [&] {
         reply.emplace(loader(context));
-        /* en: Treat the Worker as a dispatcher, not a holder of local lyrics. Only a fresh receipt crosses IPC.
-           zh_CN: Worker 仅负责分派，不持有本地歌词；跨进程只传新的回执。 */
+        /* en: Treat the Worker as a dispatcher, keeping lyrics and query pages on the host. Only a fresh receipt crosses IPC.
+           zh_CN: Worker 仅负责分派，不持有本地歌词和查询页；跨进程只传新的回执。 */
         return *reply ? detail::MediaReply{.ok_ = 1, .value_ = make_media_ticket()} : media_error(reply->error());
     })};
     return status ? std::move(*reply) : std::move(status);

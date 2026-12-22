@@ -473,11 +473,13 @@ struct MediaCall
 {
     constexpr auto kFailure{"plugin.runtime_provider_call_failed"};
     const bool     importing{command == SessionCommand::ImportLocal};
-    const bool     lyrics{command == SessionCommand::GetLyrics};
+    const bool     searching{command == SessionCommand::Search};
+    const bool     receipt{searching || command == SessionCommand::GetLyrics};
     const JsValue  method{context, JS_GetPropertyStr(context, provider,
-                                                     importing ? "importLocal"
-                                                     : lyrics  ? "getLyrics"
-                                                               : "resolvePlayback")};
+                                                     importing   ? "importLocal"
+                                                     : searching ? "search"
+                                                     : receipt   ? "getLyrics"
+                                                                 : "resolvePlayback")};
     if (auto status{check_step(method.get(), startup, kFailure)}; !status)
     {
         return status;
@@ -489,14 +491,14 @@ struct MediaCall
 
     const CallLog log{context, startup,
                       importing ? LogEvent::Imported
-                      : lyrics  ? LogEvent::None
+                      : receipt ? LogEvent::None
                                 : LogEvent::PlaybackResolved,
                       event};
     const JsValue handle{context, JS_NewStringLen(context, ticket.data(), ticket.size())};
     const JsValue request{context, JS_NewObjectProto(context, JS_NULL)};
     const JsValue argument{context, JS_NewObjectProto(context, JS_NULL)};
     const JsValue media{context, JS_NewObjectProto(context, JS_NULL)};
-    const auto    name{importing ? "describe" : lyrics ? "getLyrics" : "createPlaybackRef"};
+    const auto    name{importing ? "describe" : searching ? "query" : receipt ? "getLyrics" : "createPlaybackRef"};
     auto          data{handle.get()};
     const JsValue callback{context, JS_IsException(data)
                                         ? JS_EXCEPTION
@@ -521,8 +523,8 @@ struct MediaCall
     }
     if (JS_IsException(callback.get()) || JS_IsException(request.get()) || JS_IsException(argument.get()) ||
         JS_IsException(media.get()) || !log.attach(context, argument.get()) ||
-        JS_DefinePropertyValueStr(context, request.get(), "assetRef", JS_DupValue(context, data), JS_PROP_ENUMERABLE) <
-            0 ||
+        JS_DefinePropertyValueStr(context, request.get(), searching ? "queryRef" : "assetRef",
+                                  JS_DupValue(context, data), JS_PROP_ENUMERABLE) < 0 ||
         JS_DefinePropertyValueStr(context, media.get(), name, JS_DupValue(context, callback.get()),
                                   JS_PROP_ENUMERABLE) < 0 ||
         JS_DefinePropertyValueStr(context, argument.get(), "localMedia", JS_DupValue(context, media.get()),
@@ -573,12 +575,12 @@ struct MediaCall
         {
             const JsValue ok{context, JS_GetPropertyStr(context, result.get(), "ok")};
             const JsValue value{context, JS_GetPropertyStr(context, result.get(), "value")};
-            if (JS_IsBool(ok.get()) && JS_ToBool(context, ok.get()) == 1 && lyrics)
+            if (JS_IsBool(ok.get()) && JS_ToBool(context, ok.get()) == 1 && receipt)
             {
                 valid =
                     MediaCall::matches(context, value.get(), {call.reply_.value_.data(), call.reply_.value_.size()});
             }
-            else if (JS_IsBool(ok.get()) && JS_ToBool(context, ok.get()) == 1 && JS_IsObject(value.get()))
+            else if (!receipt && JS_IsBool(ok.get()) && JS_ToBool(context, ok.get()) == 1 && JS_IsObject(value.get()))
             {
                 const JsValue id{context,
                                  JS_GetPropertyStr(context, value.get(), importing ? "stableId" : "playbackRef")};

@@ -559,3 +559,40 @@ TEST_CASE("official package gate enforces container limits", "[plugin][package]"
     }
 }
 }  // namespace
+
+TEST_CASE("B3 search requires an exact Host and Provider API pair", "[plugin][package][local-search]")
+{
+    const FixtureKey key{1};
+    std::string      raw{kSearchManifest};
+    bool             supported{};
+    SECTION("official search pair")
+    {
+        supported = true;
+    }
+    SECTION("legacy host")
+    {
+        raw.replace(raw.find(R"("host":"1.1")"), 12, R"("host":"1.0")");
+    }
+    SECTION("legacy provider")
+    {
+        raw.replace(raw.find(R"("provider":"1.1")"), 16, R"("provider":"1.0")");
+    }
+    SECTION("declared version without search")
+    {
+        raw.erase(raw.find(R"(,"search")"), 9);
+    }
+    const auto canonical{plugin::canonical_manifest_json(raw)};
+    REQUIRE(canonical);
+    const auto verified{
+        plugin::verify_official_local_plugin(archive_bytes(signed_files(key, {raw, *canonical})), key.publicKey_)};
+    if (supported)
+    {
+        REQUIRE(verified);
+        REQUIRE(plugin::prepare_official_local_plugin(*verified, "0.18.0"));
+    }
+    else
+    {
+        REQUIRE_FALSE(verified);
+        CHECK(verified.error().messageKey_ == "plugin.package_official_capabilities_invalid");
+    }
+}

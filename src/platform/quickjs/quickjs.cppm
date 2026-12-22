@@ -107,6 +107,15 @@ public:
     get_lyrics(const core::domain::OperationContext&                                                   operation,
                const std::function<core::domain::Result<void>(const core::domain::OperationContext&)>& loader);
 
+    /** en: On the serialized Plugin domain, dispatch search for a host-bound query page. Borrow the loader
+     * for at most one synchronous call with the effective deadline. Publish its page only after success.
+     * Legacy packages return Unsupported without invoking it. Exceptions close the channel and propagate.
+     * zh_CN: 在串行 Plugin 域为宿主绑定的一页查询分派搜索。同步借用读取器，按实际截止时间最多调用一次。
+     * 仅在成功后发布该页。旧包返回 Unsupported 且不调用读取器。异常会关闭通道并向上传递。 */
+    [[nodiscard]] core::domain::Result<void>
+    search(const core::domain::OperationContext&                                                   operation,
+           const std::function<core::domain::Result<void>(const core::domain::OperationContext&)>& loader);
+
     /** en: On Plugin, report whether the local channel is still open after a call. This does not probe the
      * Worker or promise that another call will succeed.
      * zh_CN: 在 Plugin 域查询调用结束后本地通道是否仍打开。不探测 Worker，也不保证下次调用成功。 */

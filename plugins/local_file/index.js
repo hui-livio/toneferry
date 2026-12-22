@@ -32,6 +32,11 @@ export default {
     return ctx.localMedia.getLyrics(assetRef);
   },
 
+  /** The host binds one page to this operation and keeps the results until the receipt returns. */
+  async search(ctx, { queryRef }) {
+    return ctx.localMedia.query(queryRef);
+  },
+
   dispose(ctx) {
     ctx.logger?.info("provider.disposed");
   },

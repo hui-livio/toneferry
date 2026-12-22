@@ -110,6 +110,13 @@ Files sign_lyrics_files(const FixtureKey& key, Files files)
     return sign_files(key, std::move(files), {kLyricsManifest, *canonical});
 }
 
+Files sign_search_files(const FixtureKey& key, Files files)
+{
+    const auto canonical{plugin::canonical_manifest_json(kSearchManifest)};
+    REQUIRE(canonical);
+    return sign_files(key, std::move(files), {kSearchManifest, *canonical});
+}
+
 Files signed_files(const FixtureKey& key, FixtureManifest fixture)
 {
     return sign_files(key,
