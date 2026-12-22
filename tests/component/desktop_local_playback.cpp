@@ -3750,6 +3750,15 @@ TEST_CASE("desktop edits the ordered queue, advances at EOF and switches silentl
                   .contains(QStringLiteral("could not be saved")));
         CHECK(volume->value() == 25);
         CHECK(device.gain_ == 0.25F);
+        /* en: RAL-DB-02 must replay the committed item at its saved gain, even on the first output start.
+           zh_CN: RAL-DB-02 须按已提交模式重播原项，从输出启动时就使用已保存的增益。 */
+        CHECK(device.startGain_ == 0.25F);
+        CHECK(view.queue_.playbackItem_ == order[0].id_);
+        CHECK(view.options_.repeat_ == domain::RepeatMode::One);
+        const auto committed{"SELECT 1 FROM queue_state WHERE queue_id='local' AND volume=0.25 AND muted=0 "
+                             "AND repeat_mode='one' AND current_item_id='" +
+                             order[0].id_.value().to_string() + "'"};
+        CHECK(has_queue_row(db.get(), committed.c_str()));
         REQUIRE(sqlite3_exec(db.get(), "DROP TRIGGER reject_gain", nullptr, nullptr, nullptr) == SQLITE_OK);
         next->click();
         REQUIRE(wait_for([&] {
