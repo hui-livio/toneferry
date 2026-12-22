@@ -914,16 +914,11 @@ TEST_CASE("RAL-DEC-02/03 desktop opens a real FLAC and recovers in the same sess
     REQUIRE(shell.shutdown());
 }
 
-TEST_CASE("RAL-ERR-01 faulty FLAC leaves the desktop able to replay B", "[.][ral-err-01]")
+void check_flac_recovery(const std::filesystem::path& input, const std::filesystem::path& recovery,
+                         std::size_t expectedFrames, std::string_view failureKey = {}, bool truncated = false)
 {
     using enum arch::LocalPlaybackState;
-    const std::filesystem::path root{qgetenv("TONEFERRY_RAL_DATASET").toStdString()};
-    REQUIRE_FALSE(root.empty());
-    const auto        recovery{root / "audio/flac/samplelib-6s.flac"};
-    const std::string name{GENERATE("03 - wrong bit depth.flac", "06 - missing streaminfo metadata block.flac",
-                                    "10 - invalid vorbis comment metadata block.flac")};
-    CAPTURE(name);
-    const auto input{root / "edge_cases/faulty" / name};
+    CAPTURE(input);
     REQUIRE(std::filesystem::is_regular_file(input));
     const QTemporaryDir profile;
     REQUIRE(profile.isValid());
@@ -954,6 +949,8 @@ TEST_CASE("RAL-ERR-01 faulty FLAC leaves the desktop able to replay B", "[.][ral
     const auto finish = [&](const std::filesystem::path& path, std::size_t mediaFrames) {
         const auto before{device.frames_.load()};
         const auto total{mediaFrames + 48000};
+        const auto starts{device.starts_.load()};
+        const auto stops{device.stops_.load()};
         REQUIRE(shell.open_files({path}));
         REQUIRE(wait_for([&] { return state.state_ == Playing && device.frames_ >= before + total; }));
         REQUIRE(device.frames_ == before + total);
@@ -962,12 +959,14 @@ TEST_CASE("RAL-ERR-01 faulty FLAC leaves the desktop able to replay B", "[.][ral
         device.consume_ = total;
         REQUIRE(wait_for([&] { return state.state_ == Finished; }));
         CHECK_FALSE(state.error_);
+        CHECK(device.starts_ == starts + 1);
+        CHECK(device.stops_ == stops + 1);
     };
-    if (name.starts_with("10"))
+    if (expectedFrames)
     {
-        finish(input, 238558);
+        finish(input, expectedFrames);
         REQUIRE(session.queue().size() == 2);
-        CHECK(session.queue().back().title_ == name);
+        CHECK(session.queue().back().title_ == input.filename().string());
     }
     else
     {
@@ -975,12 +974,62 @@ TEST_CASE("RAL-ERR-01 faulty FLAC leaves the desktop able to replay B", "[.][ral
         REQUIRE(shell.open_files({input}));
         REQUIRE(wait_for([&] { return state.state_ == Failed; }));
         CHECK(state.error_ == domain::ErrorCode::DecodeFailed);
-        CHECK(state.messageKey_ == (name.starts_with("03") ? "audio.flac_decode_failed" : "audio.flac_open_failed"));
-        CHECK(device.frames_ == before);
-        CHECK(session.queue() == original);
+        CHECK(state.messageKey_ == failureKey);
+        CHECK_FALSE(session.media_snapshot().playback_.atConfirmedEnd_);
+        if (truncated)
+            CHECK(device.frames_ > before);
+        else
+        {
+            CHECK(device.frames_ == before);
+            CHECK(session.queue() == original);
+        }
     }
     finish(recovery, 306783);
     REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("RAL-ERR-01 faulty FLAC leaves the desktop able to replay B", "[.][ral-err-01]")
+{
+    const std::filesystem::path root{qgetenv("TONEFERRY_RAL_DATASET").toStdString()};
+    REQUIRE_FALSE(root.empty());
+    const auto        recovery{root / "audio/flac/samplelib-6s.flac"};
+    const std::string name{GENERATE("03 - wrong bit depth.flac", "06 - missing streaminfo metadata block.flac",
+                                    "10 - invalid vorbis comment metadata block.flac")};
+    CAPTURE(name);
+    const auto input{root / "edge_cases/faulty" / name};
+    if (name.starts_with("10"))
+        check_flac_recovery(input, recovery, 238558);
+    else
+        check_flac_recovery(input, recovery, 0,
+                            name.starts_with("03") ? "audio.flac_decode_failed" : "audio.flac_open_failed");
+}
+
+TEST_CASE("RAL-ERR-02 desktop recovers from invalid and very short inputs", "[.][ral-err-02]")
+{
+    const std::filesystem::path root{qgetenv("TONEFERRY_RAL_DATASET").toStdString()};
+    REQUIRE_FALSE(root.empty());
+    const auto          base{root / "audio/flac"};
+    const auto          recovery{base / "samplelib-6s.flac"};
+    const QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const auto input{std::filesystem::path{temporary.path().toStdString()} / "input.flac"};
+    SECTION("empty or disguised")
+    {
+        const bool empty{GENERATE(true, false)};
+        CAPTURE(empty);
+        std::ofstream{input, std::ios::binary} << (empty ? "" : "plain text");
+        check_flac_recovery(input, recovery, 0, "audio.flac_incomplete");
+    }
+    SECTION("truncated G")
+    {
+        REQUIRE(std::filesystem::copy_file(base / "filesamples-sample1.flac", input));
+        std::filesystem::resize_file(input, 128 * 1024);
+        check_flac_recovery(input, recovery, 0, "audio.flac_decode_failed", true);
+    }
+    SECTION("ten milliseconds")
+    {
+        check_flac_recovery(std::filesystem::path{TONE_FERRY_SEEK_FIXTURES} / "ten_ms.flac", recovery, 480);
+    }
 }
 
 TEST_CASE("RAL-PLAY-02 exact endpoint finishes play and permits a paused rewind")
