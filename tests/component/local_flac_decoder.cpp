@@ -6,6 +6,7 @@
 #endif
 
 import std;
+import ToneFerry.Core.Application;
 import ToneFerry.Core.Audio;
 import ToneFerry.Core.Domain;
 import ToneFerry.Platform.FFmpeg.LocalFlacDecoder;
@@ -677,3 +678,71 @@ TEST_CASE("local FLAC rechecks operation after waiting for output control", "[au
 }
 
 } /* namespace */
+
+TEST_CASE("RAL-RACE-01 queue navigation cancels decoded FLAC before the first write", "[audio][ffmpeg]")
+{
+    namespace app = tone_ferry::core::application;
+    app::PlayerService player{[] { return domain::SteadyTimePoint::clock::now(); }};
+    const auto         makeItem{[] {
+        return app::PlaybackItem{
+            domain::QueueItemId{domain::Uuid::random_v4()},
+            domain::TrackId{domain::Uuid::random_v4()},
+            1800,
+            app::PlaybackSource{domain::SourceId{domain::Uuid::random_v4()}, true}
+        };
+    }};
+    const auto         first{makeItem()};
+    const auto         second{makeItem()};
+    player.set_queue({
+        {first,  false},
+        {second, false}
+    });
+    REQUIRE(player.handle(app::LoadCommand{first, true}));
+    const auto old{player.event_context()};
+    REQUIRE(player.handle(app::BufferingStarted{old}));
+    std::ifstream file{TONE_FERRY_LOCAL_MEDIA_SAMPLE, std::ios::binary};
+    REQUIRE(file.is_open());
+    const std::vector<char>     encoded{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
+    const auto                  bytes{std::as_bytes(std::span{encoded})};
+    audio::test::MockByteStream stream{
+        std::vector<std::byte>{bytes.begin(), bytes.end()}
+    };
+    constexpr audio::PcmFormat   kFormat{.sampleRate_ = 48000};
+    audio::test::MockAudioOutput output{200000, {}};
+    REQUIRE(output.open({}, kFormat));
+    REQUIRE(output.start());
+    const domain::OperationContext context{.operationId_ = domain::OperationId{domain::Uuid::random_v4()},
+                                           .deadline_ = domain::SteadyTimePoint::clock::now() + std::chrono::seconds{2},
+                                           .cancellation_ = old.cancellation_.child(),
+                                           .retryBudget_{}};
+    const bool                     beforeWrite{GENERATE(false, true)};
+    CAPTURE(beforeWrite);
+    unsigned    starts{};
+    bool        switched{};
+    std::size_t bytesAtSwitch{};
+    /* en: Use the output gate and first accepted write to order Next without timing assumptions.
+       zh_CN: 通过输出检查点和首次接收写入控制切歌顺序，避免依赖运行时长。 */
+    const auto advance{[&] {
+        bytesAtSwitch = output.captured_bytes().size();
+        switched      = player.handle(app::NextCommand{}).has_value();
+    }};
+    const auto result{submit_local_flac(
+        stream, output, kFormat, context,
+        [&] {
+            ++starts;
+            if (!beforeWrite)
+                advance();
+        },
+        [&]() -> audio::Status {
+            if (beforeWrite && !switched)
+                advance();
+            return {};
+        })};
+    REQUIRE(switched);
+    REQUIRE_FALSE(result);
+    CHECK(result.error().code_ == domain::ErrorCode::Cancelled);
+    CHECK(player.snapshot().currentItem_ == second.queueItem_);
+    CHECK(starts == (beforeWrite ? 0U : 1U));
+    CHECK(output.captured_bytes().empty() == beforeWrite);
+    CHECK(output.captured_bytes().size() == bytesAtSwitch);
+}

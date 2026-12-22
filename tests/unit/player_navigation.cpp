@@ -3007,3 +3007,73 @@ TEST_CASE("AUDIO-11 zero volume and mute are independent and unmute restores onl
         CHECK(rejected.error().code_ == domain::ErrorCode::InvalidArgument);
     }
 }
+
+TEST_CASE_METHOD(NavigationFixture, "RAL-RACE-01 first frame respects queue selection",
+                 "[application][navigation][queue]")
+{
+    const bool late{GENERATE(false, true)};
+    CAPTURE(late);
+    const app::PlaybackItem first{
+        item_, track_, 90000, app::PlaybackSource{a_, true}
+    };
+    const app::PlaybackItem second{
+        domain::QueueItemId{domain::Uuid::random_v4()},
+        domain::TrackId{domain::Uuid::random_v4()},
+        90000,
+        app::PlaybackSource{b_, true}
+    };
+    player_.set_queue({
+        {first,  false},
+        {second, false}
+    });
+    apply(app::LoadCommand{first, true});
+    const auto old{player_.event_context()};
+    apply(app::BufferingStarted{old});
+    const app::PlaybackStarted frame{
+        old, time_.now(), 0, app::PlaybackSource{a_, true}
+    };
+    if (!late)
+        REQUIRE(apply(frame).state_ == app::PlaybackState::Playing);
+    const auto selected{apply(app::NextCommand{})};
+    REQUIRE(selected.currentItem_ == second.queueItem_);
+    REQUIRE(selected.generation_ > old.generation_);
+    REQUIRE(old.cancellation_.is_cancelled());
+    if (late)
+        CHECK(apply(frame).revision_ == selected.revision_);
+    const auto current{player_.event_context()};
+    apply(app::BufferingStarted{current});
+    const auto playing{
+        apply(app::PlaybackStarted{current, time_.now(), 0, app::PlaybackSource{b_, true}}
+        )
+    };
+    CHECK(playing.currentItem_ == second.queueItem_);
+    CHECK(playing.state_ == app::PlaybackState::Playing);
+}
+
+TEST_CASE_METHOD(NavigationFixture, "RAL-RACE-03 the latest accepted seek owns the landing",
+                 "[application][navigation]")
+{
+    open(180000);
+    const auto order{GENERATE(0, 1, 2)};
+    CAPTURE(order);
+    const app::PlaybackSource source{a_, true};
+    REQUIRE(apply(app::SeekCommand{10000, item_}).state_ == app::PlaybackState::Seeking);
+    const auto old{player_.event_context()};
+    apply(app::BufferingStarted{old});
+    const app::PlaybackStarted landing{old, time_.now(), 10000, source, app::SeekLanding{10000}};
+    if (order == 0)
+        REQUIRE(apply(landing).state_ == app::PlaybackState::Playing);
+    const auto next{apply(app::SeekCommand{60000, item_})};
+    REQUIRE(next.state_ == app::PlaybackState::Seeking);
+    REQUIRE(next.positionMs_ == 60000);
+    REQUIRE(next.generation_ > old.generation_);
+    if (order == 1)
+        CHECK(apply(landing).revision_ == next.revision_);
+    apply(app::BufferingStarted{player_.event_context()});
+    const auto landed{
+        apply(app::PlaybackStarted{player_.event_context(), time_.now(), 60000, source, app::SeekLanding{60000}})};
+    REQUIRE(landed.state_ == app::PlaybackState::Playing);
+    if (order == 2)
+        CHECK(apply(landing).revision_ == landed.revision_);
+    CHECK(player_.snapshot().positionMs_ == 60000);
+}

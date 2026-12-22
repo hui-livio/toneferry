@@ -593,3 +593,43 @@ TEST_CASE("desktop search keeps stable identities across library receipts and qu
     CHECK_FALSE(search.resolve(favoriteKey, rows));
     CHECK_FALSE(search.resolve(recentKey, rows));
 }
+
+TEST_CASE("RAL-RACE-02 switching tracks clears lyrics and rejects late highlights", "[desktop-playback-vm]")
+{
+    RecordingLyricsTransport service;
+    ui::PlaybackViewModel    vm{service};
+    const auto               selectTrack{[&] {
+        const arch::LocalLyricsSelection track{domain::QueueItemId{domain::Uuid::random_v4()},
+                                               domain::TrackId{domain::Uuid::random_v4()},
+                                               domain::SourceId{domain::Uuid::random_v4()}};
+        arch::LocalPlaybackSnapshot      snapshot{
+            .state_ = Playing, .positionMs_ = 800, .durationMs_ = 1800, .lyricsSelection_ = track};
+        snapshot.queue_.playbackItem_ = track.item_;
+        vm.apply(snapshot, Enabled);
+        REQUIRE(vm.request_lyrics() == ui::LyricsSubmission::Admitted);
+        return track;
+    }};
+    const auto               first{selectTrack()};
+    REQUIRE(service.reads_.size() == 1);
+    auto timeline{tone_ferry::core::application::LyricsTimeline::parse("[00:00.500]first")};
+    REQUIRE(timeline);
+    arch::LocalLyricsDocument document{first.item_, first.track_, first.source_, std::move(*timeline), 0};
+    const auto&               lyrics{vm.state().lyrics_};
+    SECTION("C completes before F")
+    {
+        std::move(service.reads_[0])(std::move(document));
+        REQUIRE(lyrics.document_);
+        REQUIRE(lyrics.currentLine_ == 0);
+        selectTrack();
+    }
+    SECTION("C completes while F is loading")
+    {
+        selectTrack();
+        const auto revision{lyrics.revision_};
+        std::move(service.reads_[0])(std::move(document));
+        CHECK(lyrics.revision_ == revision);
+    }
+    CHECK(lyrics.phase_ == ui::LyricsPhase::Loading);
+    CHECK_FALSE(lyrics.document_);
+    CHECK_FALSE(lyrics.currentLine_);
+}
