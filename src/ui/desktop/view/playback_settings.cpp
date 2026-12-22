@@ -673,8 +673,10 @@ void SettingsView::refresh_device_settings()
     /* en: Only the device page receives the backend name. Publish the same bounded status to the
        output button and the summary, even while diagnostics is hidden.
        zh_CN: 后端名称只在设备页显示。即使诊断页隐藏，输出按钮与摘要也要同步更新同一条限定状态。 */
-    const auto name{output && !output->deviceName_.empty() ? QString::fromUtf8(output->deviceName_)
-                                                           : text("Device name not reported")};
+    /* en: WSLg can route audio without exposing a device name. Keep this label out of route selection.
+     * zh_CN: WSLg 可在未报告设备名时输出音频。此名称仅供显示，不参与路由选择。 */
+    const auto reported{output ? QString::fromUtf8(output->deviceName_) : QString{}};
+    const auto name{reported.trimmed().isEmpty() ? QStringLiteral("default") : reported};
     QString    title;
     QString    details;
     QString    summary;
@@ -682,7 +684,7 @@ void SettingsView::refresh_device_settings()
     switch (SettingsViewModel::output_state(startupSucceeded_, error, output))
     {
     case NotOpened:
-        title   = text("No output has been opened");
+        title   = name;
         details = text("The device is selected when the audio session starts.");
         summary = text("Audio output: Not opened");
         break;
@@ -694,8 +696,9 @@ void SettingsView::refresh_device_settings()
         summary = text("Audio output: Opened");
         break;
     case StartupFailed:
-        title   = text("Could not open the default output");
-        details = text("Connect an audio device, set it as the system default, then restart ToneFerry.");
+        title   = name;
+        details = text("Could not open the default output") + QLatin1Char('\n') +
+                  text("Check the system default output and restart ToneFerry.");
         summary = text("Audio output: Unavailable at startup");
         break;
     case Interrupted:

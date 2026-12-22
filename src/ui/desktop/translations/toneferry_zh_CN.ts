@@ -877,14 +877,6 @@
         <translation>本地存储：尚未检查</translation>
     </message>
     <message>
-        <source>Device name not reported</source>
-        <translation>设备未提供名称</translation>
-    </message>
-    <message>
-        <source>No output has been opened</source>
-        <translation>尚未打开输出设备</translation>
-    </message>
-    <message>
         <source>The device is selected when the audio session starts.</source>
         <translation>音频会话启动时会选择输出设备。</translation>
     </message>
@@ -907,10 +899,6 @@
     <message>
         <source>Could not open the default output</source>
         <translation>无法打开默认输出设备</translation>
-    </message>
-    <message>
-        <source>Connect an audio device, set it as the system default, then restart ToneFerry.</source>
-        <translation>请连接音频设备，将其设为系统默认输出设备，然后重启 ToneFerry。</translation>
     </message>
     <message>
         <source>Last output: %1</source>

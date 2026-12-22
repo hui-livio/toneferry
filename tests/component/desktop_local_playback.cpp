@@ -8320,13 +8320,22 @@ TEST_CASE("desktop settings categories expose keyboard focus and accessible sele
 TEST_CASE("desktop output settings distinguish startup failure, interrupted playback and closed output",
           "[desktop-settings][desktop-startup-ux]")
 {
-    const bool noDevice{GENERATE(false, true)};
-    CAPTURE(noDevice);
+    enum class Route
+    {
+        Named,
+        Unnamed,
+        Missing
+    };
+    const auto route{GENERATE(Route::Named, Route::Unnamed, Route::Missing)};
+    const bool noDevice{route == Route::Missing};
+    const auto label{route == Route::Named ? QStringLiteral("<Private headphones>") : QStringLiteral("default")};
+    CAPTURE(label.toStdString(), noDevice);
     const QTemporaryDir directory;
     REQUIRE(directory.isValid());
     const fixture::FixtureKey key{1};
     auto                      output{std::make_unique<RecordingOutput>()};
-    output->deviceName_ = "<Private headphones>";
+    if (route == Route::Named)
+        output->deviceName_ = "<Private headphones>";
     auto*                                recording{output.get()};
     std::unique_ptr<audio::IAudioOutput> device;
     if (noDevice)
@@ -8418,7 +8427,8 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
     {
         REQUIRE(started.error().code_ == domain::ErrorCode::AudioDeviceUnavailable);
         CHECK_FALSE(sample->isEnabled());
-        CHECK(name->text() == QStringLiteral("Could not open the default output"));
+        CHECK(name->text() == QStringLiteral("default"));
+        CHECK(details->text().contains(QStringLiteral("Could not open the default output")));
         CHECK(details->text().contains(QStringLiteral("restart ToneFerry")));
         CHECK_FALSE(guidance->isVisible());
         checkSummary(QStringLiteral("Audio output: Unavailable at startup"));
@@ -8426,7 +8436,7 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
     }
 
     REQUIRE(name->textFormat() == Qt::PlainText);
-    CHECK(name->text() == QStringLiteral("Opened output: <Private headphones>"));
+    CHECK(name->text() == QStringLiteral("Opened output: %1").arg(label));
     CHECK(details->text().contains(QStringLiteral("Hz")));
     checkSummary(QStringLiteral("Audio output: Opened"));
     /* en: Warning and output SVGs share a slot. Verify the icon changes without moving its neighbors.
@@ -8444,7 +8454,7 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
     }));
     checkSummary(QStringLiteral("Audio output: Interrupted"));
     devices->click();
-    CHECK(name->text() == QStringLiteral("Last output: <Private headphones>"));
+    CHECK(name->text() == QStringLiteral("Last output: %1").arg(label));
     CHECK(details->text().contains(QStringLiteral("interrupted")));
     CHECK(guidance->text().contains(QStringLiteral("Restart ToneFerry")));
     CHECK_FALSE(details->text().contains(QStringLiteral("Hz")));
@@ -8501,7 +8511,7 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
         return recording->frames_ > 0 && devices->minimumSizeHint().width() == deviceWidth &&
                devices->icon().cacheKey() != warningIcon;
     }));
-    CHECK(name->text() == QStringLiteral("Opened output: <Private headphones>"));
+    CHECK(name->text() == QStringLiteral("Opened output: %1").arg(label));
     CHECK(details->text().contains(QStringLiteral("Hz")));
     checkSummary(QStringLiteral("Audio output: Opened"));
     const auto recoveredIcon{devices->icon().cacheKey()};
