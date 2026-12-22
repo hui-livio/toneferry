@@ -1,6 +1,5 @@
 module;
 
-#include <QAccessible>
 #include <QApplication>
 #if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
 #include <QAccessibilityHints>
@@ -118,7 +117,6 @@ private:
     void set_enabled(bool enabled);
     void show_time(int positionMs);
     void park_focus();
-    void show_status(const QString& message);
     void show_restored(std::uint32_t positionMs);
 
     arch::LocalPlaybackSession&                session_;
@@ -211,9 +209,14 @@ LocalPlaybackView::LocalPlaybackView(arch::LocalPlaybackSession& session, LocalP
     bind_picker();
     connect(&resumeSaved_, &QPushButton::clicked, &bindings_, [this] { transport_->begin_restored(true); });
     connect(&stop_, &QPushButton::clicked, &bindings_, [this] { batches_.clear(); });
-    connect(&toggle_, &QPushButton::clicked, &bindings_, [this] { batches_.clear(); });
+    connect(&toggle_, &QPushButton::clicked, &bindings_, [this] {
+        batches_.clear();
+        routes_->clear_search();
+    });
     connect(&pump_, &QTimer::timeout, &bindings_, [this] {
         transport_->on_tick();
+        if (!closing_ && routes_->search_pending() && !pump_.isActive())
+            pump_.start(10);
         if (!batches_.waiting() || closing_)
             return;
         auto batch{batches_.take(playback_.state().snapshot_,
@@ -318,7 +321,7 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
        a missing peer when the first tab becomes current.
        zh_CN: 激活路由和信号前先创建全部端点，确保首个页签成为当前页时回调能找到关联组件。 */
     auto submit{[this](app::Status result) { queue_->submit_queue(std::move(result)); }};
-    auto status{[this](const QString& message) { show_status(message); }};
+    auto status{[this](const QString& message) { announce_status(status_, message); }};
     auto arrange{[this] { bar_->arrange_player_columns(); }};
     auto poll{[this] { static_cast<void>(poll_snapshot()); }};
     auto refreshSearch{[this] { routes_->refresh_search(); }};
@@ -328,6 +331,8 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
         .pages_        = pages_,
         .homePage_     = homePage_,
         .appearance_   = appearance_,
+        .session_      = session_,
+        .wakeSearch_   = [this] { media_command_accepted(false); },
         .searchVM_     = searchVM_,
         .queueVM_      = queueVM_,
         .submitQueue_  = submit,
@@ -603,13 +608,13 @@ void LocalPlaybackView::bind_picker()
                 lyrics.emplace(QFile::encodeName(path).constData());
             else
             {
-                show_status(text("Select one FLAC file and, optionally, its matching .lrc file."));
+                announce_status(status_, text("Select one FLAC file and, optionally, its matching .lrc file."));
                 return;
             }
         }
         if (audio.isEmpty())
         {
-            show_status(text("Select one FLAC file and, optionally, its matching .lrc file."));
+            announce_status(status_, text("Select one FLAC file and, optionally, its matching .lrc file."));
             return;
         }
         const auto file{std::filesystem::path{QFile::encodeName(audio).constData()}};
@@ -619,7 +624,7 @@ void LocalPlaybackView::bind_picker()
             expected.replace_extension(".lrc");
             if (*lyrics != expected)
             {
-                show_status(text("The .lrc file must share the FLAC file's name and folder."));
+                announce_status(status_, text("The .lrc file must share the FLAC file's name and folder."));
                 return;
             }
         }
@@ -718,13 +723,6 @@ void LocalPlaybackView::park_focus()
     status_.setFocus();
 }
 
-void LocalPlaybackView::show_status(const QString& message)
-{
-    status_.setText(message);
-    QAccessibleAnnouncementEvent announcement{&status_, message};
-    QAccessible::updateAccessibility(&announcement);
-}
-
 void LocalPlaybackView::show_restored(std::uint32_t positionMs)
 {
     const auto id{playback_.state().snapshot_.queue_.playbackItem_};
@@ -734,7 +732,7 @@ void LocalPlaybackView::show_restored(std::uint32_t positionMs)
     time_.setText(positionMs ? playback_time(positionMs) : QString{});
     transport_->show_primary();
     resumeSaved_.setVisible(positionMs != 0);
-    show_status(text("Paused"));
+    announce_status(status_, text("Paused"));
 }
 
 app::Status LocalPlaybackView::open_files(std::vector<std::filesystem::path> files)
@@ -843,6 +841,7 @@ app::Status LocalPlaybackView::shutdown()
     batches_.clear();
     stageControls_->set_active(false);
     settings_->stop();
+    routes_->clear_search();
     library_->shutdown();
     stage_->shutdown();
     fontScale_.setEnabled(false);
