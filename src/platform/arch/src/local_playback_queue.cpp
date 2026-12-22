@@ -356,22 +356,8 @@ app::Status LocalPlaybackSession::Impl::favorite_command(domain::TrackId track, 
                                  : data::LocalQueueInsertMode::AppendFavorite);
                     },
                     [this, item, play, reselect, generation, epoch](const data::LocalQueueSnapshot& committed) {
-                        if (!play || reselect || closing_)
-                            return;
-                        const auto now     = player_.snapshot();
-                        const bool stopped = now.state_ == app::PlaybackState::Stopped && now.userInitiated_ &&
-                                             now.generation_ != generation;
-                        const bool allow   = epoch == sourceEpoch_ &&
-                                             local_source_state() == app::PluginViewState::Enabled && !stopError_ &&
-                                             !stopped;
-                        const auto row{std::ranges::find(committed.items_, item.id_, &data::LocalQueueItem::id_)};
-                        if (row == committed.items_.end())
-                            return;
-                        auto loaded{player_.handle(app::LoadCommand{playback_item(*row), allow})};
-                        if (!loaded)
-                            queueError_ = loaded.error().error_;
-                        else
-                            handoff_queued(&*row);
+                        if (play && !reselect)
+                            play_inserted(committed, item.id_, generation, epoch);
                     });
                 if (!inserted)
                     queueError_ = std::move(inserted.error());
@@ -383,6 +369,28 @@ app::Status LocalPlaybackSession::Impl::favorite_command(domain::TrackId track, 
         });
     queueEditPending_ = posted.has_value();
     return posted;
+}
+
+void LocalPlaybackSession::Impl::play_inserted(const data::LocalQueueSnapshot& committed, domain::QueueItemId item,
+                                               domain::PlaybackGeneration generation, std::uint64_t epoch)
+{
+    if (closing_)
+        return;
+    /* en: A stop or provider transition after submission must not start the newly committed row.
+     * zh_CN: 提交后若停止或切换音源，不得起播新提交的行。 */
+    const auto now = player_.snapshot();
+    const bool stopped =
+        now.state_ == app::PlaybackState::Stopped && now.userInitiated_ && now.generation_ != generation;
+    const bool allow =
+        epoch == sourceEpoch_ && local_source_state() == app::PluginViewState::Enabled && !stopError_ && !stopped;
+    const auto row{std::ranges::find(committed.items_, item, &data::LocalQueueItem::id_)};
+    if (row == committed.items_.end())
+        return;
+    auto loaded{player_.handle(app::LoadCommand{playback_item(*row), allow})};
+    if (!loaded)
+        queueError_ = loaded.error().error_;
+    else
+        handoff_queued(&*row);
 }
 
 app::Status LocalPlaybackSession::Impl::update_options(domain::PlaybackOptionsPatch patch)

@@ -82,7 +82,7 @@ if(TONEFERRY_BUILD_DESKTOP AND TARGET toneferry_quickjs_adapter AND TARGET tonef
     toneferry_enable_warnings(toneferry_arch_mpris)
 
     add_library(toneferry_arch_local_playback_session STATIC src/local_playback_session.cpp
-        src/local_playback_library.cpp src/local_playback_queue.cpp src/local_playback_transport.cpp)
+        src/local_playback_library.cpp src/local_playback_search.cpp src/local_playback_queue.cpp src/local_playback_transport.cpp)
     target_sources(toneferry_arch_local_playback_session
         PUBLIC FILE_SET CXX_MODULES FILES local_playback_session_module.cppm
             local_playback_session.cppm detail/database_call.cppm

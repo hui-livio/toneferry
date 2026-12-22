@@ -48,6 +48,24 @@ struct LocalQueueRowView
     bool operator==(const LocalQueueRowView&) const = default;
 };
 
+/** en: A host-issued selection key and display metadata. A key is valid only for the current submitted query.
+ * zh_CN: 宿主签发的选择键与展示元数据。键仅在当前已提交查询内有效。 */
+struct LocalSearchRow
+{
+    std::string                key_;
+    std::string                title_;
+    std::vector<std::string>   artists_;
+    std::optional<std::string> album_;
+};
+
+/** en: One owned page. The host retains the continuation and never exposes access grants.
+ * zh_CN: 一页自有结果。宿主保持续查位置，不暴露访问授权。 */
+struct LocalSearchPage
+{
+    std::vector<LocalSearchRow> rows_;
+    bool                        more_{};
+};
+
 /** en: The last committed local queue and owner-thread command availability. An error is reported once by poll().
  * zh_CN: 最近提交的本地队列与拥有者线程上的命令可用性；错误由 poll() 交付一次。 */
 struct LocalQueueControls
@@ -239,6 +257,25 @@ public:
     /** en: Clears existing play history. Same admission and completion rules as load_local_library.
      * zh_CN: 清空已有播放历史。准入和回调规则同 load_local_library。 */
     [[nodiscard]] core::application::Status clear_play_history(LibraryCompletion completion);
+
+    /** en: Receive one owned page or failure on the owner thread when polling after admission.
+     * zh_CN: 准入后在拥有者线程轮询时接收一次自有结果页或错误。 */
+    using SearchCompletion = std::move_only_function<void(core::domain::Result<LocalSearchPage>) noexcept>;
+
+    /** en: Submit a nonempty UTF-8 query on the owner thread. Append only for the same query with more pages.
+     * A new first page supersedes prior results. Synchronous rejection does not call completion.
+     * zh_CN: 在拥有者线程提交非空 UTF-8 查询。仅同一查询有后页时可追加。新首页使旧结果失效，
+     * 同步拒绝不回调。 */
+    [[nodiscard]] core::application::Status search_local(std::string query, bool append, SearchCompletion completion);
+
+    /** en: Cancel the current query and invalidate its keys on the owner thread. A pending receipt becomes Cancelled.
+     * zh_CN: 在拥有者线程取消当前查询并使选择键失效，待交付回执返回 Cancelled。 */
+    void cancel_local_search() noexcept;
+
+    /** en: On the owner thread, admit a current result key for selection. Recheck its exact source and grant
+     * before playback. Asynchronous failures are delivered by poll().
+     * zh_CN: 在拥有者线程接纳当前结果键。播放前复核对应来源及授权，异步错误由 poll() 交付。 */
+    [[nodiscard]] core::application::Status play_search_result(std::string_view key);
 
     /** en: Borrows the local provider controls for the lifetime of this owner-thread session.
      * zh_CN: 在本会话存活期间借用本地源控制接口，仅供拥有者线程调用。
