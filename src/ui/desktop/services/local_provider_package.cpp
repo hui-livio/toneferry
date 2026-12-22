@@ -171,46 +171,112 @@ domain::Result<VerifiedArchive> read_slot(const fs::path& directory, const data:
     return archive;
 }
 
-domain::Result<void> stage_slot(const fs::path& directory, const VerifiedArchive& archive,
-                                const plugin::Ed25519PublicKey& key)
+domain::Result<void> write_stage(int fd, std::span<const std::byte> remaining)
 {
-    auto slot{open_slot(directory, archive.version_.version_, true)};
-    if (!slot)
-        return std::unexpected{slot.error()};
-    const auto temporary{".stage-" + domain::Uuid::random_v4().to_string()};
-    const File output{
-        ::openat(slot->fd_, temporary.c_str(), O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)};
-    if (output.fd_ < 0)
-        return error(StorageFailure, "plugin.slot_stage");
-
-    struct Cleanup
+    while (!remaining.empty())
     {
-        int         directory_;
-        const char* name_;
-
-        ~Cleanup()
-        {
-            ::unlinkat(directory_, name_, 0);
-        }
-    } cleanup{slot->fd_, temporary.c_str()};
-
-    for (auto remaining{std::span{archive.bytes_}}; !remaining.empty();)
-    {
-        const auto count{::write(output.fd_, remaining.data(), remaining.size())};
+        const auto count{::write(fd, remaining.data(), remaining.size())};
         if (count < 0 && errno == EINTR)
             continue;
         if (count <= 0)
             return error(StorageFailure, "plugin.slot_write");
         remaining = remaining.subspan(static_cast<std::size_t>(count));
     }
-    /* en: The final name is created atomically without replacing an earlier version. An interrupted install
-     * may leave a complete file; reuse it only after verifying its signed identity against the candidate.
-     * zh_CN: 原子创建正式文件名，不覆盖旧版本。中断可能留下完整文件，只有验签并核对候选身份后才可复用。 */
-    if (::fsync(output.fd_) < 0)
+    if (::fsync(fd) < 0)
         return error(StorageFailure, "plugin.slot_sync");
-    if (::syscall(SYS_renameat2, slot->fd_, temporary.c_str(), slot->fd_, "provider.zip", RENAME_NOREPLACE) < 0 &&
-        errno != EEXIST)
+    return {};
+}
+
+/* en: Some filesystems lack unnamed files or cannot publish them by descriptor. Only fall back for
+ * unsupported operations, never mask failed writes, space exhaustion or a failed sync.
+ * zh_CN: 部分文件系统不支持匿名文件或无法按描述符发布。仅在操作不受支持时回退，
+ * 禁止掩盖写失败、空间不足和同步失败。 */
+bool unsupported_anonymous_file(int reason)
+{
+    return reason == EOPNOTSUPP || reason == EINVAL || reason == EISDIR || reason == ENOENT || reason == EPERM ||
+           reason == ENOSYS;
+}
+
+domain::Result<bool> publish_anonymous(int directory, std::span<const std::byte> bytes)
+{
+    /* en: Until publication the descriptor is the only reference. Process death releases partial bytes,
+     * so recovery never has to guess ownership from a filename.
+     * zh_CN: 发布前只有描述符持有该文件，进程退出会自动释放未写完的数据，恢复时无需从文件名推测归属。 */
+    const File output{::openat(directory, ".", O_WRONLY | O_TMPFILE | O_CLOEXEC, 0600)};
+    if (output.fd_ < 0)
+    {
+        if (unsupported_anonymous_file(errno))
+            return false;
+        return error(StorageFailure, "plugin.slot_stage");
+    }
+    if (auto saved{write_stage(output.fd_, bytes)}; !saved)
+        return std::unexpected{std::move(saved.error())};
+    if (::linkat(output.fd_, "", directory, "provider.zip", AT_EMPTY_PATH) == 0 || errno == EEXIST)
+        return true;
+    if (unsupported_anonymous_file(errno))
+        return false;
+    return error(StorageFailure, "plugin.slot_publish");
+}
+
+domain::Result<void> publish_named(int directory, std::span<const std::byte> bytes)
+{
+    const auto temporary{".stage-" + domain::Uuid::random_v4().to_string()};
+    const File output{
+        ::openat(directory, temporary.c_str(), O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)};
+    if (output.fd_ < 0)
+        return error(StorageFailure, "plugin.slot_stage");
+
+    /* en: Under the instance lock, clean only this invocation's exclusive file. A stale name, link or
+     * replacement must not authorize deletion, even if it looks exactly like a prior stage.
+     * zh_CN: 持实例锁时仅清理本次独占创建的文件。即使名称相似，也不能据此删除遗留文件、链接或替换项。 */
+    struct Cleanup
+    {
+        int         directory_;
+        int         file_;
+        const char* name_;
+
+        bool owns_entry() const
+        {
+            struct stat held{}, named{};
+            return name_ && ::fstat(file_, &held) == 0 &&
+                   ::fstatat(directory_, name_, &named, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(named.st_mode) &&
+                   named.st_nlink == 1 && named.st_dev == held.st_dev && named.st_ino == held.st_ino;
+        }
+
+        ~Cleanup()
+        {
+            if (owns_entry())
+                ::unlinkat(directory_, name_, 0);
+        }
+    } cleanup{directory, output.fd_, temporary.c_str()};
+
+    if (auto saved{write_stage(output.fd_, bytes)}; !saved)
+        return saved;
+    if (!cleanup.owns_entry())
+        return error(StorageFailure, "plugin.slot_stage");
+    if (::syscall(SYS_renameat2, directory, temporary.c_str(), directory, "provider.zip", RENAME_NOREPLACE) == 0)
+        cleanup.name_ = nullptr;
+    else if (errno != EEXIST)
         return error(StorageFailure, "plugin.slot_publish");
+    return {};
+}
+
+domain::Result<void> stage_slot(const fs::path& directory, const VerifiedArchive& archive,
+                                const plugin::Ed25519PublicKey& key)
+{
+    auto slot{open_slot(directory, archive.version_.version_, true)};
+    if (!slot)
+        return std::unexpected{slot.error()};
+    const auto published{publish_anonymous(slot->fd_, archive.bytes_)};
+    if (!published)
+        return std::unexpected{published.error()};
+    if (!*published)
+        if (auto fallback{publish_named(slot->fd_, archive.bytes_)}; !fallback)
+            return fallback;
+
+    /* en: Publication never replaces a version. Reuse an interrupted install's complete file only after
+     * durable directory sync and verification of its signed identity against the candidate.
+     * zh_CN: 发布不覆盖已有版本。目录同步且签名身份与候选一致后，才可复用安装中断时留下的完整文件。 */
     if (::fsync(slot->fd_) < 0)
         return error(StorageFailure, "plugin.slot_sync");
     return read_slot(directory, archive.version_, key).transform([](auto&&) {});

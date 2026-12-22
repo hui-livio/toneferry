@@ -1,7 +1,13 @@
 #include <QTemporaryDir>
 #include <catch2/catch_test_macros.hpp>
+#include <cerrno>
+#include <fcntl.h>
+#include <signal.h>
 #include <sqlite3.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 import std;
 import ToneFerry.Core.Domain;
@@ -170,6 +176,112 @@ TEST_CASE("S4-B6 signed distribution upgrade and rollback select only committed 
     distribute("1.1.0", b);
     REQUIRE(startup().value() == a);
 
+    SECTION("interruption during candidate write retains old slots and never sweeps unrelated files")
+    {
+        /* en: Disable JS so only this disposable child writes in the test profile. A large signed candidate
+         * reaches the file limit well after SQLite opens its small existing database and shared-memory files.
+         * zh_CN: 停用 JS，让隔离子进程独自在测试目录写入。已建小库和共享内存文件能正常打开，
+         * 只有较大的签名候选写入途中才达到文件大小限制。 */
+        {
+            const auto db{data::DatabaseService::open(profile)};
+            REQUIRE(db);
+            REQUIRE((*db)->set_plugin_activation(id, {key.publicKey_, false}));
+        }
+        const auto large{
+            fixture::archive_bytes(fixture::sign_search_files(key, payload(script + std::string(262144, ' '))))};
+        distribute("1.1.0", large);
+        const auto slot{versions / "1.1.0"};
+        REQUIRE(fs::create_directory(slot));
+        fs::permissions(slot, fs::perms::owner_all);
+        const auto probe{::open(slot.c_str(), O_WRONLY | O_TMPFILE | O_CLOEXEC, 0600)};
+        const bool anonymous{probe >= 0};
+        if (anonymous)
+            ::close(probe);
+        const auto lookalike{slot / ".stage-11111111-1111-4111-8111-111111111111"};
+        const auto saved{prefix / "recovery.zip"};
+        write_archive(lookalike, b);
+        fs::permissions(lookalike, fs::perms::owner_read | fs::perms::owner_write);
+        write_archive(saved, a);
+        fs::create_symlink(saved, slot / ".stage-22222222-2222-4222-8222-222222222222");
+        fs::create_hard_link(saved, slot / ".stage-33333333-3333-4333-8333-333333333333");
+
+        const auto child{::fork()};
+        if (child == 0)
+        {
+            const rlimit maximum{131072, 131072};
+            if (::signal(SIGXFSZ, [](int) { ::_exit(75); }) == SIG_ERR || ::setrlimit(RLIMIT_FSIZE, &maximum) != 0)
+                ::_exit(76);
+            static_cast<void>(select(Upgrade));
+            ::_exit(77);
+        }
+        REQUIRE(child > 0);
+        int   status{};
+        pid_t waited{};
+        do
+        {
+            waited = ::waitpid(child, &status, 0);
+        }
+        while (waited < 0 && errno == EINTR);
+        REQUIRE(waited == child);
+        REQUIRE(WIFEXITED(status));
+        REQUIRE(WEXITSTATUS(status) == 75);
+        CHECK_FALSE(fs::exists(slot / "provider.zip"));
+        if (anonymous)
+            CHECK(std::ranges::distance(fs::directory_iterator{slot}) == 3);
+        REQUIRE(startup().value() == a);
+        REQUIRE(select(Upgrade));
+        CHECK(startup().value() == large);
+        REQUIRE(select(Rollback));
+        CHECK(startup().value() == a);
+        CHECK(desktop::read_signed_provider_archive(lookalike, key.publicKey_).value().bytes_ == b);
+        CHECK(desktop::read_signed_provider_archive(saved, key.publicKey_).value().bytes_ == a);
+        CHECK(fs::is_symlink(slot / ".stage-22222222-2222-4222-8222-222222222222"));
+        CHECK(fs::hard_link_count(saved) == 2);
+        CHECK(fs::is_regular_file(slot / "provider.zip"));
+    }
+
+    SECTION("a backup still needs a version outside the current slot pair")
+    {
+        fs::path backup;
+        {
+            const auto db{data::DatabaseService::open(profile)};
+            REQUIRE(db);
+            backup = (*db)->create_backup().value();
+        }
+        REQUIRE(select(Upgrade));
+        std::string raw{fixture::kSearchManifest};
+        raw.replace(raw.find("1.1.0"), 5, "1.1.1");
+        const auto canonical{plugin::canonical_manifest_json(raw)};
+        REQUIRE(canonical);
+        const auto c{fixture::archive_bytes(fixture::sign_files(key, payload(script), {raw, *canonical}))};
+        distribute("1.1.1", c);
+        REQUIRE(select(Upgrade));
+        REQUIRE(startup().value() == c);
+        {
+            const auto db{data::DatabaseService::open(profile)};
+            REQUIRE(db);
+            const auto pair{(*db)->load_plugin_slots(id, key.publicKey_)};
+            REQUIRE(pair);
+            REQUIRE(pair->active_);
+            REQUIRE(pair->previous_);
+            CHECK(pair->active_->version_ == "1.1.1");
+            CHECK(pair->previous_->version_ == "1.1.0");
+        }
+        /* en: Simulate choosing the restored database only in this disposable profile. Preserve the newer
+         * database and use the actual version files, including A which no longer occupied either slot.
+         * zh_CN: 仅在隔离测试目录内模拟切换到恢复库。另存较新数据库，复用原版本文件，
+         * 包括已经不在两个当前槽中的 A。 */
+        const auto restored{profile / "toneferry.db.restore"};
+        REQUIRE(data::DatabaseService::restore_backup(backup, restored));
+        REQUIRE_FALSE(fs::exists(profile / "toneferry.db-wal"));
+        REQUIRE_FALSE(fs::exists(profile / "toneferry.db-shm"));
+        fs::rename(profile / "toneferry.db", profile / "current.db");
+        fs::rename(restored, profile / "toneferry.db");
+        CHECK(startup().value() == a);
+        CHECK(fs::is_regular_file(versions / "1.1.0/provider.zip"));
+        CHECK(fs::is_regular_file(versions / "1.1.1/provider.zip"));
+    }
+
     SECTION("failure after staging leaves the old version selected and retry can reuse the verified file")
     {
         const auto execute{[&](const char* sql) {
@@ -194,6 +306,7 @@ TEST_CASE("S4-B6 signed distribution upgrade and rollback select only committed 
         REQUIRE(select(Upgrade));
         REQUIRE(startup().value() == b);
         REQUIRE(select(Upgrade));
+        CHECK(std::ranges::distance(fs::directory_iterator{versions / "1.1.0"}) == 1);
         REQUIRE(select(Rollback));
         CHECK(startup().value() == a);
         REQUIRE(select(Rollback));

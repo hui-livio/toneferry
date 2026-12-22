@@ -87,3 +87,37 @@ ctest --test-dir build/round28-offline --output-on-failure --no-tests=error \
 **复验范围。** 当前支持退出桌面后维护。运行中热切换、断电恢复和第三方插件跨版私有数据迁移仍待独立验证。正式签名仍依赖 D-004。
 
 **P2 后续跟踪。** 升级超过两个版本或暂存时异常退出可能累积无引用目录和临时文件。后续在实例锁内核对双槽、版本记录及恢复依赖，增加只清理已确认无引用文件的测试。当前重启不扫描或自动激活这些文件。
+
+## 第九批第五轮 · B6 中断回收与备份恢复
+
+2026-12-22，基线 `dev@7b4454e`。[暂存实现](../../src/ui/desktop/services/local_provider_package.cpp)在已持有的私有版本目录下优先使用 Linux 匿名临时文件。写完并同步后才用 `linkat(AT_EMPTY_PATH)` 创建正式文件名。写入中断时最后一个描述符关闭，内核回收未发布的文件。文件系统不支持匿名创建或按描述符发布时，仍可独占创建随机具名临时文件并用 `RENAME_NOREPLACE` 发布。两者均须同步目录、重验包身份再提交双槽，写入、同步或空间不足的错误直接返回。
+
+回退路径仅在本次调用持有文件描述符时清理。实例锁和私有目录限制并行写入，清理前以 `AT_SYMLINK_NOFOLLOW` 核对设备号、inode、普通文件类型和唯一链接。改名成功立即解除清理。没有按文件名前缀扫描，也没有递归删除目录。该策略以实例锁约束参与维护的进程，不防御绕开锁且持续替换目录项的同用户进程。
+
+### 中断与恢复回归
+
+[组件用例](../../tests/e2e/local_provider_package.cpp)在隔离临时目录使用测试签名包，停用状态下仅限制测试子进程的单文件大小。写入约 256 KiB 的候选时在 128 KiB 触发 `SIGXFSZ`，子进程立即退出，跳过析构。旧实现在版本目录留下第四个文件，原断言失败。修复后在支持匿名文件的测试目录仅保留预置的三个同名模式条目，包括普通文件、符号链接和指向恢复包的硬链接。未发布 `provider.zip`，重开仍加载 A，重试升级和回滚成功，恢复包及链接均未受影响。已有用例继续验证发布后、数据库提交前失败时重试可复用已验签文件。幂等重装后目录只含正式文件。
+
+第二个用例在 A 1.0.0 时创建 SQLite 备份，再升至 B 1.1.0 和 C 1.1.1。确认双槽为 C／B 后，在同一临时目录另存当前库，选用校验恢复出的 A 库。重启成功读取 A，B、C 均完整保留。
+
+### 执行记录
+
+Clang Debug，`TONEFERRY_BUILD_TESTS=ON`。首次构建 Clang 在并行修改的桌面测试文件上异常退出。重试时提高本次构建进程栈上限，未改工具链配置。最终构建成功。
+
+```sh
+ulimit -s 65536
+cmake --build build/round28-offline --target toneferry_tests -j4
+build/round28-offline/toneferry_tests '[slots],[provider],[activation],[plugin-storage],[backup]' --reporter compact
+ctest --test-dir build/round28-offline --output-on-failure --no-tests=error \
+  -R 'toneferry.desktop.installed_(provider_slots|provider_invalid_signature|provider_missing|runtime)$'
+```
+
+Catch2 18 项 1599 个断言通过，安装版 CTest 4 项通过。另在临时目录复用测试目标的对象，用链接器 `--wrap=linkat` 模拟发布返回 `EOPNOTSUPP`。具名回退验证 `[slots],[provider]` 6 项 1077 个断言通过。未在真实缺少匿名文件能力的文件系统或断电条件下验证。
+
+### P2 历史文件回收边界
+
+匿名暂存写中断的残留问题已解决。旧版和具名回退在异常退出后可能遗留文件。单靠名称、属主、权限、年龄或是否在当前双槽内均无法判定可删。现阶段保留这些文件和历史版本目录。后续回收前须能证明以下条件。
+
+- 文件确由本应用创建、身份仍一致、无其他链接或在用句柄，并有持锁状态下可复核的发布和清理记录。
+- 当前槽、上一槽、`plugin_versions`、版本化存储、未完成的迁移和切换均不再引用该版本。
+- 已核对保留的数据库备份、待恢复副本、回滚包和外部备份策略。恢复所需的版本仍有可用、可重新验签的独立副本。无法核实其中任一项时保留原件。
