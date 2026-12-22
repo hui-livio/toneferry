@@ -104,6 +104,26 @@ class PipeWireRouteTest(unittest.TestCase):
             with self.subTest(phase=phase), self.assertRaisesRegex(RuntimeError, error):
                 run(**{**clean, phase: frame})
 
+    def test_follow_rejects_stale_or_mixed_links_after_policy_change(self):
+        sinks = {"speaker": {"id": 3}, "headphones": {"id": 4}}
+        args = SimpleNamespace(follow="headphones", binary="unused", fixture=True)
+        for targets in ([], [3], [3, 4]):
+            report = {"events": [], "initial": sinks["speaker"], "selected": sinks["headphones"]}
+            frames = [(sinks, [3], ["speaker"]), (sinks, targets, ["headphones"])]
+            with (
+                self.subTest(targets=targets),
+                patch.object(route, "inventory", side_effect=frames),
+                patch.object(Path, "touch"),
+                patch.object(subprocess, "Popen") as launch,
+            ):
+                player = launch.return_value.__enter__.return_value
+                player.stdout = StringIO("T10 initial 300\nT10 switched 600\n")
+                player.poll.return_value = None
+                with self.assertRaisesRegex(RuntimeError, "Playback links do not match"):
+                    route.follow_default(args, report, Path("unused"), "speaker")
+                player.kill.assert_called_once()
+                self.assertEqual(report["events"][-1]["links"], targets)
+
     def test_transient_speaker_link_between_snapshots(self):
         log = ("*ToneFerry:output_FL\n+  |-> headphones:playback_FL\n"
                "*ToneFerry:output_FR\n+  |-> headphones:playback_FR\n")

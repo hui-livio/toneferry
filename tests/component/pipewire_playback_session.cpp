@@ -165,7 +165,7 @@ TEST_CASE("T10 follows the system default in both directions", "[.][pw-follow-ev
                 }
                 if (!start)
                     start = last;
-                return last - *start > 250;
+                return last - *start > (phase == "returned" ? 2200U : 250U);
             },
             25s, 50ms);
         REQUIRE(complete);
@@ -174,6 +174,11 @@ TEST_CASE("T10 follows the system default in both directions", "[.][pw-follow-ev
     observe(initial, "initial");
     observe(alternate, "switched");
     observe(initial, "returned");
+    /* en: Hold the stream until the supervisor captures the final links.
+     * zh_CN: 保持流打开，等待监督脚本采集最后一次链接。 */
+    std::string command;
+    REQUIRE(std::getline(std::cin, command));
+    REQUIRE(command == "captured");
     REQUIRE(session.shutdown());
 }
 

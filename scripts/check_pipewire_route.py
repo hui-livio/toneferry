@@ -1,4 +1,4 @@
-"""Collect T10 evidence from a fixed PipeWire route without changing server policy."""
+"""Collect T10 evidence from fixed and default PipeWire routes without changing server policy."""
 
 import argparse
 from datetime import datetime, timezone
@@ -122,12 +122,53 @@ def exercise(args, report, sample, monitor):
         player.wait()
 
 
+def follow_default(args, report, sample, initial):
+    alternate = args.follow
+    env = dict(os.environ, TONEFERRY_ROUTE_SAMPLE=str(sample), TONEFERRY_ROUTE_INITIAL=initial,
+               TONEFERRY_ROUTE_ALTERNATE=alternate)
+    expected = [("initial", initial), ("switched", alternate), ("returned", initial)]
+    events = report["events"]
+    with subprocess.Popen([args.binary, "[pw-follow-evidence]"], env=env, text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as player:
+        try:
+            for line in player.stdout:
+                if not line.startswith("T10 "):
+                    print(line, end="")
+                    continue
+                _, phase, position = line.split()
+                require(len(events) < len(expected), "Unexpected extra route event")
+                stage, name = expected[len(events)]
+                sinks, targets, defaults = inventory()
+                previous = events[-1]["position_ms"] if events else 0
+                events.append(dict(phase=phase, position_ms=int(position), target=sinks.get(name),
+                                   links=targets, defaults=[digest(item) for item in defaults]))
+                require(phase == stage and int(position) > previous, "Unexpected phase or stalled position")
+                require(sinks.get(initial) == report["initial"] and sinks.get(alternate) == report["selected"],
+                        "Output disappeared or changed identity")
+                require(defaults == [name] and set(targets) == {sinks[name]["id"]},
+                        "Playback links do not match the new default")
+                if len(events) < len(expected):
+                    if args.fixture:
+                        Path("follow-" + phase).touch()
+                    else:
+                        print(f"Switch system default to {expected[len(events)][1]!r} within 25 seconds. "
+                              "Keep both devices connected.", flush=True)
+                else:
+                    player.stdin.write("captured\n")
+                    player.stdin.flush()
+            require(player.wait(timeout=5) == 0 and len(events) == 3, "Incomplete default route evidence")
+        finally:
+            if player.poll() is None:
+                player.kill()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path, help="toneferry_pipewire_session_tests")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--list", action="store_true", help="list outputs without opening a stream")
     mode.add_argument("--device", help="exact PipeWire node.name of the fixed output")
+    mode.add_argument("--follow", help="alternate node.name for a system default round trip")
     parser.add_argument("--fixture", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     args.binary = args.binary.resolve()
@@ -148,9 +189,11 @@ def main():
                   "instance", node["instance"], "hardware", node["hardware"] or "unreported")
         print(len(sinks), "available sink(s)")
         return
+    if args.follow is not None:
+        args.device = args.follow
     require(args.device in sinks and len(sinks) >= 2, "Need the selected headphones and another live output")
     require(len(defaults) == 1 and defaults[0] in sinks and defaults[0] != args.device,
-            "Need an independent default output to verify no fallback")
+            "Need an independent default output")
     require(not targets, "Close other ToneFerry playback sessions first")
     if args.fixture:
         socket = Path(os.environ["TONEFERRY_TEST_PIPEWIRE_SOCKET"])
@@ -159,6 +202,8 @@ def main():
                 set(sinks) == {"toneferry_ci", "toneferry_headphones"}, "Private fixture required")
     else:
         print(f"Selected {args.device!r}. Default {defaults[0]!r} must remain available.")
+        if args.follow:
+            print("Playback starts on the current default. Set BOTH outputs to a safe volume.")
         require(input("Check safe listening volume and selected headphones. Type play: ") == "play",
                 "Playback not requested")
     output = Path(tempfile.mkdtemp(prefix="t10-", dir=args.binary.parent)) / "route.json"
@@ -168,27 +213,34 @@ def main():
     report = {
         "utc": datetime.now(timezone.utc).isoformat(), "mode": "virtual" if args.fixture else "manual",
         "device_hash": digest(args.device), "selected": sinks[args.device], "sink_count": len(sinks),
-        "binary_sha256": binary_hash,
+        "binary_sha256": binary_hash, "policy": "follow" if args.follow else "fixed",
         "events": [], "route_passed": False, "listening_confirmed": None,
     }
     try:
         with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile(mode="w+t") as links:
             sample = Path(tmp) / "audible.flac"
             source = Path(__file__).resolve().parents[1] / "assets/audio/sample.flac"
-            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-stream_loop", "3" if args.fixture else "8",
+            loops = "35" if args.follow else ("3" if args.fixture else "8")
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-stream_loop", loops,
                             "-i", source, "-af", "volume=0.1", "-sample_fmt", "s16", "-c:a", "flac", sample],
                            check=True, timeout=10)
             report["sample_sha256"] = hashlib.sha256(sample.read_bytes()).hexdigest()
-            monitor = subprocess.Popen(["stdbuf", "-oL", "pw-link", "-lm"], stdout=links)
-            try:
-                exercise(args, report, sample, monitor)
-            finally:
-                monitor.terminate()
-                monitor.wait(timeout=5)
-            report["link_additions"] = check_links(links, args.device)
+            if args.follow:
+                report["initial"] = sinks[defaults[0]]
+                follow_default(args, report, sample, defaults[0])
+            else:
+                monitor = subprocess.Popen(["stdbuf", "-oL", "pw-link", "-lm"], stdout=links)
+                try:
+                    exercise(args, report, sample, monitor)
+                finally:
+                    monitor.terminate()
+                    monitor.wait(timeout=5)
+                report["link_additions"] = check_links(links, args.device)
             report["route_passed"] = True
             if not args.fixture:
-                report["listening_confirmed"] = input("Only headphones, no autoplay, audible tail? Type yes: ") == "yes"
+                prompt = ("Heard both switches in order without interruption? " if args.follow else
+                          "Only headphones, no autoplay, audible tail? ")
+                report["listening_confirmed"] = input(prompt + "Type yes: ") == "yes"
                 require(report["listening_confirmed"], "Listening check failed")
     finally:
         output.write_text(json.dumps(report, indent=2) + "\n")

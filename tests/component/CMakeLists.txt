@@ -203,6 +203,9 @@ if(TARGET toneferry_arch_pipewire_output)
     add_test(NAME toneferry.pipewire.route_evidence COMMAND bash
         "${CMAKE_CURRENT_SOURCE_DIR}/pipewire_route.sh" $<TARGET_FILE:toneferry_pipewire_session_tests> evidence
         "${PROJECT_SOURCE_DIR}/scripts/check_pipewire_route.py")
-    set_tests_properties(toneferry.pipewire.fixed_route toneferry.pipewire.session_route
+    add_test(NAME toneferry.pipewire.follow_evidence COMMAND bash
+        "${CMAKE_CURRENT_SOURCE_DIR}/pipewire_follow.sh" $<TARGET_FILE:toneferry_pipewire_session_tests>
+        "${PROJECT_SOURCE_DIR}/scripts/check_pipewire_route.py")
+    set_tests_properties(toneferry.pipewire.follow_evidence toneferry.pipewire.fixed_route toneferry.pipewire.session_route
         toneferry.pipewire.route_evidence PROPERTIES TIMEOUT 35)
 endif()
