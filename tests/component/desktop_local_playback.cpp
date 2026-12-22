@@ -1751,6 +1751,65 @@ TEST_CASE("RAL-RACE-10 desktop serializes explicit open batches across first-fra
     }
 }
 
+std::vector<std::byte> signed_lyrics_provider(const fixture::FixtureKey& key)
+{
+    std::ifstream provider{TONE_FERRY_PROVIDER, std::ios::binary};
+    REQUIRE(provider);
+    std::string code{std::istreambuf_iterator<char>{provider}, {}};
+    return fixture::archive_bytes(fixture::sign_lyrics_files(key, {
+                                                                      {"index.js", std::move(code)}
+    }));
+}
+
+TEST_CASE("RAL-META-03 full-screen lyrics follow paused seeks on C", "[.][ral-meta-03]")
+{
+    using enum arch::LocalPlaybackState;
+    const std::filesystem::path root{qgetenv("TONEFERRY_RAL_DATASET").toStdString()};
+    REQUIRE_FALSE(root.empty());
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_lyrics_provider(key), key.publicKey_,
+                                       std::move(output), directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* expand{window->findChild<QPushButton*>("openFullscreenPlayback")};
+    auto* lines{window->findChild<QListWidget*>("fullscreenLyrics")};
+    auto* progress{window->findChild<QSlider*>("playbackProgress")};
+    auto* pause{window->findChild<QPushButton*>("pausePlayback")};
+    REQUIRE((expand && lines && progress && pause));
+    const auto& state{playback.state().snapshot_};
+    const auto& lyrics{playback.state().lyrics_};
+    REQUIRE(shell.open_files({root / "audio/flac/star-spangled-banner.flac"}));
+    REQUIRE(wait_for([&] { return state.state_ == Playing && expand->isEnabled(); }));
+    expand->click();
+    REQUIRE(wait_for([&] { return lines->isVisible() && lines->count() == 8 && progress->isEnabled(); }));
+    pause->click();
+    REQUIRE(wait_for([&] { return state.state_ == Paused && progress->isEnabled(); }));
+    const auto frames{device.frames_.load()};
+    progress->setValue(45000);
+    REQUIRE(wait_for([&] {
+        return state.state_ == Paused && state.positionMs_ == 45000 && lyrics.currentLine_ == 4 &&
+               lines->item(4)->font().bold();
+    }));
+    progress->setValue(0);
+    REQUIRE(wait_for([&] { return state.state_ == Paused && state.positionMs_ == 0 && !lyrics.currentLine_; }));
+    REQUIRE(lines->count() == 8);
+    for (int i{}; i < lines->count(); ++i)
+        CHECK_FALSE(lines->item(i)->font().bold());
+    CHECK(device.frames_ == frames);
+    REQUIRE(shell.shutdown());
+}
+
 TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting playback", "[desktop-local-lyrics]")
 {
     using enum arch::LocalPlaybackState;
@@ -1782,15 +1841,9 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
             REQUIRE(file << std::format("[00:{:02}]后续歌词\n", second));
     }
     const fixture::FixtureKey key{1};
-    std::ifstream             provider{TONE_FERRY_PROVIDER, std::ios::binary};
-    REQUIRE(provider);
-    std::string code{std::istreambuf_iterator<char>{provider}, {}};
-    auto        archive{
-        fixture::archive_bytes(fixture::sign_lyrics_files(key, {{"index.js", std::move(code)}}
-         ))
-    };
-    auto  output{std::make_unique<RecordingOutput>()};
-    auto& device{*output};
+    auto                      archive{signed_lyrics_provider(key)};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
     device.manualDrain_ = true;
     std::optional<domain::Result<arch::LocalLyricsDocument>> old, current;
     std::optional<tone_ferry::core::application::Status>     lateSave;
