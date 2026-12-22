@@ -746,3 +746,47 @@ TEST_CASE("RAL-RACE-01 queue navigation cancels decoded FLAC before the first wr
     CHECK(output.captured_bytes().empty() == beforeWrite);
     CHECK(output.captured_bytes().size() == bytesAtSwitch);
 }
+
+TEST_CASE("RAL-ERR-01 faulty FLAC reports the expected decoder and metadata outcomes", "[.][ral-err-01]")
+{
+    const auto* root{std::getenv("TONEFERRY_RAL_DATASET")};
+    REQUIRE(root);
+    const std::string name{GENERATE("03 - wrong bit depth.flac", "06 - missing streaminfo metadata block.flac",
+                                    "10 - invalid vorbis comment metadata block.flac")};
+    CAPTURE(name);
+    const auto    path{std::filesystem::path{root} / "edge_cases/faulty" / name};
+    std::ifstream source{path, std::ios::binary};
+    REQUIRE(source);
+    std::vector<std::byte> encoded(std::filesystem::file_size(path));
+    REQUIRE(source.read(reinterpret_cast<char*>(encoded.data()), static_cast<std::streamsize>(encoded.size())));
+    audio::test::MockByteStream stream{std::move(encoded)};
+    constexpr audio::PcmFormat  kMono{24000, audio::ChannelLayout::Mono, audio::SampleType::Signed16};
+    std::size_t                 frames{};
+    const auto                  decoded{decode_local_flac(stream, {}, [&](audio::PcmFormat format, audio::PcmView pcm) {
+        REQUIRE(format == kMono);
+        frames += pcm.frameCount_;
+        return audio::Status{};
+    })};
+    if (!name.starts_with("10"))
+    {
+        REQUIRE_FALSE(decoded);
+        CHECK(decoded.error().code_ == domain::ErrorCode::DecodeFailed);
+        CHECK(decoded.error().messageKey_ ==
+              (name.starts_with("03") ? "audio.flac_decode_failed" : "audio.flac_open_failed"));
+        CHECK(frames == 0);
+        return;
+    }
+    /* en: A malformed comment must not become lyrics even when the entire audio stream decodes.
+       zh_CN: 即使音频流完整解码，也不能将损坏的评论作为歌词返回。 */
+    REQUIRE(decoded);
+    CHECK(frames == 119279);
+    REQUIRE(stream.seek({audio::SeekOrigin::Begin, 0}));
+    const domain::OperationContext context{.operationId_ = domain::OperationId{domain::Uuid::random_v4()},
+                                           .deadline_ = domain::SteadyTimePoint::clock::now() + std::chrono::seconds{2},
+                                           .cancellation_{},
+                                           .retryBudget_{}};
+    const auto                     lyrics{tone_ferry::platform::ffmpeg::read_local_flac_lyrics(stream, context, 65536)};
+    REQUIRE_FALSE(lyrics);
+    CHECK(lyrics.error().code_ == domain::ErrorCode::NotFound);
+    CHECK(lyrics.error().messageKey_ == "lyrics.embedded_missing");
+}
