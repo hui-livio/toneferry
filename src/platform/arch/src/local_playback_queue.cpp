@@ -114,11 +114,18 @@ app::Status LocalPlaybackSession::Impl::queue_file(std::filesystem::path path, s
                                                            : data::LocalQueueInsertMode::Append};
     auto       context{operation(domain::SteadyTimePoint::clock::now() + 5s)};
     context.provider_ = domain::ProviderId{std::string{plugin::kOfficialLocalPluginId}};
-    auto       asset{std::make_shared<std::optional<domain::LocalAssetId>>()};
+
+    struct Imported
+    {
+        domain::LocalAssetId     asset_;
+        data::LocalTrackMetadata metadata_;
+    };
+
+    auto       prepared{std::make_shared<std::optional<Imported>>()};
     const auto expected{queue_->revision_};
     auto       posted{root_.post(
         app::WorkerDomain::Plugin, context,
-        [this, asset,
+        [this, prepared,
          selection = plugin::LocalFileSelection{std::move(path), std::move(displayName), std::move(lyrics)}](
             const domain::OperationContext& current, std::stop_token stop) -> app::Status {
             const std::stop_callback cancel{stop, [&current] { current.cancellation_.cancel(); }};
@@ -134,10 +141,13 @@ app::Status LocalPlaybackSession::Impl::queue_file(std::filesystem::path path, s
                 services_.discard_failed_provider(imported.error().code_);
                 return std::unexpected{std::move(imported.error())};
             }
-            asset->emplace(grant->asset_);
+            auto metadata{import_metadata(*host, grant->assetRef_, current)};
+            if (!metadata)
+                return std::unexpected(std::move(metadata.error()));
+            prepared->emplace(grant->asset_, std::move(*metadata));
             return {};
         },
-        [this, asset, expected, mode](domain::OperationId, app::Status status) noexcept {
+        [this, prepared, expected, mode](domain::OperationId, app::Status status) noexcept {
             queueEditPending_ = false;
             if (!status)
                 queueError_ = std::move(status.error());
@@ -151,9 +161,11 @@ app::Status LocalPlaybackSession::Impl::queue_file(std::filesystem::path path, s
                                                 domain::TrackId{domain::Uuid::random_v4()}};
                 auto                       inserted{write_queue(
                     context,
-                    [this, item, asset = **asset, expected, mode](const domain::OperationContext& request) {
-                        return services_.insert_selection(item, asset, domain::SourceId{asset.value()}, expected,
-                                                          request, mode);
+                    [this, item, prepared, expected, mode](const domain::OperationContext& request) {
+                        const auto& imported{**prepared};
+                        return services_.insert_selection(item, imported.asset_,
+                                                          domain::SourceId{imported.asset_.value()}, expected, request,
+                                                          mode, {}, std::span{&imported.metadata_, 1U});
                     },
                     [](const data::LocalQueueSnapshot&) {})};
                 if (!inserted)

@@ -1,10 +1,10 @@
-# S4-A1 · TF-P003 本地授权查询交接
+# S4-B2 · TF-P003 本地授权查询交接
 
-2026-12-22，基于 `dev@f122684`。供 P001 审查 [D-040](10-设计决策与缺口清单.md#本地音源契约)，供 P002 在 B3 对接。下述查询接口为提案，B2 实现数据投影，B3 验证 JS 调用和选播。
+2026-12-22，第三轮。生产数据层已实现 [search_local_sources](../src/core/data/database_local_search.cpp)。[D-040](10-设计决策与缺口清单.md#本地音源契约) 的 JS 搜索接口仍为提案，B3 接入 Worker 与选播。
 
 ## 现有数据可以支撑首版查询
 
-[初始表](../src/core/data/migrations/0001_initial.sql)已有公开来源唯一键 `(provider_id, stable_id) WHERE account_id IS NULL`。[入队事务](../src/core/data/database_queue.cpp)将资产 UUID 文本写入 `stable_id`，用授权显示名写入标题。收藏重选可能给同一曲目追加来源。因此以来源为单位分页，保留原来源选播，曲目合并交给 Music 域。队列删除、重复入队和收藏状态均不决定授权。
+[初始表](../src/core/data/migrations/0001_initial.sql)已有公开来源唯一键 `(provider_id, stable_id) WHERE account_id IS NULL`。[入队事务](../src/core/data/database_queue.cpp)将资产 UUID 文本写入 `stable_id`，优先保存标题标签，缺失时取授权显示名。收藏重选可能给同一曲目追加来源。因此以来源为单位分页，保留原来源选播，曲目合并交给 Music 域。队列删除、重复入队和收藏状态均不决定授权。
 
 B2 先复用下列候选集合。Host 从已校验调用上下文绑定官方 Provider，拒绝 JS 指定所有者。仅有活动资产但未提交曲目来源的记录不进入结果。
 
@@ -20,9 +20,9 @@ ORDER BY s.stable_id
 LIMIT :fetch;
 ```
 
-此处只验证授权候选。首屏将 `:after` 绑定为空串，续页绑定上页最后展示的稳定 ID，`:fetch` 为页长加一。多读的一项只判断是否还有下一页。B2 增加关键词条件时应在此查询的 `LIMIT` 之前过滤。
+此处只验证授权候选。首屏将 `:after` 绑定为空串，续页绑定上页最后展示的稳定 ID，`:fetch` 为页长加一。多读的一项只判断是否还有下一页。[生产查询](../src/core/data/local_library_rows.cppm)在分页之前以 SQLite 的 instr 做区分大小写的字面匹配，百分号与下划线没有通配含义。
 
-在 Database 域按 `track_id` 和 `artist_index` 读取有序艺术家，避免多位艺术家占用多行分页。标题缺失时取宿主校验过的文件名，禁止回传路径。现有入队写入未填充艺术家与专辑，B2 需补元数据采集和持久化，旧记录允许缺省。先测代表性曲库的查询耗时，再决定是否增加索引。A1 无需迁移。
+在 Database 域按 `track_id` 和 `artist_index` 读取有序艺术家，避免多位艺术家占用多行分页。标题缺失时取宿主校验过的文件名，禁止回传路径。首曲、批量后续曲目和追加项均通过[受控流](../src/core/plugin/src/local_media_host.cpp)读取 FLAC 标签，提交前复查授权，曲目、艺术家、来源和队列同事务写入。每个标签最多 1024 字节，跳过非法 UTF-8、控制字符和过长字段。FFmpeg 将多位艺术家合成分号分隔的字符串，按顺序最多保存 32 位。名称本身的分号也会被拆分。旧记录不回填，收藏重选保留原曲目标注。只复用原表和来源索引，未增加全文索引。
 
 ## B2 → B3 接口提案
 
@@ -41,10 +41,10 @@ LIMIT :fetch;
 | 用同名资产建库，0、7 同曲目且均有效，1～3 非活动，4、6 归属不一致，5 无来源，8 仅属另一 Provider，9 为账号私有来源 | 官方源只返回 0、7，另一 Provider 只返回 8。页长为一时依次得到 0、7、空 |
 | 首屏后将 7 改为待清理并提交，续查，再分别在清理前后重开数据库 | 续查为空，两次重新查询都只返回 0 |
 | 暂存、待清理或完成撤权后重启，尝试重签引用，再选择原文件 | [已有断言](../tests/component/database_service.cpp)要求重签返回 Forbidden，再选择生成不同 ID。本次仅审阅断言 |
-| 同名两项、多人艺术家、空标题，移除队列后重启并翻页 | B2 待测。保留活动来源，每来源一项，艺术家有序，标题回退文件名 |
+| 同名两项、多人艺术家、空标题，移除队列后重启并翻页 | [数据库回归](../tests/component/database_local_search.cpp)通过。保留活动来源，每来源一项，艺术家有序，标题回退文件名 |
 | 阻塞旧查询后取消并提交新词，再释放旧页；另测截止时间到期及复用旧游标 | B3 待测。旧操作仅结清一次，新列表保持不变，分别核对取消、超时和参数错误 |
 | 查询后撤权再选播，另在解析后开流前撤权 | B3 待测。两次均不得取得字节流，可重新选择。按 [07](07-测试与验收文档.md#本地音源交付检查点) 留存 Worker 与宿主证据 |
 
 ### B2 设计验证入口
 
-在仓库根目录运行 `python3 tests/architecture/test_authorized_local_sources.py -v`。[测试](../tests/architecture/test_authorized_local_sources.py)直接执行上方 SQL，在临时文件中应用初始迁移、启用外键，覆盖表中前两行。关闭连接再重开验证数据持久性，每次重开从首页查询。此探针只覆盖候选 SQL，已注册为 CTest 的 `toneferry.local_media.authorized_sources`。生产 Repository、游标生命周期、元数据投影和 Worker 仍需 B2/B3 集成测试。
+在仓库根目录运行 `python3 tests/architecture/test_authorized_local_sources.py -v`。[测试](../tests/architecture/test_authorized_local_sources.py)直接执行上方 SQL，在临时文件中应用初始迁移、启用外键，覆盖表中前两行。关闭连接再重开验证数据持久性，每次重开从首页查询。此探针只覆盖候选 SQL，已注册为 CTest 的 `toneferry.local_media.authorized_sources`。另由 C++ 组件测试覆盖真实入队与查询，包含跨页撤权、取消、超时及非法元数据整批拒绝。外部游标生命周期、Worker 和结果选播待 B3。

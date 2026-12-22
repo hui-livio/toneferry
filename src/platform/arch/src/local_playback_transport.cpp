@@ -271,11 +271,12 @@ void LocalPlaybackSession::Impl::save_new_item(const std::shared_ptr<Track>& tra
         auto       queued{root_.post(
             app::WorkerDomain::Database, context,
             [this, selection, asset = *track->asset_, source = track->source().id_,
-             following = std::move(track->followingAssets_),
+             following = std::move(track->followingAssets_), metadata = std::move(track->metadata_),
              reply](const domain::OperationContext& current, std::stop_token stop) -> app::Status {
                 const std::stop_callback cancel{stop, [&current] { current.cancellation_.cancel(); }};
                 auto saved{services_.insert_selection(selection.item_, asset, source, selection.expectedRevision_,
-                                                      current, data::LocalQueueInsertMode::PlayNow, following)};
+                                                      current, data::LocalQueueInsertMode::PlayNow, following,
+                                                      metadata)};
                 if (!saved)
                     return std::unexpected{std::move(saved.error())};
                 reply->emplace(std::move(*saved));
@@ -468,6 +469,13 @@ app::Status LocalPlaybackSession::Impl::submit(std::shared_ptr<Track>           
                     services_.discard_failed_provider(imported.error().code_);
                     return std::unexpected(std::move(imported.error()));
                 }
+                if (track->newItem_)
+                {
+                    auto metadata{import_metadata(*track->host_, grant->assetRef_, current)};
+                    if (!metadata)
+                        return std::unexpected(std::move(metadata.error()));
+                    track->metadata_.push_back(std::move(*metadata));
+                }
                 return std::move(grant->assetRef_);
             }();
             if (!reference)
@@ -490,6 +498,10 @@ app::Status LocalPlaybackSession::Impl::submit(std::shared_ptr<Track>           
                     services_.discard_failed_provider(imported.error().code_);
                     return std::unexpected{std::move(imported.error())};
                 }
+                auto metadata{import_metadata(*host, grant->assetRef_, current)};
+                if (!metadata)
+                    return std::unexpected(std::move(metadata.error()));
+                track->metadata_.push_back(std::move(*metadata));
                 track->followingAssets_.push_back(grant->asset_);
             }
             auto resolved{provider.resolve_playback(*track->host_, *reference, current)};

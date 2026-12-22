@@ -1346,7 +1346,7 @@ TEST_CASE("RAL-QUEUE-03 and RAL-QUEUE-04 retain queue intent and shuffle order",
         const auto inserted{ranks()};
         REQUIRE(inserted.size() == 4);
         const auto nextId{session.queue()[2].id_};
-        CHECK(session.queue()[2].title_ == "D");
+        CHECK(session.queue()[2].title_ == "Aria");
         CHECK(inserted[1] == 0);
         CHECK(inserted[2] == 1);
         /* en: Append may land anywhere after B, including before D. Preserve the actual permutation.
@@ -1674,6 +1674,75 @@ TEST_CASE("external media commands update both playback views through one UI pum
     QTest::qWait(30);
     CHECK(deliveries == closed);
     CHECK(shell.shutdown());
+}
+
+TEST_CASE("B2 imports FLAC tags for the first selection, batch tail and queued files",
+          "[desktop-queue-navigation][local-metadata]")
+{
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    std::ifstream         sample{TONE_FERRY_SAMPLE, std::ios::binary};
+    const std::string     bytes{std::istreambuf_iterator<char>{sample}, {}};
+    constexpr std::size_t kStreamInfoEnd{4 + 4 + 34};
+    REQUIRE(bytes.size() > kStreamInfoEnd);
+    REQUIRE(bytes[4] == 0);
+    /* en: Insert Vorbis comments after STREAMINFO while retaining the bundled file's audio frames.
+     * zh_CN: 在 STREAMINFO 后插入 Vorbis 注释，保持随包文件的音频帧不变。 */
+    const auto tagged{[&](std::string name, const std::vector<std::string>& fields) {
+        std::string block;
+        const auto  append{[&](std::size_t value) {
+            for (unsigned shift{}; shift < 32; shift += 8)
+                block.push_back(static_cast<char>((value >> shift) & 0xff));
+        }};
+        append(0);
+        append(fields.size());
+        for (const auto& field : fields)
+        {
+            append(field.size());
+            block += field;
+        }
+        const auto    path{directory / name};
+        std::ofstream file{path, std::ios::binary};
+        file << bytes.substr(0, kStreamInfoEnd);
+        file.put(4);
+        for (const auto shift : {16, 8, 0})
+            file.put(static_cast<char>((block.size() >> shift) & 0xff));
+        file << block << bytes.substr(kStreamInfoEnd);
+        file.close();
+        REQUIRE(file);
+        return path;
+    }};
+    const auto first{tagged("first.flac", {"TITLE=首曲", "ARTIST=甲", "ARTIST=乙", "ALBUM=甲乙集", "LYRICS=hidden"})};
+    const auto second{tagged("second.flac", {"TITLE=" + std::string(1025, 'x'), "ALBUM=第二张", "ARTIST=\xff"})};
+    std::vector<std::string> fields{"TITLE=追加项", "ALBUM=   "};
+    for (int i{}; i < 33; ++i)
+        fields.push_back("ARTIST=artist" + std::to_string(i));
+    const auto                third{tagged("third.flac", fields)};
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    output->manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    REQUIRE(session.start());
+    REQUIRE(session.open_file(first, "first.flac", arch::LocalFileLifetime::UserSelection, std::nullopt, {second}));
+    REQUIRE(wait_for(
+        [&] { return session.poll().state_ == arch::LocalPlaybackState::Playing && session.queue().size() == 2; }));
+    REQUIRE(session.queue_file(third, "third.flac", tone_ferry::core::application::QueueInsertion::Append));
+    REQUIRE(wait_for([&] { return !session.poll().queue_.pending_ && session.queue().size() == 3; }));
+    const auto db{open_queue_probe(directory)};
+    CHECK(has_queue_row(db.get(),
+                        "SELECT 1 FROM tracks t JOIN track_artists a USING(track_id) "
+                        "JOIN track_artists b USING(track_id) WHERE t.title='首曲' AND t.album_title='甲乙集' "
+                        "AND a.artist_index=0 AND a.display_name='甲' AND b.artist_index=1 AND b.display_name='乙'"));
+    CHECK(has_queue_row(db.get(),
+                        "SELECT 1 FROM tracks LEFT JOIN track_artists USING(track_id) WHERE title='second.flac' "
+                        "AND album_title='第二张' AND artist_index IS NULL"));
+    CHECK(has_queue_row(db.get(), "SELECT 1 FROM tracks JOIN track_artists USING(track_id) WHERE title='追加项' "
+                                  "AND album_title IS NULL GROUP BY track_id HAVING count(*)=32"));
+    REQUIRE(session.shutdown());
 }
 
 TEST_CASE("RAL-RACE-10 desktop serializes explicit open batches across first-frame commits",

@@ -4,6 +4,7 @@ extern "C"
 {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/avstring.h>
 #include <libavutil/dict.h>
 #include <libavutil/mem.h>
 }
@@ -437,6 +438,57 @@ core::audio::Status decode_local_flac(core::audio::IByteStream&              str
         return fail(DecodeFailed, "audio.flac_open_failed");
     }
     return decode_frames(*format, *audioStream, input, sink, position);
+}
+
+namespace
+{
+std::string import_field(std::string_view text)
+{
+    constexpr std::size_t kMaxBytes{1024};
+    if (text.empty() || text.size() > kMaxBytes)
+        return {};
+    const auto* cursor{reinterpret_cast<const std::uint8_t*>(text.data())};
+    const auto* end{cursor + text.size()};
+    while (cursor < end)
+    {
+        std::int32_t code{};
+        if (av_utf8_decode(&code, &cursor, end, 0) < 0 || code < 32 || code == 127)
+            return {};
+    }
+    const auto first{text.find_first_not_of(' ')};
+    return first == text.npos ? std::string{} : std::string{text.substr(first, text.find_last_not_of(' ') - first + 1)};
+}
+} /* namespace */
+
+domain::Result<LocalFlacMetadata> read_local_flac_metadata(audio::IByteStream&             stream,
+                                                           const domain::OperationContext& context)
+{
+    const auto capabilities{stream.capabilities()};
+    if (!capabilities.readable_ || !capabilities.finite_)
+        return fail(InvalidArgument, "audio.local_input_invalid");
+    LocalInput input{
+        .stream_ = stream, .cancellation_ = context.cancellation_, .deadline_ = context.deadline_, .error_ = {}};
+    auto opened{open_local_flac(input, false)};
+    if (!opened)
+        return std::unexpected(std::move(opened.error()));
+    const auto        tag{[&](const char* name) -> std::string_view {
+        const auto* entry{av_dict_get(opened->format_->metadata, name, nullptr, 0)};
+        return entry ? std::string_view{entry->value} : std::string_view{};
+    }};
+    LocalFlacMetadata fields{.title_ = import_field(tag("TITLE")), .album_ = import_field(tag("ALBUM"))};
+    /* en: FFmpeg joins repeated Vorbis ARTIST comments with semicolons. Keep the resulting display order.
+     * zh_CN: FFmpeg 将重复的 Vorbis ARTIST 注释以分号拼接，按所得显示顺序保留。 */
+    constexpr std::size_t kMaxArtists{32};
+    for (const auto part : tag("ARTIST") | std::views::split(';'))
+    {
+        if (auto artist{import_field(std::string_view{part})}; !artist.empty())
+            fields.artists_.push_back(std::move(artist));
+        if (fields.artists_.size() == kMaxArtists)
+            break;
+    }
+    if (auto status{input.status()}; !status)
+        return std::unexpected(std::move(status.error()));
+    return fields;
 }
 
 domain::Result<std::string> read_local_flac_lyrics(audio::IByteStream& stream, const domain::OperationContext& context,
