@@ -43,6 +43,14 @@ struct PluginVersion
     bool operator==(const PluginVersion&) const = default;
 };
 
+/** en: FirstInstall requires an absent binding. Existing requires the previously pinned signer.
+ * zh_CN: FirstInstall 要求尚未绑定公钥，Existing 要求签名者符合既有绑定。 */
+enum class PluginBinding
+{
+    Existing,
+    FirstInstall
+};
+
 /** en: Owned installation snapshot. Empty slots grant no access. Reverify bytes before loading.
  * zh_CN: 自有安装快照，空槽不授予访问权，加载前必须重新验证包字节。 */
 struct PluginSlots
@@ -346,13 +354,16 @@ public:
     /** en: Under the instance lock on Database, publish an already verified and staged package.
      * The host authenticates the key, metadata and safe version segment before calling. Pass the reverified
      * previous package for rollback. Reject stale snapshots, identity changes and storage errors atomically.
-     * Keep activation intent and private data. Success means committed, not a running session.
+     * Keep activation intent and private data. FirstInstall binds and enables a new installation in the same
+     * transaction with empty expected slots. Success means committed, not a running session.
      * zh_CN: 持实例锁在 Database 域发布已验签落盘的包，宿主须先确认公钥、元数据及安全版本路径段。
      * 回滚时传入重新验签的上一版本。快照过期、身份变化或存储错误时原子失败。
-     * 保留启停意图和私有数据，成功仅表明已提交，不表示会话已启动。 */
+     * 保留启停意图和私有数据。FirstInstall 传入空槽，在同一事务内为新安装绑定公钥并默认启用。
+     * 成功仅表明已提交，不表示会话已启动。 */
     [[nodiscard]] domain::Result<void> switch_plugin_version(const domain::PluginId&              id,
                                                              const std::array<unsigned char, 32>& pin,
-                                                             const PluginSlots& expected, const PluginVersion& package);
+                                                             const PluginSlots& expected, const PluginVersion& package,
+                                                             PluginBinding binding = PluginBinding::Existing);
 
     /** en: On Database, records a first accepted frame once per session when history is enabled and the public
      * source matches the saved track. Otherwise succeeds without inserting. Keeps the newest 10,000 plays.
