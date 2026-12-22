@@ -82,7 +82,7 @@ if(TONEFERRY_BUILD_QUICKJS_ADAPTER)
                         PROPERTIES TIMEOUT 15)
 endif()
 
-if(TARGET toneferry_desktop_local_playback)
+if(TARGET toneferry_desktop_local_playback AND TARGET toneferry_arch_qt_audio_output)
     toneferry_require_package(SQLite3 sqlite 3.35)
     toneferry_require_package(Qt6 qt6-base 6.8 COMPONENTS Test)
     qt_add_executable(toneferry_desktop_local_playback_tests desktop_local_playback.cpp playback_view_model.cpp)
