@@ -7,13 +7,11 @@ unshare --user --map-root-user --net -- true || {
     echo 'Strict acceptance requires isolated user and network namespaces.' >&2
     exit 1
 }
+provider="$build/independent-provider"
+python3 plugins/local_file/package.py --test --output "$provider"
 cmake --preset debug -B "$build" -DTONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE=ON \
-    -DTONEFERRY_LOCAL_PROVIDER_ARCHIVE= -DTONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY=
-cmake --build "$build" --target toneferry_offline_fixture --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
-"$build/toneferry_offline_fixture"
-cmake --preset debug -B "$build" -DTONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE=ON \
-    -DTONEFERRY_LOCAL_PROVIDER_ARCHIVE="$build/tests/support/test-provider.zip" \
-    -DTONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY="$(cat "$build/tests/support/test-public-key.hex")"
+    -DTONEFERRY_LOCAL_PROVIDER_ARCHIVE="$provider/local-provider.toneplugin" \
+    -DTONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY="$(cat "$provider/test-public-key.hex")"
 cmake --build "$build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
 export TONEFERRY_CI_PLAYBACK_LIBRARIES="$build/playback-libs.txt"
 rm -f -- "$TONEFERRY_CI_PLAYBACK_LIBRARIES" "$build/ctest.xml"
@@ -22,5 +20,6 @@ dbus-run-session -- ./scripts/with_ci_audio.sh python3 tools/check_ci_report.py 
 prefix=$(mktemp -d)
 trap 'rm -rf -- "$prefix"' EXIT
 cmake --install "$build" --prefix "$prefix" --component ToneFerryDesktop
+cmp "$provider/local-provider.toneplugin" "$prefix/share/toneferry/plugins/local-file/distributed/local-provider.zip"
 python3 tools/check_runtime_dependencies.py "$prefix/bin" --playback "$TONEFERRY_CI_PLAYBACK_LIBRARIES" \
     --allow-known-qt-network | tee "$build/runtime-libraries.txt"

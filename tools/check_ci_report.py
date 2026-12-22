@@ -38,6 +38,7 @@ REQUIRED = {
         "desktop.shutdown_from_completion", "desktop.close_from_completion",
     },
     "offline": {
+        "local_media.distribution", "local_media.authorized_sources", "desktop.installed_provider_invalid_signature",
         *FULL_DESKTOP, "offline-acceptance", "desktop.installed_media_control",
         "desktop.installed_open_playback", "desktop.installed_provider_missing",
         "desktop.installed_local_source_toggle", "desktop.installed_sample_playback",
