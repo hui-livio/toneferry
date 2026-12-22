@@ -8324,22 +8324,25 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
     {
         Named,
         Unnamed,
+        Whitespace,
         Missing
     };
-    const auto route{GENERATE(Route::Named, Route::Unnamed, Route::Missing)};
+    const auto route{GENERATE(Route::Named, Route::Unnamed, Route::Whitespace, Route::Missing)};
     const bool noDevice{route == Route::Missing};
     const auto server{qgetenv("PULSE_SERVER")};
     const auto fallback{server == "unix:/mnt/wslg/PulseServer" || server == "/mnt/wslg/PulseServer"
                             ? QStringLiteral("default")
                             : QStringLiteral("None")};
     const auto label{route == Route::Named ? QStringLiteral("<Private headphones>") : fallback};
-    CAPTURE(label.toStdString(), noDevice);
+    CAPTURE(label.toStdString(), noDevice, route);
     const QTemporaryDir directory;
     REQUIRE(directory.isValid());
     const fixture::FixtureKey key{1};
     auto                      output{std::make_unique<RecordingOutput>()};
     if (route == Route::Named)
         output->deviceName_ = "<Private headphones>";
+    else if (route == Route::Whitespace)
+        output->deviceName_ = " \t ";
     auto*                                recording{output.get()};
     std::unique_ptr<audio::IAudioOutput> device;
     if (noDevice)
