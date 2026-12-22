@@ -115,6 +115,15 @@ def exercise(launcher, sample, root):
             check(reopened != first_id, "OpenUri must select a new queue entry")
             call(ROOT + ".Quit")
             check(primary.wait(timeout=8) == 0, "Quit did not shut down cleanly")
+            # B1 uses the same profile and installed launcher after a clean shutdown.
+            primary = subprocess.Popen([launcher, second.as_uri()], env=env,
+                                       stdout=log, stderr=subprocess.STDOUT)
+            wait_for(primary, lambda: owner_pid(env) == primary.pid, "restarted instance service")
+            wait_for(primary, lambda: current(second.name), "restarted file selection")
+            expect("PlaybackStatus", 'string "Playing"')
+            wait_for(primary, lambda: int(get("Position").split()[-1]) > 0, "playback after restart")
+            call(ROOT + ".Quit")
+            check(primary.wait(timeout=8) == 0, "restarted instance did not quit")
         finally:
             if primary.poll() is None:
                 primary.kill()
