@@ -104,7 +104,7 @@ def queue_rows(database, count):
     return rows if len(rows) == count else None
 
 
-def exercise_playback(primary, launch, database, first, second, launch_env):
+def exercise_invalid_tail(primary, launch, database, first, second, launch_env):
     wait_for(primary, database.is_file, "profile database")
     # Direct clients bypass CLI preflight. A bad tail must not commit even the valid head.
     # The following valid request is a FIFO barrier for the asynchronous import.
@@ -114,6 +114,14 @@ def exercise_playback(primary, launch, database, first, second, launch_env):
          "array:string:" + first.as_uri() + "," + (first.parent / "fake.flac").as_uri()],
         env=launch_env, capture_output=True, timeout=5)
     check(raw.returncode == 0, "the valid URI batch was not admitted for media verification")
+    launch([second.as_uri()])
+    rows = wait_for(primary, lambda: queue_rows(database, 1), "valid batch after invalid tail")
+    check([(title, current) for _, title, current in rows] == [(second.name, 1)],
+          "bad tail partially committed the first selection")
+
+
+def exercise_playback(primary, launch, database, first, second):
+    wait_for(primary, database.is_file, "profile database")
     launch([first.as_uri(), second.as_uri(), str(first)])
     rows = wait_for(primary, lambda: queue_rows(database, 2), "first batch")
     check([(title, current) for _, title, current in rows] == [(first.name, 1), (second.name, 0)],
@@ -126,15 +134,21 @@ def exercise_playback(primary, launch, database, first, second, launch_env):
           "a repeat open must create a distinct item without replacing old entries")
 
 
-def run(args, root):
+def run(args, root, *, invalid_tail=False):
     env = environment(root, args.playback)
     profile = Path(env["XDG_DATA_HOME"]) / "toneferry"
     database = profile / "toneferry.db"
     media = root / "private media 音乐"
     media.mkdir()
     first, second = media / "甲 100%.flac", media / "乙 #2.flac"
-    for path in (first, second):
-        shutil.copyfile(args.sample, path)
+    dataset = os.getenv("TONEFERRY_RAL_DATASET") if args.playback else None
+    if dataset:
+        base = Path(dataset) / "audio/flac"
+        shutil.copyfile(base / "samplelib-3s.flac", first)
+        shutil.copyfile(base / "samplelib-6s.flac", second)
+    else:
+        for path in (first, second):
+            shutil.copyfile(args.sample, path)
     fake = media / "fake.flac"
     fake.write_bytes(b"not a FLAC stream")
     wrong = media / "wrong.mp3"
@@ -198,8 +212,10 @@ def run(args, root):
 
             launch([])
             launch([], success=False, bus=False)
-            if args.playback:
-                exercise_playback(primary, launch, database, first, second, env)
+            if invalid_tail:
+                exercise_invalid_tail(primary, launch, database, first, second, env)
+            elif args.playback:
+                exercise_playback(primary, launch, database, first, second)
         finally:
             if primary.poll() is None:
                 primary.terminate()
@@ -214,7 +230,7 @@ def run(args, root):
     with lock.open("rb") as stream:
         check_lock(stream, False)
 
-    if args.playback:
+    if args.playback and not invalid_tail:
         # Restart the same profile with a relative filename, without a session bus.
         with (root / "restart").open("w+b") as output:
             restarted = subprocess.Popen([args.launcher, first.name], cwd=media,
@@ -254,6 +270,10 @@ def main():
                    dict(os.environ, TONEFERRY_OPEN_PRIVATE_BUS=str(os.getpid())))
     with TemporaryDirectory(prefix="toneferry-open-") as directory:
         run(args, Path(directory))
+    if args.playback:
+        # RAL-LOCAL-02 starts the failed import with a separate, empty profile.
+        with TemporaryDirectory(prefix="toneferry-open-invalid-") as directory:
+            run(args, Path(directory), invalid_tail=True)
     print("DESKTOP-02/05/08/14 passed" + (" with playback" if args.playback else ""))
 
 
