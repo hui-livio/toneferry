@@ -19,12 +19,12 @@ cmake --preset debug -B "$build" -DTONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE=ON -DTON
     -DTONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY="$(cat "$provider/test-public-key.hex")"
 cmake --build "$build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
 export TONEFERRY_CI_PLAYBACK_LIBRARIES="$build/playback-libs.txt"
-rm -f -- "$TONEFERRY_CI_PLAYBACK_LIBRARIES" "$build/ctest.xml"
+rm -f -- "$build/playback-libs.json" "$TONEFERRY_CI_PLAYBACK_LIBRARIES" "$build/ctest.xml"
 dbus-run-session -- ./scripts/with_ci_audio.sh python3 tools/check_ci_report.py offline "$build/ctest.xml" \
     --run --test-dir "$build" --parallel 2
 prefix=$(mktemp -d)
 trap 'rm -rf -- "$prefix"' EXIT
-cmake --install "$build" --prefix "$prefix" --component ToneFerryDesktop
-cmp "$provider/local-provider.toneplugin" "$prefix/share/toneferry/plugins/local-file/distributed/local-provider.zip"
-python3 tools/check_runtime_dependencies.py "$prefix/bin" --playback "$TONEFERRY_CI_PLAYBACK_LIBRARIES" \
-    --local-only | tee "$build/runtime-libraries.txt"
+DESTDIR="$prefix" cmake --install "$build" --prefix /usr --component ToneFerryDesktop
+python3 scripts/check_release_assets.py --build "$build" --stage "$prefix" --local-codec --test-provider
+python3 tools/check_runtime_dependencies.py "$prefix/usr/bin" --playback "$TONEFERRY_CI_PLAYBACK_LIBRARIES" \
+    --local-only --require-phases | tee "$build/runtime-libraries.txt"

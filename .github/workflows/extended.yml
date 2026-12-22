@@ -82,4 +82,5 @@ jobs:
             build/ci-offline/ci-metrics.jsonl
             build/ci-offline/offline-acceptance-runner/results.xml
             build/ci-offline/playback-libs.txt
+            build/ci-offline/playback-libs.json
             build/ci-offline/runtime-libraries.txt
