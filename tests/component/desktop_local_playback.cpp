@@ -1412,7 +1412,7 @@ TEST_CASE("external media commands update both playback views through one UI pum
     auto* pause{window->findChild<QPushButton*>("pausePlayback")};
     auto* progress{window->findChild<QSlider*>("playbackProgress")};
     auto* volume{window->findChild<QSlider*>("playbackVolume")};
-    auto* mute{window->findChild<QCheckBox*>("playbackMuted")};
+    auto* mute{window->findChild<QPushButton*>("playbackMuted")};
     auto* title{window->findChild<QLabel*>("playbackTitle")};
     auto* stageTitle{window->findChild<QLabel*>("fullscreenTrackTitle")};
     auto* expand{window->findChild<QPushButton*>("openFullscreenPlayback")};
@@ -2600,9 +2600,18 @@ TEST_CASE("UI-14 keeps navigation and inline volume usable across desktop breakp
     auto* scale{window->findChild<QComboBox*>(QStringLiteral("fontScale"))};
     auto* expand{window->findChild<QPushButton*>(QStringLiteral("openFullscreenPlayback"))};
     auto* back{window->findChild<QPushButton*>(QStringLiteral("closeFullscreenPlayback"))};
-    auto* volumeIcon{frame ? frame->findChild<QLabel*>(QStringLiteral("playbackVolumeIcon")) : nullptr};
+    auto* volumeIcon{frame ? frame->findChild<QPushButton*>(QStringLiteral("playbackMuted")) : nullptr};
     REQUIRE((frame && nav && volume && volumeIcon && scale && expand && back));
-    CHECK_FALSE(volumeIcon->pixmap().isNull());
+    CHECK_FALSE(volumeIcon->icon().isNull());
+    for (const auto* id : {"previousPlayback", "pausePlayback", "nextPlayback", "playbackRepeat", "playbackShuffle",
+                           "openOutputSettings", "openFullscreenPlayback", "openPlaybackQueue", "stopPlayback"})
+    {
+        CAPTURE(id);
+        auto* control{frame->findChild<QPushButton*>(QString::fromLatin1(id))};
+        REQUIRE(control);
+        CHECK_FALSE(control->icon().isNull());
+        CHECK_FALSE(control->toolTip().isEmpty());
+    }
     const auto links{nav->findChildren<QPushButton*>()};
     REQUIRE(links.size() == 5);
     CHECK(window->minimumSize() == QSize(960, 600));
@@ -2748,6 +2757,15 @@ TEST_CASE("UI-14 keeps navigation and inline volume usable across desktop breakp
             CHECK(title->text() == name);
             CHECK(title->height() >= title->heightForWidth(title->width()));
         }
+        auto* heart{frame->findChild<QPushButton*>(QStringLiteral("favoritePlayback"))};
+        REQUIRE(heart);
+        REQUIRE(wait_for([&] { return heart->isEnabled() && !heart->isChecked(); }));
+        heart->click();
+        REQUIRE(wait_for([&] { return heart->isEnabled() && heart->isChecked(); }));
+        CHECK(heart->accessibleName() == QStringLiteral("Remove current track from favorites"));
+        heart->click();
+        REQUIRE(wait_for([&] { return heart->isEnabled() && !heart->isChecked(); }));
+        CHECK(playback.state().snapshot_.state_ == arch::LocalPlaybackState::Paused);
         library->click();
         REQUIRE(wait_for([&] { return recent->model()->rowCount() == 1 && add->isEnabled() && clear->isEnabled(); }));
         QApplication::processEvents();
@@ -2791,7 +2809,7 @@ TEST_CASE("UI-18 preserves inline volume and mute across fullscreen transitions"
     auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
     auto* frame{window->findChild<QFrame*>(QStringLiteral("playbackControls"))};
     auto* volume{window->findChild<QSlider*>(QStringLiteral("playbackVolume"))};
-    auto* mute{window->findChild<QCheckBox*>(QStringLiteral("playbackMuted"))};
+    auto* mute{window->findChild<QPushButton*>(QStringLiteral("playbackMuted"))};
     auto* expand{window->findChild<QPushButton*>(QStringLiteral("openFullscreenPlayback"))};
     auto* back{window->findChild<QPushButton*>(QStringLiteral("closeFullscreenPlayback"))};
     REQUIRE((open && frame && volume && mute && expand && back));
@@ -3504,14 +3522,18 @@ TEST_CASE("desktop edits the ordered queue, advances at EOF and switches silentl
     REQUIRE(wait_for([&] { return device.frames_ == kTrackWithTail; }));
     if (GENERATE(false, true))
     {
-        auto* repeat  = window->findChild<QComboBox*>(QStringLiteral("playbackRepeat"));
-        auto* shuffle = window->findChild<QCheckBox*>(QStringLiteral("playbackShuffle"));
-        auto* mute    = window->findChild<QCheckBox*>(QStringLiteral("playbackMuted"));
+        auto* repeat  = window->findChild<QPushButton*>(QStringLiteral("playbackRepeat"));
+        auto* shuffle = window->findChild<QPushButton*>(QStringLiteral("playbackShuffle"));
+        auto* mute    = window->findChild<QPushButton*>(QStringLiteral("playbackMuted"));
         auto* volume  = window->findChild<QSlider*>(QStringLiteral("playbackVolume"));
         REQUIRE((repeat && shuffle && mute && volume));
         const auto& view = playback.state().snapshot_;
         shuffle->click();
         REQUIRE(wait_for([&] { return view.options_.shuffle_ && repeat->isEnabled(); }));
+        REQUIRE_FALSE(repeat->icon().isNull());
+        repeat->click();
+        REQUIRE(wait_for([&] { return view.options_.repeat_ == domain::RepeatMode::All && repeat->isEnabled(); }));
+        CHECK(repeat->accessibleName() == QStringLiteral("Repeat all"));
         QTest::keyClick(repeat, Qt::Key_End);
         REQUIRE(wait_for([&] { return view.options_.repeat_ == domain::RepeatMode::One && volume->isEnabled(); }));
         volume->setValue(45);
@@ -5911,8 +5933,8 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
         /* en: Fluent widgets share base classes with native controls. Only explicit fallbacks
            should receive the window's type-specific style rules.
            zh_CN: Fluent 控件与原生控件共享基类，窗口中的类型样式只能命中明确保留的回退控件。 */
-        for (const auto* id :
-             {"desktopBrand", "settingsFontScale", "settingsAnimations", "fullscreenLyricsSize", "playbackShuffle"})
+        for (const auto* id : {"desktopBrand", "settingsFontScale", "settingsAnimations", "fullscreenLyricsSize",
+                               "playbackShuffle", "playbackRepeat"})
         {
             CAPTURE(id);
             auto* control{window->findChild<QWidget*>(QString::fromLatin1(id))};
@@ -5920,7 +5942,7 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
             control->ensurePolished();
             CHECK_FALSE(control->testAttribute(Qt::WA_StyleSheetTarget));
         }
-        for (const auto* id : {"localPlaybackQueue", "playbackRepeat"})
+        for (const auto* id : {"localPlaybackQueue"})
         {
             CAPTURE(id);
             auto* control{window->findChild<QWidget*>(QString::fromLatin1(id))};
@@ -6708,6 +6730,28 @@ TEST_CASE("desktop without a signed source previews themes from both mouse entry
     auto*      primary{window->findChild<QPushButton*>("homePrimaryAction")};
     REQUIRE(primary);
     CHECK(primary->text() == QStringLiteral("View source settings"));
+    auto* bar{window->findChild<QFrame*>("playbackControls")};
+    REQUIRE(bar);
+    for (const auto* id :
+         {"previousPlayback", "pausePlayback", "nextPlayback", "stopPlayback", "playbackShuffle", "playbackRepeat",
+          "playbackMuted", "playbackVolume", "playbackProgress", "openPlaybackQueue", "favoritePlayback"})
+    {
+        CAPTURE(id);
+        auto* control{bar->findChild<QWidget*>(QString::fromLatin1(id))};
+        REQUIRE(control);
+        CHECK(control->isVisible());
+        CHECK_FALSE(control->isEnabled());
+        CHECK(control->visibleRegion().boundingRect() == control->rect());
+    }
+    for (const auto* id : {"openOutputSettings", "openFullscreenPlayback"})
+    {
+        auto* action{bar->findChild<QPushButton*>(QString::fromLatin1(id))};
+        REQUIRE(action);
+        CHECK(action->isVisible());
+        CHECK(action->isEnabled());
+    }
+    if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_NO_SOURCE_CAPTURE")}; !path.isEmpty())
+        REQUIRE(bar->grab().save(path));
     click(primary);
     auto* source{window->findChild<QLabel*>("settingsSourceState")};
     REQUIRE(source);
@@ -7351,12 +7395,19 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
     CHECK(name->text() == QStringLiteral("Opened output: <Private headphones>"));
     CHECK(details->text().contains(QStringLiteral("Hz")));
     checkSummary(QStringLiteral("Audio output: Opened"));
+    /* en: Warning and output SVGs share a slot. Verify the icon changes without moving its neighbors.
+       zh_CN: 警告和输出 SVG 共用同一位置，验证图标变化时相邻控件不移位。 */
     const int deviceWidth{devices->minimumSizeHint().width()};
+    REQUIRE_FALSE(devices->icon().isNull());
+    const auto openedIcon{devices->icon().cacheKey()};
     recording->block_ = true;
     sample->click();
     REQUIRE(wait_for([&] { return recording->frames_ > 0; }));
     recording->failWrites_ = true;
-    REQUIRE(wait_for([&] { return sample->isEnabled() && devices->minimumSizeHint().width() > deviceWidth; }));
+    REQUIRE(wait_for([&] {
+        return sample->isEnabled() && devices->minimumSizeHint().width() == deviceWidth &&
+               devices->icon().cacheKey() != openedIcon;
+    }));
     checkSummary(QStringLiteral("Audio output: Interrupted"));
     devices->click();
     CHECK(name->text() == QStringLiteral("Last output: <Private headphones>"));
@@ -7408,16 +7459,24 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
         }
     }
 
+    const auto warningIcon{devices->icon().cacheKey()};
     recording->frames_     = 0;
     recording->failWrites_ = false;
     sample->click();
-    REQUIRE(wait_for([&] { return recording->frames_ > 0 && devices->minimumSizeHint().width() == deviceWidth; }));
+    REQUIRE(wait_for([&] {
+        return recording->frames_ > 0 && devices->minimumSizeHint().width() == deviceWidth &&
+               devices->icon().cacheKey() != warningIcon;
+    }));
     CHECK(name->text() == QStringLiteral("Opened output: <Private headphones>"));
     CHECK(details->text().contains(QStringLiteral("Hz")));
     checkSummary(QStringLiteral("Audio output: Opened"));
+    const auto recoveredIcon{devices->icon().cacheKey()};
     recording->failStop_ = true;
     stop->click();
-    REQUIRE(wait_for([&] { return recording->closed_ && devices->minimumSizeHint().width() > deviceWidth; }));
+    REQUIRE(wait_for([&] {
+        return recording->closed_ && devices->minimumSizeHint().width() == deviceWidth &&
+               devices->icon().cacheKey() != recoveredIcon;
+    }));
     devices->click();
     CHECK_FALSE(sample->isEnabled());
     CHECK(name->text() == QStringLiteral("Audio output closed"));

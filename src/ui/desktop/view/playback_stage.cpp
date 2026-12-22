@@ -195,6 +195,7 @@ void StageView::shutdown()
 
 void StageView::set_highlight(const QBrush& ink, const QBrush& surface)
 {
+    playback_icon(openFullscreen_, "fullscreen");
     lyricHighlightText_    = ink;
     lyricHighlightSurface_ = surface;
     mark_lyric(shownLine_, true);
@@ -438,7 +439,7 @@ void StageView::setup_fullscreen(QVBoxLayout& shell, QBoxLayout& player)
     stage->addWidget(&stageBody_, 1);
     shell.addWidget(&fullscreen_, 1);
     fullscreen_.hide();
-    player.addWidget(&openFullscreen_);
+    player.insertWidget(player.count() - 1, &openFullscreen_);
     connect(&openFullscreen_, &QPushButton::clicked, this, [this] { show_fullscreen(true, &openFullscreen_); });
     connect(&closeFullscreen_, &QPushButton::clicked, this, [this] { show_fullscreen(false); });
     connect(&fullscreenShortcut_, &QShortcut::activated, this, [this] { show_fullscreen(!fullscreen_.isVisible()); });

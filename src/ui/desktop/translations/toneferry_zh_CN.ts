@@ -601,6 +601,10 @@
         <translation>最近播放(&amp;R)</translation>
     </message>
     <message>
+        <source>Remove current track from favorites</source>
+        <translation>取消收藏当前曲目</translation>
+    </message>
+    <message>
         <source>Add current track to favorites</source>
         <translation>收藏当前曲目</translation>
     </message>

@@ -723,8 +723,7 @@ void SettingsView::refresh_device_settings()
                                       : text("To switch devices, change the system default and restart ToneFerry."));
         /* en: A long error caption would squeeze the adjacent volume and full-screen controls at 200%.
            zh_CN: 200% 字号下，过长的错误文案会挤压相邻的音量和全屏控件。 */
-        if (auto* button{qobject_cast<fluent::basicinput::Button*>(&host_.openDevices_)})
-            button->setIconGlyph(error ? Typography::Icons::Warning : QString{});
+        playback_icon(host_.openDevices_, error ? "warning" : "output");
         host_.arrangePlayer_();
     }
 }
@@ -864,6 +863,7 @@ void SettingsView::sync_motion(bool disabled)
 
 void SettingsView::apply_caption_color(const QColor& foreground)
 {
+    playback_icon(host_.openDevices_, host_.outputUnavailable_() ? "warning" : "output");
     /* en: Keep short switch captions legible while an appearance write disables both switches.
        zh_CN: 外观写入期间两个开关都会禁用，保持短状态文字清晰可读。 */
     const QJsonObject caption{

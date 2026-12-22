@@ -177,6 +177,38 @@ void RouteButton::initStyleOption(QStyleOptionButton* option) const
     }
 }
 
+void playback_icon(QPushButton& button, const char* name, bool active)
+{
+    auto&      control{dynamic_cast<ShellButton&>(button)};
+    const bool primary{control.fluentStyle() == ShellButton::Accent};
+    const auto palette{control.window()->property("playbackPalette").value<QPalette>()};
+    const auto ink{!control.isEnabled() ? palette.placeholderText()
+                   : primary            ? palette.highlightedText()
+                   : active             ? palette.highlight()
+                                        : palette.text()};
+    const auto key{QString::fromLatin1(name) + ink.color().name()};
+    if (control.property("playbackIcon").toString() == key)
+        return;
+    QFile   file{QStringLiteral(":/toneferry/assets/playback/%1.svg").arg(QString::fromLatin1(name))};
+    QPixmap image;
+    if (!file.open(QIODevice::ReadOnly) ||
+        !image.loadFromData(file.readAll().replace("#000000", ink.color().name().toLatin1()), "SVG"))
+        return;
+    control.setProperty("playbackIcon", key);
+    control.setIcon(QIcon{image});
+    control.setFluentLayout(ShellButton::IconOnly);
+    control.setIconSize(QSize{20, 20});
+    if (primary)
+        control.setCornerRadii(QMargins{20, 20, 20, 20});
+    else
+        control.setFluentStyle(ShellButton::Subtle);
+    control.setFluentSize(ShellButton::Small);
+    control.setMinimumSize(primary ? QSize{40, 40} : QSize{36, 36});
+    control.setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    if (control.toolTip().isEmpty())
+        control.setToolTip(control.text());
+}
+
 void accent_button(ShellButton& button, bool primary)
 {
     button.setFluentStyle(primary ? ShellButton::Accent : ShellButton::Standard);
@@ -402,6 +434,9 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVis
                           stage.value(QStringLiteral("lyricsSecondary")).toString());
         palette.setColor(QPalette::Highlight, QColor{stage.value(QStringLiteral("lyricsHighlight")).toString()});
     }
+    /* en: Fluent and QSS can repolish the window palette. Keep the resolved token colors for SVG updates.
+       zh_CN: Fluent 和 QSS 可能重新设置窗口调色板，保留解析后的令牌颜色供 SVG 更新使用。 */
+    window.setProperty("playbackPalette", palette);
     window.setStyleSheet(style);
     return palette;
 }

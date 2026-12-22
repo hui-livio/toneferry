@@ -18,7 +18,6 @@ struct WorkspaceHost
     QWidget&                                              workspace_;
     QTabWidget&                                           pages_;
     QWidget&                                              homePage_;
-    QLabel&                                               volumeIcon_;
     const core::domain::AppearancePreferences&            appearance_;
     SearchViewModel&                                      searchVM_;
     QueueViewModel<platform::arch::LocalPlaybackSession>& queueVM_;

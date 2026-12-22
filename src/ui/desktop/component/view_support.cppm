@@ -7,6 +7,10 @@ import ToneFerry.UI.Desktop.ViewTypes;
 
 export namespace tone_ferry::ui::desktop::view_detail
 {
+/** en: Apply a bundled SVG to a borrowed Fluent button on the UI thread. Keep text if loading fails.
+ * zh_CN: 在 UI 线程为借用的 Fluent 按钮应用内置 SVG，加载失败时保留文字。 */
+void playback_icon(QPushButton& button, const char* name, bool active = false);
+
 /** en: Translate a non-null literal in the local player's context on the UI thread.
     zh_CN: 在 UI 线程按本地播放器上下文翻译非空字符串常量。 */
 [[nodiscard]] QString text(const char* message);

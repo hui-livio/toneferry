@@ -191,11 +191,6 @@ void WorkspaceView::apply_palette(const QPalette& palette)
     navFavorites_.setIcon(routeIcon(Typography::Icons::Heart));
     navSettings_.setIcon(routeIcon(Typography::Icons::Settings));
     navSourceSettings_.setIcon(routeIcon(Typography::Icons::Folder));
-    volumeIcon_.setPixmap(icon(
-        [](QPainter& painter) {
-            Typography::Icons::paintGlyph(painter, QRectF{0, 0, 24, 24}, Typography::Icons::Speaker, 20);
-        },
-        secondary));
 }
 
 class LocalSearch final : public fluent::textfields::AutoSuggestBox

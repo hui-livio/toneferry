@@ -107,7 +107,12 @@ void Transport::show_primary()
     }
     pause_.setEnabled(action != PlaybackAction::None);
     if (pause_.text() != previous)
+    {
+        pause_.setAccessibleName(pause_.text());
+        pause_.setToolTip(pause_.text());
+        playback_icon(pause_, action == PlaybackAction::Pause ? "pause" : "play");
         arrangePlayer_();
+    }
 }
 
 void Transport::begin_restored(bool resumeSaved)
@@ -121,6 +126,7 @@ void Transport::begin_restored(bool resumeSaved)
 
     show_primary();
     time_.clear();
+    duration_.clear();
     returnFocus_ = &open_;
     stop_.setEnabled(true);
     stop_.setFocus();
@@ -152,6 +158,7 @@ void Transport::begin(const std::filesystem::path& path, const QString& title, Q
         const QSignalBlocker blocker{progress_};
         progress_.setValue(0);
         time_.clear();
+        duration_.clear();
     }
     progress_.setEnabled(false);
     setTitle_(title);
@@ -186,6 +193,7 @@ void Transport::on_tick()
         setTitle_({});
         progress_.setValue(0);
         time_.clear();
+        duration_.clear();
         toggle_.setText(retryDisable_       ? text("Retry disable")
                         : source == Enabled ? text("Disable local source")
                                             : text("Enable local source"));

@@ -1,8 +1,6 @@
 module;
 
 #include <QAccessible>
-#include <QCheckBox>
-#include <QComboBox>
 #include <QFrame>
 #include <QGraphicsOpacityEffect>
 #include <QHBoxLayout>
@@ -235,8 +233,8 @@ void QueueView::setup_queue()
         }
     });
 
-    host_.previous_.hide();
-    host_.next_.hide();
+    host_.previous_.setEnabled(false);
+    host_.next_.setEnabled(false);
     setup_stage_queue();
 }
 
@@ -290,7 +288,15 @@ void QueueView::show_options()
         host_.volume_.setValue(static_cast<int>(std::lround(snapshot.options_.volume_ * 100)));
     host_.shuffle_.setChecked(snapshot.options_.shuffle_);
     host_.muted_.setChecked(snapshot.options_.muted_);
-    host_.repeat_.setCurrentIndex(static_cast<int>(snapshot.options_.repeat_));
+    using enum domain::RepeatMode;
+    const auto mode{snapshot.options_.repeat_};
+    const auto label{mode == Off ? text("Repeat off") : mode == All ? text("Repeat all") : text("Repeat one")};
+    host_.repeat_.setText(label);
+    host_.repeat_.setAccessibleName(label);
+    host_.repeat_.setToolTip(label);
+    playback_icon(host_.repeat_, mode == One ? "one" : "repeat", mode != Off);
+    playback_icon(host_.shuffle_, "shuffle", snapshot.options_.shuffle_);
+    playback_icon(host_.muted_, snapshot.options_.muted_ ? "muted" : "speaker");
 }
 
 void QueueView::change_options(domain::PlaybackOptionsPatch patch)
@@ -335,20 +341,16 @@ void QueueView::render_queue_rows(QListWidget& list, std::optional<domain::Queue
 void QueueView::refresh_queue(const arch::LocalQueueControls& controls, bool itemChanged)
 {
     const bool visible{controls.revision_.has_value()};
-    const bool playerVisibilityChanged{host_.optionsBar_.isHidden() == visible};
-    host_.optionsBar_.setVisible(visible);
-    host_.optionsBar_.setEnabled(controls.editable_ && !host_.closing_);
+    /* en: Queue availability controls the route and commands. Keep the shared bar's geometry stable.
+       zh_CN: 队列可用性决定路由和命令是否开放，共享播放栏始终保留控件位置。 */
+    const bool available{visible && !host_.closing_};
+    host_.optionsBar_.setEnabled(available && controls.editable_);
     show_options();
     host_.pages_.setTabVisible(host_.pages_.indexOf(this), visible);
     host_.refreshNavigation_();
-    host_.previous_.setVisible(visible);
-    host_.next_.setVisible(visible);
-    setEnabled(visible && !host_.closing_);
-    host_.openQueue_.setVisible(visible);
-    host_.openQueue_.setEnabled(visible && !host_.closing_);
-    if (playerVisibilityChanged)
-        host_.arrangePlayerColumns_();
-    queueShortcut_.setEnabled(visible && !host_.closing_);
+    setEnabled(available);
+    host_.openQueue_.setEnabled(available);
+    queueShortcut_.setEnabled(available);
     if (!visible)
         show_stage_queue(false, false);
     const auto workspaceSelection{host_.queueVM_.selected(queueList_.currentRow())};
@@ -358,8 +360,8 @@ void QueueView::refresh_queue(const arch::LocalQueueControls& controls, bool ite
     addToQueue_.setEnabled(host_.queueVM_.editable());
     clearQueue_.setEnabled(host_.queueVM_.editable());
     playNext_.setEnabled(host_.queueVM_.editable());
-    host_.previous_.setEnabled(controls.canPrevious_);
-    host_.next_.setEnabled(controls.canNext_);
+    host_.previous_.setEnabled(available && controls.canPrevious_);
+    host_.next_.setEnabled(available && controls.canNext_);
     if (rowsChanged)
     {
         host_.refreshSearch_();
@@ -397,11 +399,13 @@ void QueueView::refresh_queue(const arch::LocalQueueControls& controls, bool ite
             host_.setPlaybackTitle_(QString::fromUtf8(item->title_));
             host_.resumeSaved_.hide();
             host_.time_.clear();
+            host_.duration_.clear();
         }
         else if (itemChanged && !controls.playbackItem_)
         {
             host_.setPlaybackTitle_({});
             host_.time_.clear();
+            host_.duration_.clear();
             host_.showStatus_(text("No queue item selected."));
         }
     }
@@ -413,7 +417,7 @@ void QueueView::setup_stage_queue()
 {
     host_.openQueue_.setObjectName(QStringLiteral("openPlaybackQueue"));
     host_.openQueue_.setAccessibleName(text("Open playback queue"));
-    host_.openQueue_.hide();
+    host_.openQueue_.setEnabled(false);
     queueShortcut_.setEnabled(false);
     stageQueue_.setObjectName(QStringLiteral("fullscreenQueuePanel"));
     stageQueue_.setAccessibleName(text("Playback queue panel"));

@@ -10,7 +10,7 @@ ToneFerry 是面向 Arch Linux 桌面的音乐播放器。第一个交付目标�
 
 准备 CMake 4.5+、Ninja 1.11+、支持 C++23 和 `import std` 的编译器／标准库组合、pkg-config、Linux 默认 UUID 后端 libuuid ≥ 2.41、libsodium、libzip、SQLite ≥ 3.35 和 Catch2 v3。Iguana 可使用兼容的系统头文件；如使用仓库锁定版本，先显式执行 `git submodule update --init third_party/iguana third_party/ormpp`。Linux 数据层还需要已锁定的 ormpp 0.2.2 头文件；即使用系统 Iguana 也须准备 `third_party/ormpp`。普通配置与构建不会下载依赖，详细约束见[工程设计](docs/03-开发设计文档.md#5-依赖约束)。
 
-Arch Linux 新机器在仓库根目录执行一次安装脚本。它会运行 `pacman -Syu --needed`（包含系统升级，确认前请检查事务），并初始化上述两个子模块。以普通用户运行，仅安装软件包时调用 `sudo`。已有依赖时可直接配置。`debug` 和 `release` 使用系统 Qt 6（`qt6-base` 含 Widgets 与 DBus、Qt 6.11+ 的 `qt6-multimedia` 含 `MultimediaPrivate`、`qt6-multimedia-ffmpeg`）、`ffmpeg`、`libpipewire` 和 `quickjs-ng`，无需指定目录或 RPATH。仅缺 QuickJS-NG 时可执行 `sudo pacman -S --needed quickjs-ng`。
+Arch Linux 新机器在仓库根目录执行一次安装脚本。它会运行 `pacman -Syu --needed`（包含系统升级，确认前请检查事务），并初始化上述两个子模块。以普通用户运行，仅安装软件包时调用 `sudo`。已有依赖时可直接配置。`debug` 和 `release` 使用系统 Qt 6（`qt6-base` 含 Widgets 与 DBus、`qt6-svg` 提供播放栏 SVG 解码、Qt 6.11+ 的 `qt6-multimedia` 含 `MultimediaPrivate`、`qt6-multimedia-ffmpeg`）、`ffmpeg`、`libpipewire` 和 `quickjs-ng`，无需指定目录或 RPATH。仅缺 QuickJS-NG 时可执行 `sudo pacman -S --needed quickjs-ng`。
 
 官方插件契约要求 QuickJS-NG **精确匹配 0.18.0**。原生构建启用适配器时，CMake 会编译并运行小型探针，核对头文件与动态库版本。Arch 仓库更新后若版本不符，请用 `pacman -Q quickjs-ng` 核对系统包，使用提供兼容版本的构建环境；安装脚本不会自行降级或放宽版本要求。
 
