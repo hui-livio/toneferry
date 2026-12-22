@@ -131,8 +131,18 @@ def main():
     parser.add_argument("--fixture", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     args.binary = args.binary.resolve()
-    sinks, targets, defaults = inventory()
+    try:
+        sinks, targets, defaults = inventory()
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        if not args.list:
+            raise
+        print("default")
+        return
     if args.list:
+        if not sinks:
+            # Display only. Fixed-route verification still needs real nodes.
+            print("default")
+            return
         for name, node in sinks.items():
             print(repr(name), "default" if name in defaults else "fixed candidate",
                   "instance", node["instance"], "hardware", node["hardware"] or "unreported")
