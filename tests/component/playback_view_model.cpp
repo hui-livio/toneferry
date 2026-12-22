@@ -611,13 +611,15 @@ TEST_CASE("RAL-RACE-02 switching tracks clears lyrics and rejects late highlight
     }};
     const auto               first{selectTrack()};
     REQUIRE(service.reads_.size() == 1);
-    auto timeline{tone_ferry::core::application::LyricsTimeline::parse("[00:00.500]first")};
-    REQUIRE(timeline);
-    arch::LocalLyricsDocument document{first.item_, first.track_, first.source_, std::move(*timeline), 0};
-    const auto&               lyrics{vm.state().lyrics_};
+    const auto  makeDocument{[&first] {
+        auto timeline{tone_ferry::core::application::LyricsTimeline::parse("[00:00.500]first")};
+        REQUIRE(timeline);
+        return arch::LocalLyricsDocument{first.item_, first.track_, first.source_, std::move(*timeline), 0};
+    }};
+    const auto& lyrics{vm.state().lyrics_};
     SECTION("C completes before F")
     {
-        std::move(service.reads_[0])(std::move(document));
+        std::move(service.reads_[0])(makeDocument());
         REQUIRE(lyrics.document_);
         REQUIRE(lyrics.currentLine_ == 0);
         selectTrack();
@@ -626,7 +628,7 @@ TEST_CASE("RAL-RACE-02 switching tracks clears lyrics and rejects late highlight
     {
         selectTrack();
         const auto revision{lyrics.revision_};
-        std::move(service.reads_[0])(std::move(document));
+        std::move(service.reads_[0])(makeDocument());
         CHECK(lyrics.revision_ == revision);
     }
     CHECK(lyrics.phase_ == ui::LyricsPhase::Loading);
