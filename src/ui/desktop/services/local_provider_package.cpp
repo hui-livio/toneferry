@@ -2,7 +2,9 @@ module;
 
 #include <cerrno>
 #include <fcntl.h>
+#include <linux/fs.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 module ToneFerry.UI.Desktop.LocalProviderPackage;
@@ -10,6 +12,8 @@ module ToneFerry.UI.Desktop.LocalProviderPackage;
 import std;
 import ToneFerry.Core.Domain;
 import ToneFerry.Core.Plugin;
+import ToneFerry.Core.Data;
+import ToneFerry.Platform.QuickJS;
 
 namespace tone_ferry::ui::desktop
 {
@@ -17,6 +21,7 @@ namespace
 {
 namespace domain = core::domain;
 namespace plugin = core::plugin;
+namespace data   = core::data;
 namespace fs     = std::filesystem;
 using enum domain::ErrorCode;
 
@@ -33,6 +38,14 @@ struct File
     {
     }
 
+    explicit File(int fd) : fd_{fd}
+    {
+    }
+
+    File(File&& other) noexcept : fd_{std::exchange(other.fd_, -1)}
+    {
+    }
+
     ~File()
     {
         if (fd_ >= 0)
@@ -44,17 +57,20 @@ struct File
     int fd_;
 };
 
-} /* namespace */
+struct VerifiedArchive
+{
+    std::vector<std::byte> bytes_;
+    data::PluginVersion    version_;
+};
 
-domain::Result<LocalProviderArchive>
-read_signed_provider_archive(const fs::path& file, const std::optional<plugin::Ed25519PublicKey>& publicKey)
+domain::Result<VerifiedArchive> read_archive(const File&                                    source,
+                                             const std::optional<plugin::Ed25519PublicKey>& publicKey)
 {
     if (!publicKey)
         return error(Forbidden, "local_playback.local_provider_unconfigured");
 
     /* en: Check and read the same descriptor. A replaced path or a FIFO must not bypass the byte limit or block startup.
      * zh_CN: 在同一描述符上检查和读取，避免路径替换绕开大小上限或命名管道阻塞启动。 */
-    const File  source{file};
     struct stat info{};
     if (source.fd_ < 0 || ::fstat(source.fd_, &info) != 0 || !S_ISREG(info.st_mode))
         return error(StorageFailure, "plugin.package_unavailable");
@@ -77,15 +93,22 @@ read_signed_provider_archive(const fs::path& file, const std::optional<plugin::E
     auto verified{plugin::verify_official_local_plugin(bytes, publicKey)};
     if (!verified)
         return std::unexpected{std::move(verified.error())};
+    std::string digest{"sha256:"};
+    for (const auto byte : verified->package_digest())
+        std::format_to(std::back_inserter(digest), "{:02x}", byte);
+    data::PluginVersion identity{.version_           = verified->manifest().version_,
+                                 .packageDigest_     = std::move(digest),
+                                 .signerKeyId_       = verified->manifest().signerKeyId_,
+                                 .signerFingerprint_ = std::string{verified->signer_fingerprint()},
+                                 .manifestJson_      = std::string{verified->manifest_json()}};
     auto plan{plugin::prepare_official_local_plugin(std::move(*verified), plugin::kOfficialLocalQuickJsVersion)};
     if (!plan)
         return std::unexpected{std::move(plan.error())};
-    return LocalProviderArchive{std::move(bytes), plan->manifest().version_};
+    return VerifiedArchive{std::move(bytes), std::move(identity)};
 }
 
-domain::Result<std::vector<std::byte>>
-read_local_provider_package(const fs::path&                                executableDirectory,
-                            const std::optional<plugin::Ed25519PublicKey>& publicKey)
+domain::Result<VerifiedArchive> read_distribution(const fs::path&                                executableDirectory,
+                                                  const std::optional<plugin::Ed25519PublicKey>& publicKey)
 {
     if (!publicKey)
         return error(Forbidden, "local_playback.local_provider_unconfigured");
@@ -100,12 +123,199 @@ read_local_provider_package(const fs::path&                                execu
     if (ec || !version.has_filename() || version.has_parent_path() || version == "." || version == ".." ||
         !fs::is_directory(fs::symlink_status(root / version, ec)))
         return error(StorageFailure, "plugin.package_version_unavailable");
-    auto archive{read_signed_provider_archive(root / version / "local-provider.zip", publicKey)};
+    auto archive{read_archive(File{root / version / "local-provider.zip"}, publicKey)};
     if (!archive)
         return std::unexpected{std::move(archive.error())};
-    if (archive->version_ != version.native())
+    if (archive->version_.version_ != version.native())
         return error(IntegrityFailure, "plugin.package_version_mismatch");
-    return std::move(archive->bytes_);
+    return archive;
 }
 
+/* en: Walk only owned private directories relative to held descriptors. Never resolve a slot through a symlink.
+ * zh_CN: 相对持有的描述符逐层打开当前用户的私有目录，版本槽不经过符号链接。 */
+domain::Result<File> open_slot(const fs::path& directory, const std::string& version, bool create)
+{
+    if (version.empty() || version == "." || version == ".." || version.contains('/') || version.contains('\\') ||
+        version.contains('\0'))
+        return error(InvalidArgument, "plugin.slot_version_invalid");
+    constexpr int kFlags{O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC};
+    File          parent{::open(directory.c_str(), kFlags)};
+    for (const char* name : {"plugins", "toneferry.local-file", "versions", version.c_str()})
+    {
+        if (create && ::mkdirat(parent.fd_, name, 0700) < 0 && errno != EEXIST)
+            return error(StorageFailure, "plugin.slot_create");
+        File        child{::openat(parent.fd_, name, kFlags)};
+        struct stat info{};
+        if (child.fd_ < 0 || ::fstat(child.fd_, &info) != 0 || info.st_uid != ::geteuid() ||
+            (info.st_mode & 0777) != 0700)
+            return error(StorageFailure, "plugin.slot_directory");
+        if (create && ::fsync(parent.fd_) < 0)
+            return error(StorageFailure, "plugin.slot_sync");
+        std::swap(parent.fd_, child.fd_);
+    }
+    return parent;
+}
+
+domain::Result<VerifiedArchive> read_slot(const fs::path& directory, const data::PluginVersion& expected,
+                                          const plugin::Ed25519PublicKey& key)
+{
+    const auto slot{open_slot(directory, expected.version_, false)};
+    if (!slot)
+        return std::unexpected{slot.error()};
+    const File file{::openat(slot->fd_, "provider.zip", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
+    auto       archive{read_archive(file, key)};
+    if (!archive)
+        return std::unexpected{std::move(archive.error())};
+    if (archive->version_ != expected)
+        return error(IntegrityFailure, "plugin.slot_identity_mismatch");
+    return archive;
+}
+
+domain::Result<void> stage_slot(const fs::path& directory, const VerifiedArchive& archive,
+                                const plugin::Ed25519PublicKey& key)
+{
+    auto slot{open_slot(directory, archive.version_.version_, true)};
+    if (!slot)
+        return std::unexpected{slot.error()};
+    const auto temporary{".stage-" + domain::Uuid::random_v4().to_string()};
+    const File output{
+        ::openat(slot->fd_, temporary.c_str(), O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)};
+    if (output.fd_ < 0)
+        return error(StorageFailure, "plugin.slot_stage");
+
+    struct Cleanup
+    {
+        int         directory_;
+        const char* name_;
+
+        ~Cleanup()
+        {
+            ::unlinkat(directory_, name_, 0);
+        }
+    } cleanup{slot->fd_, temporary.c_str()};
+
+    for (auto remaining{std::span{archive.bytes_}}; !remaining.empty();)
+    {
+        const auto count{::write(output.fd_, remaining.data(), remaining.size())};
+        if (count < 0 && errno == EINTR)
+            continue;
+        if (count <= 0)
+            return error(StorageFailure, "plugin.slot_write");
+        remaining = remaining.subspan(static_cast<std::size_t>(count));
+    }
+    /* en: The final name is created atomically without replacing an earlier version. An interrupted install
+     * may leave a complete file; reuse it only after verifying its signed identity against the candidate.
+     * zh_CN: 原子创建正式文件名，不覆盖旧版本。中断可能留下完整文件，只有验签并核对候选身份后才可复用。 */
+    if (::fsync(output.fd_) < 0)
+        return error(StorageFailure, "plugin.slot_sync");
+    if (::syscall(SYS_renameat2, slot->fd_, temporary.c_str(), slot->fd_, "provider.zip", RENAME_NOREPLACE) < 0 &&
+        errno != EEXIST)
+        return error(StorageFailure, "plugin.slot_publish");
+    if (::fsync(slot->fd_) < 0)
+        return error(StorageFailure, "plugin.slot_sync");
+    return read_slot(directory, archive.version_, key).transform([](auto&&) {});
+}
+
+domain::Result<void> preflight(const fs::path& executableDirectory, const VerifiedArchive& archive,
+                               const plugin::Ed25519PublicKey& key)
+{
+    const auto operation = [] {
+        return domain::OperationContext{.operationId_ = domain::OperationId{domain::Uuid::random_v4()},
+                                        .deadline_    = domain::SteadyTimePoint::clock::now() + std::chrono::seconds{5},
+                                        .cancellation_{},
+                                        .retryBudget_{}};
+    };
+    auto session{platform::quickjs::LocalProviderSession::start(
+        executableDirectory / "toneferry_quickjs_startup_worker", archive.bytes_, key, operation())};
+    if (!session)
+        return std::unexpected{std::move(session.error())};
+    return (*session)->shutdown(operation());
+}
+
+LocalProviderLoader loader_for(const fs::path& directory, data::PluginVersion version, plugin::Ed25519PublicKey key)
+{
+    return [directory, version = std::move(version), key] {
+        return read_slot(directory, version, key).transform([](VerifiedArchive&& archive) {
+            return std::move(archive.bytes_);
+        });
+    };
+}
+} /* namespace */
+
+domain::Result<LocalProviderArchive>
+read_signed_provider_archive(const fs::path& file, const std::optional<plugin::Ed25519PublicKey>& publicKey)
+{
+    return read_archive(File{file}, publicKey).transform([](VerifiedArchive&& archive) {
+        return LocalProviderArchive{std::move(archive.bytes_), std::move(archive.version_.version_)};
+    });
+}
+
+domain::Result<std::vector<std::byte>>
+read_local_provider_package(const fs::path&                                executableDirectory,
+                            const std::optional<plugin::Ed25519PublicKey>& publicKey)
+{
+    return read_distribution(executableDirectory, publicKey).transform([](VerifiedArchive&& archive) {
+        return std::move(archive.bytes_);
+    });
+}
+
+domain::Result<LocalProviderLoader> select_local_provider(const fs::path& executableDirectory,
+                                                          const fs::path& dataDirectory,
+                                                          const std::optional<plugin::Ed25519PublicKey>& publicKey,
+                                                          ProviderMaintenance                            action)
+{
+    if (!publicKey)
+        return error(Forbidden, "local_playback.local_provider_unconfigured");
+    if (!executableDirectory.is_absolute() || !dataDirectory.is_absolute())
+        return error(InvalidArgument, "plugin.package_directory_invalid");
+    const domain::PluginId id{std::string{plugin::kOfficialLocalPluginId}};
+    auto                   db{data::DatabaseService::open(dataDirectory)};
+    if (!db)
+        return std::unexpected{std::move(db.error())};
+    const auto activation{(*db)->load_plugin_activation(id)};
+    if (!activation)
+        return std::unexpected{activation.error()};
+    data::PluginSlots slots;
+    if (*activation)
+    {
+        auto stored{(*db)->load_plugin_slots(id, *publicKey)};
+        if (!stored)
+            return std::unexpected{std::move(stored.error())};
+        slots = std::move(*stored);
+    }
+
+    /* en: The committed pair is authoritative. A system update or a leftover staged file cannot undo a rollback.
+     * zh_CN: 已提交双槽是唯一选择依据，系统升级或遗留暂存文件都不能撤销回滚。 */
+    if (action == ProviderMaintenance::Startup && slots.active_)
+        return loader_for(dataDirectory, *slots.active_, *publicKey);
+    /* en: Legacy disabled profiles may have only an activation row. Defer all archive access to explicit
+     * enable. The first enabled restart or explicit maintenance can then commit the initial slot.
+     * zh_CN: 旧版停用配置可能仅有启停记录。显式启用前不读包，首次启用后重启或显式维护时再提交首槽。 */
+    if (action == ProviderMaintenance::Startup && *activation && !(**activation).enabled_)
+        return LocalProviderLoader{
+            [executableDirectory, publicKey] { return read_local_provider_package(executableDirectory, publicKey); }};
+    const bool rollback{action == ProviderMaintenance::Rollback};
+    if (rollback && !slots.previous_)
+        return error(NotFound, "plugin.slot_no_previous");
+    auto candidate{rollback ? read_slot(dataDirectory, *slots.previous_, *publicKey)
+                            : read_distribution(executableDirectory, publicKey)};
+    if (!candidate)
+        return std::unexpected{std::move(candidate.error())};
+    if (slots.active_ && slots.active_->version_ == candidate->version_.version_ &&
+        *slots.active_ != candidate->version_)
+        return error(Conflict, "plugin.slot_version_conflict");
+
+    /* en: Run no JS inside the switch transaction. Disabled installs retain their intent and never start a Worker.
+     * zh_CN: 切换事务内不执行 JS。停用时保留原意图且不启动 Worker。 */
+    if (!*activation || (**activation).enabled_)
+        if (auto checked{preflight(executableDirectory, *candidate, *publicKey)}; !checked)
+            return std::unexpected{std::move(checked.error())};
+    if (!rollback)
+        if (auto staged{stage_slot(dataDirectory, *candidate, *publicKey)}; !staged)
+            return std::unexpected{std::move(staged.error())};
+    const auto binding{*activation ? data::PluginBinding::Existing : data::PluginBinding::FirstInstall};
+    if (auto saved{(*db)->switch_plugin_version(id, *publicKey, slots, candidate->version_, binding)}; !saved)
+        return std::unexpected{std::move(saved.error())};
+    return loader_for(dataDirectory, std::move(candidate->version_), *publicKey);
+}
 } /* namespace tone_ferry::ui::desktop */

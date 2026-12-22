@@ -85,7 +85,8 @@ if(TONEFERRY_BUILD_DESKTOP)
         target_sources(toneferry_desktop_provider PUBLIC FILE_SET CXX_MODULES FILES services/local_provider_package.cppm)
         target_compile_definitions(toneferry_desktop_provider PRIVATE
             "TONE_FERRY_PROVIDER_DIRECTORY=\"${provider_relative_dir}\"")
-        target_link_libraries(toneferry_desktop_provider PUBLIC toneferry::core_plugin)
+        target_link_libraries(toneferry_desktop_provider PUBLIC toneferry::core_plugin
+            PRIVATE toneferry::core_data toneferry::quickjs_adapter)
         toneferry_enable_warnings(toneferry_desktop_provider)
         set_target_properties(toneferry_desktop_provider PROPERTIES AUTOMOC OFF AUTOUIC OFF)
 

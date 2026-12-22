@@ -56,3 +56,34 @@
 新增 `test_live_session_survives_failed_candidate`。A 的测试包声明歌词能力，探针在同一 LocalProviderSession 内先完成一次 get_lyrics，等待独立进程预检 B。确认 B 已通过验签且返回 `plugin.runtime_initialize_failed` 后，通知 A 再调用一次。两次均须收到有效回执且各触发一次 Host 读取，随后正常关停 A。重开数据库核对 A／空并重新验签启动。
 
 这验证了隔离预检失败时保留旧会话的可行性。生产接入仍需在 Plugin 域串行化切换，冻结新请求并等当前调用返回。预检失败时核对绑定、启停和双槽仍一致才恢复旧入口，成功时待事务提交后再发布新会话并隔离旧回调。本例的两个探针分属不同宿主进程，未覆盖同宿主交接、实际播放、存储迁移和成功切换后的在用回滚。
+
+## 第九批第四轮 · B6 生产接入与复验
+
+2026-12-22，基线 `dev@6fde960`。本节取代前述探针的生产接入待办。桌面在实例锁内执行[离线切换](../../src/ui/desktop/services/local_provider_package.cpp)，以[已提交双槽](../../docs/12-数据访问与持久化详细设计.md#插件事务)交接会话。正常启动只在缺活动槽时读取发行包。旧包的 API 为 1.0/1.0，搜索包为 1.1/1.1。两者均不申请私有存储，沿用同一份宿主库和授权记录。没有迁移表或修改已发布的迁移脚本。
+
+### 复验入口
+
+在启用桌面、QuickJS、测试签名包及 `TONEFERRY_BUILD_TESTS=ON` 的 Clang Debug 离线构建中执行。
+
+```sh
+cmake --build build/round28-offline --target toneferry_desktop toneferry_tests -j5
+build/round28-offline/toneferry_tests '[slots],[provider],[plugin-storage],[activation]' --reporter compact
+ctest --test-dir build/round28-offline --output-on-failure --no-tests=error \
+  -R 'toneferry.desktop.installed_(runtime|provider_missing|provider_invalid_signature)$|toneferry.local_media.distribution$'
+```
+
+本次构建通过，Catch2 10 项共 1172 个断言通过，安装与独立打包 CTest 4 项通过。按下表区分已验证的失败点。
+
+| 入口 | 触发与结果 |
+|---|---|
+| [DatabaseService](../../tests/component/database_service.cpp) | 首装时在版本插入前中止事务，公钥、启停与版本记录均未提交。删除故障触发器后首装成功。停用后重放首装请求被拒，启停意图不变。保留旧版仅含启停记录及版本间存储隔离断言 |
+| [真实签名和 Worker](../../tests/e2e/local_provider_package.cpp) | 以测试签名生成 A 1.0.0 和 B 1.1.0。篡改载荷、初始化抛错、版本目录链接均拒绝升级。预置冲突版本记录让 B 落盘后事务失败，重开仍加载 A。移除冲突后重试成功，幂等重装保留上一槽。回滚后系统仍提供 B，重开仍加载 A |
+| 同一测试的停用与重验分支 | 停用后移除 Worker 可执行文件，升级、重开和回滚均未启动 Worker，数据库仍为停用。加载回调重新读取同版不同签名内容或符号链接时拒载，无发行包降级路径 |
+
+首次试验在打开数据库前加入触发器，旧库结构校验即拒绝，未到达切换事务。后改为注入同版本不同摘要的记录，另在已打开的组件连接中测试首装事务中止。
+
+在临时安装目录另用测试签名包执行 `toneferry --upgrade-local-provider`，从 1.0.0 升至 1.1.0，再以 `toneferry --rollback-local-provider` 退回 1.0.0。重启后槽顺序为 1.0.0／1.1.0。桌面占锁时维护返回 `instanceLock.busy`，退出后升级成功。该次禁用实际音频输出，宿主返回 `AudioDeviceUnavailable`，仅用于验证启动选槽和锁冲突。
+
+**复验范围。** 当前支持退出桌面后维护。运行中热切换、断电恢复和第三方插件跨版私有数据迁移仍待独立验证。正式签名仍依赖 D-004。
+
+**P2 后续跟踪。** 升级超过两个版本或暂存时异常退出可能累积无引用目录和临时文件。后续在实例锁内核对双槽、版本记录及恢复依赖，增加只清理已确认无引用文件的测试。当前重启不扫描或自动激活这些文件。

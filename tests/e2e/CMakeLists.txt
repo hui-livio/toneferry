@@ -6,6 +6,7 @@ if(TARGET toneferry_desktop_local_playback_tests)
     include(GNUInstallDirs)
     target_sources(toneferry_tests PRIVATE local_provider_package.cpp)
     set_property(SOURCE local_provider_package.cpp TARGET_DIRECTORY toneferry_tests APPEND PROPERTY COMPILE_DEFINITIONS
+        "TONE_FERRY_WORKER=\"$<TARGET_FILE:toneferry_quickjs_startup_worker>\""
         "TONE_FERRY_TEST_BINDIR=\"${CMAKE_INSTALL_FULL_BINDIR}\""
         "TONE_FERRY_TEST_DATADIR=\"${CMAKE_INSTALL_FULL_DATADIR}\"")
     target_link_libraries(toneferry_tests PRIVATE toneferry_desktop_provider toneferry::quickjs_adapter toneferry_arch_local_file_host

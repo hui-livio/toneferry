@@ -358,7 +358,8 @@ domain::Result<VerifiedOfficialPlugin> verify_official_local_plugin(std::span<co
         return reject<VerifiedOfficialPlugin>("plugin.package_signature_invalid");
     }
     const auto digest = sha256(message);
-    return VerifiedOfficialPlugin{std::move(*manifest), digest, std::move(*files)};
+    return VerifiedOfficialPlugin{std::move(*manifest), digest, std::move(*files), std::move(rawManifest.mapped()),
+                                  fingerprint(*officialKey)};
 }
 
 }  // namespace tone_ferry::core::plugin

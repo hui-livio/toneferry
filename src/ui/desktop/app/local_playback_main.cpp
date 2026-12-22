@@ -137,7 +137,9 @@ try
     if (argc == 2 && std::string_view{argv[1]} == "--help")
     {
         std::cout << "Usage: toneferry [--help | --version] [[--open] FILE ...]\n"
-                     "Open local FLAC paths or file:/// URIs in the same window.\n";
+                     "Open local FLAC paths or file:/// URIs in the same window.\n"
+                     "With the desktop closed, use --upgrade-local-provider to install the distributed version\n"
+                     "or --rollback-local-provider to restore the previous version.\n";
         return EXIT_SUCCESS;
     }
     if (argc == 2 && std::string_view{argv[1]} == "--version")
@@ -145,7 +147,14 @@ try
         std::cout << "ToneFerry " TONE_FERRY_VERSION "\n";
         return EXIT_SUCCESS;
     }
-    auto files{command_line(std::span{argv, static_cast<std::size_t>(argc)}.subspan(1))};
+    using enum desktop::ProviderMaintenance;
+    auto action{Startup};
+    if (argc == 2 && std::string_view{argv[1]} == "--upgrade-local-provider")
+        action = Upgrade;
+    if (argc == 2 && std::string_view{argv[1]} == "--rollback-local-provider")
+        action = Rollback;
+    const bool maintenance{action != Startup};
+    auto       files{command_line(std::span{argv, static_cast<std::size_t>(argc)}.subspan(maintenance ? 2 : 1))};
     if (!files)
     {
         std::cerr << "ToneFerry: expected readable local FLAC files. See --help (" << files.error().messageKey_
@@ -154,14 +163,19 @@ try
     }
     /* en: Only hand Qt the executable name. A selected path must never become a toolkit option.
        zh_CN: 只向 Qt 传递可执行文件名，避免将选件路径解释为工具包选项。 */
-    int                qtCount{1};
-    char*              qtArgs[]{argv[0], nullptr};
-    const QApplication app{qtCount, qtArgs};
-    QTranslator        translator;
+    int                               qtCount{1};
+    char*                             qtArgs[]{argv[0], nullptr};
+    std::unique_ptr<QCoreApplication> app;
+    if (maintenance)
+        app = std::make_unique<QCoreApplication>(qtCount, qtArgs);
+    else
+        app = std::make_unique<QApplication>(qtCount, qtArgs);
+    QTranslator translator;
     if (translator.load(QLocale::system(), QStringLiteral("toneferry"), QStringLiteral("_"), QStringLiteral(":/i18n")))
         QCoreApplication::installTranslator(&translator);
     QApplication::setApplicationName(QStringLiteral("ToneFerry"));
-    QApplication::setDesktopFileName(QString::fromUtf8(Bus::kApplicationId.data()));
+    if (!maintenance)
+        QApplication::setDesktopFileName(QString::fromUtf8(Bus::kApplicationId.data()));
     namespace plugin = tone_ferry::core::plugin;
     using tone_ferry::core::application::HostOperation;
     using tone_ferry::core::application::run_logged_host_operation;
@@ -179,7 +193,7 @@ try
     const auto lock{tone_ferry::platform::arch::InstanceLock::acquire(dataDirectory)};
     if (!lock)
     {
-        if (lock.error().code_ == domain::ErrorCode::Busy)
+        if (!maintenance && lock.error().code_ == domain::ErrorCode::Busy)
             return forward(dataDirectory, *files);
         std::cerr << "ToneFerry: " << lock.error().messageKey_ << '\n';
         return EXIT_FAILURE;
@@ -190,13 +204,22 @@ try
     {
         std::ranges::copy(publicKeyBytes, publicKey.emplace().begin());
     }
-    /* en: Capture only owned startup values. Plugin reads the installed package after loading
-     * the saved enable flag, and verifies the current bytes again on every explicit re-enable.
-     * zh_CN: 仅捕获自有启动参数。读回启停标记后再由 Plugin 域读取安装包，
-     * 每次显式启用时重新验证当前字节。 */
-    const fs::path executableDirectory{QFile::encodeName(QApplication::applicationDirPath()).constData()};
-    auto           loadPackage{[executableDirectory, publicKey] {
-        return desktop::read_local_provider_package(executableDirectory, publicKey);
+    /* en: Finish offline maintenance and release its sole database connection before starting the session.
+     * The lock then keeps the selected slots stable while Plugin rechecks the file on every Worker creation.
+     * zh_CN: 离线维护结束且唯一数据库连接释放后再创建会话。实例锁维持选定版本槽不变，
+     * Plugin 域每次创建 Worker 都重新检查文件。 */
+    const fs::path executableDirectory{QFile::encodeName(QCoreApplication::applicationDirPath()).constData()};
+    auto selected{std::async(std::launch::async, desktop::select_local_provider, executableDirectory, dataDirectory,
+                             publicKey, action)
+                      .get()};
+    if (!selected)
+        std::cerr << "ToneFerry: " << selected.error().messageKey_ << '\n';
+    if (maintenance)
+        return selected ? EXIT_SUCCESS : EXIT_FAILURE;
+    auto loadPackage{[selected = std::move(selected)]() -> domain::Result<std::vector<std::byte>> {
+        if (!selected)
+            return std::unexpected{selected.error()};
+        return (*selected)();
     }};
     const std::unique_ptr<QTemporaryFile> sample{
         QTemporaryFile::createNativeFile(QStringLiteral(":/toneferry/sample.flac"))};
