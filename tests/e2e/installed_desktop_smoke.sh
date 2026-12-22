@@ -27,6 +27,25 @@ done
     exit 1
 }
 
+# Exercise the installed association, including builds with a custom CMAKE_INSTALL_DATADIR.
+mapfile -d '' -t entries < <(find "$root/stage" -type f -path '*/applications/io.github.hui_livio.ToneFerry.desktop' -print0)
+[[ ${#entries[@]} == 1 ]] || { echo "Expected one installed ToneFerry desktop entry" >&2; exit 1; }
+declare -A required=([Type]=Application [Exec]='toneferry %U' [TryExec]=toneferry [MimeType]='audio/flac;')
+section=
+while IFS= read -r line || [[ -n $line ]]; do
+    if [[ $line == \[*\] ]]; then
+        section=$line
+    elif [[ $section == '[Desktop Entry]' && $line =~ ^(Type|Exec|TryExec|MimeType)= ]]; then
+        key=${line%%=*}
+        [[ $line == "$key=${required[$key]-}" && -v required[$key] ]] || {
+            echo "Invalid or duplicate desktop entry field: $key" >&2
+            exit 1
+        }
+        unset 'required[$key]'
+    fi
+done < "${entries[0]}"
+[[ ${#required[@]} == 0 ]] || { echo "Missing desktop entry fields: ${!required[*]}" >&2; exit 1; }
+
 # A missing package in a signed installation must fail even if a build-tree copy still exists.
 mapfile -d '' -t archives < <(find "$root/stage" -name local-provider.zip -print0)
 [[ ${#archives[@]} == "$signed" ]] || { echo "Unexpected installed provider count" >&2; exit 1; }
