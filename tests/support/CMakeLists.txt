@@ -1,5 +1,18 @@
+set(manifest_source "${PROJECT_SOURCE_DIR}/plugins/local_file/manifest.json.in")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${manifest_source}")
+file(READ "${manifest_source}" manifest_template)
+set(SIGNER_KEY_ID "toneferry.test")
+string(CONFIGURE "${manifest_template}" test_manifest @ONLY)
+string(REGEX REPLACE ",[ \t\r\n]*\"lyrics\"" "" legacy_manifest "${test_manifest}")
+if(legacy_manifest STREQUAL test_manifest)
+    message(FATAL_ERROR "Expected the local manifest to declare lyrics after the required capabilities")
+endif()
+configure_file(local_manifest.cppm.in local_manifest.cppm @ONLY)
+
 add_library(toneferry_test_support STATIC mock_audio_output.cpp official_plugin_fixture.cpp)
-target_sources(toneferry_test_support PUBLIC FILE_SET CXX_MODULES FILES
+target_sources(toneferry_test_support PUBLIC FILE_SET CXX_MODULES
+    BASE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}"
+    FILES "${CMAKE_CURRENT_BINARY_DIR}/local_manifest.cppm"
     domain_probe.cppm mock_audio_output.cppm official_plugin_fixture.cppm
     player_clock_sample.cppm virtual_clock.cppm)
 target_link_libraries(toneferry_test_support PUBLIC toneferry_memory_stream_fixture toneferry::core_application toneferry::core_plugin

@@ -1,8 +1,16 @@
 # 官方本地文件 Provider
 
-[`index.js`](index.js) 实现 S2 首播所需的导入与播放解析。测试用签名 ZIP 在 QuickJS Worker 中加载同一份源码，通过跨进程桥调用父进程的 `LocalMediaHost`，文件后端由夹具提供。桌面 Alpha 已接入生产装配入口；正式签名包、公钥和搜索仍待交付。加载前核对[官方本地包门禁](../../docs/06-JS音源插件与扩展设计.md#v02-官方本地包加载门禁)。
+[`manifest.json.in`](manifest.json.in) 是插件清单源。签名前由打包方填入受信任的 `@SIGNER_KEY_ID@`，与签名记录中的 keyId 一致。只有测试构建填入 `toneferry.test`。清单不携带公钥，宿主仍按官方 ID 和预置公钥验签。独立打包及正式签名待交付，见[官方本地包门禁](../../docs/06-JS音源插件与扩展设计.md#v02-官方本地包加载门禁)。
 
-导入和播放解析两个入口都从请求接收当前操作的 `assetRef`，通过 `ctx.localMedia` 调用 Host。`importLocal` 将 `describe` 返回的 `asset` 和 `displayName` 转为曲目的 `stableId` 和 `title`。`resolvePlayback` 用 `createPlaybackRef` 的返回值构造包含 `kind` 和 `playbackRef` 的本地解析结果。两个入口都会把 Host 的结构化失败原样交还调用方。路径、文件描述符和媒体字节保留在宿主。 可选 `getLyrics` 须在签名 Manifest 加入 `lyrics` 能力，复用 `localMedia` 权限。Worker 只转交当次歌词回执或错误，歌词正文留在宿主。旧签名包仍可播放，歌词请求返回 `Unsupported`。
+Worker 加载 [`index.js`](index.js) 的默认导出。下表各媒体方法接收 `(ctx, { assetRef })`，只使用当次调用的授权引用。Host 返回失败时，方法原样转交结构化错误。路径、文件描述符、媒体字节和歌词正文始终留在宿主。
+
+| 清单能力 | JS 方法 | 通过 `ctx.localMedia` 调用 | 成功结果 |
+|---|---|---|---|
+| `importLocal` | `importLocal` | `describe` | `asset` 和 `displayName` 映射为 `stableId` 和 `title` |
+| `playback` | `resolvePlayback` | `createPlaybackRef` | `kind` 为 `local`，`playbackRef` 由宿主在开流时复核 |
+| `lyrics` | `getLyrics` | `getLyrics` | 仅转交当次回执 |
+
+`initialize(ctx)` 与 `dispose(ctx)` 是生命周期钩子。测试构建从同一清单派生不含 `lyrics` 的旧包，仍可导入和播放，歌词请求返回 `Unsupported`。搜索分派和 JS 实现尚未交付，清单不声明 `search`。
 
 初始化、导入、播放解析和关停可通过 `ctx.logger.info` 上报各自的固定事件名。宿主补齐关联信息，事件只包含白名单字段。
 
