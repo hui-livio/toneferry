@@ -127,6 +127,56 @@ TEST_CASE("Following the default keeps session progress through policy change an
     REQUIRE(session.shutdown());
 }
 
+TEST_CASE("T10 follows the system default in both directions", "[.][pw-follow-evidence]")
+{
+    const auto* initial{std::getenv("TONEFERRY_ROUTE_INITIAL")};
+    const auto* alternate{std::getenv("TONEFERRY_ROUTE_ALTERNATE")};
+    const auto* sample{std::getenv("TONEFERRY_ROUTE_SAMPLE")};
+    REQUIRE(initial);
+    REQUIRE(alternate);
+    REQUIRE(sample);
+    REQUIRE(std::string_view{initial} != alternate);
+    const auto probe{arch::make_pipewire_audio_output()};
+    const auto follows = [&](std::string_view name) {
+        const auto output{probe->default_device()};
+        return output && output->deviceId_ == name;
+    };
+    REQUIRE(follows(initial));
+    auto session{make_session(true)};
+    REQUIRE(session.start());
+    REQUIRE(session.open_file(sample, "T10", arch::LocalFileLifetime::TemporarySample));
+    REQUIRE(wait_for([&] { return session.poll().state_ == State::Playing; }));
+    std::uint32_t last{};
+    const auto    observe = [&](std::string_view target, std::string_view phase) {
+        /* en: Count progress only while the requested default is stable. Track continuity even during migration.
+         * zh_CN: 仅在目标默认设备稳定期间累计进度，迁移时仍检查播放位置连续性。 */
+        std::optional<std::uint32_t> start;
+        const auto                   complete = wait_for(
+            [&] {
+                const auto view{session.poll()};
+                REQUIRE(view.state_ == State::Playing);
+                REQUIRE_FALSE(view.error_);
+                REQUIRE(view.positionMs_ >= last);
+                last = view.positionMs_;
+                if (!follows(target))
+                {
+                    start.reset();
+                    return false;
+                }
+                if (!start)
+                    start = last;
+                return last - *start > 250;
+            },
+            25s, 50ms);
+        REQUIRE(complete);
+        std::cout << "T10 " << phase << ' ' << last << std::endl;
+    };
+    observe(initial, "initial");
+    observe(alternate, "switched");
+    observe(initial, "returned");
+    REQUIRE(session.shutdown());
+}
+
 TEST_CASE("T10 records fixed route interruption and natural track end", "[.][pw-evidence]")
 {
     const auto* device{std::getenv("TONEFERRY_ROUTE_DEVICE")};
