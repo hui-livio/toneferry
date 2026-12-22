@@ -77,7 +77,7 @@ cmake --preset debug -B "$b" -DTONEFERRY_DESKTOP_PIPEWIRE=ON \
   -DTONEFERRY_EXPORT_DEPENDENCY_AUDIT=ON --trace-expand --trace-format=json-v1 \
   --trace-redirect="$b/core-audit-trace.jsonl"
 python3 tools/check_core_dependencies.py "$b"
-cmake --build "$b" -j4 --target toneferry_desktop toneferry-db toneferry_pipewire_tests
+cmake --build "$b" -j4 --target toneferry_desktop toneferry-db toneferry_pipewire_tests toneferry_pipewire_session_tests
 ctest --test-dir "$b" -R '^toneferry\.pipewire\.' --output-on-failure
 cmake --install "$b" --prefix "$prefix"
 python3 tests/e2e/desktop_open.py "$prefix/bin/toneferry" "$PWD/assets/audio/sample.flac"
@@ -109,3 +109,24 @@ if grep -E 'Qt6(Network|Multimedia)' "$b/audit.log"; then exit 1; fi
 | 41、43 | S16 六或八声道 | Unsupported，零帧交付，同进程重播正常 |
 
 此路线仅覆盖首版 FLAC。新增编码格式须显式评审解码组件、依赖清单和恢复证据。
+
+## B5 第四轮固定输出中断与恢复
+
+2026-12-22，私有 PipeWire 会话、WirePlumber 策略和两个虚拟输出。[会话回归](../tests/component/pipewire_playback_session.cpp)经测试签名音源、Worker、受控 FLAC 输入和真实 PipeWire 适配器播放。[路由脚本](../tests/component/pipewire_route.sh)只在私有服务内移除设备，固定阶段持续监视链接，随后单独验证跟随模式。
+
+| 触发与操作 | 结果 |
+|---|---|
+| 固定耳机播放超过 200 ms 后移除。设备仍缺失时继续一次，再创建同名输出 | 暂停并报告 AudioDeviceUnavailable，重试失败保留已消费位置。同名输出重现后仍暂停，明确继续后位置前进。固定阶段未出现默认输出链接 |
+| 固定输出已打开，在首帧之前移除设备，再打开临时曲目 | 修复前进入 Failed（P2）。[会话](../src/platform/arch/src/local_playback_transport.cpp)现在暂停于零，保留本次选择。明确继续时重新验权，从头播放，不提交缺少时间线的定位请求 |
+| 两台设备存活时切换系统默认，随后移除新的默认输出 | WirePlumber 将播放链接迁至所选设备，移除后回到剩余默认设备。两次变化后均继续播放，位置各前进超过 250 ms |
+
+在已配置本地专用 FFmpeg 的构建目录执行以下命令。两套配置均启用测试，使用本地 WirePlumber 前缀。严格离线目录的 4 项路由测试连续 3 轮通过，纯 PipeWire 目录另跑 4/4 通过。Qt 对照目标中的模拟设备测试 2 例 404 条断言通过，覆盖暂停后拔出、保存断点及错误分类。
+
+```sh
+b=build/s4-offline
+cmake --build "$b" -j4 --target toneferry_pipewire_tests toneferry_pipewire_session_tests toneferry_desktop_local_playback_tests
+ctest --test-dir "$b" -R '^toneferry\.pipewire\.' --repeat until-fail:3 --output-on-failure
+QT_QPA_PLATFORM=offscreen QT_STYLE_OVERRIDE=Fusion "$b/toneferry_desktop_local_playback_tests" 'fixed output timing*,RAL-RACE-07*'
+```
+
+**仍待验。** 当前默认输出依赖 WirePlumber 迁移，尚未验证应用层主动重建新播放代次及重建失败处理。D-002 需在原生 Arch 验证实体耳机拔出、扬声器静音、同设备重新识别、显式恢复、实际曲尾和 MPRIS 状态。虚拟链接只能证明本次图中没有默认外放路由。

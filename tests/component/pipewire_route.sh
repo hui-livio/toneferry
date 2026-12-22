@@ -2,7 +2,7 @@
 # Destructive node operations are restricted to the disposable server.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-dbus-run-session -- scripts/with_ci_audio.sh timeout 20 bash -s -- "$1" <<'PRIVATE'
+dbus-run-session -- scripts/with_ci_audio.sh timeout 20 bash -s -- "$@" <<'PRIVATE'
 set -euo pipefail
 cd "$XDG_RUNTIME_DIR"
 [[ -S $TONEFERRY_TEST_PIPEWIRE_SOCKET && $TONEFERRY_TEST_PIPEWIRE_SOCKET == "$PWD/$PIPEWIRE_REMOTE" ]]
@@ -21,18 +21,23 @@ trap 'kill "$monitor" 2>/dev/null || :; cat links' EXIT
 "$1" '[pw-route]' &
 player=$!
 until [[ -f playing ]] && grep -q 'toneferry_headphones:playback_FR' links; do
-    kill -0 "$player" "$monitor"
+    kill -0 "$monitor"
+    kill -0 "$player"
     sleep .05
 done
-id=$(pw-dump | python3 -c '
+headphone_id() {
+    pw-dump | python3 -c '
 import json, sys
 node, = [n["id"] for n in json.load(sys.stdin) if n["type"] == "PipeWire:Interface:Node"
          and n["info"]["props"].get("node.name") == "toneferry_headphones"]
-print(node)')
+print(node)'
+}
+id=$(headphone_id)
 [[ $id =~ ^[0-9]+$ ]]
 pw-cli destroy "$id"
 until [[ -f detached ]]; do
-    kill -0 "$player" "$monitor"
+    kill -0 "$monitor"
+    kill -0 "$player"
     sleep .05
 done
 create_sink
@@ -50,6 +55,19 @@ until [[ -f default-playing ]]; do
     kill -0 "$player"
     sleep .05
 done
-pw-cli destroy "$primary"
+if [[ ${2:-} == session ]]; then
+    # Verify a policy change while both sinks are alive, then removal of the new default.
+    id=$(headphone_id)
+    [[ $id =~ ^[0-9]+$ ]]
+    wpctl set-default "$id"
+    until [[ -f default-switched ]]; do
+        kill -0 "$player"
+        sleep .05
+    done
+    pw-link -l | grep -F 'toneferry_headphones:playback_FR' >/dev/null
+    pw-cli destroy "$id"
+else
+    pw-cli destroy "$primary"
+fi
 wait "$player"
 PRIVATE

@@ -188,5 +188,17 @@ if(TARGET toneferry_arch_pipewire_output)
     set_tests_properties(toneferry.pipewire.lifecycle PROPERTIES TIMEOUT 30)
     add_test(NAME toneferry.pipewire.fixed_route COMMAND bash
         "${CMAKE_CURRENT_SOURCE_DIR}/pipewire_route.sh" $<TARGET_FILE:toneferry_pipewire_tests>)
-    set_tests_properties(toneferry.pipewire.fixed_route PROPERTIES TIMEOUT 35)
+
+    add_executable(toneferry_pipewire_session_tests pipewire_playback_session.cpp)
+    target_link_libraries(toneferry_pipewire_session_tests PRIVATE toneferry_arch_pipewire_output
+        toneferry_arch_local_playback_session toneferry_test_support Catch2::Catch2WithMain)
+    target_compile_definitions(toneferry_pipewire_session_tests PRIVATE
+        "TONE_FERRY_SAMPLE=\"${PROJECT_SOURCE_DIR}/tests/fixtures/keyboard_seek.flac\""
+        "TONE_FERRY_PROVIDER=\"${PROJECT_SOURCE_DIR}/plugins/local_file/index.js\""
+        "TONE_FERRY_WORKER=\"$<TARGET_FILE:toneferry_quickjs_startup_worker>\"")
+    add_dependencies(toneferry_pipewire_session_tests toneferry_quickjs_startup_worker)
+    toneferry_enable_warnings(toneferry_pipewire_session_tests)
+    add_test(NAME toneferry.pipewire.session_route COMMAND bash
+        "${CMAKE_CURRENT_SOURCE_DIR}/pipewire_route.sh" $<TARGET_FILE:toneferry_pipewire_session_tests> session)
+    set_tests_properties(toneferry.pipewire.fixed_route toneferry.pipewire.session_route PROPERTIES TIMEOUT 35)
 endif()

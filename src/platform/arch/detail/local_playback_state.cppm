@@ -302,7 +302,7 @@ private:
 
     app::Status start_queued(const data::LocalQueueItem& item, bool resumeSaved = false, bool sealFromStart = true);
 
-    app::Status restart_track(std::shared_ptr<Track> track, std::uint32_t target);
+    app::Status restart_track(std::shared_ptr<Track> track, std::optional<std::uint32_t> target);
 
     app::Status post_library(auto work, LibraryCompletion completion)
     {

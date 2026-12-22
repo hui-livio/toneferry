@@ -132,13 +132,19 @@ app::Status LocalPlaybackSession::Impl::resume()
         }
         if (releasedTrack_ && releasedTrack_->interrupted_)
         {
-            /* en: Bind the seek to the released timeline before resuming. A direct file need not have a queue row.
-             * zh_CN: 恢复前先将定位绑定到已释放的时间线。直接打开的文件可能没有队列记录。 */
-            if (auto opened{player_.handle(app::ReopenPausedCommand{})}; !opened)
-                return std::unexpected{opened.error().error_};
+            /* en: Before the first frame there is no timeline for a seek. Retry the authorized asset from
+             * the beginning, including temporary selections without a queue row.
+             * zh_CN: 首帧前尚无可定位的时间线。对已授权资产从头重试，包括没有队列记录的临时选曲。 */
+            std::optional<std::uint32_t> target;
+            if (releasedTrack_->checkpoint_ || releasedTrack_->targetMs_)
+            {
+                if (auto opened{player_.handle(app::ReopenPausedCommand{})}; !opened)
+                    return std::unexpected{opened.error().error_};
+                target = snapshot.positionMs_;
+            }
             if (auto resumed{player_.handle(app::ResumeCommand{})}; !resumed)
                 return std::unexpected{resumed.error().error_};
-            return restart_track(std::exchange(releasedTrack_, {}), snapshot.positionMs_);
+            return restart_track(std::exchange(releasedTrack_, {}), target);
         }
         const auto* saved{find_queue_item(snapshot.currentItem_)};
         if (!saved)
@@ -172,7 +178,7 @@ app::Status LocalPlaybackSession::Impl::stop()
     });
 }
 
-app::Status LocalPlaybackSession::Impl::restart_track(std::shared_ptr<Track> track, std::uint32_t target)
+app::Status LocalPlaybackSession::Impl::restart_track(std::shared_ptr<Track> track, std::optional<std::uint32_t> target)
 {
     track->host_->release_operation_refs(*track->attempt_.operation_);
     const auto deadline{track->attempt_.deadline_};
@@ -180,7 +186,7 @@ app::Status LocalPlaybackSession::Impl::restart_track(std::shared_ptr<Track> tra
     track->attempt_.deadline_ = deadline;
     track->targetMs_          = target;
     track->restoreRequest_.reset();
-    track->positionMs_ = target;
+    track->positionMs_ = target.value_or(0);
     track->startReady_ = false;
     track->checkpoint_.reset();
     track->preciseDrain_ = false;
@@ -703,7 +709,7 @@ void LocalPlaybackSession::Impl::finish(Track& track, app::Status result) noexce
     const bool currentOutput{selected.get() == &track && !selection && !pendingSeek_ && !pendingQueued_ &&
                              !track.attempt_.cancellation_.is_cancelled()};
     const bool deviceLost{!result && fixedOutput_ && track.interrupted_ && !track.itemSaveError_ && !track.stopError_};
-    if (currentOutput && deviceLost && (track.checkpoint_ || (!closing_ && track.targetMs_)))
+    if (currentOutput && deviceLost && (track.checkpoint_ || !closing_))
     {
         const auto paused{
             player_.handle(app::PlaybackPaused{track.attempt_,
