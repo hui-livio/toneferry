@@ -82,6 +82,13 @@ if(TONEFERRY_BUILD_QUICKJS_ADAPTER)
                         PROPERTIES TIMEOUT 15)
 endif()
 
+if(TONEFERRY_DESKTOP_PIPEWIRE AND NOT TONEFERRY_BUILD_QT_AUDIO_OUTPUT AND
+   CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION MATCHES "^23[.]")
+    # en: Match the desktop's module variant. Clang 23 crashes importing mixed Core BMIs in Catch2.
+    # zh_CN: 与桌面使用相同模块变体，避免 Clang 23 在 Catch2 中导入混合 Core BMI 时崩溃。
+    target_compile_options(toneferry_tests PRIVATE -fno-direct-access-external-data)
+endif()
+
 if(TARGET toneferry_desktop_local_playback AND TARGET toneferry_arch_qt_audio_output)
     toneferry_require_package(SQLite3 sqlite 3.35)
     toneferry_require_package(Qt6 qt6-base 6.8 COMPONENTS Test)
