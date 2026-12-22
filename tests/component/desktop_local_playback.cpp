@@ -2441,9 +2441,12 @@ TEST_CASE("UI-14 route indicator follows activation and retargets in flight", "[
               const auto* effect{qobject_cast<QGraphicsOpacityEffect*>(layer->graphicsEffect())};
               return layer->isVisible() && effect && effect->opacity() > 0 && effect->opacity() < 1;
           }) == 2);
-    REQUIRE(pages->graphicsEffect());
-    if (theme == Theme::HighContrast)
-        CHECK_FALSE(pages->graphicsEffect()->isEnabled());
+    const auto checkOpaquePage{[&] {
+        CHECK_FALSE(pages->graphicsEffect());
+        const auto image{window->grab().toImage()};
+        CHECK(image.pixelColor(pages->mapTo(window, QPoint{8, 8}) * image.devicePixelRatio()).alpha() == 255);
+    }};
+    checkOpaquePage();
     capture("mid");
     QTest::mouseClick(settings, Qt::LeftButton);
     REQUIRE(settings->isChecked());
@@ -2451,7 +2454,7 @@ TEST_CASE("UI-14 route indicator follows activation and retargets in flight", "[
     REQUIRE(motion->state() == QAbstractAnimation::Running);
     motion->setCurrentTime(motion->duration());
     CHECK(aligned(settings));
-    CHECK_FALSE(pages->graphicsEffect()->isEnabled());
+    checkOpaquePage();
     CHECK(std::ranges::count_if(fills, [](const auto* layer) { return layer->isVisible(); }) == 1);
     capture("settings");
     settings->click();
@@ -2460,6 +2463,7 @@ TEST_CASE("UI-14 route indicator follows activation and retargets in flight", "[
     QTest::keyClick(home, Qt::Key_Space);
     REQUIRE(home->isChecked());
     REQUIRE(motion->state() == QAbstractAnimation::Running);
+    checkOpaquePage();
     policy.setMode(Mode::Disabled);
     CHECK(motion->state() == QAbstractAnimation::Stopped);
     CHECK(aligned(home));
@@ -2490,20 +2494,23 @@ TEST_CASE("UI-14 route indicator follows activation and retargets in flight", "[
 
     QTest::mouseClick(queue, Qt::LeftButton);
     REQUIRE(wait_for([&] { return aligned(queue) && motion->state() == QAbstractAnimation::Stopped; }));
-    CHECK_FALSE(pages->graphicsEffect()->isEnabled());
+    checkOpaquePage();
 
     /* en: A synchronous policy change during painting must win over the interrupted frame.
        zh_CN: 绘制期间同步改变动效策略时，旧帧不得覆盖中断后的终态。 */
-    auto* effect{qobject_cast<QGraphicsOpacityEffect*>(pages->graphicsEffect())};
+    const auto selectedFill{std::ranges::find_if(fills, [](const auto* layer) { return layer->isVisible(); })};
+    REQUIRE(selectedFill != fills.end());
+    auto* effect{qobject_cast<QGraphicsOpacityEffect*>((*selectedFill)->graphicsEffect())};
     REQUIRE(effect);
     QObject::connect(
         effect, &QGraphicsOpacityEffect::opacityChanged, window, [&policy](qreal) { policy.setMode(Mode::Disabled); },
         Qt::SingleShotConnection);
     home->click();
+    motion->setCurrentTime(45);
     CHECK(policy.mode() == Mode::Disabled);
     CHECK(motion->state() == QAbstractAnimation::Stopped);
     CHECK(aligned(home));
-    CHECK_FALSE(effect->isEnabled());
+    checkOpaquePage();
     policy.setMode(Mode::Full);
     REQUIRE(shell.shutdown());
 }

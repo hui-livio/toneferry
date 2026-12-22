@@ -123,7 +123,6 @@ private:
     };
 
     std::vector<RowFill>    fills_;
-    QGraphicsOpacityEffect* pageOpacity_{};
     QVariantAnimation       slide_{&indicator_};
     std::uint64_t           transitionRevision_{};
     QPoint                  origin_{};
@@ -664,9 +663,6 @@ void WorkspaceView::setup_workspace(QVBoxLayout& shell, QWidget& queue, QWidget&
     /* en: Settle the layers even when the final tick brings no distinct interpolated value.
        zh_CN: 即使末帧没有产生不同的插值，也要将各层明确置于终态。 */
     connect(&slide_, &QVariantAnimation::finished, this, [this] { render_transition(1.0); });
-    pageOpacity_ = new QGraphicsOpacityEffect{&pages_};
-    pageOpacity_->setEnabled(false);
-    pages_.setGraphicsEffect(pageOpacity_);
     connect(&fluent::MotionPolicy::instance(), &fluent::MotionPolicy::modeChanged, this,
             [this] { position_indicator(false); });
     auto* nav{new QVBoxLayout{&navigation_}};
@@ -786,12 +782,10 @@ void WorkspaceView::position_indicator(bool animate)
     /* en: Stop at the displayed position before retargeting. Old coordinates expire on reflow.
        zh_CN: 改换目标前停在当前显示位置。重排后旧坐标失效。 */
     /* en: Layout and opacity changes can synchronously retarget the indicator. A superseded
-       frame must neither restart its clock nor re-enable the page effect after cancellation.
-       zh_CN: 布局和透明度变化可同步触发指示条重新定位。被取代的帧不得重启时钟，
-       也不得在取消后重新启用页面效果。 */
+       frame must not restart its clock after cancellation.
+       zh_CN: 布局和透明度变化可同步触发指示条重新定位。被取代的帧不得在取消后重启时钟。 */
     const auto revision{++transitionRevision_};
     slide_.stop();
-    pageOpacity_->setEnabled(false);
     if (!selected_ || !selected_->isVisible())
     {
         indicator_.hide();
@@ -823,9 +817,9 @@ void WorkspaceView::position_indicator(bool animate)
 
 void WorkspaceView::render_transition(qreal progress)
 {
-    /* en: A single clock drives all visual changes. Navigation has already committed; no
-       completion callback can activate a stale page. Keep focused content fully legible.
-       zh_CN: 同一时钟驱动所有视觉变化。路由已经提交，不由结束回调激活旧页面。聚焦内容保持清晰。 */
+    /* en: Limit opacity changes to the rail. Fading the page host also fades its background
+       on translucent windows.
+       zh_CN: 只调整侧栏的透明度。在透明窗口上淡化页面宿主会使背景一起透出。 */
     const auto revision{transitionRevision_};
     indicator_.move(origin_ + (destination_ - origin_) * progress);
     for (const auto& fill : fills_)
@@ -838,13 +832,6 @@ void WorkspaceView::render_transition(qreal progress)
             return;
         fill.layer_->setVisible(opacity > 0 && fill.button_->isVisible());
     }
-    if (revision != transitionRevision_)
-        return;
-    pageOpacity_->setOpacity(0.8 + 0.2 * progress);
-    if (revision != transitionRevision_)
-        return;
-    pageOpacity_->setEnabled(progress < 1.0 && appearance_.theme_ != domain::AppearanceTheme::HighContrast &&
-                             !appearance_.accessibilityMode_ && !pages_.isAncestorOf(QApplication::focusWidget()));
 }
 
 void WorkspaceView::refresh_navigation()
