@@ -8634,6 +8634,50 @@ TEST_CASE("tail progress follows consumed media but not silence")
     REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
 }
 
+TEST_CASE("RAL-RACE-07 reconnecting a paused fixed output requires explicit resume")
+{
+    using enum arch::LocalPlaybackState;
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.requireFixed_   = true;
+    device.manualDrain_    = true;
+    device.blockFromFrame_ = 24000;
+    device.block_          = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output)};
+    REQUIRE(session.start({audio::DeviceRouteMode::Fixed, "mock-default"}));
+    REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "A"));
+    REQUIRE(wait_for([&] { return session.poll().state_ == Playing && device.frames_ >= device.blockFromFrame_; }));
+    device.consume_ = 12000;
+    REQUIRE(wait_for([&] { return session.poll().positionMs_ == 250; }));
+    REQUIRE(session.pause());
+    REQUIRE(wait_for([&] { return session.poll().state_ == Paused && device.pauses_ == 1; }));
+    const auto frames{device.frames_.load()};
+    const auto writes{device.writes_.load()};
+    /* en: Unblock media before losing timing so backpressure cannot mask an unintended restart.
+       zh_CN: 在时钟断开前解除写入阻塞，避免背压掩盖意外重播。 */
+    device.block_      = false;
+    device.missing_    = true;
+    device.failTiming_ = true;
+    REQUIRE(wait_for(
+        [&] { return session.poll().error_ == domain::ErrorCode::AudioDeviceUnavailable && device.stops_ == 1; }));
+    device.failTiming_ = false;
+    device.missing_    = false;
+    const auto restored{session.poll()};
+    REQUIRE(restored.state_ == Paused);
+    CHECK(restored.positionMs_ == 250);
+    CHECK(device.starts_ == 1);
+    CHECK(device.opens_ == 1);
+    CHECK(device.writes_ == writes);
+    CHECK(device.frames_ == frames);
+    REQUIRE(session.resume());
+    REQUIRE(wait_for([&] { return session.poll().state_ == Playing && device.frames_ > frames; }));
+    CHECK(device.opens_ == 2);
+    CHECK(device.starts_ == 2);
+    CHECK(session.poll().positionMs_ == 250);
+    REQUIRE(session.shutdown());
+}
+
 TEST_CASE("fixed output timing loss reports the interruption and never restarts implicitly")
 {
     using State = arch::LocalPlaybackState;
