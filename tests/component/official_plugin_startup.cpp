@@ -894,15 +894,25 @@ TEST_CASE("a local provider session checks its signature and declared methods", 
     {
         Tampered,
         MissingMethod,
+        MissingLyrics,
+        MissingImport,
         RemovedByInitializer,
         RejectionFromGetter
     };
-    const auto fault{
-        GENERATE(Fault::Tampered, Fault::MissingMethod, Fault::RemovedByInitializer, Fault::RejectionFromGetter)};
+    const auto fault{GENERATE(Fault::Tampered, Fault::MissingMethod, Fault::MissingLyrics, Fault::MissingImport,
+                              Fault::RemovedByInitializer, Fault::RejectionFromGetter)};
     CAPTURE(std::to_underlying(fault));
     const fixture::FixtureKey key{1};
     std::string               script{"export default { initialize() {}, importLocal() {} };"};
-    if (fault == Fault::RemovedByInitializer)
+    if (fault == Fault::MissingLyrics)
+    {
+        script = "export default { initialize() {}, importLocal() {}, resolvePlayback() {} };";
+    }
+    else if (fault == Fault::MissingImport)
+    {
+        script = "export default { initialize() {}, resolvePlayback() {} };";
+    }
+    else if (fault == Fault::RemovedByInitializer)
     {
         script =
             "export default { initialize() { delete this.resolvePlayback; }, importLocal() {}, resolvePlayback() {} };";
@@ -915,7 +925,8 @@ TEST_CASE("a local provider session checks its signature and declared methods", 
     fixture::Files payload{
         {"index.js", std::move(script)}
     };
-    auto       files{fixture::sign_files(key, std::move(payload))};
+    auto       files{fault == Fault::MissingLyrics ? fixture::sign_lyrics_files(key, std::move(payload))
+                                                   : fixture::sign_files(key, std::move(payload))};
     const bool tamper{fault == Fault::Tampered};
     if (tamper)
     {
@@ -929,6 +940,50 @@ TEST_CASE("a local provider session checks its signature and declared methods", 
     const auto expected{tamper                                ? "plugin.package_signature_invalid"
                         : fault == Fault::RejectionFromGetter ? "plugin.runtime_unhandled_rejection"
                                                               : "plugin.runtime_provider_capability_missing"};
+    CHECK(provider.error().messageKey_ == expected);
+}
+
+TEST_CASE("official worker refuses invalid signed local manifests before initialization", "[plugin][quickjs][a1]")
+{
+    const fixture::FixtureKey key{1};
+    std::string               raw{fixture::kManifest};
+    std::string               canonical{fixture::kCanonicalManifest};
+    const auto                replaceField{[&](std::string_view field, std::string_view value) {
+        for (auto* document : {&raw, &canonical})
+        {
+            document->replace(document->find(field), field.size(), value);
+        }
+    }};
+    auto                      code{domain::ErrorCode::IntegrityFailure};
+    std::string_view          expected{"plugin.package_official_capabilities_invalid"};
+    SECTION("import alone cannot play")
+    {
+        replaceField(R"(,"playback")", "");
+    }
+    SECTION("an implemented search method still lacks session dispatch")
+    {
+        replaceField(R"("playback")", R"("playback","search")");
+    }
+    SECTION("account access")
+    {
+        replaceField(R"("localMedia":true)",
+                     R"("account":{"profile":true,"refresh":false,"signing":false},"localMedia":true)");
+        expected = "plugin.package_official_scope_invalid";
+    }
+    SECTION("unsupported host version")
+    {
+        replaceField(R"("host":"1.0")", R"("host":"1.1")");
+        code     = domain::ErrorCode::Unsupported;
+        expected = "plugin.load_host_api_incompatible";
+    }
+    fixture::Files payload{
+        {"index.js", "export default { initialize() {}, importLocal() {}, resolvePlayback() {}, search() {} };"}
+    };
+    const auto archive{fixture::archive_bytes(fixture::sign_files(key, std::move(payload), {raw, canonical}))};
+    const auto provider{
+        runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive, key.publicKey_, operation())};
+    REQUIRE_FALSE(provider);
+    CHECK(provider.error().code_ == code);
     CHECK(provider.error().messageKey_ == expected);
 }
 

@@ -323,6 +323,17 @@ domain::Result<VerifiedOfficialPlugin> verify_official_local_plugin(std::span<co
     {
         return reject<VerifiedOfficialPlugin>("plugin.package_manifest_invalid");
     }
+    /* en: Both host and worker enter through this gate. Only admit methods the local session can dispatch.
+     * zh_CN: 宿主和 Worker 共用此入口，只接受本地会话能实际分派的能力。 */
+    const auto& capabilities{manifest->capabilities_};
+    using enum ProviderCapability;
+    if (!std::ranges::contains(capabilities, Playback) ||
+        !std::ranges::all_of(capabilities, [](ProviderCapability capability) {
+            return capability == ImportLocal || capability == Playback || capability == Lyrics;
+        }))
+    {
+        return reject<VerifiedOfficialPlugin>("plugin.package_official_capabilities_invalid");
+    }
     if (manifest->id_ != kOfficialLocalPluginId || manifest->mode_ != ProviderMode::LocalOnly ||
         manifest->permissions_.account_.has_value() || !files->contains(manifest->entry_))
     {
