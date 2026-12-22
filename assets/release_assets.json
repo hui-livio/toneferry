@@ -34,10 +34,10 @@
   {
     "path": "plugins/local_file/index.js",
     "source": "ToneFerry",
-    "revision": "711191a",
+    "revision": "9e0ad3a",
     "license": "Apache-2.0",
     "attribution": "ToneFerry contributors",
-    "sha256": "552764dc701a55a21ccc31859a45518bf3ca12e9cdc80ddb37c850817a30d6a9"
+    "sha256": "4276fcdc12cc1342396aec241fac27a0f27adf85829a92f660f46433edf3d222"
   },
   {
     "path": "assets/branding/toneferry-icon.svg",
