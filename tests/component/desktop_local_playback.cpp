@@ -3843,7 +3843,8 @@ TEST_CASE("RAL-QUEUE-05 clear requires confirmation and resets playback", "[desk
     CHECK_FALSE(has_queue_row(probe.get(), "SELECT 1 FROM queue_resume_checkpoint"));
 }
 
-TEST_CASE("failed queue commits leave the active playback and committed view unchanged", "[desktop-queue-navigation]")
+TEST_CASE("RAL-RACE-06 failed queue commits leave the active playback and committed view unchanged",
+          "[desktop-queue-navigation]")
 {
     using enum arch::LocalPlaybackState;
     const QTemporaryDir         profile;
@@ -3864,21 +3865,39 @@ TEST_CASE("failed queue commits leave the active playback and committed view unc
     REQUIRE(session.queue_file(nextPath, "Next", tone_ferry::core::application::QueueInsertion::Append));
     REQUIRE(wait_for([&] { return session.poll().queue_.canNext_; }));
     const auto committed{session.queue()};
-    sqlite3*   raw{};
-    const auto opened{sqlite3_open_v2((directory / "toneferry.db").c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr)};
-    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db{raw, sqlite3_close};
-    REQUIRE(opened == SQLITE_OK);
-    REQUIRE(sqlite3_exec(raw, "UPDATE queue_state SET revision=revision+1 WHERE queue_id='local'", nullptr, nullptr,
-                         nullptr) == SQLITE_OK);
+    const auto revision{session.poll().queue_.revision_};
+    REQUIRE(revision);
+    const auto db{open_queue_probe(directory)};
+    const bool conflict{GENERATE(false, true)};
+    CAPTURE(conflict);
+    REQUIRE(sqlite3_exec(db.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK);
     REQUIRE(session.next());
-    bool conflict{};
+    REQUIRE(session.poll().queue_.pending_);
+    CHECK(session.queue() == committed);
+    CHECK(device.starts_ == 1);
+    CHECK(device.stopAttempts_ == 0);
+    /* en: Release the writer only after the competing revision or failure trigger becomes visible.
+       zh_CN: 让竞争修订或失败触发器随事务提交可见，再放行等待中的写入。 */
+    const auto injection{conflict ? "UPDATE queue_state SET revision=revision+1 WHERE queue_id='local'"
+                                  : "CREATE TRIGGER block_next BEFORE UPDATE OF current_item_id ON queue_state "
+                                    "BEGIN SELECT RAISE(ABORT,'blocked'); END"};
+    REQUIRE(sqlite3_exec(db.get(), injection, nullptr, nullptr, nullptr) == SQLITE_OK);
+    REQUIRE(sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr) == SQLITE_OK);
+    auto state{session.poll()};
     REQUIRE(wait_for([&] {
-        const auto snapshot{session.poll()};
-        if (snapshot.queue_.error_)
-            conflict = snapshot.queue_.error_->code_ == domain::ErrorCode::Conflict &&
-                       snapshot.queue_.error_->messageKey_ == "queue.conflictRefreshed";
-        return conflict;
+        if (state.queue_.pending_)
+            state = session.poll();
+        return !state.queue_.pending_;
     }));
+    REQUIRE(state.queue_.error_);
+    CHECK(state.queue_.error_->code_ == (conflict ? domain::ErrorCode::Conflict : domain::ErrorCode::StorageFailure));
+    if (conflict)
+        CHECK(state.queue_.error_->messageKey_ == "queue.conflictRefreshed");
+    const auto expected{*revision + (conflict ? 1 : 0)};
+    CHECK(state.queue_.revision_ == expected);
+    const auto query{"SELECT 1 FROM queue_state WHERE queue_id='local' AND revision=" + std::to_string(expected) +
+                     " AND current_item_id=(SELECT item_id FROM queue_items WHERE position=0 AND queue_id='local')"};
+    CHECK(has_queue_row(db.get(), query.c_str()));
     CHECK(session.poll().state_ == Playing);
     CHECK(session.queue() == committed);
     CHECK(device.starts_ == 1);
