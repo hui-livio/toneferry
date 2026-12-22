@@ -914,6 +914,75 @@ TEST_CASE("RAL-DEC-02/03 desktop opens a real FLAC and recovers in the same sess
     REQUIRE(shell.shutdown());
 }
 
+TEST_CASE("RAL-ERR-01 faulty FLAC leaves the desktop able to replay B", "[.][ral-err-01]")
+{
+    using enum arch::LocalPlaybackState;
+    const std::filesystem::path root{qgetenv("TONEFERRY_RAL_DATASET").toStdString()};
+    REQUIRE_FALSE(root.empty());
+    const auto        recovery{root / "audio/flac/samplelib-6s.flac"};
+    const std::string name{GENERATE("03 - wrong bit depth.flac", "06 - missing streaminfo metadata block.flac",
+                                    "10 - invalid vorbis comment metadata block.flac")};
+    CAPTURE(name);
+    const auto input{root / "edge_cases/faulty" / name};
+    REQUIRE(std::filesystem::is_regular_file(input));
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>(8 * 48000)};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* title{window->findChild<QLabel*>("playbackTitle")};
+    REQUIRE(title);
+    const auto& state{playback.state().snapshot_};
+    REQUIRE(shell.open_files({recovery}));
+    REQUIRE(wait_for([&] { return state.state_ == Playing && session.queue().size() == 1; }));
+    REQUIRE(session.stop());
+    REQUIRE(wait_for([&] { return state.state_ == Stopped; }));
+    const auto original{session.queue()};
+    /* en: Compare accepted frames before draining. Each complete stream includes one second of output padding.
+       zh_CN: 在排空前核对已接收帧，每条完整音频流含一秒输出填充。 */
+    const auto finish = [&](const std::filesystem::path& path, std::size_t mediaFrames) {
+        const auto before{device.frames_.load()};
+        const auto total{mediaFrames + 48000};
+        REQUIRE(shell.open_files({path}));
+        REQUIRE(wait_for([&] { return state.state_ == Playing && device.frames_ >= before + total; }));
+        REQUIRE(device.frames_ == before + total);
+        CHECK(title->text() == QString::fromStdString(path.filename().string()));
+        CHECK(session.media_snapshot().title_ == path.filename().string());
+        device.consume_ = total;
+        REQUIRE(wait_for([&] { return state.state_ == Finished; }));
+        CHECK_FALSE(state.error_);
+    };
+    if (name.starts_with("10"))
+    {
+        finish(input, 238558);
+        REQUIRE(session.queue().size() == 2);
+        CHECK(session.queue().back().title_ == name);
+    }
+    else
+    {
+        const auto before{device.frames_.load()};
+        REQUIRE(shell.open_files({input}));
+        REQUIRE(wait_for([&] { return state.state_ == Failed; }));
+        CHECK(state.error_ == domain::ErrorCode::DecodeFailed);
+        CHECK(state.messageKey_ == (name.starts_with("03") ? "audio.flac_decode_failed" : "audio.flac_open_failed"));
+        CHECK(device.frames_ == before);
+        CHECK(session.queue() == original);
+    }
+    finish(recovery, 306783);
+    REQUIRE(shell.shutdown());
+}
+
 TEST_CASE("RAL-PLAY-02 exact endpoint finishes play and permits a paused rewind")
 {
     using enum arch::LocalPlaybackState;
