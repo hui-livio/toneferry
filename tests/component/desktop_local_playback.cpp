@@ -1806,6 +1806,19 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     REQUIRE(open);
     window->activateWindow();
     REQUIRE(QTest::qWaitForWindowFocused(window));
+    /* en: RAL-META-02 rejects an unrelated sidecar before playback. Reuse the picker to prove
+       the rejected selection cannot affect the matching pair that follows.
+       zh_CN: RAL-META-02 在起播前拒绝不同名的旁文件。复用选择器确认拒绝后仍可正常同选。 */
+    REQUIRE(select_file(*open, music, plainSidecar));
+    auto* selectionStatus{window->findChild<QLabel*>("playbackStatus")};
+    REQUIRE(selectionStatus);
+    CHECK(selectionStatus->text() == QStringLiteral("The .lrc file must share the FLAC file's name and folder."));
+    CHECK(session.poll().state_ == Idle);
+    CHECK(session.queue().empty());
+    CHECK(device.starts_ == 0);
+    CHECK(device.writes_ == 0);
+    window->activateWindow();
+    REQUIRE(QTest::qWaitForWindowFocused(window));
     REQUIRE(select_file(*open, music, sidecar));
     window->activateWindow();
     REQUIRE(QTest::qWaitForWindowFocused(window));
