@@ -296,6 +296,44 @@ TEST_CASE_METHOD(RestartFixture, "restore resolution is per attempt even across 
     CHECK(send(fresh_, app::PlaybackStarted{next, time_.now(), 0, media_}).state_ == app::PlaybackState::Playing);
 }
 
+TEST_CASE_METHOD(RestartFixture, "RAL-DB-02 a zero landing cannot replace a saved checkpoint on retry",
+                 "[application][restore]")
+{
+    const auto saved{previous_checkpoint()};
+    send(fresh_, app::RestoreItemCommand{item_, saved});
+    send(fresh_, app::ResumeCommand{});
+    const auto old{fresh_.event_context()};
+    send(fresh_, app::SourceResolved{old, media_});
+    const auto first{fresh_.restore_seek_target(old)};
+    REQUIRE(first);
+    REQUIRE(first->positionMs_ == 8000);
+    send(fresh_, app::BufferingStarted{old});
+    const auto failed{send(fresh_, start_at(old, 0, app::SeekLanding{first->positionMs_, first->request_}))};
+    REQUIRE(failed.state_ == app::PlaybackState::Failed);
+    CHECK(old.cancellation_.is_cancelled());
+    REQUIRE(fresh_.saved_position());
+    CHECK(fresh_.saved_position()->positionMs_ == saved.positionMs_);
+    CHECK(fresh_.saved_position()->edition_ == saved.edition_);
+
+    send(fresh_, app::PlayCommand{});
+    const auto retry{fresh_.event_context()};
+    REQUIRE(retry.generation_ != old.generation_);
+    send(fresh_, app::SourceResolved{retry, media_});
+    const auto target{fresh_.restore_seek_target(retry)};
+    REQUIRE(target);
+    CHECK(target->positionMs_ == saved.positionMs_);
+    CHECK(target->request_ != first->request_);
+    send(fresh_, app::BufferingStarted{retry});
+    /* en: A late success for the cancelled request cannot complete the new restore.
+       zh_CN: 已取消请求的迟到成功回执不得完成新一轮恢复。 */
+    const auto revision{fresh_.snapshot().revision_};
+    CHECK(send(fresh_, start_at(old, 8000, app::SeekLanding{8000, first->request_})).revision_ == revision);
+    const auto playing{send(fresh_, start_at(retry, 8000, app::SeekLanding{8000, target->request_}))};
+    CHECK(playing.state_ == app::PlaybackState::Playing);
+    CHECK(playing.positionMs_ == 8000);
+    CHECK_FALSE(fresh_.restore_seek_target(retry));
+}
+
 TEST_CASE_METHOD(RestartFixture, "restoring a preview uses its clip window and physical teardown evidence",
                  "[application][restore]")
 {
