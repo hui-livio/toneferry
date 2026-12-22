@@ -55,6 +55,15 @@ def exercise(launcher, installed, root):
     maintain(upgrade, first, None, False)
     candidate.write_bytes(package)
     maintain(upgrade, second, first)
+    # The installed first version still exists. Rollback must use its committed private copy,
+    # and even a valid signature for another version cannot substitute for that copy.
+    previous = database.parent / "plugins/toneferry.local-file/versions" / first / "provider.zip"
+    saved = previous.rename(root / "saved-provider.zip")
+    maintain(rollback, second, first, False)
+    previous.write_bytes(package)
+    previous.chmod(saved.stat().st_mode & 0o777)
+    maintain(rollback, second, first, False)
+    saved.replace(previous)
     maintain(rollback, first, second)
     maintain(upgrade, second, first)
 
