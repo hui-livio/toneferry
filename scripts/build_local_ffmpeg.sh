@@ -18,3 +18,17 @@ cd "$work/ffmpeg-9.1"
     --disable-debug --enable-pic --enable-decoder=flac --enable-demuxer=flac --enable-parser=flac
 make -j"${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
 make install
+
+# Preserve the exact upstream notices and a path-free inventory for the staged desktop.
+grep -qx '#define CONFIG_NETWORK 0' config.h
+if grep -Eq '^#define CONFIG_[A-Z0-9_]+_PROTOCOL 1$' config_components.h; then
+    echo "Unexpected FFmpeg protocol in local-only build" >&2
+    exit 1
+fi
+notices="$prefix/share/licenses/ffmpeg"
+install -Dm644 -t "$notices" COPYING.LGPLv2.1 LICENSE.md
+{
+    printf 'FFmpeg %s\n%s  ffmpeg-9.1.tar.xz\n' "$(cat RELEASE)" "$digest"
+    printf 'CONFIG_NETWORK=0\n'
+    (cd "$prefix/lib" && sha256sum libavformat.a libavcodec.a libavutil.a libswresample.a)
+} > "$notices/local-build.txt"

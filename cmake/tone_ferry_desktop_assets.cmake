@@ -22,6 +22,13 @@ block()
     install(FILES "${PROJECT_SOURCE_DIR}/third_party/ormpp/LICENSE"
         DESTINATION "${licenses}/ormpp" COMPONENT ToneFerryDesktop)
 
+    # The local codec build installs its notices alongside the exact static libraries it compiled.
+    set(codec_notices "${TONEFERRY_FFMPEG_libavformat_PREFIX}/share/licenses/ffmpeg")
+    if(TONEFERRY_FFMPEG_libavformat_PREFIX AND EXISTS "${codec_notices}/local-build.txt")
+        install(FILES "${codec_notices}/COPYING.LGPLv2.1" "${codec_notices}/LICENSE.md"
+            "${codec_notices}/local-build.txt" DESTINATION "${licenses}/ffmpeg" COMPONENT ToneFerryDesktop)
+    endif()
+
     # The selected Iguana headers may come from a different installation than the bundled copy.
     set(TONEFERRY_IGUANA_LICENSE "" CACHE FILEPATH "License for the selected Iguana headers")
     set(TONEFERRY_FLUENT_LICENSE_DIR "" CACHE PATH "Fluent-Qt SDK notices")
