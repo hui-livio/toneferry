@@ -1,6 +1,6 @@
-# S4-B2 · TF-P003 本地授权查询交接
+# S4-B3 · TF-P003 本地授权查询交接
 
-2026-12-22，第三轮。生产数据层已实现 [search_local_sources](../src/core/data/database_local_search.cpp)。[D-040](10-设计决策与缺口清单.md#本地音源契约) 的 JS 搜索接口仍为提案，B3 接入 Worker 与选播。
+2026-12-22，第四轮。生产数据层已实现 [search_local_sources](../src/core/data/database_local_search.cpp)。[D-040](10-设计决策与缺口清单.md#本地音源契约) 的 JS 搜索接口已接入 Worker 和桌面选播。
 
 ## 现有数据可以支撑首版查询
 
@@ -24,13 +24,12 @@ LIMIT :fetch;
 
 在 Database 域按 `track_id` 和 `artist_index` 读取有序艺术家，避免多位艺术家占用多行分页。标题缺失时取宿主校验过的文件名，禁止回传路径。首曲、批量后续曲目和追加项均通过[受控流](../src/core/plugin/src/local_media_host.cpp)读取 FLAC 标签，提交前复查授权，曲目、艺术家、来源和队列同事务写入。每个标签最多 1024 字节，跳过非法 UTF-8、控制字符和过长字段。FFmpeg 将多位艺术家合成分号分隔的字符串，按顺序最多保存 32 位。名称本身的分号也会被拆分。旧记录不回填，收藏重选保留原曲目标注。只复用原表和来源索引，未增加全文索引。
 
-## B2 → B3 接口提案
+## B3 本地查询契约
 
-- [通用校验](../src/core/plugin/src/provider_manifest.cpp)的 `requires_network_permission` 已豁免 `LocalOnly`。解读 [06](06-JS音源插件与扩展设计.md#本地文件-provider) 的 search 网络权限表时需区分本地模式。官方 Host/Provider API 1.0 包只接受必需的 `importLocal`、`playback` 和可选的 `lyrics`，不声明搜索。建议新增查询时单列 1.1/1.1 配对，旧宿主拒绝新包，新宿主显式保留 1.0/1.0 分支，混配拒绝。版本号待主控确认。
-- 输入提示留在宿主。用户提交后，Music 域经 Worker 调用 `search(ctx, {query, limit, continuation?})`，JS 转发到拟议的 `ctx.localMedia.query`。仅对已启用且经官方信任校验、声明搜索和本地媒体权限的本地源开放。Database 域独占连接，短读事务结束后按值交付，禁止持事务等待 JS。
-- 建议非空关键词按标题、艺术家或专辑作字面子串匹配，页长 1～100。先过滤授权与关键词，再按稳定 ID 升序从上一页末尾之后读取至多 `limit + 1` 项。返回 `{ok:true,value:{items,continuation?}}`，末页省略游标，无命中成功返回空数组。每项仅有 `stableId`、`title`、`artists`、可选 `album`。宿主核对 JS 回传来源与本页一致。禁止返回内部曲目键、文件身份、歌词、路径和播放引用。
-- 游标为宿主保存的不透明句柄，绑定 Provider、操作、关键词、页长和末项。每页重查活动授权，新增且排在游标前的项下次搜索显示。跨请求、重启后、过期或非法游标及非法参数返回 `InvalidArgument`。停用或撤权时丢弃相关缓存，终态释放游标。
-- 继承调用方 `OperationContext` 的截止时间，入队前、读取中和交付前检查。取消、超时、无权限和存储失败分别返回 `Cancelled`、`DeadlineExceeded`、`Forbidden`、`StorageFailure`，沿用 Host 错误封装。Music 按 [04](04-系统架构与接口设计.md) 的 `operation + subject` 和递增 revision 接收页面，取消或换代后仅结清原调用，迟到页不得更新界面或队列。
+- 仅接受 Host / Provider API 1.1/1.1 且声明搜索的官方包。1.0/1.0 包不声明搜索，提交返回 Unsupported，播放可继续。禁止账号和网络权限。
+- 输入时去抖 250 ms，只匹配宿主已有数据。提交后，[会话](../src/platform/arch/src/local_playback_search.cpp)将请求投递到 Plugin 域，经 [Worker](../src/platform/quickjs/src/runtime_media.cpp) 调用 `search(ctx, {queryRef})`。JS 只能使用本次别名调用一次 `ctx.localMedia.query(queryRef)`。数据库在独立执行域读取，页面保留在宿主，JS 仅原样返回本次回执或结构化错误。无存储授权，伪造回执拒绝交付。
+- 数据接口页长 1～100，桌面取 20。每页重查授权，宿主保留末项稳定 ID 和查询词。不同查询或末页继续翻页返回 InvalidArgument。界面收到标题、有序艺术家、可选专辑和临时选择键。空页显示无匹配结果。
+- 按操作截止时间和 5 秒上限取早，取消、超时、权限和存储错误沿用现有错误码。操作 ID 和 Fluent 请求 ID 分别检查，输入变化、取消或停用使旧键失效。选播时重新签发资产引用，再在队列写事务内复查来源、活动授权和队列修订，不新建来源。播放仍经原 Provider 解析并复验开流权限。
 
 ## 撤权与验证
 
@@ -42,9 +41,9 @@ LIMIT :fetch;
 | 首屏后将 7 改为待清理并提交，续查，再分别在清理前后重开数据库 | 续查为空，两次重新查询都只返回 0 |
 | 暂存、待清理或完成撤权后重启，尝试重签引用，再选择原文件 | [已有断言](../tests/component/database_service.cpp)要求重签返回 Forbidden，再选择生成不同 ID。本次仅审阅断言 |
 | 同名两项、多人艺术家、空标题，移除队列后重启并翻页 | [数据库回归](../tests/component/database_local_search.cpp)通过。保留活动来源，每来源一项，艺术家有序，标题回退文件名 |
-| 阻塞旧查询后取消并提交新词，再释放旧页；另测截止时间到期及复用旧游标 | B3 待测。旧操作仅结清一次，新列表保持不变，分别核对取消、超时和参数错误 |
-| 查询后撤权再选播，另在解析后开流前撤权 | B3 待测。两次均不得取得字节流，可重新选择。按 [07](07-测试与验收文档.md#本地音源交付检查点) 留存 Worker 与宿主证据 |
+| 阻塞旧查询后取消并提交新词，再释放旧页；另测截止时间到期及复用旧游标 | [会话测试](../tests/component/desktop_local_playback.cpp)覆盖替换、取消、翻页和旧键失效。截止时间由数据层测试覆盖，精确阻塞时序留作补充 |
+| 查询后撤权再选播，另在解析后开流前撤权 | 桌面选播回归验证撤权后不出声、队列不变且提示重新选择，开流前撤权另由宿主测试覆盖。按 [07](07-测试与验收文档.md#本地音源交付检查点) 留存 Worker 与宿主证据 |
 
 ### B2 设计验证入口
 
-在仓库根目录运行 `python3 tests/architecture/test_authorized_local_sources.py -v`。[测试](../tests/architecture/test_authorized_local_sources.py)直接执行上方 SQL，在临时文件中应用初始迁移、启用外键，覆盖表中前两行。关闭连接再重开验证数据持久性，每次重开从首页查询。此探针只覆盖候选 SQL，已注册为 CTest 的 `toneferry.local_media.authorized_sources`。另由 C++ 组件测试覆盖真实入队与查询，包含跨页撤权、取消、超时及非法元数据整批拒绝。外部游标生命周期、Worker 和结果选播待 B3。
+在仓库根目录运行 `python3 tests/architecture/test_authorized_local_sources.py -v`。[测试](../tests/architecture/test_authorized_local_sources.py)直接执行上方 SQL，在临时文件中应用初始迁移、启用外键，覆盖表中前两行。关闭连接再重开验证数据持久性，每次重开从首页查询。此探针只覆盖候选 SQL，已注册为 CTest 的 `toneferry.local_media.authorized_sources`。另由 C++ 组件测试覆盖真实入队与查询，包含跨页撤权、取消、超时及非法元数据整批拒绝。Worker 与结果选播由 B3 组件测试覆盖。
