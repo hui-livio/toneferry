@@ -85,7 +85,7 @@ public:
             return;
         const auto post{
             [&root](const domain::OperationContext& context, app::DomainWork work, app::DomainCompletion completion) {
-                return root.post(app::WorkerDomain::Database, context, std::move(work), std::move(completion));
+                return root.post_database_reply(context, std::move(work), std::move(completion));
             }};
         saveActivation_ = [this, post](bool enabled, const domain::OperationContext& context) {
             return detail::on_database(post, context, [this, enabled] { return persist_activation(enabled); });

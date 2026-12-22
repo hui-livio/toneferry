@@ -77,7 +77,7 @@ app::Status LocalPlaybackSession::Impl::search_local(std::string query, bool app
                 services_.provider().search(request, [&](const domain::OperationContext& scoped) -> app::Status {
                     const auto post{[this](const domain::OperationContext& current, app::DomainWork work,
                                            app::DomainCompletion done) {
-                        return root_.post(app::WorkerDomain::Database, current, std::move(work), std::move(done));
+                        return root_.post_database_reply(current, std::move(work), std::move(done));
                     }};
                     auto       page{detail::on_database(post, scoped, [this, query, after, scoped] {
                         constexpr std::uint32_t kPageSize{20};

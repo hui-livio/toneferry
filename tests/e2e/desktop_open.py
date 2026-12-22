@@ -119,6 +119,16 @@ def exercise_invalid_tail(primary, launch, database, first, second, launch_env):
     check([(title, current) for _, title, current in rows] == [(second.name, 1)],
           "bad tail partially committed the first selection")
 
+    # A page plus one exercises more synchronous Database replies than the UI delivery queue can hold.
+    batch = [first.parent / f"batch-{i}.flac" for i in range(21)]
+    for path in batch:
+        shutil.copyfile(first, path)
+    launch([str(path) for path in batch] + [batch[0].as_uri()])
+    rows = wait_for(primary, lambda: queue_rows(database, 1 + len(batch)), "ordered 21-file batch")
+    check([(title, current) for _, title, current in rows] ==
+          [(second.name, 0), *((path.name, int(i == 0)) for i, path in enumerate(batch))],
+          "batch selection must be ordered, atomic and deduplicated")
+
 
 def exercise_playback(primary, launch, database, first, second):
     wait_for(primary, database.is_file, "profile database")

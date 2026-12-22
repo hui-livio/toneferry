@@ -11,9 +11,9 @@ namespace domain = core::domain;
 using namespace std::chrono_literals;
 
 /** en: Submit owned work to the Database lane and wait for its result, cancellation, or deadline on Plugin.
- * The submitter follows CompositionRoot::post's work and completion contract. The action may finish after return.
+ * The submitter follows CompositionRoot::post_database_reply's work and reply contract. The action may finish after return.
  * zh_CN: 将自有任务投递到 Database 域，在 Plugin 域等待结果、取消或截止时间。
- * 投递方遵循 CompositionRoot::post 的任务和回调契约。任务可能在调用返回后完成。
+ * 投递方遵循 CompositionRoot::post_database_reply 的任务和应答契约。任务可能在调用返回后完成。
  */
 export template <typename Post, typename Action>
 [[nodiscard]] auto on_database(const Post& post, const domain::OperationContext& context, Action action)

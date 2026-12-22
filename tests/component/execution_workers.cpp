@@ -406,3 +406,33 @@ TEST_CASE("owner completion can dispatch and post without recursively closing or
 }
 
 } /* namespace */
+
+TEST_CASE("synchronous database replies release capacity without owner polling", "[execution][database]")
+{
+    Fixture host;
+    REQUIRE(host.root_.start({.sampleRate_ = 48000}));
+    const auto database{host.observed_.openThread_};
+    for (std::size_t i{}; i < app::kDatabaseDomain.queueCapacity_ * 2; ++i)
+    {
+        auto       reply{std::make_shared<std::promise<bool>>()};
+        auto       ready{reply->get_future()};
+        const auto context{request()};
+        const bool fail{i % 3 == 0};
+        REQUIRE(host.root_.post_database_reply(
+            context,
+            [fail](const auto&, std::stop_token) -> app::Status {
+                if (fail)
+                    throw std::runtime_error("database action");
+                return {};
+            },
+            [reply, database, id = context.operationId_, fail](auto completed, app::Status status) noexcept {
+                reply->set_value(
+                    std::this_thread::get_id() == database && id == completed &&
+                    (fail ? !status && status.error().code_ == domain::ErrorCode::Internal : status.has_value()));
+            }));
+        REQUIRE(ready.wait_for(3s) == std::future_status::ready);
+        CHECK(ready.get());
+    }
+    CHECK_FALSE(host.root_.deliver_one(true));
+    REQUIRE(host.root_.shutdown());
+}
