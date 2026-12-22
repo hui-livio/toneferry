@@ -877,6 +877,10 @@
         <translation>本地存储：尚未检查</translation>
     </message>
     <message>
+        <source>None</source>
+        <translation>没有</translation>
+    </message>
+    <message>
         <source>The device is selected when the audio session starts.</source>
         <translation>音频会话启动时会选择输出设备。</translation>
     </message>

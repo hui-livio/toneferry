@@ -670,13 +670,14 @@ void SettingsView::refresh_device_settings()
         refresh_diagnostics();
     const auto* output{host_.session_.opened_audio_output()};
     const bool  error{host_.outputUnavailable_()};
-    /* en: Only the device page receives the backend name. Publish the same bounded status to the
-       output button and the summary, even while diagnostics is hidden.
-       zh_CN: 后端名称只在设备页显示。即使诊断页隐藏，输出按钮与摘要也要同步更新同一条限定状态。 */
-    /* en: WSLg can route audio without exposing a device name. Keep this label out of route selection.
-     * zh_CN: WSLg 可在未报告设备名时输出音频。此名称仅供显示，不参与路由选择。 */
+    /* en: Only WSLg's Pulse endpoint warrants the default label when no name is reported.
+     * Keep this display fallback out of route selection and diagnostics.
+     * zh_CN: 仅使用 WSLg Pulse 端点且未报告设备名称时显示 default。
+     * 显示回退不参与路由选择或诊断。 */
     const auto reported{output ? QString::fromUtf8(output->deviceName_) : QString{}};
-    const auto name{reported.trimmed().isEmpty() ? QStringLiteral("default") : reported};
+    const auto server{qgetenv("PULSE_SERVER")};
+    const bool wslg{server == "unix:/mnt/wslg/PulseServer" || server == "/mnt/wslg/PulseServer"};
+    const auto name{!reported.trimmed().isEmpty() ? reported : wslg ? QStringLiteral("default") : text("None")};
     QString    title;
     QString    details;
     QString    summary;

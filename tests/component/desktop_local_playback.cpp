@@ -8328,7 +8328,11 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
     };
     const auto route{GENERATE(Route::Named, Route::Unnamed, Route::Missing)};
     const bool noDevice{route == Route::Missing};
-    const auto label{route == Route::Named ? QStringLiteral("<Private headphones>") : QStringLiteral("default")};
+    const auto server{qgetenv("PULSE_SERVER")};
+    const auto fallback{server == "unix:/mnt/wslg/PulseServer" || server == "/mnt/wslg/PulseServer"
+                            ? QStringLiteral("default")
+                            : QStringLiteral("None")};
+    const auto label{route == Route::Named ? QStringLiteral("<Private headphones>") : fallback};
     CAPTURE(label.toStdString(), noDevice);
     const QTemporaryDir directory;
     REQUIRE(directory.isValid());
@@ -8427,7 +8431,7 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
     {
         REQUIRE(started.error().code_ == domain::ErrorCode::AudioDeviceUnavailable);
         CHECK_FALSE(sample->isEnabled());
-        CHECK(name->text() == QStringLiteral("default"));
+        CHECK(name->text() == fallback);
         CHECK(details->text().contains(QStringLiteral("Could not open the default output")));
         CHECK(details->text().contains(QStringLiteral("restart ToneFerry")));
         CHECK_FALSE(guidance->isVisible());
