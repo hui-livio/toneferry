@@ -104,6 +104,46 @@ class PipeWireRouteTest(unittest.TestCase):
             with self.subTest(phase=phase), self.assertRaisesRegex(RuntimeError, error):
                 run(**{**clean, phase: frame})
 
+    def test_bluetooth_reconnect_rechecks_identity_before_resume(self):
+        name = "bluez_output.test"
+        args = SimpleNamespace(device=name, binary="unused", fixture=False)
+        original = {"id": 4, "instance": 40, "hardware": route.digest("headset")}
+        replacement = dict(original, instance=41)
+        different = dict(replacement, hardware=route.digest("other headset"))
+
+        def snapshot(device, *links):
+            sinks = {"speaker": {"id": 3}}
+            if device:
+                sinks[name] = device
+            return sinks, list(links), ["speaker"]
+
+        # A node can change again while the operator confirms the reconnect.
+        for present, recheck, reason in [
+            (different, None, "Hardware identity changed"),
+            (original, None, "Missing node replacement"),
+            (replacement, snapshot(different), "Route changed before explicit resume"),
+            (replacement, snapshot(replacement, 3), "Route changed before explicit resume"),
+        ]:
+            frames = [snapshot(original), snapshot(original, 4), snapshot(None), snapshot(present)]
+            if recheck:
+                frames.append(recheck)
+            report = {"selected": original, "events": []}
+            player = Mock(stdin=StringIO(), stdout=StringIO(
+                "T10 playing 100\nT10 detached 150\nT10 present 150\n"))
+            player.poll.return_value = None
+            with (
+                self.subTest(present=present, recheck=recheck),
+                patch.object(route, "inventory", side_effect=frames),
+                patch.object(subprocess, "Popen", return_value=player),
+                patch("builtins.input", return_value="resume") as confirm,
+                redirect_stdout(StringIO()),
+            ):
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    route.exercise(args, report, Path("unused"), Mock(poll=lambda: None))
+                self.assertEqual(confirm.call_count, int(recheck is not None))
+                self.assertEqual(player.stdin.getvalue(), "")
+                player.kill.assert_called_once()
+
     def test_follow_rejects_stale_or_mixed_links_after_policy_change(self):
         sinks = {"speaker": {"id": 3}, "headphones": {"id": 4}}
         args = SimpleNamespace(follow="headphones", binary="unused", fixture=True)
