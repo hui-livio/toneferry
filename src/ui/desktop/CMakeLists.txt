@@ -54,6 +54,11 @@ if(TARGET toneferry_arch_local_playback_session)
               "${PROJECT_SOURCE_DIR}/assets/playback/stop.svg"
               "${PROJECT_SOURCE_DIR}/assets/playback/heart.svg"
               "${PROJECT_SOURCE_DIR}/assets/playback/saved.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/back.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/lyrics.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/source.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/line.svg"
+              "${PROJECT_SOURCE_DIR}/assets/playback/cover.svg"
               "${PROJECT_SOURCE_DIR}/assets/playback/warning.svg")
     toneferry_enable_warnings(toneferry_desktop_local_playback)
     set_target_properties(toneferry_desktop_local_playback PROPERTIES AUTOMOC OFF AUTOUIC OFF)

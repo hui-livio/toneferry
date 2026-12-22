@@ -1831,7 +1831,7 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     REQUIRE(size->currentIndex() == 2);
     const auto large{fontSize(lines->font())};
     CHECK(large > medium);
-    CHECK(fontSize(lines->item(1)->font()) == large);
+    CHECK(fontSize(lines->item(1)->font()) > large);
     CHECK(lines->item(1)->font().bold());
     CHECK(playback.state().lyrics_.revision_ == lyricsRevision);
     CHECK(playback.state().snapshot_.state_ == Paused);
@@ -1913,8 +1913,30 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     REQUIRE(wait_for([&] { return !offsetPanel->isVisible(); }));
     CHECK(fullscreen->isVisible());
     CHECK(window->focusWidget() == timing);
+    const auto originalSize{window->size()};
+    window->resize(1440, 900);
+    QApplication::processEvents();
+    auto* cover{window->findChild<QLabel*>("fullscreenArtwork")};
+    auto* heart{window->findChild<QPushButton*>("fullscreenFavorite")};
+    REQUIRE((cover && heart));
+    CHECK(cover->width() == cover->height());
+    CHECK(cover->width() >= 320);
+    CHECK(cover->mapTo(window, cover->rect().topRight()).x() < lines->mapTo(window, QPoint{}).x());
+    CHECK_FALSE(lines->item(0)->icon().isNull());
+    CHECK(lines->item(1)->icon().isNull());
+    CHECK_FALSE(back->icon().isNull());
+    CHECK_FALSE(timing->icon().isNull());
+    auto* barHeart{window->findChild<QPushButton*>("favoritePlayback")};
+    REQUIRE(barHeart);
+    REQUIRE(wait_for([&] { return heart->isEnabled(); }));
+    heart->click();
+    REQUIRE(wait_for([&] { return heart->isEnabled() && heart->isChecked() && barHeart->isChecked(); }));
+    barHeart->click();
+    REQUIRE(wait_for([&] { return heart->isEnabled() && !heart->isChecked() && !barHeart->isChecked(); }));
     if (const auto capture{qEnvironmentVariable("TONEFERRY_TEST_FULLSCREEN_CAPTURE")}; !capture.isEmpty())
         REQUIRE(window->grab().save(capture));
+    window->resize(originalSize);
+    QApplication::processEvents();
     const auto startsAtExit{device.starts_.load()};
     window->activateWindow();
     REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
@@ -2022,7 +2044,8 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     CHECK(window->windowState() == modeBeforeShortcut);
     CHECK(lines->count() == 0);
     CHECK_FALSE(lines->isVisible());
-    CHECK_FALSE(timing->isVisible());
+    CHECK(timing->isVisible());
+    CHECK_FALSE(timing->isEnabled());
     CHECK(device.starts_ == startsBeforeChange + 1);
     source->click();
     REQUIRE(files->isVisible());
@@ -2099,7 +2122,8 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     progress->setValue(1400);
     REQUIRE(wait_for([&] { return lines->count() == 24 && lines->item(1)->font().bold(); }));
     REQUIRE(lines->item(1)->foreground().style() != Qt::NoBrush);
-    REQUIRE(lines->item(1)->background().style() != Qt::NoBrush);
+    REQUIRE_FALSE(lines->item(1)->icon().isNull());
+    CHECK(lines->item(1)->background().style() == Qt::NoBrush);
     REQUIRE(scroll->maximum() > scroll->minimum());
     scroll->setValue(scroll->maximum());
     REQUIRE(session.load_current_lyrics([&](auto&& result) noexcept {
@@ -3172,7 +3196,8 @@ TEST_CASE("fullscreen queue panel shares committed rows and separates focus from
     expand->setFocus();
     QTest::keyClick(expand, Qt::Key_Space);
     REQUIRE(stage->isVisible());
-    CHECK_FALSE(source->isVisible());
+    CHECK(source->isVisible());
+    CHECK_FALSE(source->isEnabled());
     REQUIRE(QTest::qWaitForWindowFocused(window));
     openQueue->setFocus();
     REQUIRE(openQueue->hasFocus());
@@ -6752,6 +6777,18 @@ TEST_CASE("desktop without a signed source previews themes from both mouse entry
     }
     if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_NO_SOURCE_CAPTURE")}; !path.isEmpty())
         REQUIRE(bar->grab().save(path));
+    click(bar->findChild<QPushButton*>("openFullscreenPlayback"));
+    for (const auto* id : {"fullscreenFavorite", "fullscreenTrackSource", "fullscreenLyricsTiming"})
+    {
+        CAPTURE(id);
+        auto* action{window->findChild<QPushButton*>(QString::fromLatin1(id))};
+        REQUIRE(action);
+        CHECK(action->isVisible());
+        CHECK_FALSE(action->isEnabled());
+    }
+    if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_EMPTY_STAGE_CAPTURE")}; !path.isEmpty())
+        REQUIRE(window->grab().save(path));
+    click(window->findChild<QPushButton*>("closeFullscreenPlayback"));
     click(primary);
     auto* source{window->findChild<QLabel*>("settingsSourceState")};
     REQUIRE(source);

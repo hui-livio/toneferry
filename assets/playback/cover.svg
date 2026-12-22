@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="720" viewBox="0 0 360 360">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2=".8" y2="1">
+      <stop stop-color="#142440"/><stop offset=".53" stop-color="#395775"/>
+      <stop offset=".78" stop-color="#DD8B79"/><stop offset="1" stop-color="#242D4C"/>
+    </linearGradient>
+    <linearGradient id="water" x1="0" y1="0" x2=".15" y2="1">
+      <stop stop-color="#44778A"/><stop offset="1" stop-color="#102035"/>
+    </linearGradient>
+    <clipPath id="frame"><rect width="360" height="360" rx="17"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="360" height="360" rx="17" fill="url(#sky)"/>
+    <circle cx="251" cy="164" r="39" fill="#FFDBAC"/>
+    <path d="M0 178L78 133 159 190 183 174 261 208 360 145V260H0Z" fill="#293E5B"/>
+    <path d="M0 134L103 184 138 178 218 223 360 182V255H0Z" fill="#14283E"/>
+    <path d="M0 226H360V343Q360 360 343 360H17Q0 360 0 343Z" fill="url(#water)"/>
+    <path d="M214 232h83m-67 6h50m-78 7h64m-31 7h52m-70 10h44m-25 10h52m-67 14h38m-12 18h25" stroke="#F9B697" stroke-width="2" stroke-linecap="round"/>
+    <path d="M0 243h118m-89 15h118m-72 17h86m-144 25h94m44 23h118m14-54h73" stroke="#72BBC0" stroke-opacity=".5" stroke-width="2"/>
+    <path d="M86 257h110l-18 12H98Z M105 239h63l11 18h-80Z M122 228h32v11h-32Z M136 216h3v12h-3Z" fill="#0E192A"/>
+    <path d="M109 247h52" stroke="#FFE1A6" stroke-width="6" stroke-dasharray="7 4"/>
+    <path d="M98 278h84m-65 9h34m-38 14h23" stroke="#0E192A" stroke-width="3" stroke-linecap="round"/>
+  </g>
+</svg>

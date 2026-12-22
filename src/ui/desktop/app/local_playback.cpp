@@ -305,6 +305,7 @@ void LocalPlaybackView::update_motion()
 void LocalPlaybackView::resizeEvent(QResizeEvent* event)
 {
     fluent::windowing::Window::resizeEvent(event);
+    titleBar()->setVisible(!stage_ || stage_->widget().isHidden());
     if (routes_)
         routes_->resize_navigation(width());
     if (bar_)
@@ -561,7 +562,7 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
     settings_->setup_settings();
     library_->setup_library();
     queue_->setup_queue();
-    stage_->setup_fullscreen(shell, bar_->setup());
+    stage_->setup_fullscreen(shell, bar_->setup(), favoriteCurrent_);
     shell.addWidget(&bar_->slot());
     shell.addWidget(&queue_->status_widget());
     connect(&fontScale_, &QComboBox::activated, &bindings_,
@@ -899,7 +900,7 @@ void LocalPlaybackView::update_theme()
     routes_->apply_palette(palette);
     bar_->refresh_icons();
     settings_->apply_caption_color(palette.text().color());
-    stage_->set_highlight(palette.highlight(), palette.alternateBase());
+    stage_->set_highlight(palette.text(), palette.highlight());
 }
 
 void LocalPlaybackView::apply_font_scale(int percent)

@@ -135,8 +135,10 @@ public:
 
     void set_stage_active(bool active) override
     {
+        stageActive_ = active;
         artworkEntry_.setEnabled(!active);
         titleEntry_.setEnabled(!active);
+        arrange_player_columns();
     }
 
 private:
@@ -181,6 +183,7 @@ private:
     static constexpr int kPlayerColumnGap{16};
     static constexpr int kPlayerRowGap{6};
 
+    bool    stageActive_{};
     BarHost host_;
     /* en: The window owns the layout tree because it also hosts controls borrowed from the shell.
        Deleting their parent here would free those value members before the shell can destroy them.
@@ -562,14 +565,18 @@ void BarController::arrange_player_columns()
         return bounds.width() <= width && bounds.height() <= twoLines;
     }};
     const int  columnWidth{title_.minimumWidth() + widths.front() - summaryWidth + extra * weights.front() / 10};
-    const bool stacked{extra < 0 || !fits(columnWidth)};
+    /* en: The stage already presents the full track summary. Elide the duplicate title before taking
+       space from lyrics, but still reflow if the controls themselves cannot fit.
+       zh_CN: 舞台已有曲目摘要，底栏重复曲名先省略以保留歌词空间，控件自身放不下时仍然重排。 */
+    const bool stacked{extra < 0 || (!stageActive_ && !fits(columnWidth))};
     /* en: Before Fluent lays out its content host, the provisional width may leave no title
        space. The label cannot shrink below its minimum, even during this first measurement.
        zh_CN: Fluent 内容区首次布局前，临时宽度可能没有给标题留出空间。
        即使在这次预测量中，标题也不会缩到标签的最小宽度以下。 */
     const int  available{stacked ? title_.minimumWidth() + std::max(0, innerWidth - summaryWidth) : columnWidth};
-    const auto shown{stacked && !fits(available) ? metrics.elidedText(trackTitle_, Qt::ElideRight, available)
-                                                 : trackTitle_};
+    const auto shown{(stageActive_ || stacked) && !fits(available)
+                         ? metrics.elidedText(trackTitle_, Qt::ElideRight, available)
+                         : trackTitle_};
     if (shown != title_.text())
         title_.setText(shown);
     titleEntry_.setToolTip(shown == trackTitle_ ? QString{}
