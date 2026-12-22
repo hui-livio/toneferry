@@ -3077,3 +3077,40 @@ TEST_CASE_METHOD(NavigationFixture, "RAL-RACE-03 the latest accepted seek owns t
         CHECK(apply(landing).revision_ == landed.revision_);
     CHECK(player_.snapshot().positionMs_ == 60000);
 }
+
+TEST_CASE_METHOD(NavigationFixture, "RAL-RACE-04 manual next and drained EOF respect delivery order",
+                 "[application][navigation][queue]")
+{
+    const bool manualFirst{GENERATE(false, true)};
+    CAPTURE(manualFirst);
+    const app::PlaybackItem a{item_, track_, 90000};
+    const app::PlaybackItem b{domain::QueueItemId{domain::Uuid::random_v4()}, track_, 90000};
+    const app::PlaybackItem c{domain::QueueItemId{domain::Uuid::random_v4()}, track_, 90000};
+    player_.set_queue({
+        {a, false},
+        {b, false},
+        {c, false}
+    });
+    const auto old{open()};
+    time_.advance_by(90s);
+    const app::PlaybackEnded eof{
+        old, app::DrainedOutput{clock_at(old, time_.now(), 0, 90000), 90000}
+    };
+    if (manualFirst)
+        REQUIRE(apply(app::NextCommand{}).currentItem_ == b.queueItem_);
+    else
+    {
+        REQUIRE(apply(eof).state_ == app::PlaybackState::Ended);
+        const auto target{player_.natural_target()};
+        REQUIRE(target == b.queueItem_);
+        REQUIRE(player_.select_queued_item(*target));
+    }
+    const auto selected{player_.snapshot()};
+    REQUIRE(selected.currentItem_ == b.queueItem_);
+    CHECK(apply(eof).revision_ == selected.revision_);
+    if (!manualFirst)
+        REQUIRE(apply(app::NextCommand{}).currentItem_ == c.queueItem_);
+    const auto finalState{player_.snapshot()};
+    CHECK(finalState.currentItem_ == (manualFirst ? b.queueItem_ : c.queueItem_));
+    CHECK(apply(eof).revision_ == finalState.revision_);
+}
