@@ -6,6 +6,14 @@ import ToneFerry.Core.Audio;
 export namespace tone_ferry::platform::arch
 {
 
+/** en: On a worker thread, take an owned snapshot of node.name IDs and the policy default using
+ * a private loop. Cancellation wakes registry waits. Observed cancellation, discovery failure or
+ * the two-second sync timeout yields an empty list. No playback stream is opened.
+ * zh_CN: 在工作线程用独立循环获取自有的 node.name 标识与策略默认值快照。取消会唤醒注册表等待。
+ * 观察到取消、发现失败或同步超时（两秒）时返回空列表。不会打开播放流。
+ */
+[[nodiscard]] core::audio::DeviceList discover_pipewire_devices(std::stop_token stop);
+
 /** en: Returns an owned adapter for serial use on Audio. Snapshots use node.name IDs and the policy
  * default, or empty results on discovery failure. Fixed requires a nonempty ID without embedded NUL.
  * Negotiation (two seconds), missing or disconnected targets report AudioDeviceUnavailable. After

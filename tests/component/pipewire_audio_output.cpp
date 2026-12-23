@@ -35,6 +35,12 @@ TEST_CASE("PipeWire rejects empty fixed routes and unavailable servers", "[pw-of
 TEST_CASE("PipeWire preserves paused frames and discards stopped frames", "[pw-private]")
 {
     REQUIRE(std::getenv("TONEFERRY_TEST_PIPEWIRE_SOCKET") != nullptr);
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    REQUIRE(tone_ferry::platform::arch::discover_pipewire_devices(cancelled.get_token()).empty());
+    const auto devices{tone_ferry::platform::arch::discover_pipewire_devices({})};
+    REQUIRE(std::ranges::any_of(
+        devices, [](const auto& sink) { return sink.deviceId_ == "toneferry_ci" && sink.isSystemDefault_; }));
     const auto output{make_pipewire_audio_output()};
     for (const auto format : {
              audio::PcmFormat{.sampleRate_ = 48000},

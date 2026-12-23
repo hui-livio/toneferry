@@ -342,17 +342,35 @@ public:
 
     audio::DeviceList enumerate_devices() const override
     {
+        return discover_pipewire_devices({});
+    }
+
+    static audio::DeviceList discover(const std::stop_token& stop)
+    {
+        if (stop.stop_requested())
+            return {};
         PipeWireOutput snapshot;
         snapshot.loop_.reset(pw_thread_loop_new("toneferry-devices", nullptr));
         if (!snapshot.loop_ || pw_thread_loop_start(snapshot.loop_.get()) < 0)
             return {};
         snapshot.started_ = true;
-        LoopGuard guard{snapshot.loop_.get()};
-        timespec  deadline{};
-        auto&     graph{snapshot.graph_.emplace(snapshot.loop_.get(), snapshot.lost_, snapshot.linked_)};
+        /* en: Share the wait lock to avoid losing cancellation between the predicate and sleep.
+         * Destroy the guard before unregistering the callback, which may itself be waiting for the lock.
+         * zh_CN: 与等待共用锁，避免在判断条件与休眠之间丢失取消信号。先释放锁再注销回调，
+         * 因为回调本身可能正在等锁。 */
+        const std::stop_callback wake{stop, [&snapshot]() noexcept {
+                                          LoopGuard guard{snapshot.loop_.get()};
+                                          snapshot.lost_.store(true);
+                                          pw_thread_loop_signal(snapshot.loop_.get(), false);
+                                      }};
+        LoopGuard                guard{snapshot.loop_.get()};
+        if (stop.stop_requested())
+            return {};
+        timespec deadline{};
+        auto&    graph{snapshot.graph_.emplace(snapshot.loop_.get(), snapshot.lost_, snapshot.linked_)};
         if (pw_thread_loop_get_time(snapshot.loop_.get(), &deadline, 2'000'000'000) < 0 || !graph.discover(deadline))
             return {};
-        return graph.devices();
+        return stop.stop_requested() ? audio::DeviceList{} : graph.devices();
     }
 
     audio::OptionalDevice default_device() const override
@@ -581,6 +599,14 @@ private:
     bool                                                               started_{};
 };
 } /* namespace */
+
+core::audio::DeviceList discover_pipewire_devices(std::stop_token stop)
+{
+    auto devices{PipeWireOutput::discover(stop)};
+    if (stop.stop_requested())
+        return {};
+    return devices;
+}
 
 std::unique_ptr<core::audio::IAudioOutput> make_pipewire_audio_output()
 {
