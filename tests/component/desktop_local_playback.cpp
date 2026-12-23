@@ -8410,13 +8410,33 @@ TEST_CASE("Output preference survives restart and requires explicit recovery", "
         auto* picker{window->findChild<QComboBox*>(QStringLiteral("settingsOutputDevice"))};
         auto* feedback{window->findChild<QLabel*>(QStringLiteral("settingsOutputStatus"))};
         REQUIRE((button && picker && feedback));
+        window->activateWindow();
+        REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
         button->click();
         REQUIRE(wait_for([&] { return picker->isEnabled(); }));
         REQUIRE(picker->count() == 2);
         CHECK(picker->currentIndex() == 0);
-        picker->setFocus();
+        auto* category{window->focusWidget()};
+        REQUIRE(category);
+        auto* accessible{QAccessible::queryAccessibleInterface(category)};
+        REQUIRE(accessible);
+        REQUIRE(accessible->text(QAccessible::Name) == QStringLiteral("Devices"));
+        /* en: Traverse the actual focus chain once. A direct key event to an unreachable picker would pass.
+         * zh_CN: 沿实际焦点链最多走一圈，避免直接给不可达的选择器发按键也能通过。 */
+        const auto limit{window->findChildren<QWidget*>().size()};
+        for (qsizetype step{}; step < limit && !picker->hasFocus(); ++step)
+        {
+            REQUIRE(window->focusWidget());
+            QTest::keyClick(window->focusWidget(), Qt::Key_Tab);
+            if (category->hasFocus())
+                break;
+        }
+        REQUIRE(picker->hasFocus());
         QTest::keyClick(picker, Qt::Key_End);
+        REQUIRE(feedback->hasFocus());
+        REQUIRE_FALSE(picker->isEnabled());
         REQUIRE(wait_for([&] { return feedback->text().contains(QStringLiteral("Audio output saved")); }));
+        CHECK(picker->hasFocus());
         CHECK(picker->currentData().toByteArray() == "mock-default");
         CHECK_FALSE(session.fixed_output());
         REQUIRE(shell.shutdown());
@@ -8434,6 +8454,8 @@ TEST_CASE("Output preference survives restart and requires explicit recovery", "
         REQUIRE(session.fixed_output());
         auto* window{playback_window()};
         REQUIRE(window);
+        window->activateWindow();
+        REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
         auto* button{window->findChild<QPushButton*>(QStringLiteral("openOutputSettings"))};
         auto* picker{window->findChild<QComboBox*>(QStringLiteral("settingsOutputDevice"))};
         auto* feedback{window->findChild<QLabel*>(QStringLiteral("settingsOutputStatus"))};
@@ -8451,11 +8473,19 @@ TEST_CASE("Output preference survives restart and requires explicit recovery", "
             QTest::keyClick(picker, Qt::Key_Home);
             REQUIRE(wait_for(
                 [&] { return picker->isEnabled() && feedback->text().contains(QStringLiteral("Could not save")); }));
+            CHECK(picker->hasFocus());
             CHECK(picker->currentData().toByteArray() == "mock-default");
             REQUIRE(wait_for([&] { return session.font_scale() == 125; }));
         }
         QTest::keyClick(picker, Qt::Key_Home);
+        REQUIRE(feedback->hasFocus());
+        QTest::keyClick(feedback, Qt::Key_Tab);
+        auto* destination{window->focusWidget()};
+        REQUIRE(destination);
+        REQUIRE(destination != feedback);
+        REQUIRE_FALSE(picker->isEnabled());
         REQUIRE(wait_for([&] { return feedback->text().contains(QStringLiteral("Audio output saved")); }));
+        CHECK(window->focusWidget() == destination);
         CHECK(picker->currentIndex() == 0);
         CHECK(session.fixed_output());
         CHECK(output.opens_ == 1);
