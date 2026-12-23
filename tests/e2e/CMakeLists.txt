@@ -34,8 +34,13 @@ if(TARGET toneferry_desktop_local_playback_tests)
             set_tests_properties(toneferry.desktop.installed_provider_slots PROPERTIES
                 TIMEOUT 60 RESOURCE_LOCK desktop_install)
         endif()
+        set(official_archive)
+        if(TONEFERRY_OFFICIAL_PROVIDER)
+            set(official_archive "${TONEFERRY_LOCAL_PROVIDER_ARCHIVE}")
+        endif()
         add_test(NAME toneferry.local_media.distribution COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/local_provider_distribution.py" "$<TARGET_FILE:toneferry_stage_local_provider>")
+            "${CMAKE_CURRENT_SOURCE_DIR}/local_provider_distribution.py" "$<TARGET_FILE:toneferry_stage_local_provider>"
+            ${official_archive})
     endif()
     if(Python3_Interpreter_FOUND AND TARGET toneferry_arch_instance_bus)
         set(open_test "${CMAKE_CURRENT_SOURCE_DIR}/desktop_open.py" "${PROJECT_SOURCE_DIR}/assets/audio/sample.flac")
