@@ -199,6 +199,44 @@ def check_stage(root, stage, fluent, iguana):
             raise ValueError(f"Staged file mismatch: {target}")
 
 
+def install_inventory(stage, pin, test_signer):
+    """Record the verified Arch /usr tree without following the two delivery links."""
+    selector = "usr/share/toneferry/plugins/local-file/distributed"
+    version = os.readlink(stage / selector)
+    links = {"usr/bin/toneferry": "toneferry_desktop", selector: version}
+    files = {}
+
+    def visit(folder):
+        for path in sorted(folder.iterdir()):
+            name = path.relative_to(stage).as_posix()
+            if path.is_symlink():
+                target = os.readlink(path)
+                if links.get(name) != target:
+                    raise ValueError(f"Unexpected install link: {name}")
+                files[name] = {"target": target}
+            elif path.is_dir():
+                visit(path)
+            elif path.is_file() and path.stat().st_size:
+                with path.open("rb") as stream:
+                    files[name] = {"sha256": hashlib.file_digest(stream, "sha256").hexdigest(),
+                                   "mode": path.stat().st_mode & 0o7777}
+            else:
+                raise ValueError(f"Invalid install file: {name}")
+
+    if (stage / "usr").is_symlink():
+        raise ValueError("Unexpected /usr link")
+    visit(stage / "usr")
+    if any(files.get(name) != {"target": target} for name, target in links.items()):
+        raise ValueError("Missing install link")
+    for binary in ("toneferry_desktop", "toneferry-db", "toneferry_quickjs_startup_worker"):
+        if not files.get(f"usr/bin/{binary}", {}).get("mode", 0) & 0o111:
+            raise ValueError(f"Missing executable: {binary}")
+    if f"usr/share/applications/{APP_ID}.desktop" not in files:
+        raise ValueError("Missing Desktop Entry")
+    return {"test_signer": test_signer, "signer_sha256": hashlib.sha256(bytes.fromhex(pin)).hexdigest(),
+            "provider_version": version, "files": files}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, help="full desktop build directory (generated Qt inputs)")
@@ -207,10 +245,13 @@ def main():
     parser.add_argument("--fluent-licenses", type=Path, default=Path("/usr/share/licenses/FluentQt"))
     parser.add_argument("--iguana-license", type=Path, default=ROOT / "third_party/iguana/LICENSE")
     parser.add_argument("--local-codec", action="store_true", help="require offline FFmpeg archives and notices")
+    parser.add_argument("--inventory", type=Path, help="write verified /usr inventory outside the stage")
     keys = parser.add_mutually_exclusive_group()
     keys.add_argument("--provider-pin", help="independently approved signer public key, never the test pin")
     keys.add_argument("--test-provider", action="store_true", help="require the test signer for isolated CI")
     args = parser.parse_args()
+    if args.inventory and not (args.local_codec and (args.test_provider or args.provider_pin)):
+        parser.error("--inventory requires --local-codec and a provider signer")
     if (args.local_codec or args.test_provider or args.provider_pin is not None) and not (args.stage and args.build):
         parser.error("Provider and codec checks require both --stage and --build")
     try:
@@ -229,7 +270,14 @@ def main():
                         print("TEST SIGNER ONLY - NOT FOR DISTRIBUTION")
                     elif args.provider_pin.lower() == test_pin:
                         raise ValueError("Test signer forbidden for external verification")
-                    check_provider_pin(args.build, args.stage, test_pin if args.test_provider else args.provider_pin)
+                    pin = test_pin if args.test_provider else args.provider_pin
+                    check_provider_pin(args.build, args.stage, pin)
+                    if args.inventory:
+                        if args.inventory.resolve().is_relative_to(args.stage.resolve()):
+                            raise ValueError("Keep the inventory outside the staged package")
+                        report = install_inventory(args.stage, pin, args.test_provider)
+                        with args.inventory.open("x", encoding="utf-8") as output:
+                            print(json.dumps(report, sort_keys=True, indent=2), file=output)
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError, ET.ParseError) as error:
         sys.exit(f"Asset audit failed: {error}")
     print("Asset audit passed for the requested inputs. Runtime dependencies require a separate check.")
