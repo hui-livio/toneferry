@@ -336,6 +336,21 @@ TEST_CASE("S4-B6 signed distribution upgrade and rollback select only committed 
         CHECK(fs::is_regular_file(versions / "1.1.0/provider.zip"));
         CHECK(startup().value() == a);
         execute("DELETE FROM plugin_versions WHERE version='1.1.0'");
+        /* en: A retry can bring a different signed payload under the same version. The uncommitted file
+         * belongs to the original attempt and must remain intact until an identical candidate returns.
+         * zh_CN: 重试时同一版本可能携带不同的已签名内容。未提交的文件属于原安装尝试，
+         * 必须原样保留，直到相同的候选包再次到达。 */
+        const auto changed{fixture::archive_bytes(fixture::sign_search_files(key, payload(script + "\n")))};
+        distribute("1.1.0", changed);
+        const auto retry{select(Upgrade)};
+        REQUIRE_FALSE(retry);
+        CHECK(retry.error().code_ == IntegrityFailure);
+        CHECK(retry.error().messageKey_ == "plugin.slot_identity_mismatch");
+        CHECK(startup().value() == a);
+        REQUIRE_FALSE(select(Rollback));
+        CHECK(desktop::read_signed_provider_archive(versions / "1.1.0/provider.zip", key.publicKey_).value().bytes_ ==
+              b);
+        distribute("1.1.0", b);
         REQUIRE(select(Upgrade));
         REQUIRE(startup().value() == b);
         REQUIRE(select(Upgrade));
