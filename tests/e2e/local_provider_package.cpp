@@ -1,11 +1,17 @@
 #include <QTemporaryDir>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <cerrno>
+#include <cstddef>
 #include <fcntl.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 #include <signal.h>
 #include <sqlite3.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -31,6 +37,24 @@ void write_archive(const fs::path& file, std::span<const std::byte> bytes)
     output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     output.close();
     REQUIRE(output);
+}
+
+/* en: Only the forked writer sees an unsupported O_TMPFILE. Leave directory opens and ordinary file
+ * creation intact so the real filesystem exercises the named fallback without a production test flag.
+ * zh_CN: 仅让派生的写入子进程遇到不支持 O_TMPFILE 的情况。保留目录打开和普通建文件操作，
+ * 在真实文件系统上覆盖具名回退，无需生产测试开关。 */
+bool disable_anonymous_staging()
+{
+    constexpr auto   kFlags{offsetof(seccomp_data, args[2]) + (std::endian::native == std::endian::big ? 4 : 0)};
+    sock_filter      rules[]{BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
+                             BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_openat, 0, 3),
+                             BPF_STMT(BPF_LD | BPF_W | BPF_ABS, kFlags),
+                             BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, O_TMPFILE & ~O_DIRECTORY, 0, 1),
+                             BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EOPNOTSUPP),
+                             BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW)};
+    const sock_fprog filter{static_cast<unsigned short>(std::size(rules)), rules};
+    return ::prctl(PR_SET_NO_NEW_PRIVS, 1UL, 0UL, 0UL, 0UL) == 0 &&
+           ::prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &filter) == 0;
 }
 } /* namespace */
 
@@ -205,31 +229,73 @@ TEST_CASE("S4-B6 signed distribution upgrade and rollback select only committed 
         fs::create_symlink(saved, slot / ".stage-22222222-2222-4222-8222-222222222222");
         fs::create_hard_link(saved, slot / ".stage-33333333-3333-4333-8333-333333333333");
 
-        const auto child{::fork()};
-        if (child == 0)
+        const bool forceNamed{GENERATE(false, true)};
+        CAPTURE(forceNamed, anonymous);
+        constexpr rlim_t kLimit{131072};
+        enum class Attempt
         {
-            const rlimit maximum{131072, 131072};
-            if (::signal(SIGXFSZ, [](int) { ::_exit(75); }) == SIG_ERR || ::setrlimit(RLIMIT_FSIZE, &maximum) != 0)
-                ::_exit(76);
-            static_cast<void>(select(Upgrade));
-            ::_exit(77);
-        }
-        REQUIRE(child > 0);
-        int   status{};
-        pid_t waited{};
-        do
-        {
-            waited = ::waitpid(child, &status, 0);
-        }
-        while (waited < 0 && errno == EINTR);
-        REQUIRE(waited == child);
-        REQUIRE(WIFEXITED(status));
-        REQUIRE(WEXITSTATUS(status) == 75);
+            Interrupt,
+            WriteError,
+            Retry
+        };
+        const auto run{[&](Attempt attempt) {
+            const auto child{::fork()};
+            if (child == 0)
+            {
+                if (forceNamed && !disable_anonymous_staging())
+                    ::_exit(78);
+                if (attempt == Attempt::Retry)
+                    ::_exit(select(Upgrade) ? 0 : 79);
+                const rlimit maximum{kLimit, kLimit};
+                const auto   handler{attempt == Attempt::Interrupt ? +[](int) { ::_exit(75); } : SIG_IGN};
+                if (::signal(SIGXFSZ, handler) == SIG_ERR || ::setrlimit(RLIMIT_FSIZE, &maximum) != 0)
+                    ::_exit(76);
+                const auto result{select(Upgrade)};
+                ::_exit(!result && result.error().code_ == StorageFailure &&
+                                result.error().messageKey_ == "plugin.slot_write"
+                            ? 0
+                            : 77);
+            }
+            REQUIRE(child > 0);
+            int   status{};
+            pid_t waited{};
+            do
+            {
+                waited = ::waitpid(child, &status, 0);
+            }
+            while (waited < 0 && errno == EINTR);
+            REQUIRE(waited == child);
+            REQUIRE(WIFEXITED(status));
+            REQUIRE(WEXITSTATUS(status) == (attempt == Attempt::Interrupt ? 75 : 0));
+        }};
+
+        run(Attempt::Interrupt);
         CHECK_FALSE(fs::exists(slot / "provider.zip"));
-        if (anonymous)
+        fs::path partial;
+        if (forceNamed || !anonymous)
+        {
+            /* en: Process death leaves an unowned partial file. A handled error must remove only its own
+             * temporary file, and a successful retry must not adopt or sweep the old partial file.
+             * zh_CN: 进程退出留下归属不明的残件。可处理的错误只应清除本次暂存文件，
+             * 后续成功重试也不得接管或清扫旧残件。 */
+            REQUIRE(std::ranges::distance(fs::directory_iterator{slot}) == 4);
+            for (const auto& entry : fs::directory_iterator{slot})
+                if (!entry.is_symlink() && entry.file_size() == kLimit)
+                    partial = entry.path();
+            REQUIRE(partial.filename().string().starts_with(".stage-"));
+            run(Attempt::WriteError);
+            CHECK(std::ranges::distance(fs::directory_iterator{slot}) == 4);
+            CHECK(fs::file_size(partial) == kLimit);
+        }
+        else
             CHECK(std::ranges::distance(fs::directory_iterator{slot}) == 3);
         REQUIRE(startup().value() == a);
-        REQUIRE(select(Upgrade));
+        run(Attempt::Retry);
+        if (!partial.empty())
+        {
+            CHECK(fs::file_size(partial) == kLimit);
+            CHECK(std::ranges::distance(fs::directory_iterator{slot}) == 5);
+        }
         CHECK(startup().value() == large);
         REQUIRE(select(Rollback));
         CHECK(startup().value() == a);
