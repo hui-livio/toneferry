@@ -484,6 +484,8 @@ bool needs_file_reselection(domain::ErrorCode code, std::string_view messageKey)
 
 QString playback_error(domain::ErrorCode code, std::string_view messageKey, bool canRestartSaved)
 {
+    if (messageKey == "audio.flac_pcm_format_unsupported")
+        return text("Unsupported audio format. Choose a 16-bit mono or stereo FLAC file.");
     if (messageKey == "player.restore_media_mismatch")
         return text("The saved position belongs to a different version. Play from start or choose a file.");
     if (canRestartSaved &&

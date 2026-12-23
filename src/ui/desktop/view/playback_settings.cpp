@@ -34,6 +34,7 @@ module;
 module ToneFerry.UI.Desktop.SettingsPage;
 
 import :AppMenu;
+import :DevicePicker;
 import :ThemeTile;
 import std;
 import ToneFerry.Core.Application;
@@ -128,6 +129,7 @@ private:
     std::array<QPushButton*, 4>      categories_{
         make_route_button(text("Appearance"), this), make_route_button(text("Sources"), this),
         make_route_button(text("Devices"), this), make_route_button(text("Diagnostics"), this)};
+    DevicePicker                      devicePicker_{this, host_.pollIfIdle_, [this] { refresh_device_settings(); }};
     fluent::textfields::Label         deviceName_{this};
     fluent::textfields::Label         deviceDetails_{this};
     fluent::textfields::Label         deviceGuidance_{this};
@@ -182,6 +184,7 @@ void SettingsView::stop()
     /* en: Close admission before the host drains accepted settings and health-check callbacks.
        zh_CN: 宿主排空已受理的设置和健康检查回执之前，先关闭页面的操作入口。 */
     closing_ = true;
+    devicePicker_.stop();
     settingsShortcut_.setEnabled(false);
     appearanceFocus_.clear();
     fontPump_.stop();
@@ -496,6 +499,8 @@ void SettingsView::show_settings_category(int index)
 {
     settingsCategories_.setCurrentIndex(index);
     categoryNavigation_->select(*categories_[index]);
+    if (index == 2)
+        devicePicker_.refresh(host_.session_);
     if (index == 3)
         refresh_diagnostics();
 }
@@ -518,12 +523,6 @@ void SettingsView::setup_device_settings()
     auto* details{new QVBoxLayout{output}};
     details->setContentsMargins(16, 14, 16, 14);
     details->addWidget(section_title(text("Audio output"), output));
-    auto* route{
-        new fluent::textfields::Label{text("Output policy: Follow system default"), output}
-    };
-    route->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
-    route->setWordWrap(true);
-    details->addWidget(route);
     for (auto* label : {&deviceName_, &deviceDetails_, &deviceGuidance_})
     {
         label->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
@@ -535,6 +534,7 @@ void SettingsView::setup_device_settings()
     deviceName_.setObjectName(QStringLiteral("settingsOpenedOutput"));
     deviceDetails_.setObjectName(QStringLiteral("settingsOutputDetails"));
     deviceGuidance_.setObjectName(QStringLiteral("settingsOutputGuidance"));
+    details->addWidget(&devicePicker_);
     layout->addWidget(output);
     layout->addStretch(1);
     settingsCategories_.addWidget(devices);
@@ -669,18 +669,12 @@ void SettingsView::refresh_device_settings()
     if (!isHidden() && settingsCategories_.currentIndex() == 3)
         refresh_diagnostics();
     const auto* output{host_.session_.opened_audio_output()};
+    const bool  fixed{host_.session_.fixed_output()};
     const bool  error{host_.outputUnavailable_()};
-    /* en: Only WSLg's Pulse endpoint warrants the default label when no name is reported.
-     * Keep this display fallback out of route selection and diagnostics.
-     * zh_CN: 仅使用 WSLg Pulse 端点且未报告设备名称时显示 default。
-     * 显示回退不参与路由选择或诊断。 */
-    const auto reported{output ? QString::fromUtf8(output->deviceName_) : QString{}};
-    const auto server{qgetenv("PULSE_SERVER")};
-    const bool wslg{server == "unix:/mnt/wslg/PulseServer" || server == "/mnt/wslg/PulseServer"};
-    const auto name{!reported.trimmed().isEmpty() ? reported : wslg ? QStringLiteral("default") : text("None")};
-    QString    title;
-    QString    details;
-    QString    summary;
+    const auto  name{opened_output_name(output ? QString::fromUtf8(output->deviceName_) : QString{}, fixed)};
+    QString     title;
+    QString     details;
+    QString     summary;
     using enum SettingsViewModel::OutputState;
     switch (SettingsViewModel::output_state(startupSucceeded_, error, output))
     {
@@ -690,7 +684,7 @@ void SettingsView::refresh_device_settings()
         summary = text("Audio output: Not opened");
         break;
     case Opened:
-        title   = text("Opened output: %1").arg(name);
+        title   = devicePicker_.output_title(host_.session_, name);
         details = text("Negotiated format: %1 Hz · %2")
                       .arg(output->format_.sampleRate_)
                       .arg(output->format_.layout_ == core::audio::ChannelLayout::Mono ? text("Mono") : text("Stereo"));
@@ -698,18 +692,21 @@ void SettingsView::refresh_device_settings()
         break;
     case StartupFailed:
         title   = name;
-        details = text("Could not open the default output") + QLatin1Char('\n') +
-                  text("Check the system default output and restart ToneFerry.");
+        details = fixed ? text("Fixed device unavailable. Reconnect or select another output and restart ToneFerry.")
+                        : text("Could not open the default output") + QLatin1Char('\n') +
+                              text("Check the system default output and restart ToneFerry.");
         summary = text("Audio output: Unavailable at startup");
         break;
     case Interrupted:
-        title   = text("Last output: %1").arg(name);
-        details = text("Audio interrupted. Check the default output.");
+        title   = text("Opened output: %1").arg(name);
+        details = fixed ? text("Audio interrupted. Check the fixed device.")
+                        : text("Audio interrupted. Check the default output.");
         summary = text("Audio output: Interrupted");
         break;
     case Closed:
         title   = text("Audio output closed");
-        details = text("Check the system default output and restart ToneFerry.");
+        details = fixed ? text("Fixed device unavailable. Reconnect or select another output and restart ToneFerry.")
+                        : text("Check the system default output and restart ToneFerry.");
         summary = text("Audio output: Closed");
         break;
     }
@@ -723,8 +720,10 @@ void SettingsView::refresh_device_settings()
         host_.openDevices_.setAccessibleDescription(summary);
         set_tooltip(host_.openDevices_, summary);
         deviceGuidance_.setVisible(output != nullptr);
-        deviceGuidance_.setText(error ? text("Restart ToneFerry to reopen the device.")
-                                      : text("To switch devices, change the system default and restart ToneFerry."));
+        deviceGuidance_.setText(fixed   ? error ? text("Reconnect the fixed device and press Play.")
+                                                : text("Output policy: Fixed device")
+                                : error ? text("Restart ToneFerry to reopen the device.")
+                                        : text("Output policy: Follow system default"));
         /* en: A long error caption would squeeze the adjacent volume and full-screen controls at 200%.
            zh_CN: 200% 字号下，过长的错误文案会挤压相邻的音量和全屏控件。 */
         playback_icon(host_.openDevices_, error ? "warning" : "output");
@@ -895,6 +894,7 @@ void SettingsView::update_settings_fonts()
         status->setFont(status->themeFont(status->fluentTypography()).toQFont());
     settingsFontScale_.setChevronGlyph(QStringLiteral("▾"));
     settingsFontScale_.setFont(current);
+    devicePicker_.update_font(current);
     for (auto* button : themeChoices_->buttons())
         static_cast<ThemeChoice*>(button)->setTextFont(current);
 }

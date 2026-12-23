@@ -21,7 +21,15 @@ class ICompositionServices
 public:
     virtual ~ICompositionServices()             = default;
     [[nodiscard]] virtual Status open_storage() = 0;
-    virtual void notify_closing() noexcept      = 0;
+
+    /** en: On Database after storage opens, resolve the startup route. Errors prevent audio admission.
+     * zh_CN: 存储打开后在 Database 域解析启动路由。失败时不开放音频准入。 */
+    [[nodiscard]] virtual Status resolve_output(audio::DeviceSelection&)
+    {
+        return {};
+    }
+
+    virtual void notify_closing() noexcept = 0;
     /** Runs on Plugin before ordinary work is admitted. */
     [[nodiscard]] virtual Status start_plugin_worker() = 0;
 
@@ -103,6 +111,9 @@ public:
      * running. Does not poll hardware or promise that the device remains connected.
      * zh_CN: 在拥有者线程借用启动成功时捕获的设备及格式。未运行时为空，不查询硬件，也不保证设备仍然连接。 */
     [[nodiscard]] const OpenAudioOutput* opened_audio_output() const noexcept;
+    /** en: Owner-thread snapshot of the unique linked sink. Null for closed or unconfirmed routes.
+     * zh_CN: 拥有者线程读取唯一已链接输出的快照。已关闭或未确认的路由返回空。 */
+    [[nodiscard]] std::shared_ptr<const audio::OutputDeviceView> linked_device() const noexcept;
 
     /**
      * @brief Executes an admitted command synchronously.

@@ -20,11 +20,12 @@ if(TARGET toneferry_arch_local_playback_session)
     if(NOT TARGET FluentQt::FluentQt)
         message(FATAL_ERROR "Fluent-Qt 1.13.5 SDK required. On Arch Linux run: ./scripts/install_arch_deps.sh --fluent")
     endif()
-    add_library(toneferry_desktop_models STATIC)
+    add_library(toneferry_desktop_models STATIC services/output_preferences.cpp)
     target_sources(toneferry_desktop_models PUBLIC FILE_SET CXX_MODULES FILES
         view_model/playback_view_model.cppm view_model/local_routes.cppm
-        services/playback_service.cppm services/local_library_service.cppm)
+        services/output_preferences.cppm services/playback_service.cppm services/local_library_service.cppm)
     target_link_libraries(toneferry_desktop_models PUBLIC toneferry_arch_local_playback_session)
+    target_link_libraries(toneferry_desktop_models PRIVATE toneferry_core_data)
     toneferry_enable_warnings(toneferry_desktop_models)
     set_target_properties(toneferry_desktop_models PROPERTIES AUTOMOC OFF AUTOUIC OFF)
 

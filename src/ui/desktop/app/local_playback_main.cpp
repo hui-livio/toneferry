@@ -10,6 +10,7 @@
 
 import std;
 import ToneFerry.Core.Application;
+import ToneFerry.Core.Audio;
 import ToneFerry.Core.Plugin;
 import ToneFerry.Core.Domain;
 import ToneFerry.Platform.Arch.InstanceBus;
@@ -228,6 +229,10 @@ try
  */
     const auto worker{
         QDir{QApplication::applicationDirPath()}.filePath(QStringLiteral("toneferry_quickjs_startup_worker"))};
+    arch::LocalPlaybackSession::OutputDiscovery discover;
+#ifdef TONE_FERRY_DESKTOP_PIPEWIRE
+    discover = arch::discover_pipewire_devices;
+#endif
     tone_ferry::platform::arch::LocalPlaybackSession session{QFile::encodeName(worker).constData(),
                                                              {},
                                                              publicKey,
@@ -237,7 +242,8 @@ try
                                                              tone_ferry::platform::arch::make_qt_audio_output(),
 #endif
                                                              dataDirectory,
-                                                             std::move(loadPackage)};
+                                                             std::move(loadPackage),
+                                                             std::move(discover)};
     tone_ferry::ui::desktop::PlaybackViewModel playback{session};
     tone_ferry::ui::desktop::LocalPlayback     shell{
         session, playback,

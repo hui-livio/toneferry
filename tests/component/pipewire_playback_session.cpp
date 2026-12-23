@@ -115,7 +115,10 @@ TEST_CASE("Following the default keeps session progress through policy change an
     for (const std::string_view target : {"toneferry_headphones", "toneferry_ci"})
     {
         CAPTURE(target);
-        REQUIRE(wait_for([&] { return follows(target); }));
+        REQUIRE(wait_for([&] {
+            auto linked{session.linked_device()};
+            return linked && linked->deviceId_ == target && follows(target);
+        }));
         const auto position{session.poll().positionMs_};
         REQUIRE(wait_for([&] {
             const auto view{session.poll()};

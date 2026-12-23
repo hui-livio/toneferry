@@ -128,7 +128,10 @@ struct LocalMediaSnapshot
     std::string                         title_;
     bool                                canControl_{};
     bool                                canPause_{};
-    std::uint64_t                       seekSerial_{};
+    /** en: Accepted resume intent for toggles only. Does not assert that audio has resumed.
+     * zh_CN: 切换命令使用的已受理恢复意图，不表示音频已恢复。 */
+    bool          resumePending_{};
+    std::uint64_t seekSerial_{};
 };
 
 /** en: Owns the composition root and provider. Call all methods on the root owner thread.
@@ -143,6 +146,10 @@ public:
      * 回调不能依赖 UI 线程。 */
     using ArchiveLoader = std::function<core::domain::Result<std::vector<std::byte>>()>;
 
+    /** en: Independent background discovery. Do not borrow playback state. Wake waits on cancellation.
+     * zh_CN: 后台独立枚举，不借用播放状态。收到取消请求时唤醒等待。 */
+    using OutputDiscovery = std::function<core::audio::DeviceList(std::stop_token)>;
+
     /** en: Takes the trusted worker path, pinned key, output and optional loader. When supplied, the loader is
      * the only archive source. Otherwise the session owns the fixed signed archive. An empty directory disables
      * persistence; otherwise the caller must hold its instance lock until shutdown.
@@ -151,7 +158,10 @@ public:
     LocalPlaybackSession(std::filesystem::path worker, std::vector<std::byte> archive,
                          std::optional<core::plugin::Ed25519PublicKey> key,
                          std::unique_ptr<core::audio::IAudioOutput> output, std::filesystem::path dataDirectory = {},
-                         ArchiveLoader archiveLoader = {});
+                         ArchiveLoader archiveLoader = {}, OutputDiscovery discover = {});
+    /** en: Copy on owner thread. Empty if the backend cannot pin a device.
+     * zh_CN: 在拥有者线程复制。后端不能固定设备时返回空回调。 */
+    [[nodiscard]] OutputDiscovery output_discovery() const;
     /** en: Releases the session if explicit shutdown was omitted.
  * zh_CN: 未显式关停时兜底释放会话。
  */
@@ -170,11 +180,38 @@ public:
      * 或归零，不打开媒体或启动输出。没有当前项则保持 Idle。
      */
     [[nodiscard]] core::application::Status start(core::audio::DeviceSelection selection = {});
+    /** en: Owner thread, includes failed fixed opens. A default start restores the stored preference.
+     * zh_CN: 拥有者线程查询，包含固定设备打开失败。默认启动时恢复持久化选择。 */
+    [[nodiscard]] bool fixed_output() const noexcept;
+    /** en: Owner thread, borrowed profile directory until destruction. Empty for transient sessions.
+     * zh_CN: 拥有者线程借用配置目录至析构，临时会话返回空路径。 */
+    [[nodiscard]] const std::filesystem::path& preferences_path() const noexcept;
+    /** en: Owner thread. True when storage is managed by the running session even after output failure.
+     * zh_CN: 拥有者线程查询。运行中的会话管理存储时返回真，输出故障不改变存储归属。 */
+    [[nodiscard]] bool owns_settings() const noexcept;
+
+    /** en: Submit a read on the session database. On acceptance poll or shutdown delivers one owner-thread
+     * result. An empty ID means follow system default. Rejection is synchronous and schedules no callback.
+     * zh_CN: 在会话数据库提交读取。受理后由轮询或关停在拥有者线程交付一次结果。空标识表示跟随默认。
+     * 同步拒绝时不调度回调。 */
+    [[nodiscard]] core::application::Status
+    read_output(std::move_only_function<void(core::domain::Result<std::string>) noexcept> completion);
+
+    /** en: Owner submits the next startup route, empty pair for default. On acceptance poll delivers
+     * one nonthrowing callback. Rejection is synchronous and leaves playback untouched.
+     * zh_CN: 拥有者提交下次启动路由，空值对表示跟随。受理后由轮询交付一次不抛异常的回调。
+     * 拒绝时同步返回，不干扰播放。 */
+    [[nodiscard]] core::application::Status save_output(std::string id, std::string name,
+                                                        std::function<void(core::application::Status)> completion);
+
     /** en: Borrow the startup output details on the owner thread; null if the session or output is closed.
      * A playback error can mean the last bound device has been lost. No I/O is performed here.
      * zh_CN: 在拥有者线程借用启动时的输出详情；会话或输出已关闭则为空。播放错误可能表示已失去原设备。
      * 此调用不执行 I/O。 */
     [[nodiscard]] const core::application::OpenAudioOutput* opened_audio_output() const noexcept;
+    /** en: Owner-thread snapshot of the unique linked sink. Null for closed or unconfirmed routes.
+     * zh_CN: 拥有者线程读取唯一已链接输出的快照。已关闭或未确认的路由返回空。 */
+    [[nodiscard]] std::shared_ptr<const core::audio::OutputDeviceView> linked_device() const noexcept;
 
     /** en: Submit a read-only Database check from the owner thread. Admission includes a five-second deadline;
      * poll or shutdown delivers one non-throwing completion on the owner. Unavailable sessions reject synchronously.
@@ -357,8 +394,8 @@ public:
      * zh_CN: 显式续播启动时恢复的当前项，要求非零检查点且当前本地来源重新验权后匹配已保存媒体。
      * 偏移由 Core 授权；准入后的失败通过 poll() 交付。同一项在暂停时已确认曲终，则仅结算曲终，不重新开流。 */
     [[nodiscard]] core::application::Status resume_restored();
-    /** en: Requests retained pause while opening or playing. Preparation can still fail; poll for Paused before resuming.
- * zh_CN: 打开中或播放中请求保留管线的暂停；准备仍可能失败，轮询至 Paused 后才能继续。
+    /** en: Requests retained pause while opening or playing. During opening wait for confirmed Paused. A later pause cancels pending resume.
+ * zh_CN: 打开中或播放中请求保留管线的暂停。打开中须等待暂停确认。再次暂停可撤销待执行的恢复。
  */
     [[nodiscard]] core::application::Status pause();
     /** en: Seeks in milliseconds, clamped to the known duration. A released paused EOF may reopen after revalidation
@@ -374,7 +411,9 @@ public:
      * zh_CN: 在拥有者线程按 Core 中该项的位置请求有符号毫秒偏移。忽略过期项；不可定位时返回
      * InvalidState，受理后轮询结果。 */
     [[nodiscard]] core::application::Status seek_by(std::int64_t offsetMs, core::domain::QueueItemId expectedItem);
-    /** en: Continues a confirmed pause or explicitly starts a committed idle/stopped selection. If paused at confirmed
+    /** en: For playing media, an early resume waits for the matching retained pause on the same attempt.
+     * zh_CN: 对已播放的媒体，提前提交的继续请求须等待同次播放中匹配的保留管线暂停回执。
+     * en: Continues a confirmed pause or explicitly starts a committed idle/stopped selection. If paused at confirmed
      * EOF, advances without reopening the outgoing item. After fixed output loss, success admits an asynchronous
      * retry. Poll for Paused with AudioDeviceUnavailable if the same device cannot reopen.
      * zh_CN: 继续已确认的暂停，或显式启动空闲／停止时已提交的选曲。若暂停时已确认曲终，不重开旧项，按规则推进。
@@ -402,6 +441,7 @@ public:
 private:
     class Impl;
     std::unique_ptr<Impl> impl_;
+    OutputDiscovery       discover_;
 };
 
 } /* namespace tone_ferry::platform::arch */

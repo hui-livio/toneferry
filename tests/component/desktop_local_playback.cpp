@@ -109,6 +109,11 @@ public:
         return mock_.default_device();
     }
 
+    std::shared_ptr<const audio::OutputDeviceView> linked_device() const noexcept override
+    {
+        return linked_;
+    }
+
     std::string opened_device_name() const override
     {
         return deviceName_;
@@ -155,6 +160,8 @@ public:
 
     audio::Status pause() override
     {
+        if (pauseGate_.valid())
+            static_cast<void>(pauseGate_.wait_for(5s));
         auto paused{mock_.pause()};
         if (paused)
         {
@@ -214,30 +221,32 @@ public:
         return write;
     }
 
-    std::string                      deviceName_;
-    bool                             manualDrain_{};
-    bool                             estimatedTiming_{};
-    mutable std::atomic<std::size_t> consume_{};
-    mutable std::atomic<std::size_t> consumed_{};
-    std::atomic<std::size_t>         frames_{};
-    std::atomic<bool>                block_{};
-    std::size_t                      blockFromFrame_{1};
-    std::atomic<unsigned>            starts_{};
-    std::atomic<unsigned>            stopAttempts_{};
-    std::atomic<unsigned>            stops_{};
-    std::atomic<unsigned>            pauses_{};
-    std::vector<std::byte>           lastPcm_;
-    std::atomic<unsigned>            writes_{};
-    std::atomic<float>               gain_{-1.0F}, startGain_{-1.0F};
-    std::atomic<bool>                failWrites_{};
-    bool                             requireFixed_{};
-    std::atomic<bool>                missing_{};
-    std::atomic<unsigned>            opens_{};
-    domain::ErrorCode                timingError_{domain::ErrorCode::AudioDeviceUnavailable};
-    std::atomic<bool>                failTiming_{};
-    std::shared_future<void>         stopGate_;
-    std::atomic<bool>                failStop_{};
-    std::atomic<bool>                closed_{};
+    std::shared_ptr<const audio::OutputDeviceView> linked_;
+    std::string                                    deviceName_;
+    bool                                           manualDrain_{};
+    bool                                           estimatedTiming_{};
+    mutable std::atomic<std::size_t>               consume_{};
+    mutable std::atomic<std::size_t>               consumed_{};
+    std::atomic<std::size_t>                       frames_{};
+    std::atomic<bool>                              block_{};
+    std::size_t                                    blockFromFrame_{1};
+    std::atomic<unsigned>                          starts_{};
+    std::atomic<unsigned>                          stopAttempts_{};
+    std::atomic<unsigned>                          stops_{};
+    std::atomic<unsigned>                          pauses_{};
+    std::vector<std::byte>                         lastPcm_;
+    std::atomic<unsigned>                          writes_{};
+    std::atomic<float>                             gain_{-1.0F}, startGain_{-1.0F};
+    std::atomic<bool>                              failWrites_{};
+    bool                                           requireFixed_{};
+    std::atomic<bool>                              missing_{};
+    std::atomic<unsigned>                          opens_{};
+    domain::ErrorCode                              timingError_{domain::ErrorCode::AudioDeviceUnavailable};
+    std::atomic<bool>                              failTiming_{};
+    std::shared_future<void>                       pauseGate_;
+    std::shared_future<void>                       stopGate_;
+    std::atomic<bool>                              failStop_{};
+    std::atomic<bool>                              closed_{};
 
 private:
     mutable audio::test::MockAudioOutput mock_;
@@ -909,7 +918,7 @@ TEST_CASE("RAL-DEC-02/03 desktop opens a real FLAC and recovers in the same sess
             CHECK(device.frames_ == before);
             CHECK(session.queue().empty());
             CHECK(status->text() ==
-                  QStringLiteral("The file could not be played. Choose a readable, supported FLAC file."));
+                  QStringLiteral("Unsupported audio format. Choose a 16-bit mono or stereo FLAC file."));
         }
     }
     REQUIRE(shell.shutdown());
@@ -8317,6 +8326,227 @@ TEST_CASE("desktop settings categories expose keyboard focus and accessible sele
     REQUIRE(shell.shutdown());
 }
 
+TEST_CASE("Closing Devices cancels discovery and joins before shutdown", "[desktop-settings][desktop-startup-ux]")
+{
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    const fixture::FixtureKey  key{1};
+    std::atomic_bool           entered{}, cancelled{};
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER,
+                                       signed_provider(key),
+                                       key.publicKey_,
+                                       std::make_unique<RecordingOutput>(),
+                                       directory.path().toStdString(),
+                                       {},
+                                       [&](std::stop_token stop) {
+                                           std::mutex                  mutex;
+                                           std::unique_lock            lock{mutex};
+                                           std::condition_variable_any gate;
+                                           entered = true;
+                                           gate.wait_for(lock, stop, 3s, [] { return false; });
+                                           cancelled = stop.stop_requested();
+                                           return audio::DeviceList{};
+                                       }};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* button{window->findChild<QPushButton*>(QStringLiteral("openOutputSettings"))};
+    REQUIRE(button);
+    button->click();
+    REQUIRE(wait_for([&] { return entered.load(); }));
+    const auto start{std::chrono::steady_clock::now()};
+    REQUIRE(shell.shutdown());
+    CHECK(cancelled.load());
+    CHECK(std::chrono::steady_clock::now() - start < 1500ms);
+}
+
+TEST_CASE("Invalid output preference requires an explicit keyboard reset before restart",
+          "[desktop-settings][desktop-startup-ux]")
+{
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    const auto                path{directory.path().toStdString()};
+    const fixture::FixtureKey key{1};
+    {
+        arch::LocalPlaybackSession initial{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
+                                           std::make_unique<RecordingOutput>(), path};
+        REQUIRE(initial.start());
+        REQUIRE(initial.shutdown());
+    }
+    {
+        auto db{open_queue_probe(path)};
+        REQUIRE(sqlite3_exec(db.get(), "INSERT INTO settings VALUES ('device.output','bad',42,1)", nullptr, nullptr,
+                             nullptr) == SQLITE_OK);
+    }
+    {
+        auto                       sink{std::make_unique<RecordingOutput>()};
+        const auto&                output{*sink};
+        arch::LocalPlaybackSession session{
+            TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(sink), path, {}, [](std::stop_token) {
+                return audio::DeviceList{
+                    {"mock-default", "Headphones"}
+                };
+            }};
+        desktop::PlaybackViewModel playback{session};
+        desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+        const auto                 started{shell.start()};
+        REQUIRE_FALSE(started);
+        REQUIRE(started.error().messageKey_ == "settings.output");
+        auto* window{playback_window()};
+        REQUIRE(window);
+        auto* button{window->findChild<QPushButton*>(QStringLiteral("openOutputSettings"))};
+        auto* picker{window->findChild<QComboBox*>(QStringLiteral("settingsOutputDevice"))};
+        auto* feedback{window->findChild<QLabel*>(QStringLiteral("settingsOutputStatus"))};
+        REQUIRE((button && picker && feedback));
+        button->click();
+        REQUIRE(wait_for([&] { return picker->isVisible() && picker->isEnabled(); }));
+        REQUIRE(picker->count() == 2);
+        CHECK(picker->currentText() == QStringLiteral("Invalid output setting"));
+        CHECK(picker->accessibleDescription().contains(QStringLiteral("reset")));
+        CHECK(has_queue_row(open_queue_probe(path).get(),
+                            "SELECT 1 FROM settings WHERE key='device.output' AND value_json='bad' AND revision=42"));
+        picker->setFocus();
+        QTest::keyClick(picker, Qt::Key_Home);
+        REQUIRE(wait_for([&] { return feedback->text().contains(QStringLiteral("Audio output saved")); }));
+        CHECK(picker->currentIndex() == 0);
+        CHECK(output.opens_ == 0);
+        CHECK(output.starts_ == 0);
+        REQUIRE(shell.shutdown());
+    }
+    arch::LocalPlaybackSession restored{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
+                                        std::make_unique<RecordingOutput>(), path};
+    REQUIRE(restored.start());
+    CHECK_FALSE(restored.fixed_output());
+    REQUIRE(restored.shutdown());
+}
+
+TEST_CASE("Output preference survives restart and requires explicit recovery", "[desktop-settings][desktop-startup-ux]")
+{
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    const auto                path{directory.path().toStdString()};
+    const fixture::FixtureKey key{1};
+    const bool                missing{GENERATE(false, true)};
+    {
+        arch::LocalPlaybackSession session{TONE_FERRY_WORKER,
+                                           signed_provider(key),
+                                           key.publicKey_,
+                                           std::make_unique<RecordingOutput>(),
+                                           path,
+                                           {},
+                                           [](std::stop_token) {
+                                               return audio::DeviceList{
+                                                   {"default",      "Placeholder"},
+                                                   {"mock-default", " \t "       }
+                                               };
+                                           }};
+        desktop::PlaybackViewModel playback{session};
+        desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+        REQUIRE(shell.start());
+        auto* window{playback_window()};
+        REQUIRE(window);
+        auto* button{window->findChild<QPushButton*>(QStringLiteral("openOutputSettings"))};
+        auto* picker{window->findChild<QComboBox*>(QStringLiteral("settingsOutputDevice"))};
+        auto* feedback{window->findChild<QLabel*>(QStringLiteral("settingsOutputStatus"))};
+        REQUIRE((button && picker && feedback));
+        window->activateWindow();
+        REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+        /* en: A second open would reject a hard-linked profile. Confine the probe to the temporary
+         * directory and remove it before writes. The live session can still read its own connection.
+         * zh_CN: 再次开库会拒绝有硬链接的配置。探针仅限临时目录，写入前移除。
+         * 活动会话仍能从自己的连接读取。 */
+        const auto alias{std::filesystem::path{path} / "open-probe"};
+        std::filesystem::create_hard_link(std::filesystem::path{path} / "toneferry.db", alias);
+        button->click();
+        REQUIRE(wait_for([&] { return picker->isEnabled(); }));
+        REQUIRE(std::filesystem::remove(alias));
+        REQUIRE(picker->count() == 2);
+        CHECK(picker->currentIndex() == 0);
+        auto* category{window->focusWidget()};
+        REQUIRE(category);
+        auto* accessible{QAccessible::queryAccessibleInterface(category)};
+        REQUIRE(accessible);
+        REQUIRE(accessible->text(QAccessible::Name) == QStringLiteral("Devices"));
+        /* en: Traverse the actual focus chain once. A direct key event to an unreachable picker would pass.
+         * zh_CN: 沿实际焦点链最多走一圈，避免直接给不可达的选择器发按键也能通过。 */
+        const auto limit{window->findChildren<QWidget*>().size()};
+        for (qsizetype step{}; step < limit && !picker->hasFocus(); ++step)
+        {
+            REQUIRE(window->focusWidget());
+            QTest::keyClick(window->focusWidget(), Qt::Key_Tab);
+            if (category->hasFocus())
+                break;
+        }
+        REQUIRE(picker->hasFocus());
+        QTest::keyClick(picker, Qt::Key_End);
+        REQUIRE(feedback->hasFocus());
+        REQUIRE_FALSE(picker->isEnabled());
+        REQUIRE(wait_for([&] { return feedback->text().contains(QStringLiteral("Audio output saved")); }));
+        CHECK(picker->hasFocus());
+        CHECK(picker->currentData().toByteArray() == "mock-default");
+        CHECK_FALSE(session.fixed_output());
+        REQUIRE(shell.shutdown());
+    }
+    {
+        auto  sink{std::make_unique<RecordingOutput>()};
+        auto& output{*sink};
+        output.missing_      = missing;
+        output.requireFixed_ = true;
+        arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(sink),
+                                           path};
+        desktop::PlaybackViewModel playback{session};
+        desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+        REQUIRE(shell.start().has_value() == !missing);
+        REQUIRE(session.fixed_output());
+        auto* window{playback_window()};
+        REQUIRE(window);
+        window->activateWindow();
+        REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+        auto* button{window->findChild<QPushButton*>(QStringLiteral("openOutputSettings"))};
+        auto* picker{window->findChild<QComboBox*>(QStringLiteral("settingsOutputDevice"))};
+        auto* feedback{window->findChild<QLabel*>(QStringLiteral("settingsOutputStatus"))};
+        REQUIRE((button && picker && feedback));
+        button->click();
+        REQUIRE(wait_for([&] { return picker->isVisible() && picker->isEnabled(); }));
+        CHECK(picker->accessibleName() == QStringLiteral("Output on next start"));
+        REQUIRE(picker->currentData().toByteArray() == "mock-default");
+        picker->setFocus();
+        if (!missing)
+        {
+            /* en: Hold the shared revision until the owner polls. The rejected edit must not change the choice.
+             * zh_CN: 轮询前占用共享修订号。拒绝编辑时必须保留原选项。 */
+            REQUIRE(session.set_font_scale(125, [](auto) {}));
+            QTest::keyClick(picker, Qt::Key_Home);
+            REQUIRE(wait_for(
+                [&] { return picker->isEnabled() && feedback->text().contains(QStringLiteral("Could not save")); }));
+            CHECK(picker->hasFocus());
+            CHECK(picker->currentData().toByteArray() == "mock-default");
+            REQUIRE(wait_for([&] { return session.font_scale() == 125; }));
+        }
+        QTest::keyClick(picker, Qt::Key_Home);
+        REQUIRE(feedback->hasFocus());
+        QTest::keyClick(feedback, Qt::Key_Tab);
+        auto* destination{window->focusWidget()};
+        REQUIRE(destination);
+        REQUIRE(destination != feedback);
+        REQUIRE_FALSE(picker->isEnabled());
+        REQUIRE(wait_for([&] { return feedback->text().contains(QStringLiteral("Audio output saved")); }));
+        CHECK(window->focusWidget() == destination);
+        CHECK(picker->currentIndex() == 0);
+        CHECK(session.fixed_output());
+        CHECK(output.opens_ == 1);
+        CHECK(output.starts_ == 0);
+        REQUIRE(shell.shutdown());
+    }
+    arch::LocalPlaybackSession restored{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
+                                        std::make_unique<RecordingOutput>(), path};
+    REQUIRE(restored.start());
+    CHECK_FALSE(restored.fixed_output());
+    REQUIRE(restored.shutdown());
+}
+
 TEST_CASE("desktop output settings distinguish startup failure, interrupted playback and closed output",
           "[desktop-settings][desktop-startup-ux]")
 {
@@ -8445,6 +8675,13 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
     REQUIRE(name->textFormat() == Qt::PlainText);
     CHECK(name->text() == QStringLiteral("Opened output: %1").arg(label));
     CHECK(details->text().contains(QStringLiteral("Hz")));
+    if (route == Route::Named)
+    {
+        recording->linked_ = std::make_shared<const audio::OutputDeviceView>("sink-b", "<USB B>", false);
+        REQUIRE(wait_for([&] { return name->text() == QStringLiteral("Current output: <USB B>"); }));
+        CHECK_FALSE(session.fixed_output());
+        CHECK(recording->starts_ == 0);
+    }
     checkSummary(QStringLiteral("Audio output: Opened"));
     /* en: Warning and output SVGs share a slot. Verify the icon changes without moving its neighbors.
        zh_CN: 警告和输出 SVG 共用同一位置，验证图标变化时相邻控件不移位。 */
@@ -8461,7 +8698,7 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
     }));
     checkSummary(QStringLiteral("Audio output: Interrupted"));
     devices->click();
-    CHECK(name->text() == QStringLiteral("Last output: %1").arg(label));
+    CHECK(name->text() == QStringLiteral("Opened output: %1").arg(label));
     CHECK(details->text().contains(QStringLiteral("interrupted")));
     CHECK(guidance->text().contains(QStringLiteral("Restart ToneFerry")));
     CHECK_FALSE(details->text().contains(QStringLiteral("Hz")));
@@ -8518,7 +8755,8 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
         return recording->frames_ > 0 && devices->minimumSizeHint().width() == deviceWidth &&
                devices->icon().cacheKey() != warningIcon;
     }));
-    CHECK(name->text() == QStringLiteral("Opened output: %1").arg(label));
+    CHECK(name->text() == (route == Route::Named ? QStringLiteral("Current output: <USB B>")
+                                                 : QStringLiteral("Opened output: %1").arg(label)));
     CHECK(details->text().contains(QStringLiteral("Hz")));
     checkSummary(QStringLiteral("Audio output: Opened"));
     const auto recoveredIcon{devices->icon().cacheKey()};
@@ -9638,6 +9876,98 @@ TEST_CASE("tail progress follows consumed media but not silence")
     CHECK(session.poll().state_ == arch::LocalPlaybackState::Playing);
     device.consume_ = 38'400;
     REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
+}
+
+TEST_CASE("T09-P2 rapid resume waits for the retained pause of the same item")
+{
+    using enum arch::LocalPlaybackState;
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    std::promise<void>        allowPause;
+    device.pauseGate_    = allowPause.get_future().share();
+    device.manualDrain_  = true;
+    device.requireFixed_ = true;
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       profile.path().toStdString()};
+    REQUIRE(session.start({audio::DeviceRouteMode::Fixed, "mock-default"}));
+    REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "A", arch::LocalFileLifetime::UserSelection));
+    REQUIRE(wait_for([&] { return session.poll().state_ == Playing && device.frames_ >= 48'000; }));
+    const auto item{session.media_snapshot().playback_.currentItem_};
+    REQUIRE(item);
+    REQUIRE(session.pause());
+    /* en: Observe the media projection without polling so the owner cannot consume the receipt.
+     * zh_CN: 仅读媒体投影，不轮询，以确保拥有者尚未处理暂停回执。 */
+    SECTION("resume before the output pauses")
+    {
+        REQUIRE(device.pauses_ == 0);
+        REQUIRE(session.resume());
+        allowPause.set_value();
+    }
+    SECTION("resume after physical pause but before delivery")
+    {
+        allowPause.set_value();
+        REQUIRE(wait_for([&] { return session.media_snapshot().playback_.canSeek_; }));
+        REQUIRE(device.pauses_ == 1);
+        REQUIRE(session.media_snapshot().playback_.pendingPauseRequest_);
+        REQUIRE(session.resume());
+    }
+    SECTION("pause cancels a queued resume")
+    {
+        REQUIRE(session.resume());
+        REQUIRE(session.media_snapshot().resumePending_);
+        REQUIRE(session.pause());
+        CHECK_FALSE(session.media_snapshot().resumePending_);
+        allowPause.set_value();
+        REQUIRE(wait_for([&] { return session.poll().state_ == Paused; }));
+        CHECK(device.starts_ == 1);
+        REQUIRE(session.shutdown());
+        return;
+    }
+    SECTION("stop cancels a queued resume")
+    {
+        REQUIRE(session.resume());
+        REQUIRE(session.stop());
+        allowPause.set_value();
+        REQUIRE(wait_for([&] { return session.poll().state_ == Stopped; }));
+        CHECK(device.starts_ == 1);
+        REQUIRE(session.shutdown());
+        return;
+    }
+    SECTION("pause while resuming takes effect after the audio receipt")
+    {
+        REQUIRE(session.resume());
+        allowPause.set_value();
+        REQUIRE(wait_for([&] { return session.poll().state_ == Resuming; }));
+        REQUIRE(session.media_snapshot().resumePending_);
+        REQUIRE(session.pause());
+        REQUIRE(wait_for([&] { return session.poll().state_ == Paused && device.pauses_ == 2; }));
+        CHECK(device.starts_ == 2);
+        REQUIRE(session.shutdown());
+        return;
+    }
+    SECTION("fixed device loss discards a queued resume")
+    {
+        REQUIRE(session.resume());
+        device.failTiming_ = true;
+        allowPause.set_value();
+        REQUIRE(wait_for([&] { return session.poll().error_ == domain::ErrorCode::AudioDeviceUnavailable; }));
+        device.failTiming_ = false;
+        REQUIRE(session.poll().state_ == Paused);
+        CHECK(device.starts_ == 1);
+        CHECK(device.opens_ == 1);
+        REQUIRE(session.shutdown());
+        return;
+    }
+    REQUIRE(wait_for([&] { return session.poll().state_ == Playing && device.starts_ == 2; }));
+    CHECK(device.pauses_ == 1);
+    CHECK(device.opens_ == 1);
+    device.consume_ = 12'000;
+    REQUIRE(wait_for([&] { return session.poll().positionMs_ == 250; }));
+    CHECK(session.media_snapshot().playback_.currentItem_ == item);
+    REQUIRE(session.shutdown());
 }
 
 TEST_CASE("RAL-RACE-07 reconnecting a paused fixed output requires explicit resume")

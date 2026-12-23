@@ -27,9 +27,9 @@ app::Status LocalPlaybackSession::Impl::start(audio::DeviceSelection selection)
 {
     const bool fixed{selection.mode_ == audio::DeviceRouteMode::Fixed};
     auto       started{root_.start({.sampleRate_ = 48000}, std::move(selection))};
+    fixedOutput_ = fixed || services_.fixedRoute_;
     if (!started)
         return started;
-    fixedOutput_ = fixed;
     if (auto queue{services_.take_startup_queue()})
     {
         commit_queue(std::move(*queue));
@@ -150,6 +150,16 @@ LocalPlaybackSnapshot LocalPlaybackSession::Impl::playback_view()
                     player_.handle(app::PlaybackPaused{track_->attempt_, request, {app::RetainedOutput{}}})};
                 if (paused && track_->nextWrite_ != domain::SteadyTimePoint::max())
                     save_running_checkpoint();
+                /* en: Only a matching retained receipt authorizes the queued resume. Device loss goes
+                 * through teardown instead and requires a fresh explicit retry.
+                 * zh_CN: 仅匹配且保留管线的回执允许执行排队的恢复。设备丢失走收尾路径，须再次显式重试。 */
+                if (std::exchange(track_->resumeAfterPause_, std::nullopt) == request && paused &&
+                    !paused->pendingPauseRequest_ && paused->pipelineRetained_ &&
+                    paused->state_ == app::PlaybackState::Paused)
+                {
+                    track_->control_.store(Control::ResumeRequested);
+                    return {.state_ = LocalPlaybackState::Resuming};
+                }
             }
             return {.state_      = LocalPlaybackState::Paused,
                     .positionMs_ = track_->positionMs_,
@@ -159,6 +169,8 @@ LocalPlaybackSnapshot LocalPlaybackSession::Impl::playback_view()
         {
             static_cast<void>(player_.handle(app::ResumeCommand{}));
             track_->control_.store(Control::Running);
+            if (std::exchange(track_->pauseAfterResume_, false) && pause())
+                return {.state_ = LocalPlaybackState::Pausing};
         }
         else
         {
@@ -202,11 +214,18 @@ LocalPlaybackSnapshot LocalPlaybackSession::Impl::playback_view()
 LocalPlaybackSession::LocalPlaybackSession(std::filesystem::path worker, std::vector<std::byte> archive,
                                            std::optional<plugin::Ed25519PublicKey> key,
                                            std::unique_ptr<audio::IAudioOutput>    output,
-                                           std::filesystem::path dataDirectory, ArchiveLoader archiveLoader)
+                                           std::filesystem::path dataDirectory, ArchiveLoader archiveLoader,
+                                           OutputDiscovery discover)
     : impl_{std::make_unique<Impl>(std::make_unique<LocalServices>(std::move(worker), std::move(archive), key,
                                                                    std::move(dataDirectory), std::move(archiveLoader)),
-                                   std::move(output))}
+                                   std::move(output))},
+      discover_{std::move(discover)}
 {
+}
+
+LocalPlaybackSession::OutputDiscovery LocalPlaybackSession::output_discovery() const
+{
+    return discover_;
 }
 
 LocalPlaybackSession::~LocalPlaybackSession()
@@ -228,9 +247,41 @@ app::Status LocalPlaybackSession::start(audio::DeviceSelection selection)
     return impl_->start(std::move(selection));
 }
 
+bool LocalPlaybackSession::fixed_output() const noexcept
+{
+    return impl_->fixed_output();
+}
+
+const std::filesystem::path& LocalPlaybackSession::preferences_path() const noexcept
+{
+    return impl_->preferences_path();
+}
+
+bool LocalPlaybackSession::owns_settings() const noexcept
+{
+    return impl_->owns_settings();
+}
+
+app::Status
+LocalPlaybackSession::read_output(std::move_only_function<void(domain::Result<std::string>) noexcept> completion)
+{
+    return impl_->read_output(std::move(completion));
+}
+
+app::Status LocalPlaybackSession::save_output(std::string id, std::string name,
+                                              std::function<void(app::Status)> completion)
+{
+    return impl_->save_output(std::move(id), std::move(name), std::move(completion));
+}
+
 const app::OpenAudioOutput* LocalPlaybackSession::opened_audio_output() const noexcept
 {
     return impl_->opened_audio_output();
+}
+
+std::shared_ptr<const audio::OutputDeviceView> LocalPlaybackSession::linked_device() const noexcept
+{
+    return impl_->linked_device();
 }
 
 app::Status LocalPlaybackSession::check_local_storage(std::move_only_function<void(app::Status) noexcept> completion)
@@ -447,6 +498,13 @@ LocalMediaSnapshot LocalPlaybackSession::Impl::media_snapshot() const
         result.canControl_ && ready && track_ &&
         (state.state_ == Playing || state.state_ == Paused ||
          ((state.state_ == Resolving || state.state_ == Buffering) && (!track->targetMs_ || state.pipelineRetained_)));
+    if (result.canPause_ && state.state_ == Paused && !track_->attempt_.cancellation_.is_cancelled())
+    {
+        const auto control{track_->control_.load()};
+        result.resumePending_ =
+            !track_->pauseAfterResume_ &&
+            (track_->resumeAfterPause_ || control == Control::ResumeRequested || control == Control::Resumed);
+    }
     state.canSeek_ &= result.canControl_ && ready && !queueEditPending_ && !track->savingItem_ &&
                       !track->itemSaveError_ && track->durationMs_ &&
                       (state.state_ == Playing || state.state_ == Paused) &&

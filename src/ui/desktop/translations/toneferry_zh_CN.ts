@@ -449,6 +449,10 @@
         <translation>播放结束。</translation>
     </message>
     <message>
+        <source>Unsupported audio format. Choose a 16-bit mono or stereo FLAC file.</source>
+        <translation>不支持此音频格式。请选择 16 位单声道或双声道 FLAC 文件。</translation>
+    </message>
+    <message>
         <source>Playback cancelled.</source>
         <translation>播放已取消。</translation>
     </message>
@@ -885,8 +889,12 @@
         <translation>音频会话启动时会选择输出设备。</translation>
     </message>
     <message>
-        <source>Opened output: %1</source>
+        <source>Current output: %1</source>
         <translation>当前输出设备：%1</translation>
+    </message>
+    <message>
+        <source>Opened output: %1</source>
+        <translation>本次打开的输出设备：%1</translation>
     </message>
     <message>
         <source>Negotiated format: %1 Hz · %2</source>
@@ -925,8 +933,72 @@
         <translation>请重启 ToneFerry 以重新打开设备。</translation>
     </message>
     <message>
-        <source>To switch devices, change the system default and restart ToneFerry.</source>
-        <translation>如需切换设备，请更改系统默认输出设备，然后重启 ToneFerry。</translation>
+        <source>Output on next start</source>
+        <translation>下次启动时的输出设备</translation>
+    </message>
+    <message>
+        <source>Saving audio output…</source>
+        <translation>正在保存音频输出设置…</translation>
+    </message>
+    <message>
+        <source>Checking audio devices…</source>
+        <translation>正在检查音频设备…</translation>
+    </message>
+    <message>
+        <source>Follow system default</source>
+        <translation>跟随系统默认设备</translation>
+    </message>
+    <message>
+        <source>Only the system default is available.</source>
+        <translation>当前仅可跟随系统默认设备。</translation>
+    </message>
+    <message>
+        <source>Unnamed device</source>
+        <translation>未命名设备</translation>
+    </message>
+    <message>
+        <source>Fixed device unavailable</source>
+        <translation>固定设备不可用</translation>
+    </message>
+    <message>
+        <source>Could not save audio output. Try again.</source>
+        <translation>无法保存音频输出设置，请重试。</translation>
+    </message>
+    <message>
+        <source>Could not load outputs. Reopen Devices to retry.</source>
+        <translation>无法读取音频输出设置，请重新打开设备页重试。</translation>
+    </message>
+    <message>
+        <source>Invalid output setting</source>
+        <translation>输出设置无效</translation>
+    </message>
+    <message>
+        <source>Select Follow system default to reset the invalid output setting.</source>
+        <translation>请选择“跟随系统默认设备”以重置无效的输出设置。</translation>
+    </message>
+    <message>
+        <source>Audio output saved. Restart ToneFerry to apply.</source>
+        <translation>已保存音频输出设置，重启 ToneFerry 后生效。</translation>
+    </message>
+    <message>
+        <source>A fixed device will pause playback if disconnected.</source>
+        <translation>固定设备断开时，播放会暂停。</translation>
+    </message>
+    <message>
+        <source>Fixed device unavailable. Reconnect or select another output and restart ToneFerry.</source>
+        <translation>固定设备不可用。请重新连接或选择其他输出设备，然后重启 ToneFerry。</translation>
+    </message>
+    <message>
+        <source>Audio interrupted. Check the fixed device.</source>
+        <translation>音频已中断，请检查固定设备。</translation>
+    </message>
+    <message>
+        <source>Reconnect the fixed device and press Play.</source>
+        <translation>请重新连接固定设备，然后按播放键。</translation>
+    </message>
+    <message>
+        <source>Output policy: Fixed device</source>
+        <translation>输出策略：固定设备</translation>
     </message>
     <message>
         <source>Saving appearance…</source>

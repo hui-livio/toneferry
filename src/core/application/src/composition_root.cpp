@@ -63,7 +63,11 @@ Status CompositionRoot::start(audio::PcmFormat format, audio::DeviceSelection se
         /* 先记下已尝试的步骤，失败时也能回收部分初始化的资源。 */
         workers_.start();
         storageAttempted_ = true;
-        if (auto opened{workers_.run_lifecycle(WorkerDomain::Database, [this] { return services_->open_storage(); })};
+        if (auto opened{workers_.run_lifecycle(WorkerDomain::Database,
+                                               [this, &selection] {
+                                                   auto ready{services_->open_storage()};
+                                                   return ready ? services_->resolve_output(selection) : ready;
+                                               })};
             !opened)
         {
             abandon();
@@ -116,6 +120,11 @@ bool CompositionRoot::accepts_commands() const noexcept
 const OpenAudioOutput* CompositionRoot::opened_audio_output() const noexcept
 {
     return accepts_commands() ? &openedAudio_ : nullptr;
+}
+
+std::shared_ptr<const audio::OutputDeviceView> CompositionRoot::linked_device() const noexcept
+{
+    return accepts_commands() ? output_->linked_device() : nullptr;
 }
 
 Status CompositionRoot::dispatch(const std::function<Status()>& command)

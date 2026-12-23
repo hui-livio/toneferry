@@ -231,6 +231,26 @@ public:
         return provider ? provider->shutdown(context) : app::Status{};
     }
 
+    app::Status resolve_output(audio::DeviceSelection& route) override
+    {
+        if (!database_ || route.mode_ != audio::DeviceRouteMode::FollowSystemDefault)
+            return {};
+        auto saved{database_->load_output_device()};
+        if (!saved)
+            return std::unexpected{std::move(saved.error())};
+        if (!saved->empty())
+            route = {audio::DeviceRouteMode::Fixed, std::move(*saved)};
+        fixedRoute_ = route.mode_ == audio::DeviceRouteMode::Fixed;
+        return {};
+    }
+
+    bool fixedRoute_{};
+
+    const std::filesystem::path& preferences_path() const noexcept
+    {
+        return dataDirectory_;
+    }
+
     app::Status open_storage() override
     {
         if (dataDirectory_.empty())
@@ -580,10 +600,14 @@ struct Track
     domain::SteadyTimePoint                  nextWrite_{domain::SteadyTimePoint::max()};
     std::optional<std::uint32_t>             lastQueuedPosition_;
     domain::CancellationToken                ioCancellation_;
-    bool                                     savingItem_{};
-    bool                                     historyObserved_{};
-    std::optional<domain::ServiceError>      itemSaveError_{};
-    std::optional<app::Status>               deferredAudio_{};
+    /* en: Owner only. A deferred resume belongs to exactly one retained pause on this attempt.
+     * zh_CN: 仅会话拥有者访问。延迟恢复只对本次尝试的一次保留管线暂停有效。 */
+    std::optional<app::PauseRequestId>  resumeAfterPause_;
+    bool                                pauseAfterResume_{};
+    bool                                savingItem_{};
+    bool                                historyObserved_{};
+    std::optional<domain::ServiceError> itemSaveError_{};
+    std::optional<app::Status>          deferredAudio_{};
 };
 
 bool observe_position(Track& track, audio::AudioClock& clock, audio::OutputTiming timing,
