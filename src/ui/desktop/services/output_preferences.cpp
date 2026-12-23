@@ -15,8 +15,29 @@ void OutputPreferences::refresh()
         return;
     try
     {
+        /* en: A live session already owns a checked connection. Read on its Database lane in parallel
+         * with discovery. Neither task borrows this page or waits for the other during teardown.
+         * zh_CN: 活动会话已有校验过的连接。由 Database 域读取偏好，同时后台枚举设备。
+         * 两项操作均不借用页面，关停时也不互相等待。 */
+        const bool managed{session_.owns_settings()};
+        if (managed)
+        {
+            auto reply{std::make_shared<std::promise<std::optional<std::string>>>()};
+            route_ = reply->get_future();
+            if (!session_.read_output([reply](core::domain::Result<std::string> id) noexcept {
+                    if (id)
+                        reply->set_value(std::move(*id));
+                    else
+                        reply->set_value(std::nullopt);
+                }))
+            {
+                rejected_ = true;
+                return;
+            }
+        }
         std::packaged_task<Snapshot(std::stop_token)> task{
-            [path = session_.preferences_path(), discover = session_.output_discovery()](std::stop_token stop) {
+            [managed, path = session_.preferences_path(),
+             discover = session_.output_discovery()](std::stop_token stop) {
                 Snapshot result;
                 if (path.empty())
                     return result;
@@ -27,6 +48,8 @@ void OutputPreferences::refresh()
                 std::erase_if(result.devices_,
                               [](const auto& item) { return item.deviceId_.empty() || item.deviceId_ == "default"; });
 
+                if (managed)
+                    return result;
                 auto db{core::data::DatabaseService::open(path)};
                 if (db)
                 {
@@ -78,7 +101,7 @@ void OutputPreferences::save(std::string id)
             }
             name = found->displayName_.find_first_not_of(" \t\n\r") == std::string::npos ? id : found->displayName_;
         }
-        if (!session_.opened_audio_output())
+        if (!session_.owns_settings())
         {
             /* en: Failed audio startup has already closed the session workers. Reopen storage alone so a
                  * missing fixed sink can be replaced without starting playback or falling back.
@@ -123,6 +146,7 @@ bool OutputPreferences::poll()
 {
     if (std::exchange(rejected_, false))
     {
+        route_           = {};
         pending_         = {};
         current_.failed_ = true;
         return true;
@@ -131,10 +155,22 @@ bool OutputPreferences::poll()
         return false;
     try
     {
-        current_ = pending_.get();
+        if (route_.valid() && route_.wait_for(std::chrono::seconds{0}) != std::future_status::ready)
+            return false;
+        auto next{pending_.get()};
+        if (route_.valid())
+        {
+            auto id{route_.get()};
+            if (id)
+                next.id_ = std::move(*id);
+            else
+                next.failed_ = true;
+        }
+        current_ = std::move(next);
     }
     catch (...)
     {
+        route_           = {};
         current_.failed_ = true;
     }
     return true;

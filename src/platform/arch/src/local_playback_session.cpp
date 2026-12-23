@@ -257,6 +257,17 @@ const std::filesystem::path& LocalPlaybackSession::preferences_path() const noex
     return impl_->preferences_path();
 }
 
+bool LocalPlaybackSession::owns_settings() const noexcept
+{
+    return impl_->owns_settings();
+}
+
+app::Status
+LocalPlaybackSession::read_output(std::move_only_function<void(domain::Result<std::string>) noexcept> completion)
+{
+    return impl_->read_output(std::move(completion));
+}
+
 app::Status LocalPlaybackSession::save_output(std::string id, std::string name,
                                               std::function<void(app::Status)> completion)
 {

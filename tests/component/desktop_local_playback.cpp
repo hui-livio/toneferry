@@ -8453,8 +8453,15 @@ TEST_CASE("Output preference survives restart and requires explicit recovery", "
         REQUIRE((button && picker && feedback));
         window->activateWindow();
         REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
+        /* en: A second open would reject a hard-linked profile. Confine the probe to the temporary
+         * directory and remove it before writes. The live session can still read its own connection.
+         * zh_CN: 再次开库会拒绝有硬链接的配置。探针仅限临时目录，写入前移除。
+         * 活动会话仍能从自己的连接读取。 */
+        const auto alias{std::filesystem::path{path} / "open-probe"};
+        std::filesystem::create_hard_link(std::filesystem::path{path} / "toneferry.db", alias);
         button->click();
         REQUIRE(wait_for([&] { return picker->isEnabled(); }));
+        REQUIRE(std::filesystem::remove(alias));
         REQUIRE(picker->count() == 2);
         CHECK(picker->currentIndex() == 0);
         auto* category{window->focusWidget()};

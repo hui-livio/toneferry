@@ -72,7 +72,7 @@ public:
             wait_for_result(true);
         });
         connect(&pump_, &QTimer::timeout, this, [this, &pollIdle] {
-            if (saving_ && active_)
+            if (active_)
                 pollIdle();
             if (preferences_ && preferences_->poll())
                 finish();
@@ -92,7 +92,7 @@ public:
             preferences_.emplace(session);
         if (preferences_->busy())
             return;
-        active_ = session.opened_audio_output() != nullptr;
+        active_ = session.owns_settings();
         preferences_->refresh();
         wait_for_result(false);
     }

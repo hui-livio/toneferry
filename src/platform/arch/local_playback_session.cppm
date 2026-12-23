@@ -186,6 +186,17 @@ public:
     /** en: Owner thread, borrowed profile directory until destruction. Empty for transient sessions.
      * zh_CN: 拥有者线程借用配置目录至析构，临时会话返回空路径。 */
     [[nodiscard]] const std::filesystem::path& preferences_path() const noexcept;
+    /** en: Owner thread. True when storage is managed by the running session even after output failure.
+     * zh_CN: 拥有者线程查询。运行中的会话管理存储时返回真，输出故障不改变存储归属。 */
+    [[nodiscard]] bool owns_settings() const noexcept;
+
+    /** en: Submit a read on the session database. On acceptance poll or shutdown delivers one owner-thread
+     * result. An empty ID means follow system default. Rejection is synchronous and schedules no callback.
+     * zh_CN: 在会话数据库提交读取。受理后由轮询或关停在拥有者线程交付一次结果。空标识表示跟随默认。
+     * 同步拒绝时不调度回调。 */
+    [[nodiscard]] core::application::Status
+    read_output(std::move_only_function<void(core::domain::Result<std::string>) noexcept> completion);
+
     /** en: Owner submits the next startup route, empty pair for default. On acceptance poll delivers
      * one nonthrowing callback. Rejection is synchronous and leaves playback untouched.
      * zh_CN: 拥有者提交下次启动路由，空值对表示跟随。受理后由轮询交付一次不抛异常的回调。

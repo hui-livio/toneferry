@@ -53,6 +53,35 @@ public:
         return services_.preferences_path();
     }
 
+    bool owns_settings() const noexcept
+    {
+        return root_.accepts_commands() && !services_.preferences_path().empty();
+    }
+
+    app::Status read_output(std::move_only_function<void(domain::Result<std::string>) noexcept> completion)
+    {
+        if (!completion)
+            return failure(domain::ErrorCode::InvalidArgument, "settings.emptyCompletion");
+        if (closing_ || !owns_settings())
+            return failure(domain::ErrorCode::InvalidState, "settings.unavailable");
+        auto id{std::make_shared<std::string>()};
+        return root_.post(
+            app::WorkerDomain::Database, operation(domain::SteadyTimePoint::clock::now() + 5s),
+            [this, id](const domain::OperationContext&, std::stop_token) -> app::Status {
+                auto saved{services_.database().load_output_device()};
+                if (!saved)
+                    return std::unexpected{std::move(saved.error())};
+                *id = std::move(*saved);
+                return {};
+            },
+            [id, completion = std::move(completion)](domain::OperationId, app::Status status) mutable noexcept {
+                if (status)
+                    completion(std::move(*id));
+                else
+                    completion(std::unexpected{std::move(status.error())});
+            });
+    }
+
     app::Status save_output(std::string id, std::string name, std::function<void(app::Status)> completion)
     {
         return post_appearance(
