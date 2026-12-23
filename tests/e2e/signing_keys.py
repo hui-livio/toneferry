@@ -67,8 +67,9 @@ def run(tmp, verifier):
     password, offline, device, fresh = [secrets.token_hex(16).encode() for _ in range(4)]
     interactive(ROOT / "build/forbidden", "issue", KEY, fail="Git")
     interactive(original, "issue", "toneferry.test", fail="测试身份")
-    interactive(original, "issue", KEY, answers=[password, fresh], fail="不一致")
-    issued = interactive(original, "issue", KEY, answers=[password] * 2)
+    issued = interactive(original, "issue", KEY, answers=[b"bad-123", password, fresh, password, password])
+    if "口令太短" not in issued or "两次口令不一致" not in issued:
+        raise AssertionError("Missing password retry feedback")
     pin = re.search(r"Ed25519: ([0-9a-f]{64})", issued)[1]
     finger = re.search(r"sha256:[0-9a-f]{64}", issued)[0]
     expected = ["--fingerprint", finger]
@@ -85,8 +86,9 @@ def run(tmp, verifier):
         raise AssertionError("Unsafe key permissions")
     interactive(original, "issue", KEY, fail="已存在")
     interactive(original, "backup", KEY, ROOT / "build/forbidden.age", fail="Git")
-    interactive(original, "backup", KEY, backup, answers=[password] * 3, fail="不同口令")
-    interactive(original, "backup", KEY, backup, answers=[password, offline, offline])
+    saved = interactive(original, "backup", KEY, backup, answers=[password, password, offline, offline])
+    if "不同口令" not in saved:
+        raise AssertionError("Missing backup password retry feedback")
     interactive(original, "backup", KEY, backup, fail="已存在")
     interactive(original, "restore", backup, *expected, answers=[offline], fail="已存在")
     if backup.read_bytes() == initial or not backup.read_bytes().startswith(b"age-encryption.org/v1"):

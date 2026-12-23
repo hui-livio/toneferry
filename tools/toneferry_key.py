@@ -72,23 +72,27 @@ def save(path, ciphertext):
         os.close(directory)
 
 
-def password(label, confirm=False):
+def password(label, confirm=False, previous=None):
     # getpass must never fall back to echoed input or consume the signing protocol on stdin.
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
-        value = getpass.getpass(label + "口令：")
-        if confirm:
+        if not confirm:
+            return getpass.getpass(label + "口令：")
+        print("请设置至少 12 个字符的口令。输入时不显示字符，按 Ctrl+C 取消。", file=sys.stderr)
+        while True:
+            value = getpass.getpass(label + "口令：")
             if len(value.strip()) < 12:
-                raise ValueError("请使用至少 12 个字符的独立强口令")
-            if value != getpass.getpass("再次输入："):
-                raise ValueError("两次口令不一致")
-        return value
+                print("口令太短，去掉首尾空白后至少需 12 个字符，请重新输入。", file=sys.stderr)
+            elif value == previous:
+                print("备份与本机密钥须使用不同口令，请重新输入。", file=sys.stderr)
+            elif value != getpass.getpass("再次输入："):
+                print("两次口令不一致，请重新输入两次。", file=sys.stderr)
+            else:
+                return value
 
 
 def seal(data, label, previous=None):
-    secret = password(label, confirm=True)
-    if secret == previous:
-        raise ValueError("备份与本机密钥须使用不同口令")
+    secret = password(label, confirm=True, previous=previous)
     encrypted = pyrage.passphrase.encrypt(data, secret)
     if pyrage.passphrase.decrypt(encrypted, secret) != data:
         raise ValueError("密文回读失败")
