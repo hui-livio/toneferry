@@ -1,12 +1,17 @@
-# Internal rehearsal only. The desktop trusts a public test key.
-pkgname=toneferry-test-only
+# Internal rehearsal only. Only the candidate uses the official provider key.
+pkgname=@NAME@
 pkgver=@VERSION@
 pkgrel=1
-pkgdesc='ToneFerry offline desktop rehearsal with test signer - DO NOT DISTRIBUTE'
+pkgdesc='ToneFerry offline desktop rehearsal (@NAME@) - DO NOT DISTRIBUTE'
 arch=('x86_64')
 license=('Apache-2.0' 'MIT' 'OFL-1.1' 'LGPL-2.1-or-later')
 depends=(glibc libgcc libstdc++ libpipewire libsodium libzip qt6-base qt6-svg quickjs-ng sqlite util-linux-libs)
 conflicts=(toneferry)
+if [[ $pkgname == toneferry-candidate ]]; then
+    conflicts+=(toneferry-test-only)
+else
+    conflicts+=(toneferry-candidate)
+fi
 # Retain the executable bytes bound to the six-phase playback report.
 options=(!strip !debug)
 source=('desktop.tar')

@@ -11,7 +11,7 @@ GENERATOR = Path(__file__).resolve().parents[2] / "scripts/arch_sbom.py"
 
 
 def verify(build, bundle, stage):
-    package, = bundle.glob("toneferry-test-only-*.pkg.tar.zst")
+    package, = bundle.glob("toneferry-*.pkg.tar.zst")
     report = stage / "runtime.txt"
     original = (bundle / "runtime.txt").read_text()
     report.write_text(original)
