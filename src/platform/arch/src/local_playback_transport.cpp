@@ -42,6 +42,20 @@ app::Status LocalPlaybackSession::Impl::play_restored(bool resumeSaved)
 app::Status LocalPlaybackSession::Impl::pause()
 {
     const auto snapshot{player_.snapshot()};
+    if (!closing_ && track_ && !track_->attempt_.cancellation_.is_cancelled() &&
+        snapshot.state_ == app::PlaybackState::Paused && snapshot.session_)
+    {
+        if (std::exchange(track_->resumeAfterPause_, std::nullopt))
+            return {};
+        const auto control{track_->control_.load()};
+        if (control == Control::ResumeRequested || control == Control::Resumed)
+        {
+            /* en: Audio may already have restarted. Settle that receipt before requesting another pause.
+             * zh_CN: 音频可能已经恢复。先结算本次回执，再请求下一次暂停。 */
+            track_->pauseAfterResume_ = true;
+            return {};
+        }
+    }
     const bool opening{snapshot.state_ == app::PlaybackState::Resolving ||
                        snapshot.state_ == app::PlaybackState::Buffering};
     if (closing_ || !track_ || pendingSeek_ || track_->control_.load() != Control::Running ||
@@ -107,8 +121,7 @@ app::Status LocalPlaybackSession::Impl::seek(std::variant<std::uint32_t, app::Se
 app::Status LocalPlaybackSession::Impl::resume()
 {
     const auto snapshot{player_.snapshot()};
-    if (closing_ || queueEditPending_ || snapshot.pendingPauseRequest_ ||
-        local_source_state() != app::PluginViewState::Enabled)
+    if (closing_ || queueEditPending_ || local_source_state() != app::PluginViewState::Enabled)
         return failure(domain::ErrorCode::InvalidState, "local_playback.resume_unavailable");
     if (snapshot.state_ == app::PlaybackState::Idle || snapshot.state_ == app::PlaybackState::Stopped ||
         snapshot.state_ == app::PlaybackState::Failed)
@@ -118,6 +131,18 @@ app::Status LocalPlaybackSession::Impl::resume()
     }
     if (snapshot.state_ != app::PlaybackState::Paused)
         return failure(domain::ErrorCode::InvalidState, "local_playback.resume_unavailable");
+    if (snapshot.pendingPauseRequest_)
+    {
+        /* en: MPRIS can see Paused before Audio stops. Keep PauseRequested intact until the owner
+         * settles its receipt. An opening track without a clock still has to finish preparation.
+         * zh_CN: 音频暂停前 MPRIS 已可见 Paused。拥有者处理回执前不得覆盖 PauseRequested，
+         * 尚无时钟的打开中曲目仍须完成准备。 */
+        if (!track_ || !snapshot.session_ || track_->attempt_.cancellation_.is_cancelled() ||
+            track_->attempt_.generation_ != snapshot.generation_ || snapshot.intent_ != app::PlaybackIntent::Pause)
+            return failure(domain::ErrorCode::InvalidState, "local_playback.resume_unavailable");
+        track_->resumeAfterPause_ = snapshot.pendingPauseRequest_;
+        return {};
+    }
     if (!snapshot.session_)
     {
         if (snapshot.atConfirmedEnd_)
@@ -153,6 +178,8 @@ app::Status LocalPlaybackSession::Impl::resume()
             return play_restored(true);
         return apply_queued_selection(*saved, true);
     }
+    if (track_ && !track_->attempt_.cancellation_.is_cancelled() && std::exchange(track_->pauseAfterResume_, false))
+        return {};
     if (!track_ || track_->control_.load() != Control::Paused || track_->attempt_.cancellation_.is_cancelled())
         return failure(domain::ErrorCode::InvalidState, "local_playback.resume_unavailable");
     track_->control_.store(Control::ResumeRequested);
@@ -189,9 +216,11 @@ app::Status LocalPlaybackSession::Impl::restart_track(std::shared_ptr<Track> tra
     track->positionMs_ = target.value_or(0);
     track->startReady_ = false;
     track->checkpoint_.reset();
-    track->preciseDrain_ = false;
-    track->interrupted_  = false;
-    track->appliedGain_  = -1.0F;
+    track->resumeAfterPause_.reset();
+    track->pauseAfterResume_ = false;
+    track->preciseDrain_     = false;
+    track->interrupted_      = false;
+    track->appliedGain_      = -1.0F;
     track->clockSample_.reset();
     track->nextWrite_ = domain::SteadyTimePoint::max();
     track->lastQueuedPosition_.reset();

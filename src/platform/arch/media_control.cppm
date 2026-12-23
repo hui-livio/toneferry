@@ -103,11 +103,15 @@ export [[nodiscard]] core::application::Status dispatch_media_command(LocalPlayb
                                                                       const MprisCommand&   command)
 {
     using enum MprisAction;
-    const auto state{project_media_state(session.media_snapshot())};
+    auto       local{session.media_snapshot()};
+    const bool pending{local.resumePending_};
+    const auto state{project_media_state(std::move(local))};
     if (!state.canControl_)
         return std::unexpected(core::domain::ServiceError{
             .code_ = core::domain::ErrorCode::InvalidState, .messageKey_ = "media.unavailable", .safeDetails_ = {}});
-    const bool playing{state.status_ == MprisStatus::Playing};
+    /* en: Resolve repeated commands against accepted intent without publishing premature playback.
+     * zh_CN: 连按依据已受理的意图解析，不提前发布播放状态。 */
+    const bool playing{pending || state.status_ == MprisStatus::Playing};
     const auto action{command.action_ == PlayPause ? (playing ? Pause : Play) : command.action_};
     switch (action)
     {

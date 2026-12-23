@@ -128,7 +128,10 @@ struct LocalMediaSnapshot
     std::string                         title_;
     bool                                canControl_{};
     bool                                canPause_{};
-    std::uint64_t                       seekSerial_{};
+    /** en: Accepted resume intent for toggles only. Does not assert that audio has resumed.
+     * zh_CN: 切换命令使用的已受理恢复意图，不表示音频已恢复。 */
+    bool          resumePending_{};
+    std::uint64_t seekSerial_{};
 };
 
 /** en: Owns the composition root and provider. Call all methods on the root owner thread.
@@ -357,8 +360,8 @@ public:
      * zh_CN: 显式续播启动时恢复的当前项，要求非零检查点且当前本地来源重新验权后匹配已保存媒体。
      * 偏移由 Core 授权；准入后的失败通过 poll() 交付。同一项在暂停时已确认曲终，则仅结算曲终，不重新开流。 */
     [[nodiscard]] core::application::Status resume_restored();
-    /** en: Requests retained pause while opening or playing. Preparation can still fail; poll for Paused before resuming.
- * zh_CN: 打开中或播放中请求保留管线的暂停；准备仍可能失败，轮询至 Paused 后才能继续。
+    /** en: Requests retained pause while opening or playing. During opening wait for confirmed Paused. A later pause cancels pending resume.
+ * zh_CN: 打开中或播放中请求保留管线的暂停。打开中须等待暂停确认。再次暂停可撤销待执行的恢复。
  */
     [[nodiscard]] core::application::Status pause();
     /** en: Seeks in milliseconds, clamped to the known duration. A released paused EOF may reopen after revalidation
@@ -374,7 +377,9 @@ public:
      * zh_CN: 在拥有者线程按 Core 中该项的位置请求有符号毫秒偏移。忽略过期项；不可定位时返回
      * InvalidState，受理后轮询结果。 */
     [[nodiscard]] core::application::Status seek_by(std::int64_t offsetMs, core::domain::QueueItemId expectedItem);
-    /** en: Continues a confirmed pause or explicitly starts a committed idle/stopped selection. If paused at confirmed
+    /** en: For playing media, an early resume waits for the matching retained pause on the same attempt.
+     * zh_CN: 对已播放的媒体，提前提交的继续请求须等待同次播放中匹配的保留管线暂停回执。
+     * en: Continues a confirmed pause or explicitly starts a committed idle/stopped selection. If paused at confirmed
      * EOF, advances without reopening the outgoing item. After fixed output loss, success admits an asynchronous
      * retry. Poll for Paused with AudioDeviceUnavailable if the same device cannot reopen.
      * zh_CN: 继续已确认的暂停，或显式启动空闲／停止时已提交的选曲。若暂停时已确认曲终，不重开旧项，按规则推进。

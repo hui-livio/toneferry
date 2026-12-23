@@ -155,6 +155,8 @@ public:
 
     audio::Status pause() override
     {
+        if (pauseGate_.valid())
+            static_cast<void>(pauseGate_.wait_for(5s));
         auto paused{mock_.pause()};
         if (paused)
         {
@@ -235,6 +237,7 @@ public:
     std::atomic<unsigned>            opens_{};
     domain::ErrorCode                timingError_{domain::ErrorCode::AudioDeviceUnavailable};
     std::atomic<bool>                failTiming_{};
+    std::shared_future<void>         pauseGate_;
     std::shared_future<void>         stopGate_;
     std::atomic<bool>                failStop_{};
     std::atomic<bool>                closed_{};
@@ -9638,6 +9641,98 @@ TEST_CASE("tail progress follows consumed media but not silence")
     CHECK(session.poll().state_ == arch::LocalPlaybackState::Playing);
     device.consume_ = 38'400;
     REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
+}
+
+TEST_CASE("T09-P2 rapid resume waits for the retained pause of the same item")
+{
+    using enum arch::LocalPlaybackState;
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    std::promise<void>        allowPause;
+    device.pauseGate_    = allowPause.get_future().share();
+    device.manualDrain_  = true;
+    device.requireFixed_ = true;
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       profile.path().toStdString()};
+    REQUIRE(session.start({audio::DeviceRouteMode::Fixed, "mock-default"}));
+    REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "A", arch::LocalFileLifetime::UserSelection));
+    REQUIRE(wait_for([&] { return session.poll().state_ == Playing && device.frames_ >= 48'000; }));
+    const auto item{session.media_snapshot().playback_.currentItem_};
+    REQUIRE(item);
+    REQUIRE(session.pause());
+    /* en: Observe the media projection without polling so the owner cannot consume the receipt.
+     * zh_CN: 仅读媒体投影，不轮询，以确保拥有者尚未处理暂停回执。 */
+    SECTION("resume before the output pauses")
+    {
+        REQUIRE(device.pauses_ == 0);
+        REQUIRE(session.resume());
+        allowPause.set_value();
+    }
+    SECTION("resume after physical pause but before delivery")
+    {
+        allowPause.set_value();
+        REQUIRE(wait_for([&] { return session.media_snapshot().playback_.canSeek_; }));
+        REQUIRE(device.pauses_ == 1);
+        REQUIRE(session.media_snapshot().playback_.pendingPauseRequest_);
+        REQUIRE(session.resume());
+    }
+    SECTION("pause cancels a queued resume")
+    {
+        REQUIRE(session.resume());
+        REQUIRE(session.media_snapshot().resumePending_);
+        REQUIRE(session.pause());
+        CHECK_FALSE(session.media_snapshot().resumePending_);
+        allowPause.set_value();
+        REQUIRE(wait_for([&] { return session.poll().state_ == Paused; }));
+        CHECK(device.starts_ == 1);
+        REQUIRE(session.shutdown());
+        return;
+    }
+    SECTION("stop cancels a queued resume")
+    {
+        REQUIRE(session.resume());
+        REQUIRE(session.stop());
+        allowPause.set_value();
+        REQUIRE(wait_for([&] { return session.poll().state_ == Stopped; }));
+        CHECK(device.starts_ == 1);
+        REQUIRE(session.shutdown());
+        return;
+    }
+    SECTION("pause while resuming takes effect after the audio receipt")
+    {
+        REQUIRE(session.resume());
+        allowPause.set_value();
+        REQUIRE(wait_for([&] { return session.poll().state_ == Resuming; }));
+        REQUIRE(session.media_snapshot().resumePending_);
+        REQUIRE(session.pause());
+        REQUIRE(wait_for([&] { return session.poll().state_ == Paused && device.pauses_ == 2; }));
+        CHECK(device.starts_ == 2);
+        REQUIRE(session.shutdown());
+        return;
+    }
+    SECTION("fixed device loss discards a queued resume")
+    {
+        REQUIRE(session.resume());
+        device.failTiming_ = true;
+        allowPause.set_value();
+        REQUIRE(wait_for([&] { return session.poll().error_ == domain::ErrorCode::AudioDeviceUnavailable; }));
+        device.failTiming_ = false;
+        REQUIRE(session.poll().state_ == Paused);
+        CHECK(device.starts_ == 1);
+        CHECK(device.opens_ == 1);
+        REQUIRE(session.shutdown());
+        return;
+    }
+    REQUIRE(wait_for([&] { return session.poll().state_ == Playing && device.starts_ == 2; }));
+    CHECK(device.pauses_ == 1);
+    CHECK(device.opens_ == 1);
+    device.consume_ = 12'000;
+    REQUIRE(wait_for([&] { return session.poll().positionMs_ == 250; }));
+    CHECK(session.media_snapshot().playback_.currentItem_ == item);
+    REQUIRE(session.shutdown());
 }
 
 TEST_CASE("RAL-RACE-07 reconnecting a paused fixed output requires explicit resume")

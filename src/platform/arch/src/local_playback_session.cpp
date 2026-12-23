@@ -150,6 +150,16 @@ LocalPlaybackSnapshot LocalPlaybackSession::Impl::playback_view()
                     player_.handle(app::PlaybackPaused{track_->attempt_, request, {app::RetainedOutput{}}})};
                 if (paused && track_->nextWrite_ != domain::SteadyTimePoint::max())
                     save_running_checkpoint();
+                /* en: Only a matching retained receipt authorizes the queued resume. Device loss goes
+                 * through teardown instead and requires a fresh explicit retry.
+                 * zh_CN: 仅匹配且保留管线的回执允许执行排队的恢复。设备丢失走收尾路径，须再次显式重试。 */
+                if (std::exchange(track_->resumeAfterPause_, std::nullopt) == request && paused &&
+                    !paused->pendingPauseRequest_ && paused->pipelineRetained_ &&
+                    paused->state_ == app::PlaybackState::Paused)
+                {
+                    track_->control_.store(Control::ResumeRequested);
+                    return {.state_ = LocalPlaybackState::Resuming};
+                }
             }
             return {.state_      = LocalPlaybackState::Paused,
                     .positionMs_ = track_->positionMs_,
@@ -159,6 +169,8 @@ LocalPlaybackSnapshot LocalPlaybackSession::Impl::playback_view()
         {
             static_cast<void>(player_.handle(app::ResumeCommand{}));
             track_->control_.store(Control::Running);
+            if (std::exchange(track_->pauseAfterResume_, false) && pause())
+                return {.state_ = LocalPlaybackState::Pausing};
         }
         else
         {
@@ -447,6 +459,13 @@ LocalMediaSnapshot LocalPlaybackSession::Impl::media_snapshot() const
         result.canControl_ && ready && track_ &&
         (state.state_ == Playing || state.state_ == Paused ||
          ((state.state_ == Resolving || state.state_ == Buffering) && (!track->targetMs_ || state.pipelineRetained_)));
+    if (result.canPause_ && state.state_ == Paused && !track_->attempt_.cancellation_.is_cancelled())
+    {
+        const auto control{track_->control_.load()};
+        result.resumePending_ =
+            !track_->pauseAfterResume_ &&
+            (track_->resumeAfterPause_ || control == Control::ResumeRequested || control == Control::Resumed);
+    }
     state.canSeek_ &= result.canControl_ && ready && !queueEditPending_ && !track->savingItem_ &&
                       !track->itemSaveError_ && track->durationMs_ &&
                       (state.state_ == Playing || state.state_ == Paused) &&
