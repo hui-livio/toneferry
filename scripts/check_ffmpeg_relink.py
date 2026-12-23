@@ -7,11 +7,12 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
 
-from check_release_assets import cache_entry, check_local_codec
+from check_release_assets import NOTICES, cache_entry, check_local_codec
 
 
 DESKTOP = "toneferry_desktop"
@@ -62,6 +63,10 @@ def install_relinked(build, work):
     return work / "stage/usr/bin" / DESKTOP
 
 
+def input_name(path, build):
+    return str(path.relative_to(build)) if path.is_relative_to(build) else path.name
+
+
 def verify(build, stage, source):
     check_local_codec(build, stage)
     if source:
@@ -86,10 +91,69 @@ def verify(build, stage, source):
     for arg in command:
         if arg.endswith((".a", ".o")):
             path = Path(arg)
-            name = str(path.relative_to(build)) if path.is_relative_to(build) else path.name
+            name = input_name(path, build)
             inputs[name] = digest(path)
     return {"build_sha256": before, "installed_sha256": after, "inputs": inputs,
             "source_verified": bool(source)}
+
+
+def export_kit(build, stage, source, destination, result):
+    """Export only the verified link inputs and notices. Never copy the build tree or local environment."""
+    if destination.exists() or destination.is_symlink():
+        raise ValueError("Use a new relink directory")
+    scripts = Path(__file__).resolve().parent
+    command = link_command(build)
+    inputs = {}
+    codecs = [f"inputs/lib{name}.a" for name in CODECS]
+    for index, arg in enumerate(command):
+        path = Path(arg)
+        if arg.endswith((".o", ".a")):
+            name = f"inputs/{path.name}"
+            if path != inputs.setdefault(name, path):
+                raise ValueError(f"Conflicting input: {name}")
+            command[index] = name
+        elif "/" in arg and not arg.startswith("/usr/"):
+            raise ValueError(f"Nonportable link argument: {arg}")
+
+    # CMake reserves colon padding for the Qt desktop install RUNPATH.
+    padding = [arg.removeprefix("-Wl,-rpath,") for arg in command if arg.startswith("-Wl,-rpath,")]
+    if len(padding) != 1 or set(padding[0]) != {":"}:
+        raise ValueError("Expected an empty Linux desktop RUNPATH placeholder")
+    with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
+        kit = Path(tmp) / "kit"
+        (kit / "inputs").mkdir(parents=True)
+        for name, path in inputs.items():
+            shutil.copyfile(path, kit / name)
+        notices = stage / "usr/share/licenses/toneferry"
+        for name in ("LICENSE", "NOTICE", "release_assets.json", "iguana/LICENSE", "ormpp/LICENSE",
+                     "ffmpeg/local-build.txt", "ffmpeg/COPYING.LGPLv2.1", "ffmpeg/LICENSE.md",
+                     *(f"FluentQt/{name}" for name in NOTICES)):
+            path = notices / name
+            if not path.resolve().is_relative_to(notices) or path.is_symlink():
+                raise ValueError("Unexpected link in licenses")
+            target = kit / "licenses" / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
+        archive = (notices / "ffmpeg/local-build.txt").read_text().splitlines()[1].split()[1]
+        shutil.copyfile(source, kit / archive)
+        for script in ("build_local_ffmpeg.sh", "relink_desktop.py"):
+            shutil.copyfile(scripts / script, kit / script)
+        # Keep Qt's Linux install rewrite isolated from the original installation script and paths.
+        (kit / "install-rpath.cmake").write_text(
+            f'file(RPATH_CHANGE FILE "toneferry_desktop" OLD_RPATH "{padding[0]}" '
+            'NEW_RPATH [[$ORIGIN:$ORIGIN/../lib]])\n')
+        files = {str(path.relative_to(kit)): digest(path) for path in sorted(kit.rglob("*")) if path.is_file()}
+        if any(files[name] != result["inputs"][input_name(path, build)]
+               for name, path in inputs.items()):
+            raise ValueError("Link inputs changed while exporting")
+        if files[archive] != (kit / "licenses/ffmpeg/local-build.txt").read_text().splitlines()[1].split()[0]:
+            raise ValueError("Source archive changed while exporting")
+        manifest = {"command": command, "codecs": codecs, "files": files, "build_sha256": result["build_sha256"],
+                    "installed_sha256": result["installed_sha256"]}
+        (kit / "relink.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+        subprocess.run([sys.executable, "-I", "-B", kit / "relink_desktop.py"], cwd=tmp,
+                       check=True, stdout=subprocess.DEVNULL, timeout=160)
+        kit.rename(destination)
 
 
 def main():
@@ -97,9 +161,16 @@ def main():
     parser.add_argument("--build", type=Path, required=True, help="local Ninja build with existing objects")
     parser.add_argument("--stage", type=Path, required=True, help="unpacked desktop tree containing usr/")
     parser.add_argument("--source", type=Path, help="also check the upstream FFmpeg source tarball")
+    parser.add_argument("--export", type=Path, help="write a standalone relink kit to a new directory")
     args = parser.parse_args()
+    if args.export and not args.source:
+        parser.error("--export requires --source")
     try:
-        print(json.dumps(verify(args.build.resolve(), args.stage.resolve(), args.source), indent=2, sort_keys=True))
+        build, stage = args.build.resolve(), args.stage.resolve()
+        result = verify(build, stage, args.source)
+        if args.export:
+            export_kit(build, stage, args.source, args.export, result)
+        print(json.dumps(result, indent=2, sort_keys=True))
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"FFmpeg relink failed: {error}")
 
