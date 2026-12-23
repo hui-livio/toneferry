@@ -21,7 +21,7 @@ audit() {
     python3 scripts/check_release_assets.py --build "$build" --stage "$1" \
         --local-codec --test-provider --inventory "$2"
     python3 tools/check_runtime_dependencies.py "$1/usr/bin" --playback "$playback" \
-        --local-only --require-phases
+        --local-only --require-phases | tee "$work/runtime.txt"
 }
 
 audit "$work/stage" "$work/before.json"
@@ -45,7 +45,10 @@ bsdtar -xOf "$pkg" .PKGINFO | sed -n 's/^depend = //p' > "$work/depends"
 mapfile -t depends < "$work/depends"
 (( ${#depends[@]} > 0 )) || { echo 'Missing package dependencies' >&2; exit 1; }
 pacman -Q -- "${depends[@]}" > "$work/dependencies.txt"
+python3 -B scripts/arch_sbom.py --build "$build" --package "$pkg" --stage "$work/unpacked" \
+    --report "$work/runtime.txt" > "$work/sbom.cdx.json"
 mkdir -- "$out"
+cp "$work/sbom.cdx.json" "$work/runtime.txt" "$out/"
 cp "$work/package-info.txt" "$work/dependencies.txt" "$out/"
 cp "$work/install-inventory.json" "$work/recipe/PKGBUILD" "$out/"
 cp "$pkg" "$out/"
