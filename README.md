@@ -29,6 +29,8 @@ ctest --preset debug --output-on-failure
 
 日常开发默认使用 `clang++`。在 VS Code 选择 **Debug (Clang)**，完成上面的配置和构建后，clangd 使用 `build/debug` 中的编译数据库和模块文件。`--preset clangd` 也使用这个目录。已有 GCC 构建放在 `build/debug` 的工作区，先备份旧目录，再运行 Clang 预设。
 
+官方本地音源的签发、备份、转移和恢复见[签名密钥管理](tools/signing_keys.md)。
+
 ### 非 Arch Linux 桌面打包
 
 在目标发行版准备好完整桌面依赖后，从仓库根目录执行。非 Arch Linux 的原生完整桌面构建默认启用 CPack。Arch 继续使用 [makepkg 预演](scripts/package_arch_test.sh)，也可显式开启 CPack 验证归档。仅 Core 和演示壳不注册桌面打包目标。

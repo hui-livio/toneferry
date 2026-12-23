@@ -32,6 +32,8 @@ cmp "$out/local-provider.toneplugin" "$out/stage/distributed/local-provider.zip"
 sha256sum "$out/local-provider.toneplugin" "$out/stage/distributed/local-provider.zip"
 ```
 
+可使用[密钥管理工具](../../tools/signing_keys.md)签发、备份、跨设备转移和恢复 Ed25519 密钥。正式公钥仍须独立核准。
+
 外部签名由受信任的可执行程序负责。设置签名程序路径、发布方 ID 和从可信渠道获得的 64 位十六进制公钥后执行以下命令。
 
 ```sh
