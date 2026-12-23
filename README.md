@@ -31,6 +31,8 @@ cmake --build --preset release --target toneferry_desktop
 ./build/release/bin/toneferry
 ```
 
+WSLg 下使用普通 Release 时，先确保 `pkg-config --exists libpulse` 成功（Arch 开发包为 `libpulse`）。默认环境的 `PULSE_SERVER` 指向 `/mnt/wslg/PulseServer` 时，程序会直接连接 WSLg 音频服务。若此前手动指定了 `QT_AUDIO_BACKEND`，可用 `env -u QT_AUDIO_BACKEND ./build/release/bin/toneferry` 恢复自动选择。WSLg 适配仅支持跟随系统默认输出。正式 PipeWire 构建仍需 PipeWire 输出设备。
+
 兼容入口 `./build/release/toneferry_desktop` 指向同一程序。交付给另一目录使用时，构建完整安装树并复制整个 `portable/`，保留执行权限与符号链接。
 
 ```sh
