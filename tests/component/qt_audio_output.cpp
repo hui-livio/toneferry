@@ -6,6 +6,9 @@ import ToneFerry.Core.Audio;
 import ToneFerry.Core.Domain;
 import ToneFerry.Platform.Arch.Detail.QtOutputBuffer;
 import ToneFerry.Platform.Arch.QtAudioOutput;
+#ifdef TONE_FERRY_WSLG_AUDIO
+import ToneFerry.Platform.Arch.WslgAudioOutput;
+#endif
 
 namespace
 {
@@ -81,6 +84,48 @@ TEST_CASE("Qt output without an audio server fails closed", "[qt-no-device]")
     output->close();
     output->close();
 }
+
+#ifdef TONE_FERRY_WSLG_AUDIO
+TEST_CASE("WSLg default output consumes silence and never substitutes for a fixed device", "[.][wslg-output]")
+{
+    using namespace std::chrono_literals;
+    auto                   output{arch::make_wslg_audio_output()};
+    const audio::PcmFormat format{.sampleRate_ = 48000};
+    CHECK(has_error(output->open({audio::DeviceRouteMode::Fixed, "missing"}, format), ErrorCode::Unsupported));
+    CHECK(has_error(output->open({}, {}), ErrorCode::InvalidArgument));
+    for (int run{}; run < 2; ++run)
+    {
+        REQUIRE(output->open({}, format));
+        REQUIRE(output->default_device());
+        CHECK_FALSE(output->opened_device_name().empty());
+        CHECK_FALSE(output->set_volume(-1.0F));
+        REQUIRE(output->set_volume(0.0F));
+        REQUIRE(output->start());
+        const std::array<std::byte, 8192> silence{};
+        const audio::PcmView              pcm{silence, silence.size() / format.bytes_per_frame()};
+        REQUIRE(output->submit_pcm(pcm).acceptedFrames_ == pcm.frameCount_);
+        REQUIRE(output->pause());
+        CHECK(output->submit_pcm(pcm).status_ == audio::WriteStatus::InvalidState);
+        REQUIRE(output->start());
+        const auto deadline{std::chrono::steady_clock::now() + 3s};
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            const auto timing{output->query_timing()};
+            REQUIRE(timing);
+            if (timing->queuedFrames_ == 0)
+                break;
+            std::this_thread::sleep_for(10ms);
+        }
+        REQUIRE(output->query_timing().value().renderedFrames_ == pcm.frameCount_);
+        REQUIRE(output->stop());
+        REQUIRE(output->start());
+        CHECK(output->query_timing().value().renderedFrames_ == 0);
+        REQUIRE(output->stop());
+        output->close();
+        CHECK_FALSE(output->query_timing());
+    }
+}
+#endif
 
 TEST_CASE("Qt output rejects PulseAudio even with a usable default device", "[.][qt-pulseaudio]")
 {

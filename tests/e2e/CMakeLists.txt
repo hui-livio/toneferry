@@ -35,6 +35,16 @@ if(TARGET toneferry_desktop_local_playback_tests)
                 TIMEOUT 60 RESOURCE_LOCK desktop_install)
         endif()
         set(official_archive)
+        if(TARGET toneferry_deploy_provider AND TARGET toneferry_arch_wslg_audio_output
+           AND EXISTS "/mnt/wslg/PulseServer" AND "$ENV{PULSE_SERVER}" MATCHES "^(unix:)?/mnt/wslg/PulseServer$")
+            find_program(TONEFERRY_WSLG_BWRAP bwrap)
+            find_program(TONEFERRY_WSLG_FFMPEG ffmpeg)
+            if(TONEFERRY_WSLG_BWRAP AND TONEFERRY_WSLG_FFMPEG AND TONEFERRY_DBUS_RUN_SESSION)
+                add_test(NAME toneferry.desktop.wslg_audio COMMAND "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/wslg_audio.py" "$<TARGET_FILE:toneferry_desktop>")
+                set_tests_properties(toneferry.desktop.wslg_audio PROPERTIES TIMEOUT 60)
+            endif()
+        endif()
         if(TARGET toneferry_deploy_provider)
             add_test(NAME toneferry.desktop.build_tree_provider COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/build_tree_provider.py" "${PROJECT_BINARY_DIR}"
