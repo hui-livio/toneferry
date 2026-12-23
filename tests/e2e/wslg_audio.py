@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 from desktop_media import DEST, OBJECT, PLAYER, PROPS, ROOT
 from desktop_open import check, environment, owner_pid, wait_for
@@ -42,6 +43,9 @@ def exercise(binary, folder):
     def get(prop):
         return call(PROPS + ".Get", "string:" + PLAYER, "string:" + prop).split("variant")[-1].strip()
 
+    def position_us():
+        return int(get("Position").split()[-1])
+
     # A private mount replaces the WSLg endpoint only inside the test process.
     cmd = ["bwrap", "--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev", "--bind", folder, folder,
            "--bind", folder, "/mnt/wslg", "--", binary, sample]
@@ -55,7 +59,14 @@ def exercise(binary, folder):
             try:
                 wait_for(app, lambda: owner_pid(env), "private bus")
                 wait_for(app, lambda: get("PlaybackStatus") == 'string "Playing"', "WSLg playback")
-                wait_for(app, lambda: int(get("Position").split()[-1]) > 0, "media consumption")
+                # A stalled RDP sink can accept the first buffer and still report Playing.
+                previous = wait_for(app, position_us, "media consumption")
+                for _ in range(3):
+                    time.sleep(2)
+                    current = position_us()
+                    check(current - previous >= 1_500_000,
+                          f"WSLg playback advanced only {current - previous} us in two seconds")
+                    previous = current
                 stop.set()
                 thread.join(3)
                 check(not thread.is_alive(), "WSLg relay did not disconnect")
