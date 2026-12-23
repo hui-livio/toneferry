@@ -22,6 +22,106 @@ namespace tone_ferry::core::data
 {
 using namespace database_detail;
 
+namespace
+{
+bool valid_device_text(std::string_view text)
+{
+    return !trim_json(text).empty() && !text.contains('\0');
+}
+
+Result<std::string> read_output_device(sqlite3* db)
+{
+    const auto rows{read_settings(db)};
+    if (!rows)
+        return sqlite_failure(rows.error(), "settings.read");
+    const auto route{std::ranges::find(*rows, "device.output", &Settings::key)};
+    if (route == rows->end())
+        return std::string{};
+    if (route->revision < 0 || route->value_json.contains('\0'))
+        return failure(ErrorCode::StorageFailure, "settings.output");
+
+    /* en: Count members as well as checking types. Duplicate or contradictory keys must never
+       turn a fixed route into an implicit switch to speakers.
+       zh_CN: 同时检查成员数量和类型，避免重复或矛盾的键让固定路由意外切换到扬声器。 */
+    auto query{prepare(db, "SELECT CASE WHEN type='text' THEN value END,key FROM json_each(?1) WHERE json_valid(?1)",
+                       "settings.outputRead")};
+    if (!query)
+        return std::unexpected{std::move(query.error())};
+    auto*       statement{query->get()};
+    const auto& json{route->value_json};
+    if (const auto code{sqlite3_bind_text64(statement, 1, json.data(), json.size(), SQLITE_TRANSIENT, SQLITE_UTF8)};
+        code != SQLITE_OK)
+        return sqlite_failure(code, "settings.outputRead");
+    std::string mode;
+    std::string id;
+    std::string name;
+    for (auto code{sqlite3_step(statement)}; code != SQLITE_DONE; code = sqlite3_step(statement))
+    {
+        if (code != SQLITE_ROW)
+            return sqlite_failure(code, "settings.outputRead");
+        const auto  value{text_column(statement)};
+        const auto* key{sqlite3_column_text(statement, 1)};
+        if (!key || !valid_device_text(value))
+            return failure(ErrorCode::StorageFailure, "settings.output");
+        const std::string_view field{reinterpret_cast<const char*>(key),
+                                     static_cast<std::size_t>(sqlite3_column_bytes(statement, 1))};
+        if (field == "mode" && mode.empty())
+            mode = value;
+        else if (field == "deviceId" && id.empty())
+            id = value;
+        else if (field == "displayName" && name.empty())
+            name = value;
+        else
+            return failure(ErrorCode::StorageFailure, "settings.output");
+    }
+    if ((mode == "followSystemDefault" && id.empty() && name.empty()) ||
+        (mode == "fixed" && !id.empty() && !name.empty()))
+        return id;
+    return failure(ErrorCode::StorageFailure, "settings.output");
+}
+} /* namespace */
+
+Result<std::string> DatabaseService::load_output_device() const
+{
+    return transact(impl_->db_, TransactionMode::Read, read_output_device);
+}
+
+Result<FontScaleSnapshot> DatabaseService::set_output_device(std::string_view id, std::string_view name,
+                                                             std::int64_t expectedRevision)
+{
+    const bool reset{id.empty() && name.empty()};
+    if (expectedRevision < 0 || (!reset && (!valid_device_text(id) || !valid_device_text(name))))
+        return failure(ErrorCode::InvalidArgument, "settings.argument");
+    return transact(impl_->db_, TransactionMode::Write, [&](sqlite3* db) -> Result<FontScaleSnapshot> {
+        auto snapshot{read_font_scale(db)};
+        if (!snapshot)
+            return snapshot;
+        if (snapshot->revision_ != expectedRevision)
+            return failure(ErrorCode::Conflict, "settings.conflict");
+        if (expectedRevision == std::numeric_limits<std::int64_t>::max())
+            return failure(ErrorCode::StorageFailure, "settings.revisionOverflow");
+        /* en: Only an explicit reset may replace a corrupt selection. Update the aggregate revision
+           under the same write lock as the route.
+           zh_CN: 仅显式重置可覆盖损坏的选择。路由和聚合修订号在同一写锁内更新。 */
+        if (!reset)
+            if (auto current{read_output_device(db)}; !current)
+                return std::unexpected{std::move(current.error())};
+        ++snapshot->revision_;
+        auto saved{write_rows(db, "settings.write", "settings.bind",
+                              "INSERT INTO settings(key,value_json,revision,updated_at) VALUES ('device.output',"
+                              "CASE WHEN ?1 THEN json_object('mode','followSystemDefault') "
+                              "ELSE json_object('mode','fixed','deviceId',?2,'displayName',?3) END,?4,?5) "
+                              "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,"
+                              "revision=excluded.revision,updated_at=excluded.updated_at",
+                              reset, id, name, snapshot->revision_, wall_time_ms())};
+        if (!saved)
+            return std::unexpected{std::move(saved.error())};
+        if (sqlite3_changes(db) != 1)
+            return failure(ErrorCode::StorageFailure, "settings.write");
+        return snapshot;
+    });
+}
+
 Result<FontScaleSnapshot> DatabaseService::load_font_scale() const
 {
     return transact(impl_->db_, TransactionMode::Read, read_font_scale);

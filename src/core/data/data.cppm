@@ -285,6 +285,18 @@ public:
      */
     [[nodiscard]] domain::Result<FontScaleSnapshot> load_font_scale() const;
 
+    /** en: On Database, return the fixed device ID or an empty string for a missing or follow-default setting.
+     * Corrupt routes fail closed so an invalid selection cannot redirect sound.
+     * zh_CN: 在 Database 域返回固定设备 ID，缺键或跟随默认时返回空串。损坏的路由返回错误，避免误转输出。 */
+    [[nodiscard]] domain::Result<std::string> load_output_device() const;
+
+    /** en: On Database, save the fixed ID and display name or reset with two empty strings, even after corruption.
+     * Inputs are borrowed for this call. A stale revision returns Conflict without changing settings.
+     * zh_CN: 在 Database 域保存固定 ID 与显示名称，或用两个空串显式重置损坏的设置。
+     * 输入仅在调用期间借用，修订过期返回 Conflict 且不改变设置。 */
+    [[nodiscard]] domain::Result<FontScaleSnapshot> set_output_device(std::string_view id, std::string_view name,
+                                                                      std::int64_t expectedRevision);
+
     /**
      * en: On the Database domain, atomically stores 100..200 in steps of 25 and returns the committed snapshot.
      * Invalid input returns InvalidArgument; a stale aggregate revision returns Conflict. Other keys are preserved.

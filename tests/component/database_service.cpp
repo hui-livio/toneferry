@@ -567,6 +567,46 @@ TEST_CASE("DB-01 rejects database paths with unsafe ownership boundaries", "[dat
     CHECK(opened.error().code_ == domain::ErrorCode::Forbidden);
 }
 
+TEST_CASE("Settings output device shares the aggregate revision and requires explicit reset", "[database][settings]")
+{
+    const DatabaseDirectory files;
+    auto                    opened{data::DatabaseService::open(files.data_directory())};
+    REQUIRE(opened);
+    auto& service{**opened};
+    Probe db{files.database_path()};
+    REQUIRE(service.load_output_device().value().empty());
+    REQUIRE(service.set_font_scale(150, 0));
+    CHECK_FALSE(service.set_output_device("", "name", 1));
+    CHECK_FALSE(service.set_output_device("sink", "  ", 1));
+    CHECK_FALSE(service.set_output_device(std::string_view{"a\0b", 3}, "name", 1));
+    const auto saved{service.set_output_device("a'\\b", "USB \"耳机\"", 1)};
+    REQUIRE(saved);
+    CHECK(saved->revision_ == 2);
+    CHECK(saved->percent_ == 150);
+    CHECK(db.scalar("SELECT json_extract(value_json,'$.displayName') FROM settings WHERE key='device.output'") ==
+          "USB \"耳机\"");
+    const auto stale{service.set_output_device({}, {}, 1)};
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code_ == domain::ErrorCode::Conflict);
+    CHECK_FALSE(service.set_font_scale(125, 1));
+    auto reopened{data::DatabaseService::open(files.data_directory())};
+    REQUIRE(reopened);
+    CHECK((*reopened)->load_output_device().value() == "a'\\b");
+    for (const auto* malformed :
+         {R"({"mode":"followSystemDefault","mode":"fixed"})", R"({"mode":"followSystemDefault","deviceId":null})",
+          R"({"mode":"fixed","deviceId":"a","displayName":7})",
+          R"({"mode":"fixed","deviceId":"a\u0000b","displayName":"name"})", R"({"mode":"fixed"})", "bad"})
+    {
+        CAPTURE(malformed);
+        db.execute(std::format("UPDATE settings SET value_json='{}' WHERE key='device.output'", malformed).c_str());
+        CHECK_FALSE(service.load_output_device());
+        CHECK_FALSE(service.set_output_device("sink", "name", 2));
+    }
+    REQUIRE(service.set_output_device({}, {}, 2));
+    CHECK(service.load_output_device().value().empty());
+    CHECK(service.load_font_scale().value().revision_ == 3);
+}
+
 TEST_CASE("Settings font scale uses the aggregate revision and preserves other keys", "[database][settings]")
 {
     const DatabaseDirectory files;
