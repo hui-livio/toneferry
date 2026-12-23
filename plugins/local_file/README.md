@@ -1,6 +1,6 @@
 # 官方本地文件 Provider
 
-[`manifest.json.in`](manifest.json.in) 是插件清单源。签名前由打包方填入受信任的 `@SIGNER_KEY_ID@`，与签名记录中的 keyId 一致。只有测试构建填入 `toneferry.test`。清单不携带公钥，宿主仍按官方 ID 和预置公钥验签。正式签名待交付，见[官方本地包门禁](../../docs/06-JS音源插件与扩展设计.md#v02-官方本地包加载门禁)。
+[`manifest.json.in`](manifest.json.in) 是插件清单源。签名前由打包方填入受信任的 `@SIGNER_KEY_ID@`，与签名记录中的 keyId 一致。只有测试构建填入 `toneferry.test`。清单不携带公钥，宿主仍按官方 ID 和预置公钥验签。正式构建绑定[仓库公钥](../../keys/official-plugin.pub)，见[官方本地包门禁](../../docs/06-JS音源插件与扩展设计.md#v02-官方本地包加载门禁)。
 
 Worker 加载 [`index.js`](index.js) 的默认导出。导入、播放和歌词方法接收 `(ctx, { assetRef })`，只使用当次调用的授权引用。Host 返回失败时，方法原样转交结构化错误。路径、文件描述符、媒体字节和歌词正文始终留在宿主。
 
@@ -42,6 +42,28 @@ python3 plugins/local_file/package.py --output "$PWD/build/provider-external" \
 ```
 
 程序通过标准输入读取完整的 `ToneFerry-Plugin-Signature-V1` 二进制消息，向标准输出仅写入 64 字节 Ed25519 原始签名，成功时退出码为零。私钥由外部程序保管。打包器拒绝测试 ID 和内置测试公钥，按给定公钥验签后才写入归档。外部签名接通本身不代表正式信任已获批准。使用预置公钥按上述暂存流程复验，安装时将 `.toneplugin` 的原始字节复制为 `local-provider.zip`，禁止重压缩。
+
+## 正式音源构建
+
+先核对发布方 `toneferry.official` 和独立留存的公钥指纹。在可信签名机的仓库根目录执行。脚本只从本机终端读取签名口令。另一台机器可以直接使用相同的已签名归档构建，无需复制签名私钥。
+
+```sh
+TONEFERRY_SIGNER_ID=toneferry.official python3 -I -B plugins/local_file/package.py \
+  --signer "$PWD/tools/toneferry-key" --key-id toneferry.official \
+  --public-key "$(cat keys/official-plugin.pub)" --output "$PWD/build/provider-official"
+```
+
+使用精简 FFmpeg 和原生 PipeWire。在构建机上将已签名的原始文件放到 `build/provider-official/local-provider.toneplugin`，核对整包摘要后执行。已有不同公钥绑定的测试用户配置须与正式配置隔离，不能直接换钥。
+
+```sh
+export PKG_CONFIG_PATH="${TONEFERRY_LOCAL_FFMPEG_PREFIX:?}/lib/pkgconfig"
+cmake --preset official-release
+cmake --build --preset official-release
+export TONEFERRY_CI_PLAYBACK_LIBRARIES="$PWD/build/official-release/playback-libs.txt"
+dbus-run-session -- ./scripts/with_ci_audio.sh ctest --preset official-release --no-tests=error --output-on-failure
+```
+
+`official-release` 使用独立构建目录并启用 `TONEFERRY_OFFICIAL_PROVIDER`。覆盖公钥或缺包会导致配置失败，错误签名由 Core 在暂存时拒绝。分发测试比对当前清单和脚本，并检查测试包与正式包不能互换。普通 Release 和测试签名构建仍按原配置运行。音源签名不涵盖宿主可执行文件或安装包。
 
 ## 桌面 Alpha
 
