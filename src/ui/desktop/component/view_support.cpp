@@ -417,6 +417,8 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVis
         QStringLiteral(
             "QPushButton[toneferryRoute=\"true\"] { color:%1; }"
             "QPushButton[toneferryRoute=\"true\"]:checked { background:transparent; color:%4; }"
+            "QListView#homeRecentPlays, QListView#localRecentPlays { selection-background-color:%2; "
+            "selection-color:%4; }"
             "QFrame#routeSelectionFill { background:%2; border:0; border-radius:8px; }"
             "QFrame#routeSelectionIndicator { background:%3; border:0; border-radius:1px; }"
             "QWidget#localPlaybackWindow[accessibilityMode=\"true\"] QPushButton[toneferryRoute=\"true\"]:focus { "

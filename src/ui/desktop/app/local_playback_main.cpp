@@ -2,9 +2,9 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QFile>
 #include <QLocale>
 #include <QStandardPaths>
-#include <QTemporaryFile>
 #include <QTranslator>
 #include <QUrl>
 
@@ -225,8 +225,6 @@ try
             return std::unexpected{selected.error()};
         return (*selected)();
     }};
-    const std::unique_ptr<QTemporaryFile> sample{
-        QTemporaryFile::createNativeFile(QStringLiteral(":/toneferry/sample.flac"))};
     /* en: Resolve the worker next to the executable, never from the selected file or search path.
  * zh_CN: 在可执行文件旁定位 Worker，不从选中的文件或搜索路径获取。
  */
@@ -258,9 +256,7 @@ try
                                                              std::move(loadPackage),
                                                              std::move(discover)};
     tone_ferry::ui::desktop::PlaybackViewModel       playback{session};
-    tone_ferry::ui::desktop::LocalPlayback           shell{
-        session, playback,
-        sample ? std::filesystem::path{QFile::encodeName(sample->fileName()).constData()} : std::filesystem::path{}};
+    tone_ferry::ui::desktop::LocalPlayback           shell{session, playback, {}};
     const bool started{run_logged_host_operation(std::clog, HostOperation::Start, [&] { return shell.start(); })};
     if (started && !files->empty())
         if (auto accepted{shell.open_files(std::move(*files))}; !accepted)

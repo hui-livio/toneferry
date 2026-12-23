@@ -139,9 +139,6 @@ if(TONEFERRY_BUILD_DESKTOP)
             DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT ToneFerryDesktop)
         target_compile_definitions(toneferry_desktop PRIVATE
             "TONE_FERRY_PROVIDER_PUBLIC_KEY=\"${TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY}\"")
-        set(sample_file "${PROJECT_SOURCE_DIR}/assets/audio/sample.flac")
-        qt_add_resources(toneferry_desktop toneferry_desktop_sample
-            PREFIX "/toneferry" BASE "${PROJECT_SOURCE_DIR}/assets/audio" FILES "${sample_file}")
         if(TONEFERRY_LOCAL_PROVIDER_ARCHIVE)
             # en: Stage only bytes authenticated by Core, keeping previous build inputs out of the next install.
             # zh_CN: 仅暂存 Core 验签成功的字节，避免上次构建的包混入本次安装。

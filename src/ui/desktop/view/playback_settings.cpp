@@ -164,8 +164,7 @@ void SettingsView::set_startup(bool started, bool canEditScale)
 {
     startupSucceeded_ = started;
     /* en: An unsuccessful start leaves the settings page in local preview mode.
-       Keep the home selector and persistent commands under the host's normal gates.
-       zh_CN: 启动失败时设置页仅提供本次预览。首页字号和持久化命令仍由宿主按原条件控制。 */
+       zh_CN: 启动失败时设置页仅提供本次预览。 */
     settingsFontScale_.setEnabled(!started || canEditScale);
     accessibilitySwitch_->setEnabled(!started || canEditScale);
     if (!started || !host_.session_.appearance())
@@ -330,8 +329,8 @@ void SettingsView::setup_settings()
     scaleRow->addWidget(scaleLabel, 1);
     settingsFontScale_.setAccessibleName(text("Font size"));
     settingsFontScale_.setObjectName(QStringLiteral("settingsFontScale"));
-    for (int index{}; index < host_.fontScale_.count(); ++index)
-        settingsFontScale_.addItem(host_.fontScale_.itemText(index), host_.fontScale_.itemData(index));
+    for (int percent{100}; percent <= 200; percent += 25)
+        settingsFontScale_.addItem(text("%1%").arg(percent), percent);
     settingsFontScale_.setEnabled(false);
     scaleRow->addWidget(settings_focus_frame(settingsFontScale_, textCard));
     textLayout->addLayout(scaleRow);
@@ -447,7 +446,7 @@ void SettingsView::setup_settings()
         if (!startupSucceeded_ && host_.outputUnavailable_())
             open_settings(2);
         else
-            host_.toggle_.click();
+            host_.toggle_.trigger();
     });
     connect(&settingsShortcut_, &QShortcut::activated, this,
             [this] { open_settings(settingsCategories_.currentIndex()); });
@@ -736,11 +735,11 @@ void SettingsView::refresh_settings_source()
     settingsSourceState_.setText(!startupSucceeded_ && !audioBlocked && state == Unavailable
                                      ? text("Repair the installed signed local provider package and restart ToneFerry.")
                                      : summary);
-    settingsSourceAction_.setText(audioBlocked               ? text("View device settings")
-                                  : host_.toggle_.isHidden() ? text("Local source unavailable")
-                                                             : host_.toggle_.text());
-    const bool enabled{!closing_ && (audioBlocked || (host_.toggle_.isEnabled() && !host_.toggle_.isHidden() &&
-                                                      !host_.sourcePending_()))};
+    settingsSourceAction_.setText(audioBlocked         ? text("View device settings")
+                                  : !startupSucceeded_ ? text("Local source unavailable")
+                                                       : host_.toggle_.text());
+    const bool enabled{!closing_ &&
+                       (audioBlocked || (host_.toggle_.isEnabled() && startupSucceeded_ && !host_.sourcePending_()))};
     if (!enabled && settingsSourceAction_.hasFocus())
         settingsSourceState_.setFocus();
     settingsSourceAction_.setEnabled(enabled);
@@ -804,7 +803,6 @@ void SettingsView::set_appearance_busy(bool busy)
     const bool writable{enabled && startupSucceeded_ && host_.session_.font_scale().has_value()};
     accessibilitySwitch_->setEnabled(writable);
     settingsFontScale_.setEnabled(writable);
-    host_.fontScale_.setEnabled(writable);
     if (!busy)
     {
         if (appearanceFocus_ && appearanceFocus_->isVisible() && appearanceFocus_->isEnabled() &&
@@ -899,7 +897,6 @@ void SettingsView::apply_font_scale(int percent)
 {
     host_.applyScale_(percent);
     followMotion_.setFont(followMotion_.themeFont().toQFont());
-    host_.fontScale_.setCurrentIndex(host_.fontScale_.findData(percent));
     settingsFontScale_.setCurrentIndex(settingsFontScale_.findData(percent));
     arrange_theme_tiles(settingsViewport_->width());
 }
@@ -919,7 +916,6 @@ void SettingsView::save_font_scale(int percent)
     /* en: Activation already moved the combo. Keep the committed value visible until storage confirms.
      * zh_CN: 激活动作已改变下拉框选项；存储确认前仍显示已提交值。
      */
-    host_.fontScale_.setCurrentIndex(host_.fontScale_.findData(*saved));
     settingsFontScale_.setCurrentIndex(settingsFontScale_.findData(*saved));
     if (!settingsVM_.begin_font_scale(saved, percent))
         return;
@@ -927,12 +923,6 @@ void SettingsView::save_font_scale(int percent)
     settingsFontStatus_.show();
     if (settingsFontScale_.hasFocus())
         settingsFontStatus_.setFocus();
-    host_.fontScaleStatus_.setText(text("Saving font size…"));
-    host_.fontScaleStatus_.show();
-    if (host_.fontScale_.hasFocus())
-    {
-        host_.fontScaleStatus_.setFocus();
-    }
     set_appearance_busy(true);
     fontPump_.start(10);
     const auto complete = [page = QPointer<SettingsView>{this}](app::Status result) {
@@ -948,8 +938,6 @@ void SettingsView::save_font_scale(int percent)
         const auto current{page->host_.session_.font_scale()};
         if (!current)
         {
-            page->host_.fontScale_.setEnabled(false);
-            page->host_.fontScaleStatus_.hide();
             page->settingsFontScale_.setEnabled(false);
             page->settingsFontStatus_.hide();
             return;
@@ -965,17 +953,11 @@ void SettingsView::save_font_scale(int percent)
                            : outcome == Conflict
                                ? text("Font size changed elsewhere. Choose a size again to change it.")
                                : text("Font size could not be saved. Try again.")};
-        page->host_.fontScaleStatus_.setText(message);
         page->settingsFontStatus_.setText(message);
         page->set_appearance_busy(false);
         if (page->settingsFontStatus_.hasFocus())
             page->settingsFontScale_.setFocus();
-        if (page->host_.fontScaleStatus_.hasFocus())
-        {
-            page->host_.fontScale_.setFocus();
-        }
-        auto* feedback{page->isHidden() ? &page->host_.fontScaleStatus_ : &page->settingsFontStatus_};
-        QAccessibleAnnouncementEvent announcement{feedback, message};
+        QAccessibleAnnouncementEvent announcement{&page->settingsFontStatus_, message};
         QAccessible::updateAccessibility(&announcement);
     };
     if (auto submitted{host_.session_.set_font_scale(percent, complete)}; !submitted)

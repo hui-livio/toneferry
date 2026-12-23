@@ -195,9 +195,14 @@ void LibraryView::setup_library()
     controls->addWidget(&removeFavorite_);
     recentPlays_.setModel(&recentRows_);
     recentPlays_.setEditTriggers(QAbstractItemView::NoEditTriggers);
-    /* en: Recent plays are read-only. Keep Fluent hover and press feedback without a persistent selection.
-       zh_CN: 最近播放只供浏览。保留 Fluent 悬停与按压反馈，不留下持久选中状态。 */
-    recentPlays_.setSelectionMode(fluent::collections::SelectionMode::None);
+    /* en: Selection only marks the reading position. Playback stays independent.
+       zh_CN: 选中只标识阅读位置，播放状态保持独立。 */
+    recentPlays_.setSelectionMode(fluent::collections::SelectionMode::Single);
+    const auto syncIndicator{[this] {
+        recentPlays_.setSelectedIndicatorAnimationEnabled(fluent::MotionPolicy::instance().shouldAnimate());
+    }};
+    connect(&fluent::MotionPolicy::instance(), &fluent::MotionPolicy::modeChanged, this, syncIndicator);
+    syncIndicator();
     recentLabel_.setBuddy(&recentPlays_);
     recentPlays_.setAccessibleName(text("Recent plays"));
     recentPlays_.setObjectName(QStringLiteral("localRecentPlays"));
@@ -426,6 +431,16 @@ void LibraryView::request_library(const LocalLibraryCommand& command)
             page->libraryPump_.stop();
         /* en: Search spans routes. A route change alone must not discard the newest global data.
            zh_CN: 搜索跨路由共享；仅因切页不能丢弃最新的全局数据。 */
+        /* en: Preserve every play in storage. Both lists use the newest occurrence of each track ID.
+           zh_CN: 存储保留每次播放，两处列表只显示每个曲目 ID 最新的一次。 */
+        if (result)
+        {
+            std::vector<domain::LocalLibraryTrack> unique;
+            for (auto& row : result->recentPlays_)
+                if (std::ranges::find(unique, row.track_, &domain::LocalLibraryTrack::track_) == unique.end())
+                    unique.push_back(std::move(row));
+            result->recentPlays_ = std::move(unique);
+        }
         if (result && page->host_.searchVM_.apply_library(token, *result))
             page->host_.refreshSearch_();
         page->update_current_favorite();

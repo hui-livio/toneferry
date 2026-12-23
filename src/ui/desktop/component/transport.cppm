@@ -22,8 +22,7 @@ struct Transport
     QTimer&                                                       pump_;
     QSlider&                                                      progress_;
     QPushButton&                                                  open_;
-    QPushButton&                                                  playSample_;
-    QPushButton&                                                  toggle_;
+    QAction&                                                      toggle_;
     QPushButton&                                                  pause_;
     QPushButton&                                                  stop_;
     QLabel&                                                       status_;
@@ -33,7 +32,6 @@ struct Transport
     QPushButton*&                                                 returnFocus_;
     std::optional<bool>&                                          sourceRequest_;
     bool&                                                         retryDisable_;
-    const std::filesystem::path&                                  sample_;
     std::function<const platform::arch::LocalPlaybackSnapshot&()> pollSnapshot_;
     std::function<void(bool)>                                     setEnabled_;
     std::function<void()>                                         refreshSource_;
@@ -55,12 +53,13 @@ struct Transport
      * zh_CN: UI 线程收到用户操作后，从检查点继续或从头播放恢复项。 */
     void begin_restored(bool resumeSaved);
 
-    /** en: On the UI thread, submit one selected group or the bundled sample. The borrowed trigger is
+    /** en: On the UI thread, submit one selected group or a temporary sample with explicit lifetime. The borrowed trigger is
      * a shell-owned button that must outlive this transport. Report admission errors in the shared status.
-     * zh_CN: 在 UI 线程提交一组选件或随包样例。借用的触发按钮由窗口持有，须比本绑定长寿。
+     * zh_CN: 在 UI 线程提交一组选件或明确标记为临时的样例。借用的触发按钮由窗口持有，须比本绑定长寿。
      * 通过共享状态区报告准入错误。 */
     void begin(const std::filesystem::path& path, const QString& title, QPushButton& trigger,
-               std::optional<std::filesystem::path> lyrics = {}, std::vector<std::filesystem::path> following = {});
+               std::optional<std::filesystem::path> lyrics = {}, std::vector<std::filesystem::path> following = {},
+               platform::arch::LocalFileLifetime lifetime = platform::arch::LocalFileLifetime::UserSelection);
 
     /** en: Drain one snapshot and update the shared playback controls.
     zh_CN: 消费一份快照并更新共享播放控件。 */

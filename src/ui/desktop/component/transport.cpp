@@ -1,5 +1,6 @@
 module;
 
+#include <QAction>
 #include <QFileDialog>
 #include <QLabel>
 #include <QPushButton>
@@ -24,7 +25,7 @@ namespace domain = core::domain;
 
 void Transport::bind(QObject& context)
 {
-    QObject::connect(&toggle_, &QPushButton::clicked, &context, [this] {
+    QObject::connect(&toggle_, &QAction::triggered, &context, [this] {
         const bool enable{!retryDisable_ && session_.plugins().local_source_state() != app::PluginViewState::Enabled};
         if (!session_.plugins().set_local_source_enabled(enable))
         {
@@ -33,8 +34,6 @@ void Transport::bind(QObject& context)
         }
         sourceRequest_ = enable;
         setEnabled_(false);
-        if (toggle_.hasFocus())
-            parkFocus_();
         toggle_.setEnabled(false);
         refreshSource_();
         picker_.reject();
@@ -71,7 +70,7 @@ void Transport::bind(QObject& context)
         if (const auto stopped{playback_.stop()}; stopped)
         {
             const auto* focus{window_.focusWidget()};
-            if (focus == &stop_ || focus == &pause_ || focus == &open_ || focus == &playSample_ || focus == &progress_)
+            if (focus == &stop_ || focus == &pause_ || focus == &open_ || focus == &progress_)
             {
                 parkFocus_();
             }
@@ -136,15 +135,14 @@ void Transport::begin_restored(bool resumeSaved)
 }
 
 void Transport::begin(const std::filesystem::path& path, const QString& title, QPushButton& trigger,
-                      std::optional<std::filesystem::path> lyrics, std::vector<std::filesystem::path> following)
+                      std::optional<std::filesystem::path> lyrics, std::vector<std::filesystem::path> following,
+                      arch::LocalFileLifetime lifetime)
 {
     if (closing_)
     {
         return;
     }
-    const auto lifetime{&trigger == &playSample_ ? arch::LocalFileLifetime::TemporarySample
-                                                 : arch::LocalFileLifetime::UserSelection};
-    auto       accepted{
+    auto accepted{
         playback_.open_file(path, title.toUtf8().toStdString(), lifetime, std::move(lyrics), std::move(following))};
     if (!accepted)
     {
@@ -199,8 +197,6 @@ void Transport::on_tick()
                                             : text("Enable local source"));
         toggle_.setEnabled(true);
         refreshSource_();
-        if (toggle_.isVisible() && status_.hasFocus())
-            toggle_.setFocus();
         const bool outputClosed{snapshot.state_ == arch::LocalPlaybackState::OutputClosed};
         setEnabled_(source == Enabled && !outputClosed);
         QString message;
@@ -210,9 +206,7 @@ void Transport::on_tick()
         }
         else if (source == Disabled)
         {
-            message = outputClosed ? text("Local source disabled.")
-                                   : text("Local source disabled. Enable it to read files you choose or play "
-                                          "the bundled sample.");
+            message = text("Local source disabled.");
         }
         else if (source != Enabled)
         {
@@ -221,8 +215,7 @@ void Transport::on_tick()
         }
         else if (!outputClosed)
         {
-            message = sample_.empty() ? text("Local source enabled. Open a FLAC file.")
-                                      : text("Local source enabled. Choose a file or play the bundled sample.");
+            message = text("Local source enabled. Open a FLAC file.");
         }
         if (outputClosed)
         {
