@@ -912,7 +912,7 @@ TEST_CASE("RAL-DEC-02/03 desktop opens a real FLAC and recovers in the same sess
             CHECK(device.frames_ == before);
             CHECK(session.queue().empty());
             CHECK(status->text() ==
-                  QStringLiteral("The file could not be played. Choose a readable, supported FLAC file."));
+                  QStringLiteral("Unsupported audio format. Choose a 16-bit mono or stereo FLAC file."));
         }
     }
     REQUIRE(shell.shutdown());

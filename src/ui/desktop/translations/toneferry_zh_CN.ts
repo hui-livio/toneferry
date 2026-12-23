@@ -449,6 +449,10 @@
         <translation>播放结束。</translation>
     </message>
     <message>
+        <source>Unsupported audio format. Choose a 16-bit mono or stereo FLAC file.</source>
+        <translation>不支持此音频格式。请选择 16 位单声道或双声道 FLAC 文件。</translation>
+    </message>
+    <message>
         <source>Playback cancelled.</source>
         <translation>播放已取消。</translation>
     </message>
