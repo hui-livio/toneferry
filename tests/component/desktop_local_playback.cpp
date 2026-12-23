@@ -109,6 +109,11 @@ public:
         return mock_.default_device();
     }
 
+    std::shared_ptr<const audio::OutputDeviceView> linked_device() const noexcept override
+    {
+        return linked_;
+    }
+
     std::string opened_device_name() const override
     {
         return deviceName_;
@@ -216,31 +221,32 @@ public:
         return write;
     }
 
-    std::string                      deviceName_;
-    bool                             manualDrain_{};
-    bool                             estimatedTiming_{};
-    mutable std::atomic<std::size_t> consume_{};
-    mutable std::atomic<std::size_t> consumed_{};
-    std::atomic<std::size_t>         frames_{};
-    std::atomic<bool>                block_{};
-    std::size_t                      blockFromFrame_{1};
-    std::atomic<unsigned>            starts_{};
-    std::atomic<unsigned>            stopAttempts_{};
-    std::atomic<unsigned>            stops_{};
-    std::atomic<unsigned>            pauses_{};
-    std::vector<std::byte>           lastPcm_;
-    std::atomic<unsigned>            writes_{};
-    std::atomic<float>               gain_{-1.0F}, startGain_{-1.0F};
-    std::atomic<bool>                failWrites_{};
-    bool                             requireFixed_{};
-    std::atomic<bool>                missing_{};
-    std::atomic<unsigned>            opens_{};
-    domain::ErrorCode                timingError_{domain::ErrorCode::AudioDeviceUnavailable};
-    std::atomic<bool>                failTiming_{};
-    std::shared_future<void>         pauseGate_;
-    std::shared_future<void>         stopGate_;
-    std::atomic<bool>                failStop_{};
-    std::atomic<bool>                closed_{};
+    std::shared_ptr<const audio::OutputDeviceView> linked_;
+    std::string                                    deviceName_;
+    bool                                           manualDrain_{};
+    bool                                           estimatedTiming_{};
+    mutable std::atomic<std::size_t>               consume_{};
+    mutable std::atomic<std::size_t>               consumed_{};
+    std::atomic<std::size_t>                       frames_{};
+    std::atomic<bool>                              block_{};
+    std::size_t                                    blockFromFrame_{1};
+    std::atomic<unsigned>                          starts_{};
+    std::atomic<unsigned>                          stopAttempts_{};
+    std::atomic<unsigned>                          stops_{};
+    std::atomic<unsigned>                          pauses_{};
+    std::vector<std::byte>                         lastPcm_;
+    std::atomic<unsigned>                          writes_{};
+    std::atomic<float>                             gain_{-1.0F}, startGain_{-1.0F};
+    std::atomic<bool>                              failWrites_{};
+    bool                                           requireFixed_{};
+    std::atomic<bool>                              missing_{};
+    std::atomic<unsigned>                          opens_{};
+    domain::ErrorCode                              timingError_{domain::ErrorCode::AudioDeviceUnavailable};
+    std::atomic<bool>                              failTiming_{};
+    std::shared_future<void>                       pauseGate_;
+    std::shared_future<void>                       stopGate_;
+    std::atomic<bool>                              failStop_{};
+    std::atomic<bool>                              closed_{};
 
 private:
     mutable audio::test::MockAudioOutput mock_;
@@ -8320,6 +8326,149 @@ TEST_CASE("desktop settings categories expose keyboard focus and accessible sele
     REQUIRE(shell.shutdown());
 }
 
+TEST_CASE("Invalid output preference requires an explicit keyboard reset before restart",
+          "[desktop-settings][desktop-startup-ux]")
+{
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    const auto                path{directory.path().toStdString()};
+    const fixture::FixtureKey key{1};
+    {
+        arch::LocalPlaybackSession initial{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
+                                           std::make_unique<RecordingOutput>(), path};
+        REQUIRE(initial.start());
+        REQUIRE(initial.shutdown());
+    }
+    {
+        auto db{open_queue_probe(path)};
+        REQUIRE(sqlite3_exec(db.get(), "INSERT INTO settings VALUES ('device.output','bad',42,1)", nullptr, nullptr,
+                             nullptr) == SQLITE_OK);
+    }
+    {
+        auto                       sink{std::make_unique<RecordingOutput>()};
+        const auto&                output{*sink};
+        arch::LocalPlaybackSession session{
+            TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(sink), path, {}, [] {
+                return audio::DeviceList{
+                    {"mock-default", "Headphones"}
+                };
+            }};
+        desktop::PlaybackViewModel playback{session};
+        desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+        const auto                 started{shell.start()};
+        REQUIRE_FALSE(started);
+        REQUIRE(started.error().messageKey_ == "settings.output");
+        auto* window{playback_window()};
+        REQUIRE(window);
+        auto* button{window->findChild<QPushButton*>(QStringLiteral("openOutputSettings"))};
+        auto* picker{window->findChild<QComboBox*>(QStringLiteral("settingsOutputDevice"))};
+        auto* feedback{window->findChild<QLabel*>(QStringLiteral("settingsOutputStatus"))};
+        REQUIRE((button && picker && feedback));
+        button->click();
+        REQUIRE(wait_for([&] { return picker->isVisible() && picker->isEnabled(); }));
+        REQUIRE(picker->count() == 2);
+        CHECK(picker->currentText() == QStringLiteral("Invalid output setting"));
+        CHECK(picker->accessibleDescription().contains(QStringLiteral("reset")));
+        CHECK(has_queue_row(open_queue_probe(path).get(),
+                            "SELECT 1 FROM settings WHERE key='device.output' AND value_json='bad' AND revision=42"));
+        picker->setFocus();
+        QTest::keyClick(picker, Qt::Key_Home);
+        REQUIRE(wait_for([&] { return feedback->text().contains(QStringLiteral("Audio output saved")); }));
+        CHECK(picker->currentIndex() == 0);
+        CHECK(output.opens_ == 0);
+        CHECK(output.starts_ == 0);
+        REQUIRE(shell.shutdown());
+    }
+    arch::LocalPlaybackSession restored{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
+                                        std::make_unique<RecordingOutput>(), path};
+    REQUIRE(restored.start());
+    CHECK_FALSE(restored.fixed_output());
+    REQUIRE(restored.shutdown());
+}
+
+TEST_CASE("Output preference survives restart and requires explicit recovery", "[desktop-settings][desktop-startup-ux]")
+{
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    const auto                path{directory.path().toStdString()};
+    const fixture::FixtureKey key{1};
+    const bool                missing{GENERATE(false, true)};
+    {
+        arch::LocalPlaybackSession session{
+            TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::make_unique<RecordingOutput>(), path, {}, [] {
+                return audio::DeviceList{
+                    {"default",      "Placeholder"},
+                    {"mock-default", " \t "       }
+                };
+            }};
+        desktop::PlaybackViewModel playback{session};
+        desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+        REQUIRE(shell.start());
+        auto* window{playback_window()};
+        REQUIRE(window);
+        auto* button{window->findChild<QPushButton*>(QStringLiteral("openOutputSettings"))};
+        auto* picker{window->findChild<QComboBox*>(QStringLiteral("settingsOutputDevice"))};
+        auto* feedback{window->findChild<QLabel*>(QStringLiteral("settingsOutputStatus"))};
+        REQUIRE((button && picker && feedback));
+        button->click();
+        REQUIRE(wait_for([&] { return picker->isEnabled(); }));
+        REQUIRE(picker->count() == 2);
+        CHECK(picker->currentIndex() == 0);
+        picker->setFocus();
+        QTest::keyClick(picker, Qt::Key_End);
+        REQUIRE(wait_for([&] { return feedback->text().contains(QStringLiteral("Audio output saved")); }));
+        CHECK(picker->currentData().toByteArray() == "mock-default");
+        CHECK_FALSE(session.fixed_output());
+        REQUIRE(shell.shutdown());
+    }
+    {
+        auto  sink{std::make_unique<RecordingOutput>()};
+        auto& output{*sink};
+        output.missing_      = missing;
+        output.requireFixed_ = true;
+        arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(sink),
+                                           path};
+        desktop::PlaybackViewModel playback{session};
+        desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+        REQUIRE(shell.start().has_value() == !missing);
+        REQUIRE(session.fixed_output());
+        auto* window{playback_window()};
+        REQUIRE(window);
+        auto* button{window->findChild<QPushButton*>(QStringLiteral("openOutputSettings"))};
+        auto* picker{window->findChild<QComboBox*>(QStringLiteral("settingsOutputDevice"))};
+        auto* feedback{window->findChild<QLabel*>(QStringLiteral("settingsOutputStatus"))};
+        REQUIRE((button && picker && feedback));
+        button->click();
+        REQUIRE(wait_for([&] { return picker->isVisible() && picker->isEnabled(); }));
+        CHECK(picker->accessibleName() == QStringLiteral("Output on next start"));
+        REQUIRE(picker->currentData().toByteArray() == "mock-default");
+        picker->setFocus();
+        if (!missing)
+        {
+            /* en: Hold the shared revision until the owner polls. The rejected edit must not change the choice.
+             * zh_CN: 轮询前占用共享修订号。拒绝编辑时必须保留原选项。 */
+            REQUIRE(session.set_font_scale(125, [](auto) {}));
+            QTest::keyClick(picker, Qt::Key_Home);
+            REQUIRE(wait_for(
+                [&] { return picker->isEnabled() && feedback->text().contains(QStringLiteral("Could not save")); }));
+            CHECK(picker->currentData().toByteArray() == "mock-default");
+            REQUIRE(wait_for([&] { return session.font_scale() == 125; }));
+        }
+        QTest::keyClick(picker, Qt::Key_Home);
+        REQUIRE(wait_for([&] { return feedback->text().contains(QStringLiteral("Audio output saved")); }));
+        CHECK(picker->currentIndex() == 0);
+        CHECK(session.fixed_output());
+        CHECK(output.opens_ == 1);
+        CHECK(output.starts_ == 0);
+        REQUIRE(shell.shutdown());
+    }
+    arch::LocalPlaybackSession restored{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_,
+                                        std::make_unique<RecordingOutput>(), path};
+    REQUIRE(restored.start());
+    CHECK_FALSE(restored.fixed_output());
+    REQUIRE(restored.shutdown());
+}
+
 TEST_CASE("desktop output settings distinguish startup failure, interrupted playback and closed output",
           "[desktop-settings][desktop-startup-ux]")
 {
@@ -8448,6 +8597,13 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
     REQUIRE(name->textFormat() == Qt::PlainText);
     CHECK(name->text() == QStringLiteral("Opened output: %1").arg(label));
     CHECK(details->text().contains(QStringLiteral("Hz")));
+    if (route == Route::Named)
+    {
+        recording->linked_ = std::make_shared<const audio::OutputDeviceView>("sink-b", "<USB B>", false);
+        REQUIRE(wait_for([&] { return name->text() == QStringLiteral("Current output: <USB B>"); }));
+        CHECK_FALSE(session.fixed_output());
+        CHECK(recording->starts_ == 0);
+    }
     checkSummary(QStringLiteral("Audio output: Opened"));
     /* en: Warning and output SVGs share a slot. Verify the icon changes without moving its neighbors.
        zh_CN: 警告和输出 SVG 共用同一位置，验证图标变化时相邻控件不移位。 */
@@ -8464,7 +8620,7 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
     }));
     checkSummary(QStringLiteral("Audio output: Interrupted"));
     devices->click();
-    CHECK(name->text() == QStringLiteral("Last output: %1").arg(label));
+    CHECK(name->text() == QStringLiteral("Opened output: %1").arg(label));
     CHECK(details->text().contains(QStringLiteral("interrupted")));
     CHECK(guidance->text().contains(QStringLiteral("Restart ToneFerry")));
     CHECK_FALSE(details->text().contains(QStringLiteral("Hz")));
@@ -8521,7 +8677,8 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
         return recording->frames_ > 0 && devices->minimumSizeHint().width() == deviceWidth &&
                devices->icon().cacheKey() != warningIcon;
     }));
-    CHECK(name->text() == QStringLiteral("Opened output: %1").arg(label));
+    CHECK(name->text() == (route == Route::Named ? QStringLiteral("Current output: <USB B>")
+                                                 : QStringLiteral("Opened output: %1").arg(label)));
     CHECK(details->text().contains(QStringLiteral("Hz")));
     checkSummary(QStringLiteral("Audio output: Opened"));
     const auto recoveredIcon{devices->icon().cacheKey()};
