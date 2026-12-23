@@ -7729,6 +7729,9 @@ TEST_CASE("desktop without a signed source previews themes from both mouse entry
     auto*      primary{window->findChild<QPushButton*>("homePrimaryAction")};
     REQUIRE(primary);
     CHECK(primary->text() == QStringLiteral("View source settings"));
+    auto* missingSource{window->findChild<QLabel*>("settingsSourceState")};
+    REQUIRE(missingSource);
+    CHECK(missingSource->text().contains(QStringLiteral("Repair")));
     auto* bar{window->findChild<QFrame*>("playbackControls")};
     REQUIRE(bar);
     for (const auto* id :
@@ -8664,6 +8667,15 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
     {
         REQUIRE(started.error().code_ == domain::ErrorCode::AudioDeviceUnavailable);
         CHECK_FALSE(sample->isEnabled());
+        auto* source{window->findChild<QLabel*>("settingsSourceState")};
+        auto* action{window->findChild<QPushButton*>("settingsLocalProvider")};
+        REQUIRE((source && action));
+        CHECK(source->text().contains(QStringLiteral("audio output"), Qt::CaseInsensitive));
+        CHECK_FALSE(source->text().contains(QStringLiteral("Repair")));
+        REQUIRE(action->isEnabled());
+        CHECK(action->text() == QStringLiteral("View device settings"));
+        action->click();
+        CHECK(name->isVisible());
         CHECK(name->text() == fallback);
         CHECK(details->text().contains(QStringLiteral("Could not open the default output")));
         CHECK(details->text().contains(QStringLiteral("restart ToneFerry")));

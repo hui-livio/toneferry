@@ -35,6 +35,7 @@ module ToneFerry.UI.Desktop.SettingsPage;
 
 import :AppMenu;
 import :DevicePicker;
+import :Focus;
 import :ThemeTile;
 import std;
 import ToneFerry.Core.Application;
@@ -109,7 +110,6 @@ public:
 
 private:
     bool eventFilter(QObject* target, QEvent* event) override;
-    static QFrame* settings_focus_frame(QWidget& control, QWidget* parent);
     void arrange_theme_tiles(int viewportWidth);
     void show_settings_category(int index);
     void setup_device_settings();
@@ -205,23 +205,6 @@ bool SettingsView::eventFilter(QObject* target, QEvent* event)
         if (auto* radio{qobject_cast<QRadioButton*>(target)}; radio && radio->group() == themeChoices_)
             set_frame_state(*radio->parentWidget(), "toneferryFocused", event->type() == QEvent::FocusIn);
     return QWidget::eventFilter(target, event);
-}
-
-QFrame* SettingsView::settings_focus_frame(QWidget& control, QWidget* parent)
-{
-    /* en: Reserve the ring outside native and Fluent painting so focus never resizes the control.
-       zh_CN: 在原生和 Fluent 绘制区域外预留焦点环，避免聚焦时控件尺寸变化。 */
-    auto* frame{new QFrame{parent}};
-    frame->setProperty("toneferrySettingsFocus", true);
-    frame->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Maximum);
-    auto* layout{new QHBoxLayout{frame}};
-    layout->setContentsMargins(1, 1, 1, 1);
-    layout->addWidget(&control);
-    connect(qApp, &QApplication::focusChanged, frame, [frame, &control](QWidget* from, QWidget* to) {
-        if (from == &control || to == &control)
-            set_frame_state(*frame, "toneferryFocused", to == &control);
-    });
-    return frame;
 }
 
 void SettingsView::setup_settings()
@@ -460,7 +443,12 @@ void SettingsView::setup_settings()
     setup_diagnostics();
     /* en: Both surfaces use the original Provider command and its completion; never start a second transition.
        zh_CN: 两处使用原有音源命令和回执，不另起一条状态切换路径。 */
-    connect(&settingsSourceAction_, &QPushButton::clicked, &host_.toggle_, &QPushButton::click);
+    connect(&settingsSourceAction_, &QPushButton::clicked, this, [this] {
+        if (!startupSucceeded_ && host_.outputUnavailable_())
+            open_settings(2);
+        else
+            host_.toggle_.click();
+    });
     connect(&settingsShortcut_, &QShortcut::activated, this,
             [this] { open_settings(settingsCategories_.currentIndex()); });
     show_settings_category(0);
@@ -735,16 +723,24 @@ void SettingsView::refresh_settings_source()
 {
     const auto state{host_.session_.plugins().local_source_state()};
     using enum app::PluginViewState;
-    const auto summary{state == Enabled                          ? text("Available · Offline playback")
+    /* en: Output startup can tear down an already verified provider. Direct recovery to the
+     * device page without claiming that the package is missing or allowing a source command.
+     * zh_CN: 输出启动失败会回收已验签的音源。此时引导用户检查设备，不误报缺包或放行音源命令。 */
+    const bool audioBlocked{!startupSucceeded_ && host_.outputUnavailable_()};
+    const auto summary{audioBlocked                              ? text("Audio output: Unavailable at startup")
+                       : state == Enabled                        ? text("Available · Offline playback")
                        : state == Disabled                       ? text("Disabled")
                        : state == Enabling || state == Disabling ? text("Changing source state…")
                                                                  : text("Unavailable · Check the local provider")};
     host_.setSourceSummary_(summary);
-    settingsSourceState_.setText(!startupSucceeded_ && state == Unavailable
+    settingsSourceState_.setText(!startupSucceeded_ && !audioBlocked && state == Unavailable
                                      ? text("Repair the installed signed local provider package and restart ToneFerry.")
                                      : summary);
-    settingsSourceAction_.setText(host_.toggle_.isHidden() ? text("Local source unavailable") : host_.toggle_.text());
-    const bool enabled{!closing_ && host_.toggle_.isEnabled() && !host_.toggle_.isHidden() && !host_.sourcePending_()};
+    settingsSourceAction_.setText(audioBlocked               ? text("View device settings")
+                                  : host_.toggle_.isHidden() ? text("Local source unavailable")
+                                                             : host_.toggle_.text());
+    const bool enabled{!closing_ && (audioBlocked || (host_.toggle_.isEnabled() && !host_.toggle_.isHidden() &&
+                                                      !host_.sourcePending_()))};
     if (!enabled && settingsSourceAction_.hasFocus())
         settingsSourceState_.setFocus();
     settingsSourceAction_.setEnabled(enabled);
