@@ -21,7 +21,24 @@ cmake --build --preset debug
 ctest --preset debug --output-on-failure
 ```
 
-将这三个命令中的 `debug` 换成 `release` 可构建 Release 桌面版。要播放文件，按[本地源安装说明](plugins/local_file/README.md#桌面-alpha)配置签名包和公钥，运行暂存前缀内的 `bin/toneferry`。测试使用 `dbus` 提供的 `dbus-run-session` 和 `dbus-send`。
+### 直接运行 Release 和整目录部署
+
+Linux 完整桌面的 `release` 预设默认使用[已签名本地音源](plugins/local_file/local-provider.toneplugin)和[公开验签密钥](keys/official-plugin.pub)。无需私钥、额外安装或手工复制插件。测试使用 `dbus` 提供的 `dbus-run-session` 和 `dbus-send`。
+
+```sh
+cmake --preset release
+cmake --build --preset release --target toneferry_desktop
+./build/release/bin/toneferry
+```
+
+兼容入口 `./build/release/toneferry_desktop` 指向同一程序。交付给另一目录使用时，构建完整安装树并复制整个 `portable/`，保留执行权限与符号链接。
+
+```sh
+cmake --build --preset release --target toneferry_portable
+./build/release/portable/bin/toneferry
+```
+
+该目录包含主程序、Worker、数据库维护工具、音源、桌面入口、图标和许可。目标 Linux 系统仍需匹配的共享库及可用音频会话。用户数据保留在用户目录，升级不会覆盖原有的音源停用决定或签名绑定。若已有测试签名配置，使用单独的 `XDG_DATA_HOME` 试运行。目录布局与平台边界见[部署说明](docs/14-版本发布与兼容性设计.md#桌面目录布局)。
 
 仅构建无 UI 宿主可用 `cmake -S . -B build/headless -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DTONEFERRY_BUILD_TESTS=OFF`，再运行 `cmake --build build/headless --target toneferry_core_test_host`。
 
@@ -102,7 +119,7 @@ cmake --build --preset fluent-desktop --target toneferry_desktop
 ./build/fluent-desktop/toneferry_desktop
 ```
 
-`debug`、`release` 与 `fluent-desktop` 使用同一个 Fluent-Qt 无边框播放器。标题栏按 Ctrl+K 搜索本地曲名，点击衣服图标切换主题。打开文件、关于和退出也可从设置页右上角的「…」菜单访问。未配置签名包时，可查看界面和切换主题，但不能播放；离屏测试使用测试签名，不能用于发布。
+`debug`、`release` 与 `fluent-desktop` 使用同一个 Fluent-Qt 无边框播放器。标题栏按 Ctrl+K 搜索本地曲名，点击衣服图标切换主题。打开文件、关于和退出也可从设置页右上角的「…」菜单访问。普通 Release 已默认部署本地音源。未配置音源的调试构建可查看界面和切换主题，但不能播放。测试签名仅供开发验证。
 
 安装后可用 `toneferry --open "第一首.flac" "第二首.flac"` 或文件管理器打开本地 FLAC。首曲起播后整批按顺序进入队列。同一数据目录再次启动会尝试通过用户会话总线转发，空参数激活原窗口。无总线时主窗口可继续使用，第二进程无法转发时退出。用 `toneferry --help` 查看参数。
 
