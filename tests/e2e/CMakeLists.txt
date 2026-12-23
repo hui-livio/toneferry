@@ -35,7 +35,12 @@ if(TARGET toneferry_desktop_local_playback_tests)
                 TIMEOUT 60 RESOURCE_LOCK desktop_install)
         endif()
         set(official_archive)
-        if(TONEFERRY_OFFICIAL_PROVIDER)
+        if(TARGET toneferry_deploy_provider)
+            add_test(NAME toneferry.desktop.build_tree_provider COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/build_tree_provider.py" "${PROJECT_BINARY_DIR}"
+                "${TONEFERRY_LOCAL_PROVIDER_ARCHIVE}" "${TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY}")
+        endif()
+        if(TONEFERRY_OFFICIAL_PROVIDER OR TONEFERRY_LOCAL_PROVIDER_ARCHIVE STREQUAL "${PROJECT_SOURCE_DIR}/plugins/local_file/local-provider.toneplugin")
             set(official_archive "${TONEFERRY_LOCAL_PROVIDER_ARCHIVE}")
         endif()
         add_test(NAME toneferry.local_media.distribution COMMAND "${Python3_EXECUTABLE}"
