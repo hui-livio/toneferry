@@ -146,6 +146,10 @@ public:
      * 回调不能依赖 UI 线程。 */
     using ArchiveLoader = std::function<core::domain::Result<std::vector<std::byte>>()>;
 
+    /** en: Independent discovery callback copied to a background thread. No live playback references.
+     * zh_CN: 复制到后台线程的独立枚举回调，不借用正在播放的对象。 */
+    using OutputDiscovery = std::function<core::audio::DeviceList()>;
+
     /** en: Takes the trusted worker path, pinned key, output and optional loader. When supplied, the loader is
      * the only archive source. Otherwise the session owns the fixed signed archive. An empty directory disables
      * persistence; otherwise the caller must hold its instance lock until shutdown.
@@ -154,7 +158,10 @@ public:
     LocalPlaybackSession(std::filesystem::path worker, std::vector<std::byte> archive,
                          std::optional<core::plugin::Ed25519PublicKey> key,
                          std::unique_ptr<core::audio::IAudioOutput> output, std::filesystem::path dataDirectory = {},
-                         ArchiveLoader archiveLoader = {});
+                         ArchiveLoader archiveLoader = {}, OutputDiscovery discover = {});
+    /** en: Copy on owner thread. Empty if the backend cannot pin a device.
+     * zh_CN: 在拥有者线程复制。后端不能固定设备时返回空回调。 */
+    [[nodiscard]] OutputDiscovery output_discovery() const;
     /** en: Releases the session if explicit shutdown was omitted.
  * zh_CN: 未显式关停时兜底释放会话。
  */
@@ -173,6 +180,19 @@ public:
      * 或归零，不打开媒体或启动输出。没有当前项则保持 Idle。
      */
     [[nodiscard]] core::application::Status start(core::audio::DeviceSelection selection = {});
+    /** en: Owner thread, includes failed fixed opens. A default start restores the stored preference.
+     * zh_CN: 拥有者线程查询，包含固定设备打开失败。默认启动时恢复持久化选择。 */
+    [[nodiscard]] bool fixed_output() const noexcept;
+    /** en: Owner thread, borrowed profile directory until destruction. Empty for transient sessions.
+     * zh_CN: 拥有者线程借用配置目录至析构，临时会话返回空路径。 */
+    [[nodiscard]] const std::filesystem::path& preferences_path() const noexcept;
+    /** en: Owner submits the next startup route, empty pair for default. On acceptance poll delivers
+     * one nonthrowing callback. Rejection is synchronous and leaves playback untouched.
+     * zh_CN: 拥有者提交下次启动路由，空值对表示跟随。受理后由轮询交付一次不抛异常的回调。
+     * 拒绝时同步返回，不干扰播放。 */
+    [[nodiscard]] core::application::Status save_output(std::string id, std::string name,
+                                                        std::function<void(core::application::Status)> completion);
+
     /** en: Borrow the startup output details on the owner thread; null if the session or output is closed.
      * A playback error can mean the last bound device has been lost. No I/O is performed here.
      * zh_CN: 在拥有者线程借用启动时的输出详情；会话或输出已关闭则为空。播放错误可能表示已失去原设备。
@@ -410,6 +430,7 @@ public:
 private:
     class Impl;
     std::unique_ptr<Impl> impl_;
+    OutputDiscovery       discover_;
 };
 
 } /* namespace tone_ferry::platform::arch */

@@ -231,6 +231,26 @@ public:
         return provider ? provider->shutdown(context) : app::Status{};
     }
 
+    app::Status resolve_output(audio::DeviceSelection& route) override
+    {
+        if (!database_ || route.mode_ != audio::DeviceRouteMode::FollowSystemDefault)
+            return {};
+        auto saved{database_->load_output_device()};
+        if (!saved)
+            return std::unexpected{std::move(saved.error())};
+        if (!saved->empty())
+            route = {audio::DeviceRouteMode::Fixed, std::move(*saved)};
+        fixedRoute_ = route.mode_ == audio::DeviceRouteMode::Fixed;
+        return {};
+    }
+
+    bool fixedRoute_{};
+
+    const std::filesystem::path& preferences_path() const noexcept
+    {
+        return dataDirectory_;
+    }
+
     app::Status open_storage() override
     {
         if (dataDirectory_.empty())

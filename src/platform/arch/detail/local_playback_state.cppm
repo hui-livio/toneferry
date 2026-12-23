@@ -43,6 +43,25 @@ public:
         return closing_ || stopError_ ? nullptr : root_.linked_device();
     }
 
+    bool fixed_output() const noexcept
+    {
+        return fixedOutput_;
+    }
+
+    const std::filesystem::path& preferences_path() const noexcept
+    {
+        return services_.preferences_path();
+    }
+
+    app::Status save_output(std::string id, std::string name, std::function<void(app::Status)> completion)
+    {
+        return post_appearance(
+            [this, id = std::move(id), name = std::move(name)](std::int64_t revision) {
+                return services_.database().set_output_device(id, name, revision);
+            },
+            std::move(completion));
+    }
+
     app::Status post_appearance(auto save, std::function<void(app::Status)> completion)
     {
         if (closing_ || !scale_ || !root_.accepts_commands())

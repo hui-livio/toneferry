@@ -21,7 +21,15 @@ class ICompositionServices
 public:
     virtual ~ICompositionServices()             = default;
     [[nodiscard]] virtual Status open_storage() = 0;
-    virtual void notify_closing() noexcept      = 0;
+
+    /** en: On Database after storage opens, resolve the startup route. Errors prevent audio admission.
+     * zh_CN: 存储打开后在 Database 域解析启动路由。失败时不开放音频准入。 */
+    [[nodiscard]] virtual Status resolve_output(audio::DeviceSelection&)
+    {
+        return {};
+    }
+
+    virtual void notify_closing() noexcept = 0;
     /** Runs on Plugin before ordinary work is admitted. */
     [[nodiscard]] virtual Status start_plugin_worker() = 0;
 

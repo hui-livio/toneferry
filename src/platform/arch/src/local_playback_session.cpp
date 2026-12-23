@@ -27,9 +27,9 @@ app::Status LocalPlaybackSession::Impl::start(audio::DeviceSelection selection)
 {
     const bool fixed{selection.mode_ == audio::DeviceRouteMode::Fixed};
     auto       started{root_.start({.sampleRate_ = 48000}, std::move(selection))};
+    fixedOutput_ = fixed || services_.fixedRoute_;
     if (!started)
         return started;
-    fixedOutput_ = fixed;
     if (auto queue{services_.take_startup_queue()})
     {
         commit_queue(std::move(*queue));
@@ -214,11 +214,18 @@ LocalPlaybackSnapshot LocalPlaybackSession::Impl::playback_view()
 LocalPlaybackSession::LocalPlaybackSession(std::filesystem::path worker, std::vector<std::byte> archive,
                                            std::optional<plugin::Ed25519PublicKey> key,
                                            std::unique_ptr<audio::IAudioOutput>    output,
-                                           std::filesystem::path dataDirectory, ArchiveLoader archiveLoader)
+                                           std::filesystem::path dataDirectory, ArchiveLoader archiveLoader,
+                                           OutputDiscovery discover)
     : impl_{std::make_unique<Impl>(std::make_unique<LocalServices>(std::move(worker), std::move(archive), key,
                                                                    std::move(dataDirectory), std::move(archiveLoader)),
-                                   std::move(output))}
+                                   std::move(output))},
+      discover_{std::move(discover)}
 {
+}
+
+LocalPlaybackSession::OutputDiscovery LocalPlaybackSession::output_discovery() const
+{
+    return discover_;
 }
 
 LocalPlaybackSession::~LocalPlaybackSession()
@@ -238,6 +245,22 @@ LocalPlaybackSession::~LocalPlaybackSession()
 app::Status LocalPlaybackSession::start(audio::DeviceSelection selection)
 {
     return impl_->start(std::move(selection));
+}
+
+bool LocalPlaybackSession::fixed_output() const noexcept
+{
+    return impl_->fixed_output();
+}
+
+const std::filesystem::path& LocalPlaybackSession::preferences_path() const noexcept
+{
+    return impl_->preferences_path();
+}
+
+app::Status LocalPlaybackSession::save_output(std::string id, std::string name,
+                                              std::function<void(app::Status)> completion)
+{
+    return impl_->save_output(std::move(id), std::move(name), std::move(completion));
 }
 
 const app::OpenAudioOutput* LocalPlaybackSession::opened_audio_output() const noexcept
