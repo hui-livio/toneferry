@@ -70,3 +70,6 @@ __pycache__/
 
 # CMake user presets
 CMakeUserPresets.json
+
+# Signing keys, encrypted backups and device transfers stay outside the repository.
+*.age
