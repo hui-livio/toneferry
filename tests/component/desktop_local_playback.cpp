@@ -8326,6 +8326,42 @@ TEST_CASE("desktop settings categories expose keyboard focus and accessible sele
     REQUIRE(shell.shutdown());
 }
 
+TEST_CASE("Closing Devices cancels discovery and joins before shutdown", "[desktop-settings][desktop-startup-ux]")
+{
+    const QTemporaryDir directory;
+    REQUIRE(directory.isValid());
+    const fixture::FixtureKey  key{1};
+    std::atomic_bool           entered{}, cancelled{};
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER,
+                                       signed_provider(key),
+                                       key.publicKey_,
+                                       std::make_unique<RecordingOutput>(),
+                                       directory.path().toStdString(),
+                                       {},
+                                       [&](std::stop_token stop) {
+                                           std::mutex                  mutex;
+                                           std::unique_lock            lock{mutex};
+                                           std::condition_variable_any gate;
+                                           entered = true;
+                                           gate.wait_for(lock, stop, 3s, [] { return false; });
+                                           cancelled = stop.stop_requested();
+                                           return audio::DeviceList{};
+                                       }};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* button{window->findChild<QPushButton*>(QStringLiteral("openOutputSettings"))};
+    REQUIRE(button);
+    button->click();
+    REQUIRE(wait_for([&] { return entered.load(); }));
+    const auto start{std::chrono::steady_clock::now()};
+    REQUIRE(shell.shutdown());
+    CHECK(cancelled.load());
+    CHECK(std::chrono::steady_clock::now() - start < 1500ms);
+}
+
 TEST_CASE("Invalid output preference requires an explicit keyboard reset before restart",
           "[desktop-settings][desktop-startup-ux]")
 {
@@ -8348,7 +8384,7 @@ TEST_CASE("Invalid output preference requires an explicit keyboard reset before 
         auto                       sink{std::make_unique<RecordingOutput>()};
         const auto&                output{*sink};
         arch::LocalPlaybackSession session{
-            TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(sink), path, {}, [] {
+            TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(sink), path, {}, [](std::stop_token) {
                 return audio::DeviceList{
                     {"mock-default", "Headphones"}
                 };
@@ -8394,13 +8430,18 @@ TEST_CASE("Output preference survives restart and requires explicit recovery", "
     const fixture::FixtureKey key{1};
     const bool                missing{GENERATE(false, true)};
     {
-        arch::LocalPlaybackSession session{
-            TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::make_unique<RecordingOutput>(), path, {}, [] {
-                return audio::DeviceList{
-                    {"default",      "Placeholder"},
-                    {"mock-default", " \t "       }
-                };
-            }};
+        arch::LocalPlaybackSession session{TONE_FERRY_WORKER,
+                                           signed_provider(key),
+                                           key.publicKey_,
+                                           std::make_unique<RecordingOutput>(),
+                                           path,
+                                           {},
+                                           [](std::stop_token) {
+                                               return audio::DeviceList{
+                                                   {"default",      "Placeholder"},
+                                                   {"mock-default", " \t "       }
+                                               };
+                                           }};
         desktop::PlaybackViewModel playback{session};
         desktop::LocalPlayback     shell{session, playback, TONE_FERRY_SAMPLE};
         REQUIRE(shell.start());

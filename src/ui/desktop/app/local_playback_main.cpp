@@ -231,7 +231,7 @@ try
         QDir{QApplication::applicationDirPath()}.filePath(QStringLiteral("toneferry_quickjs_startup_worker"))};
     arch::LocalPlaybackSession::OutputDiscovery discover;
 #ifdef TONE_FERRY_DESKTOP_PIPEWIRE
-    discover = [] { return arch::make_pipewire_audio_output()->enumerate_devices(); };
+    discover = arch::discover_pipewire_devices;
 #endif
     tone_ferry::platform::arch::LocalPlaybackSession session{QFile::encodeName(worker).constData(),
                                                              {},

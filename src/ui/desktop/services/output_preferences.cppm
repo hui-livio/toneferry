@@ -74,5 +74,8 @@ private:
     Snapshot                              current_;
     std::future<Snapshot>                 pending_;
     bool                                  rejected_{};
+    /* en: Destroy first to request cancellation and join before releasing the result.
+     * zh_CN: 最先析构，先请求取消并等待线程退出，再释放结果。 */
+    std::jthread discovery_;
 };
 } /* namespace tone_ferry::ui::desktop */

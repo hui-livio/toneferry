@@ -146,9 +146,9 @@ public:
      * 回调不能依赖 UI 线程。 */
     using ArchiveLoader = std::function<core::domain::Result<std::vector<std::byte>>()>;
 
-    /** en: Independent discovery callback copied to a background thread. No live playback references.
-     * zh_CN: 复制到后台线程的独立枚举回调，不借用正在播放的对象。 */
-    using OutputDiscovery = std::function<core::audio::DeviceList()>;
+    /** en: Independent background discovery. Do not borrow playback state. Wake waits on cancellation.
+     * zh_CN: 后台独立枚举，不借用播放状态。收到取消请求时唤醒等待。 */
+    using OutputDiscovery = std::function<core::audio::DeviceList(std::stop_token)>;
 
     /** en: Takes the trusted worker path, pinned key, output and optional loader. When supplied, the loader is
      * the only archive source. Otherwise the session owns the fixed signed archive. An empty directory disables

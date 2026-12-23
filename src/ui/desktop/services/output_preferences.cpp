@@ -15,13 +15,15 @@ void OutputPreferences::refresh()
         return;
     try
     {
-        pending_ = std::async(
-            std::launch::async, [path = session_.preferences_path(), discover = session_.output_discovery()] {
+        std::packaged_task<Snapshot(std::stop_token)> task{
+            [path = session_.preferences_path(), discover = session_.output_discovery()](std::stop_token stop) {
                 Snapshot result;
                 if (path.empty())
                     return result;
                 if (discover)
-                    result.devices_ = discover();
+                    result.devices_ = discover(stop);
+                if (stop.stop_requested())
+                    return result;
                 std::erase_if(result.devices_,
                               [](const auto& item) { return item.deviceId_.empty() || item.deviceId_ == "default"; });
 
@@ -49,7 +51,9 @@ void OutputPreferences::refresh()
                 }
                 result.failed_ = true;
                 return result;
-            });
+            }};
+        pending_   = task.get_future();
+        discovery_ = std::jthread{std::move(task)};
     }
     catch (...)
     {
