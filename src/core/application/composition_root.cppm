@@ -103,6 +103,9 @@ public:
      * running. Does not poll hardware or promise that the device remains connected.
      * zh_CN: 在拥有者线程借用启动成功时捕获的设备及格式。未运行时为空，不查询硬件，也不保证设备仍然连接。 */
     [[nodiscard]] const OpenAudioOutput* opened_audio_output() const noexcept;
+    /** en: Owner-thread snapshot of the unique linked sink. Null for closed or unconfirmed routes.
+     * zh_CN: 拥有者线程读取唯一已链接输出的快照。已关闭或未确认的路由返回空。 */
+    [[nodiscard]] std::shared_ptr<const audio::OutputDeviceView> linked_device() const noexcept;
 
     /**
      * @brief Executes an admitted command synchronously.

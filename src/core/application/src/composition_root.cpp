@@ -118,6 +118,11 @@ const OpenAudioOutput* CompositionRoot::opened_audio_output() const noexcept
     return accepts_commands() ? &openedAudio_ : nullptr;
 }
 
+std::shared_ptr<const audio::OutputDeviceView> CompositionRoot::linked_device() const noexcept
+{
+    return accepts_commands() ? output_->linked_device() : nullptr;
+}
+
 Status CompositionRoot::dispatch(const std::function<Status()>& command)
 {
     if (!accepts_commands())

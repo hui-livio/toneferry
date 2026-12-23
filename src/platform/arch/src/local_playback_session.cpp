@@ -245,6 +245,11 @@ const app::OpenAudioOutput* LocalPlaybackSession::opened_audio_output() const no
     return impl_->opened_audio_output();
 }
 
+std::shared_ptr<const audio::OutputDeviceView> LocalPlaybackSession::linked_device() const noexcept
+{
+    return impl_->linked_device();
+}
+
 app::Status LocalPlaybackSession::check_local_storage(std::move_only_function<void(app::Status) noexcept> completion)
 {
     return impl_->check_local_storage(std::move(completion));

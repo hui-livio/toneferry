@@ -152,6 +152,9 @@ TEST_CASE("Fixed PipeWire output stays lost until explicitly reopened", "[pw-rou
     CHECK(primary->isSystemDefault_);
     REQUIRE(output->open(fixed, format));
     CHECK_FALSE(output->opened_device_name().empty());
+    const auto linked{output->linked_device()};
+    REQUIRE(linked);
+    CHECK(linked->deviceId_ == fixed.deviceId_);
     REQUIRE(output->start());
     std::array<std::byte, 4096> silence{};
     const audio::PcmView        pcm{silence, silence.size() / format.bytes_per_frame()};
@@ -168,6 +171,8 @@ TEST_CASE("Fixed PipeWire output stays lost until explicitly reopened", "[pw-rou
         return !timing && timing.error().code_ == ErrorCode::AudioDeviceUnavailable;
     }));
     CHECK(output->submit_pcm(pcm).status_ == audio::WriteStatus::DeviceUnavailable);
+    CHECK_FALSE(output->linked_device());
+    CHECK(linked->deviceId_ == fixed.deviceId_);
     const auto missing{make_pipewire_audio_output()->open(fixed, format)};
     REQUIRE_FALSE(missing);
     CHECK(missing.error().code_ == ErrorCode::AudioDeviceUnavailable);

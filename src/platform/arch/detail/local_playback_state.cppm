@@ -38,6 +38,11 @@ public:
 
     app::Status set_appearance(domain::AppearancePreferences preferences, std::function<void(app::Status)> completion);
 
+    auto linked_device() const noexcept
+    {
+        return closing_ || stopError_ ? nullptr : root_.linked_device();
+    }
+
     app::Status post_appearance(auto save, std::function<void(app::Status)> completion)
     {
         if (closing_ || !scale_ || !root_.accepts_commands())

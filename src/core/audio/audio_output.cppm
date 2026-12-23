@@ -238,6 +238,15 @@ public:
      */
     [[nodiscard]] virtual OptionalDevice default_device() const = 0;
 
+    /** en: Read a published immutable link snapshot from any thread during the adapter lifetime.
+     * Null if unsupported, unavailable or ambiguous. Never query hardware or reopen a stream here.
+     * zh_CN: 适配器存活期间可跨线程读取已发布的不可变链接快照。不支持、不可用或有歧义时返回空。
+     * 此处不查询硬件，也不重开流。 */
+    [[nodiscard]] virtual std::shared_ptr<const OutputDeviceView> linked_device() const noexcept
+    {
+        return {};
+    }
+
     /** en: On the Audio domain, return the owned display name of the successfully opened device, not the
      * current system default. Empty means unavailable or not reported by the backend. No device is opened.
      * zh_CN: 在 Audio 域返回已成功打开设备的自有显示名称，而非系统当前默认设备。空串表示不可用或后端未报告。

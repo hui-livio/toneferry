@@ -61,6 +61,8 @@ template <typename Sample> void scale(std::span<std::byte> bytes, float gain) no
 
 /* en: All registry changes and link checks run under the playback loop lock.
    zh_CN: 注册表变化和链接核对都在播放循环锁保护下执行。 */
+using LinkedSink = std::atomic<std::shared_ptr<const audio::OutputDeviceView>>;
+
 class Graph
 {
     struct Sink
@@ -70,7 +72,7 @@ class Graph
     };
 
 public:
-    Graph(pw_thread_loop* loop, std::atomic_bool& lost) : loop_{loop}, lost_{lost}
+    Graph(pw_thread_loop* loop, std::atomic_bool& lost, LinkedSink& linked) : loop_{loop}, lost_{lost}, linked_{linked}
     {
         coreEvents_.version = PW_VERSION_CORE_EVENTS;
         coreEvents_.done    = [](void* data, std::uint32_t id, int seq) noexcept {
@@ -105,6 +107,7 @@ public:
                 graph.fail();
             graph.sinks_.erase(id);
             graph.links_.erase(id);
+            graph.publish();
         };
         metadataEvents_.version  = PW_VERSION_METADATA_EVENTS;
         metadataEvents_.property = [](void* data, std::uint32_t subject, const char* key, const char*,
@@ -184,6 +187,7 @@ public:
         if (source == PW_ID_ANY || !sync(deadline))
             return false;
         source_ = source;
+        publish();
         for (const auto& [id, link] : links_)
         {
             if (link.first != source)
@@ -197,6 +201,45 @@ public:
     }
 
 private:
+    void publish() noexcept
+    {
+        if (source_ == PW_ID_ANY)
+            return;
+        /* en: Migration can temporarily split channels across sinks. Publish only a single confirmed
+         * target and never infer the stream destination from the policy default.
+         * zh_CN: 迁移期间声道可能暂时分属多个设备。只发布唯一确认的目标，不从系统默认策略推断流向。 */
+        std::uint32_t target{PW_ID_ANY};
+        for (const auto& [id, link] : links_)
+        {
+            if (link.first != source_)
+                continue;
+            if (target != PW_ID_ANY && target != link.second)
+            {
+                linked_.store(nullptr);
+                return;
+            }
+            target = link.second;
+        }
+        auto sink{sinks_.find(target)};
+        if (sink == sinks_.end() || lost_.load())
+        {
+            linked_.store(nullptr);
+            return;
+        }
+        try
+        {
+            const auto& device{sink->second.device_};
+            if (auto previous{linked_.load()};
+                previous && previous->deviceId_ == device.deviceId_ && previous->displayName_ == device.displayName_)
+                return;
+            linked_.store(std::make_shared<const audio::OutputDeviceView>(device));
+        }
+        catch (...)
+        {
+            linked_.store(nullptr);
+        }
+    }
+
     void fail() noexcept
     {
         lost_.store(true);
@@ -230,6 +273,7 @@ private:
                     {name, *description ? description : name, false},
                     get(PW_KEY_OBJECT_SERIAL)
                 };
+            publish();
         }
         else if (type == PW_TYPE_INTERFACE_Metadata && !metadata_ &&
                  std::string_view{get(PW_KEY_METADATA_NAME)} == "default")
@@ -248,11 +292,14 @@ private:
             if (fixed_ != PW_ID_ANY && source == source_ && target != fixed_)
                 fail();
             links_[id] = {source, target};
+            if (source == source_)
+                publish();
         }
     }
 
     pw_thread_loop*                                                  loop_;
     std::atomic_bool&                                                lost_;
+    LinkedSink&                                                      linked_;
     pw_context*                                                      context_{};
     pw_core*                                                         core_{};
     pw_registry*                                                     registry_{};
@@ -302,7 +349,7 @@ public:
         snapshot.started_ = true;
         LoopGuard guard{snapshot.loop_.get()};
         timespec  deadline{};
-        auto&     graph{snapshot.graph_.emplace(snapshot.loop_.get(), snapshot.lost_)};
+        auto&     graph{snapshot.graph_.emplace(snapshot.loop_.get(), snapshot.lost_, snapshot.linked_)};
         if (pw_thread_loop_get_time(snapshot.loop_.get(), &deadline, 2'000'000'000) < 0 || !graph.discover(deadline))
             return {};
         return graph.devices();
@@ -314,6 +361,11 @@ public:
             if (device.isSystemDefault_)
                 return device;
         return {};
+    }
+
+    std::shared_ptr<const audio::OutputDeviceView> linked_device() const noexcept override
+    {
+        return lost_.load() ? nullptr : linked_.load();
     }
 
     std::string opened_device_name() const override
@@ -413,6 +465,7 @@ public:
         started_ = false;
         stream_.reset();
         graph_.reset();
+        linked_.store(nullptr);
         openedName_.clear();
         loop_.reset();
         buffer_.reset();
@@ -434,7 +487,7 @@ private:
     {
         LoopGuard guard{loop_.get()};
         timespec  deadline{};
-        auto&     graph{graph_.emplace(loop_.get(), lost_)};
+        auto&     graph{graph_.emplace(loop_.get(), lost_, linked_)};
         if (pw_thread_loop_get_time(loop_.get(), &deadline, 2'000'000'000) < 0 || !graph.discover(deadline))
             return false;
         auto* props{pw_properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Playback", PW_KEY_MEDIA_ROLE,
@@ -514,6 +567,7 @@ private:
             lost_.store(true);
     }
 
+    LinkedSink                                                         linked_;
     std::optional<Graph>                                               graph_;
     std::string                                                        openedName_;
     OutputState                                                        state_;

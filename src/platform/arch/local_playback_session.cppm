@@ -178,6 +178,9 @@ public:
      * zh_CN: 在拥有者线程借用启动时的输出详情；会话或输出已关闭则为空。播放错误可能表示已失去原设备。
      * 此调用不执行 I/O。 */
     [[nodiscard]] const core::application::OpenAudioOutput* opened_audio_output() const noexcept;
+    /** en: Owner-thread snapshot of the unique linked sink. Null for closed or unconfirmed routes.
+     * zh_CN: 拥有者线程读取唯一已链接输出的快照。已关闭或未确认的路由返回空。 */
+    [[nodiscard]] std::shared_ptr<const core::audio::OutputDeviceView> linked_device() const noexcept;
 
     /** en: Submit a read-only Database check from the owner thread. Admission includes a five-second deadline;
      * poll or shutdown delivers one non-throwing completion on the owner. Unavailable sessions reject synchronously.
