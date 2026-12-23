@@ -29,6 +29,31 @@ ctest --preset debug --output-on-failure
 
 日常开发默认使用 `clang++`。在 VS Code 选择 **Debug (Clang)**，完成上面的配置和构建后，clangd 使用 `build/debug` 中的编译数据库和模块文件。`--preset clangd` 也使用这个目录。已有 GCC 构建放在 `build/debug` 的工作区，先备份旧目录，再运行 Clang 预设。
 
+### 非 Arch Linux 桌面打包
+
+在目标发行版准备好完整桌面依赖后，从仓库根目录执行。非 Arch Linux 的原生完整桌面构建默认启用 CPack。Arch 继续使用 [makepkg 预演](scripts/package_arch_test.sh)，也可显式开启 CPack 验证归档。仅 Core 和演示壳不注册桌面打包目标。
+
+```sh
+cmake --preset release -DTONEFERRY_ENABLE_CPACK=ON
+cmake --build --preset release --target package
+ctest --test-dir build/release -R '^toneferry[.]desktop[.]cpack_archives$' --no-tests=error --output-on-failure
+```
+
+默认在 `build/release` 生成 `.tar.zst` 和 SHA-256 文件。归档中保留 `usr/bin/toneferry`、同目录 Worker、维护工具及 `usr/share` 资源，解压工具须保留符号链接和执行权限。运行库由目标系统提供。未配置[独立音源和公钥](plugins/local_file/README.md#桌面-alpha)时包名含 `no-provider`，不能播放。测试公钥对应 `test-only`，禁止发行。
+
+构建后可在构建目录选择其他格式。DEB 和 RPM 分别在对应发行版执行，按目标系统核对 Qt SVG 依赖名。配置时可用 `CPACK_DEBIAN_PACKAGE_DEPENDS` 或 `CPACK_RPM_PACKAGE_REQUIRES` 覆盖附加依赖。DEB 需要 dpkg、dpkg-shlibdeps 和实际维护人信息，RPM 需要 rpmbuild。
+
+```sh
+cd build/release
+cpack -G 'TGZ;ZIP'
+# Debian 系，在环境变量中提供真实维护人姓名和邮箱
+cpack -G DEB -D "CPACK_DEBIAN_PACKAGE_MAINTAINER=${DEB_MAINTAINER:?}"
+# RPM 系
+cpack -G RPM
+```
+
+归档回归核对 TZST、TGZ、ZIP 的摘要、文件内容、权限和链接目标。DEB、RPM 仍需在目标发行版验证依赖解析、安装和播放。Arch 上生成的二进制未做跨发行版兼容性验证。
+
 ### 持续集成
 
 [CI](.github/workflows/ci.yml) 在 PR、推送至 `main` 或 `master`、每周日 17:41 UTC 和手动触发时运行。同一 PR 的新提交会取消旧运行。所有运行都检查仓库已跟踪 Markdown 文件的本地行内链接、简单标题锚点和 [DB-15 文档 SQL](tests/architecture/test_queue_resume_schema.py)。本地先初始化子模块，再运行：
