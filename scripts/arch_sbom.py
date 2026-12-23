@@ -96,7 +96,8 @@ def generate(build, package, stage, report):
     installed = set(fields(stage / ".BUILDINFO")["installed"])
     app = component(info["pkgname"][0], info["pkgver"][0], info["license"], "application", sha256(package))
     roles = runtime_packages(report, set(info["depend"]))
-    link = shlex.split(command("ninja", "-C", build, "-t", "commands", "-s", "toneferry_desktop"))
+    target = (build / "toneferry_desktop").resolve(strict=True).relative_to(build.resolve())
+    link = shlex.split(command("ninja", "-C", build, "-t", "commands", "-s", target))
     if "/usr/lib/libFluentQt.a" not in link:
         raise ValueError("Expected the static FluentQt SDK")
     roles[command("pacman", "-Qqo", "/usr/lib/libFluentQt.a")].add("static")

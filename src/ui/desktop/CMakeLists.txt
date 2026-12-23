@@ -69,6 +69,13 @@ endif()
 
 if(TONEFERRY_BUILD_DESKTOP)
     if(TARGET toneferry_desktop_local_playback)
+        set(bundled_provider "${PROJECT_SOURCE_DIR}/plugins/local_file/local-provider.toneplugin")
+        if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT TONEFERRY_OFFICIAL_PROVIDER AND
+           ((NOT TONEFERRY_LOCAL_PROVIDER_ARCHIVE AND NOT TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY)
+            OR TONEFERRY_LOCAL_PROVIDER_ARCHIVE STREQUAL bundled_provider))
+            set(TONEFERRY_LOCAL_PROVIDER_ARCHIVE "${bundled_provider}" CACHE FILEPATH "Signed local provider" FORCE)
+            include(tone_ferry_official_provider)
+        endif()
         set(TONEFERRY_LOCAL_PROVIDER_ARCHIVE "" CACHE FILEPATH "Signed official local provider ZIP to install")
         set(TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY "" CACHE STRING "Pinned Ed25519 public key as 64 hexadecimal digits")
         if(TONEFERRY_LOCAL_PROVIDER_ARCHIVE OR TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY)
@@ -145,6 +152,17 @@ if(TONEFERRY_BUILD_DESKTOP)
                     "${TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY}" "${provider_stage}"
                 VERBATIM)
             add_dependencies(toneferry_desktop toneferry_local_provider)
+            if(CMAKE_BUILD_TYPE STREQUAL "Release" AND CMAKE_RUNTIME_OUTPUT_DIRECTORY STREQUAL PROJECT_BINARY_DIR
+               AND CMAKE_INSTALL_BINDIR STREQUAL "bin" AND CMAKE_INSTALL_DATADIR STREQUAL "share")
+                set_target_properties(toneferry_desktop PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin")
+                add_custom_target(toneferry_deploy_provider
+                    COMMAND "${CMAKE_COMMAND}" "-Dstage=${provider_stage}" "-Dprefix=${PROJECT_BINARY_DIR}"
+                        "-Dworker=$<TARGET_FILE:toneferry_quickjs_startup_worker>"
+                        -P "${PROJECT_SOURCE_DIR}/cmake/deploy_local_provider.cmake"
+                    VERBATIM)
+                add_dependencies(toneferry_deploy_provider toneferry_local_provider toneferry_quickjs_startup_worker)
+                add_dependencies(toneferry_desktop toneferry_deploy_provider)
+            endif()
             install(DIRECTORY "${provider_stage}/" DESTINATION "${provider_dir}" COMPONENT ToneFerryDesktop)
         endif()
     else()

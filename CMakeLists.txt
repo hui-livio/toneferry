@@ -60,6 +60,13 @@ endif()
 include(tone_ferry_desktop_assets)
 add_subdirectory(tools/core_test_host)
 add_subdirectory(tools/database_maintenance)
+if(TARGET toneferry_desktop_local_playback AND TARGET toneferry_desktop AND TARGET toneferry_database_maintenance)
+    add_custom_target(toneferry_portable
+        COMMAND "${CMAKE_COMMAND}" --install "${PROJECT_BINARY_DIR}" --config "$<CONFIG>"
+            --prefix "${PROJECT_BINARY_DIR}/portable" --component ToneFerryDesktop
+        DEPENDS toneferry_desktop toneferry_database_maintenance
+        VERBATIM)
+endif()
 include(tone_ferry_cpack)
 
 if(TONEFERRY_BUILD_TESTS)

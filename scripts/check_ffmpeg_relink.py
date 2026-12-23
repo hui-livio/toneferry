@@ -27,15 +27,17 @@ def digest(path):
 def link_command(build):
     """Use only the final link edge, preserving repeated archives and their order."""
     ninja = cache_entry(build, "CMAKE_MAKE_PROGRAM", "FILEPATH")
-    raw = subprocess.check_output([ninja, "-t", "commands", "-s", DESKTOP], cwd=build, text=True)
+    target = str((build / DESKTOP).resolve(strict=True).relative_to(build))
+    raw = subprocess.check_output([ninja, "-t", "commands", "-s", target], cwd=build, text=True)
     tokens = shlex.split(raw)
     if tokens[:2] != [":", "&&"] or tokens[-2:] != ["&&", ":"]:
         raise ValueError("Expected a single CMake Ninja link command")
     command = tokens[2:-2]
-    if (command.count("-o") != 1 or command[-1] == "-o" or command[command.index("-o") + 1] != DESKTOP
+    if (command.count("-o") != 1 or command[-1] == "-o" or command[command.index("-o") + 1] != target
             or any(arg in ("&&", ";", "||") or arg.startswith("@") for arg in command)):
         raise ValueError("Unsupported desktop link command")
 
+    command[command.index("-o") + 1] = DESKTOP
     # Run in a disposable directory. Only inputs are resolved against the build tree.
     for i, arg in enumerate(command):
         if arg.startswith("--dependency-file="):
@@ -52,7 +54,7 @@ def link_command(build):
 def install_relinked(build, work):
     """Apply Qt's actual install-time RUNPATH rewrite to the fresh executable only."""
     script = (build / "src/ui/desktop/cmake_install.cmake").read_text()
-    source = f'FILES "{build / DESKTOP}"'
+    source = f'FILES "{(build / DESKTOP).resolve(strict=True)}"'
     if script.count(source) != 1:
         raise ValueError("Expected one desktop install input")
     temporary = work / "install.cmake"
