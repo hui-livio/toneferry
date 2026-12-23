@@ -53,6 +53,7 @@ add_subdirectory(src)
 include(tone_ferry_desktop_assets)
 add_subdirectory(tools/core_test_host)
 add_subdirectory(tools/database_maintenance)
+include(tone_ferry_cpack)
 
 if(TONEFERRY_BUILD_TESTS)
     enable_testing()

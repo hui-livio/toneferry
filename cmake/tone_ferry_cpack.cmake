@@ -1,0 +1,48 @@
+# The smoke shell and Core-only builds have no desktop install tree.
+if(NOT PROJECT_IS_TOP_LEVEL OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux"
+   OR NOT TARGET toneferry_desktop OR NOT TARGET toneferry_desktop_local_playback)
+    return()
+endif()
+
+set(_cpack_default ON)
+if(EXISTS "/etc/arch-release" OR CMAKE_CROSSCOMPILING)
+    set(_cpack_default OFF)
+endif()
+option(TONEFERRY_ENABLE_CPACK "Package the Linux desktop with CPack" ${_cpack_default})
+unset(_cpack_default)
+if(NOT TONEFERRY_ENABLE_CPACK)
+    return()
+endif()
+
+set(CPACK_GENERATOR "TZST" CACHE STRING "Linux desktop CPack generators")
+set(CPACK_PACKAGE_NAME "toneferry")
+set(CPACK_PACKAGE_VENDOR "ToneFerry contributors")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "ToneFerry desktop music player")
+set(CPACK_RESOURCE_FILE_LICENSE "${PROJECT_SOURCE_DIR}/LICENSE")
+set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
+set(CPACK_INSTALL_CMAKE_PROJECTS "${PROJECT_BINARY_DIR};${PROJECT_NAME};ToneFerryDesktop;/")
+set(CPACK_VERBATIM_VARIABLES YES)
+
+# Keep incomplete and test-key packages distinguishable even outside the build directory.
+string(TOLOWER "${TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY}" _provider_pin)
+if(NOT TARGET toneferry_local_provider)
+    set(CPACK_PACKAGE_NAME "toneferry-no-provider")
+elseif(_provider_pin STREQUAL "197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61")
+    set(CPACK_PACKAGE_NAME "toneferry-test-only")
+endif()
+unset(_provider_pin)
+set(CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_NAME}-${PROJECT_VERSION}-${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}")
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+# Qt loads its SVG plugin at runtime, outside ELF dependency scanning.
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "libqt6svg6" CACHE STRING "Additional Debian runtime dependencies")
+set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
+set(CPACK_RPM_PACKAGE_LICENSE "Apache-2.0 AND MIT AND OFL-1.1 AND LGPL-2.1-or-later")
+set(CPACK_RPM_PACKAGE_REQUIRES "qt6-qtsvg" CACHE STRING "Additional RPM runtime dependencies")
+set(CPACK_RPM_FILE_NAME RPM-DEFAULT)
+set(CPACK_PROJECT_CONFIG_FILE "${CMAKE_CURRENT_LIST_DIR}/tone_ferry_cpack_generator.cmake")
+set(CPACK_PACKAGE_CHECKSUM SHA256)
+set(CPACK_SOURCE_IGNORE_FILES "/[.]git/;/build/;/_CPack_Packages/")
+# CPack switches to source-package variables after writing the binary config.
+block()
+    include(CPack)
+endblock()
