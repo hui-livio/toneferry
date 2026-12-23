@@ -242,11 +242,33 @@ TEST_CASE("S4-B6 signed distribution upgrade and rollback select only committed 
 
     SECTION("a backup still needs a version outside the current slot pair")
     {
-        fs::path backup;
+        const domain::OperationContext request{
+            .operationId_ = domain::OperationId{domain::Uuid::random_v4()},
+            .deadline_    = domain::SteadyTimePoint::clock::now() + std::chrono::seconds{10},
+            .cancellation_{},
+            .retryBudget_{},
+            .provider_ = domain::ProviderId{std::string{plugin::kOfficialLocalPluginId}}};
+        const auto&                owner{*request.provider_};
+        const domain::LocalAssetId original{domain::Uuid::random_v4()};
+        const domain::LocalAssetId later{domain::Uuid::random_v4()};
+        fs::path                   backup;
         {
             const auto db{data::DatabaseService::open(profile)};
             REQUIRE(db);
+            /* en: Two searchable assets straddle the snapshot so reopening the live database cannot pass.
+             * zh_CN: 在备份前后分别加入可搜索资产，避免误开当前库也能通过。 */
+            const auto add{[&](domain::LocalAssetId asset, std::string name, std::uint64_t revision) {
+                REQUIRE((*db)->stage_local_asset(asset, owner, {prefix / name, name, "1", "2", 100, 0}));
+                REQUIRE((*db)->change_local_asset(asset, owner, data::LocalAssetChange::Activate));
+                const data::LocalQueueItem item{domain::QueueItemId{domain::Uuid::random_v4()},
+                                                domain::TrackId{domain::Uuid::random_v4()}};
+                REQUIRE((*db)->insert_local_playback(item, asset, domain::SourceId{asset.value()}, owner, revision,
+                                                     request.deadline_));
+            }};
+            add(original, "snapshot-a.flac", 0);
             backup = (*db)->create_backup().value();
+            add(later, "snapshot-b.flac", 1);
+            REQUIRE((*db)->search_local_sources("snapshot", 10, request).value().items_.size() == 2);
         }
         REQUIRE(select(Upgrade));
         std::string raw{fixture::kSearchManifest};
@@ -278,6 +300,17 @@ TEST_CASE("S4-B6 signed distribution upgrade and rollback select only committed 
         fs::rename(profile / "toneferry.db", profile / "current.db");
         fs::rename(restored, profile / "toneferry.db");
         CHECK(startup().value() == a);
+        const auto db{data::DatabaseService::open(profile)};
+        REQUIRE(db);
+        const auto page{(*db)->search_local_sources("snapshot", 10, request)};
+        REQUIRE(page);
+        REQUIRE(page->items_.size() == 1);
+        CHECK(page->items_.front().stableId_ == original);
+        CHECK(page->items_.front().title_ == "snapshot-a.flac");
+        REQUIRE((*db)->load_active_local_asset(original, owner));
+        const auto missing{(*db)->load_active_local_asset(later, owner)};
+        REQUIRE_FALSE(missing);
+        CHECK(missing.error().code_ == domain::ErrorCode::NotFound);
         CHECK(fs::is_regular_file(versions / "1.1.0/provider.zip"));
         CHECK(fs::is_regular_file(versions / "1.1.1/provider.zip"));
     }
