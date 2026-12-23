@@ -55,6 +55,7 @@ jobs:
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $archive" | sha256sum --check
           tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
+          shellcheck scripts/package_arch{,_test}.sh tests/e2e/arch_{signature,test_package}.sh
           shellcheck .githooks/pre-commit scripts/enable_git_hooks.sh scripts/format.sh
           shellcheck --severity=warning scripts/ci_*.sh scripts/with_ci_audio.sh scripts/install_arch_deps.sh tests/architecture/test_ci_offline_sandbox.sh
 

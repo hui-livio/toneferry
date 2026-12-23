@@ -84,3 +84,4 @@ jobs:
             build/ci-offline/playback-libs.txt
             build/ci-offline/playback-libs.json
             build/ci-offline/runtime-libraries.txt
+            build/ci-offline/install-inventory.json

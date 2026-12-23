@@ -1,0 +1,10 @@
+# Evaluated once per generator, including generators selected with cpack -G.
+if(CPACK_GENERATOR STREQUAL "DEB")
+    if(NOT CPACK_DEBIAN_PACKAGE_MAINTAINER AND NOT CPACK_PACKAGE_CONTACT)
+        message(FATAL_ERROR "Supply -D 'CPACK_DEBIAN_PACKAGE_MAINTAINER=Name <email>' for DEB.")
+    endif()
+    find_program(_dpkg dpkg REQUIRED)
+    find_program(_shlibdeps dpkg-shlibdeps REQUIRED)
+elseif(CPACK_GENERATOR STREQUAL "RPM")
+    find_program(_rpmbuild rpmbuild REQUIRED)
+endif()

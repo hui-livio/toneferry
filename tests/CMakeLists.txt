@@ -42,6 +42,12 @@ if(Python3_Interpreter_FOUND)
                  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_dependency_reconfigure.py")
         set_tests_properties(toneferry.architecture.dependency_reconfigure PROPERTIES ENVIRONMENT "CXX=${CMAKE_CXX_COMPILER}")
     endif()
+    if(TONEFERRY_ENABLE_CPACK AND DEFINED CPACK_PACKAGE_FILE_NAME)
+        add_test(NAME toneferry.desktop.cpack_archives COMMAND "${Python3_EXECUTABLE}"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/e2e/cpack_archives.py" "${CMAKE_COMMAND}" "${CMAKE_CPACK_COMMAND}"
+                 "${PROJECT_BINARY_DIR}" "$<CONFIG>" "${CPACK_PACKAGE_FILE_NAME}")
+        set_tests_properties(toneferry.desktop.cpack_archives PROPERTIES TIMEOUT 120 RESOURCE_LOCK desktop_install)
+    endif()
     add_test(NAME toneferry.architecture.release_assets COMMAND "${Python3_EXECUTABLE}"
              "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_release_assets.py")
     add_test(NAME toneferry.architecture.module_layout COMMAND "${Python3_EXECUTABLE}"

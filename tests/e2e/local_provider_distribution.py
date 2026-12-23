@@ -15,7 +15,7 @@ def run(*args, status=0):
         raise RuntimeError(f"{args[0]} returned {result.returncode}: {result.stderr}")
 
 
-def verify(root, stage):
+def verify(root, stage, official=None):
     source = Path(__file__).resolve().parents[2] / "plugins/local_file"
     output = root / "bundle"
     command = (sys.executable, source / "package.py", "--test", "--output")
@@ -45,6 +45,19 @@ def verify(root, stage):
         raise ValueError("staged provider differs from the signed input")
     print(version, hashlib.sha256(original).hexdigest())
 
+    if official:
+        pin = (source.parents[1] / "keys/official-plugin.pub").read_text().strip()
+        run(stage, official, pin, root / "official")
+        for bundle, wrong_pin, label in [(official, key, "official-as-test"), (archive, pin, "test-as-official")]:
+            destination = root / label
+            run(stage, bundle, wrong_pin, destination, status=1)
+            if destination.exists():
+                raise ValueError("cross-signed provider was staged")
+        expected = (source / "manifest.json.in").read_bytes().replace(b"@SIGNER_KEY_ID@", b"toneferry.official")
+        with zipfile.ZipFile(official) as signed:
+            if signed.read("manifest.json") != expected or signed.read("index.js") != (source / "index.js").read_bytes():
+                raise ValueError("official package does not match the reviewed checkout")
+
     # Rebuild a well-formed ZIP so the integrity check sees a changed payload with a valid CRC.
     changed = root / "changed.toneplugin"
     files["index.js"] += b"\n"
@@ -60,4 +73,4 @@ def verify(root, stage):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
-        verify(Path(directory), sys.argv[1])
+        verify(Path(directory), *sys.argv[1:])

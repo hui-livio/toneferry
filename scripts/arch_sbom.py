@@ -1,0 +1,147 @@
+"""Emit CycloneDX for the audited Arch test package on its packaging host."""
+import argparse
+from collections import defaultdict
+import hashlib
+import json
+import os
+import re
+import shlex
+from pathlib import Path
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def command(*args):
+    return subprocess.check_output(args, text=True, env={**os.environ, "LC_ALL": "C"}).strip()
+
+
+def sha256(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def fields(path):
+    rows = defaultdict(list)
+    for line in path.read_text().splitlines():
+        if " = " in line:
+            key, value = line.split(" = ", 1)
+            rows[key].append(value)
+    return rows
+
+
+def component(name, version, licenses, kind="library", digest=None):
+    entry = {"type": kind, "name": name, "version": version, "bom-ref": name,
+             "licenses": [{"license": {"name": value}} for value in licenses]}
+    if digest:
+        entry["hashes"] = [{"alg": "SHA-256", "content": digest}]
+    return entry
+
+
+def runtime_packages(report, declared):
+    """Resolve observed sonames against Arch libraries and the declared Qt/PipeWire plugins."""
+    plugins = {}
+    for row in command("pacman", "-Ql", *sorted(declared)).splitlines():
+        owner, path = row.split(" ", 1)
+        if path.endswith(".so"):
+            plugins[Path(path).name] = owner
+    roles = defaultdict(set)
+    for name in declared:
+        roles[name].add("declared")
+    observed = set()
+    for row in report.read_text().splitlines():
+        label, names = row.split(": ", 1)
+        observed.add(label)
+        role = label.split()[1]
+        paths = []
+        for library in names.split():
+            base = Path(library).name
+            path = Path("/usr/lib") / base
+            if path.exists():
+                paths.append(path)
+            elif base in plugins:
+                roles[plugins[base]].add(role)
+            else:
+                raise ValueError(f"Unknown runtime library: {base}")
+        if paths:
+            for owner in command("pacman", "-Qqo", *paths).splitlines():
+                roles[owner].add(role)
+    required = {f"{program} {role}" for program in ("toneferry_desktop", "toneferry_quickjs_startup_worker",
+                                                  "toneferry-db") for role in ("direct", "transitive")}
+    if observed != required | {"toneferry_desktop playback"}:
+        raise ValueError("Incomplete runtime report")
+    missing = {name for name, uses in roles.items() if "direct" in uses and name not in declared}
+    if missing:
+        raise ValueError(f"Undeclared direct dependencies: {sorted(missing)}")
+    return roles
+
+
+def host_component(name, roles, installed):
+    info = {}
+    for line in command("pacman", "-Qi", name).splitlines():
+        if " : " in line and not line.startswith(" "):
+            key, value = line.split(" : ", 1)
+            info[key.strip()] = value
+    version = info["Version"]
+    if f"{name}-{version}-{info['Architecture']}" not in installed:
+        raise ValueError(f"Host package differs from .BUILDINFO: {name}")
+    entry = component(name, version, info["Licenses"].split())
+    entry["properties"] = [{"name": "toneferry:usage", "value": role} for role in sorted(roles)]
+    return entry
+
+
+def generate(build, package, stage, report):
+    info = fields(stage / ".PKGINFO")
+    installed = set(fields(stage / ".BUILDINFO")["installed"])
+    app = component(info["pkgname"][0], info["pkgver"][0], info["license"], "application", sha256(package))
+    roles = runtime_packages(report, set(info["depend"]))
+    link = shlex.split(command("ninja", "-C", build, "-t", "commands", "-s", "toneferry_desktop"))
+    if "/usr/lib/libFluentQt.a" not in link:
+        raise ValueError("Expected the static FluentQt SDK")
+    roles[command("pacman", "-Qqo", "/usr/lib/libFluentQt.a")].add("static")
+    entries = [host_component(name, roles[name], installed) for name in sorted(roles)]
+
+    notices = stage / "usr/share/licenses/toneferry"
+    attribution = (notices / "FluentQt/THIRD_PARTY_NOTICES.md").read_text()
+    for name, license_name in (("Inter", "OFL-1.1"), ("Fluent UI System Icons", "MIT")):
+        match = re.search(re.escape(name) + r" (\d+(?:\.\d+)+)", attribution)
+        if not match:
+            raise ValueError(f"Missing bundled font version: {name}")
+        entries.append(component(name, match[1], [license_name], "file"))
+
+    commands = (build / "compile_commands.json").read_text()
+    for name in ("iguana", "ormpp"):
+        folder = ROOT / "third_party" / name
+        if str(folder) not in commands or command("git", "-C", folder, "status", "--porcelain"):
+            raise ValueError(f"Expected clean bundled headers for {name}")
+        entries.append(component(name, command("git", "-C", folder, "rev-parse", "HEAD"), ["Apache-2.0"]))
+
+    codec = (notices / "ffmpeg/local-build.txt").read_text().splitlines()
+    ffmpeg = component("FFmpeg", codec[0].split()[1], ["LGPL-2.1-or-later"])
+    ffmpeg["properties"] = [{"name": "toneferry:sha256:" + line.split()[1], "value": line.split()[0]}
+                            for line in [codec[1], *codec[3:]]]
+    entries.append(ffmpeg)
+    provider = stage / "usr/share/toneferry/plugins/local-file/distributed"
+    entries.append(component("toneferry.local-file", os.readlink(provider), ["Apache-2.0"],
+                             digest=sha256(provider / "local-provider.zip")))
+    fonts = ["Inter", "Fluent UI System Icons"]
+    refs = [item["bom-ref"] for item in entries if item["name"] not in fonts]
+    return {"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
+            "metadata": {"component": app}, "components": entries,
+            "dependencies": [{"ref": app["bom-ref"], "dependsOn": refs},
+                             {"ref": "fluent-qt", "dependsOn": fonts}]}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("build", "package", "stage", "report"):
+        parser.add_argument("--" + name, required=True, type=Path)
+    try:
+        print(json.dumps(generate(**vars(parser.parse_args())), indent=2, sort_keys=True))
+    except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError) as error:
+        sys.exit(f"Arch SBOM failed: {error}")
+
+
+if __name__ == "__main__":
+    main()

@@ -23,6 +23,45 @@ class AssetTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.temp = Path(temp.name)
 
+    def test_install_inventory_binds_binaries_links_and_signer(self):
+        binary = self.temp / "usr/bin"
+        binary.mkdir(parents=True)
+        for name in ("toneferry_desktop", "toneferry-db", "toneferry_quickjs_startup_worker"):
+            path = binary / name
+            path.write_bytes(b"fixture")
+            path.chmod(0o755)
+        launcher = binary / "toneferry"
+        launcher.symlink_to("toneferry_desktop")
+        entry = self.temp / f"usr/share/applications/{audit.APP_ID}.desktop"
+        entry.parent.mkdir(parents=True)
+        entry.write_text("fixture")
+        selector = self.temp / "usr/share/toneferry/plugins/local-file/distributed"
+        selector.parent.mkdir(parents=True)
+        selector.symlink_to("1.1.0")
+        (selector.parent / "1.1.0").mkdir()
+        (selector / "local-provider.zip").write_bytes(b"zip")
+
+        def inventory():
+            return audit.install_inventory(self.temp, "11" * 32, True)
+
+        report = inventory()
+        self.assertEqual(report, inventory())
+        self.assertTrue(report["test_signer"])
+        self.assertEqual(report["signer_sha256"], hashlib.sha256(b"\x11" * 32).hexdigest())
+        self.assertEqual(report["files"]["usr/bin/toneferry"], {"target": "toneferry_desktop"})
+        self.assertEqual(report["provider_version"], "1.1.0")
+        worker = binary / "toneferry_quickjs_startup_worker"
+        worker.write_bytes(b"replacement")
+        self.assertNotEqual(report, inventory())
+        worker.chmod(0o644)
+        with self.assertRaisesRegex(ValueError, "executable"):
+            inventory()
+        worker.chmod(0o755)
+        launcher.unlink()
+        launcher.symlink_to("toneferry-db")
+        with self.assertRaisesRegex(ValueError, "link"):
+            inventory()
+
     def test_repository_inventory(self):
         audit.check_sources(ROOT)
 

@@ -53,6 +53,18 @@
       }
     },
     {
+      "name": "official-release",
+      "displayName": "Release with the pinned official local provider",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/build/official-release",
+      "cacheVariables": {
+        "TONEFERRY_OFFICIAL_PROVIDER": "ON",
+        "TONEFERRY_DESKTOP_PIPEWIRE": "ON",
+        "TONEFERRY_REQUIRE_OFFLINE_ACCEPTANCE": "ON",
+        "TONEFERRY_LOCAL_PROVIDER_ARCHIVE": "${sourceDir}/build/provider-official/local-provider.toneplugin"
+      }
+    },
+    {
       "name": "gcc-rel",
       "displayName": "Release (GCC compatibility)",
       "inherits": "gcc-debug",
@@ -131,6 +143,10 @@
       "configurePreset": "release"
     },
     {
+      "name": "official-release",
+      "configurePreset": "official-release"
+    },
+    {
       "name": "gcc-rel",
       "configurePreset": "gcc-rel"
     },
@@ -192,6 +208,10 @@
       "output": {
         "outputOnFailure": true
       }
+    },
+    {
+      "name": "official-release",
+      "configurePreset": "official-release"
     },
     {
       "name": "gcc-rel",
