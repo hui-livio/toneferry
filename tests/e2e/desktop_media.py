@@ -153,6 +153,9 @@ def exercise(launcher, sample, root):
                     title, item = (first.name, first_id) if switches % 2 else (second.name, second_id)
                     wait_for(primary, lambda: current(title) == item, "stable queue identity")
                     expect("PlaybackStatus", 'string "Playing"')
+                    # Opening publishes Playing before the first clock. Exercise rapid
+                    # pause/resume only after this item has actually advanced.
+                    wait_for(primary, lambda: int(get("Position").split()[-1]) > 0, "new track progress")
                     if switches % 4 == 0:
                         play("Pause")
                         expect("PlaybackStatus", 'string "Paused"')
