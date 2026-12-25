@@ -2457,6 +2457,31 @@ TEST_CASE("B3 official search dispatch requires a signed capability and an exact
         return runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, fixture::archive_bytes(files),
                                                     key.publicKey_, operation());
     }};
+    SECTION("only the signed API profile admits search through the registry")
+    {
+        const bool legacy{GENERATE(true, false)};
+        auto       session{start(legacy)};
+        REQUIRE(session);
+        fixture::plugin::ProviderRegistry<runtime::LocalProviderSession> registry;
+        REQUIRE(registry.activate(std::move(*session)));
+        const auto selected{registry.select(context, fixture::plugin::ProviderCapability::Search)};
+        if (legacy)
+        {
+            REQUIRE_FALSE(selected);
+            CHECK(selected.error().code_ == domain::ErrorCode::Unsupported);
+            CHECK(calls == 0);
+        }
+        else
+        {
+            REQUIRE(selected);
+            REQUIRE((*selected)->search(context, loader));
+            CHECK(calls == 1);
+        }
+        REQUIRE(registry.select(context, fixture::plugin::ProviderCapability::Playback));
+        auto removed{registry.remove(*context.provider_)};
+        REQUIRE(removed);
+        REQUIRE(removed->shutdown(operation()));
+    }
     SECTION("legacy package keeps its session but cannot query")
     {
         auto session{start(true)};

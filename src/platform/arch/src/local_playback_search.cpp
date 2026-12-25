@@ -62,19 +62,20 @@ app::Status LocalPlaybackSession::Impl::search_local(std::string query, bool app
 
     auto reply{std::make_shared<Reply>()};
     auto context{operation(domain::SteadyTimePoint::clock::now() + 5s)};
-    context.provider_ = domain::ProviderId{std::string{plugin::kOfficialLocalPluginId}};
+    context.provider_ = services_.local_provider_id();
     auto stale{failure(domain::ErrorCode::Cancelled, "search.cancelled", context.operationId_).error()};
     auto posted{root_.post(
         app::WorkerDomain::Plugin, context,
         [this, reply, query, after = nextSearch_](const domain::OperationContext& request,
                                                   std::stop_token                 stop) -> app::Status {
             const std::stop_callback cancel{stop, [&request] { request.cancellation_.cancel(); }};
-            if (auto ready{services_.ensure_provider(request)}; !ready)
-                return ready;
+            auto selectedProvider{services_.provider_for(request, plugin::ProviderCapability::Search)};
+            if (!selectedProvider)
+                return std::unexpected{std::move(selectedProvider.error())};
             /* en: The JS call authorizes one host-bound page. The query, cursor and rows never cross IPC.
              * zh_CN: JS 调用仅触发宿主绑定的一页读取，关键词、游标与结果均不跨进程。 */
             auto loaded{
-                services_.provider().search(request, [&](const domain::OperationContext& scoped) -> app::Status {
+                (*selectedProvider)->search(request, [&](const domain::OperationContext& scoped) -> app::Status {
                     const auto post{[this](const domain::OperationContext& current, app::DomainWork work,
                                            app::DomainCompletion done) {
                         return root_.post_database_reply(current, std::move(work), std::move(done));
@@ -97,7 +98,7 @@ app::Status LocalPlaybackSession::Impl::search_local(std::string query, bool app
                     reply->received_   = true;
                     return {};
                 })};
-            if (!loaded && !services_.provider().channel_open())
+            if (!loaded && !(*selectedProvider)->channel_open())
                 services_.discard_failed_provider(loaded.error().code_);
             if (loaded && !reply->received_)
                 return failure(domain::ErrorCode::InvalidState, "search.missingReceipt");
@@ -139,13 +140,14 @@ app::Status LocalPlaybackSession::Impl::play_search_result(std::string_view key)
         return failure(domain::ErrorCode::NotFound, "local_playback.saved_source_unavailable");
     const auto asset{found->second};
     auto       context{operation(domain::SteadyTimePoint::clock::now() + 5s)};
-    context.provider_ = domain::ProviderId{std::string{plugin::kOfficialLocalPluginId}};
+    context.provider_ = services_.local_provider_id();
     auto posted{root_.post(
         app::WorkerDomain::Plugin, context,
         [this, asset](const domain::OperationContext& request, std::stop_token stop) -> app::Status {
             const std::stop_callback cancel{stop, [&request] { request.cancellation_.cancel(); }};
-            if (auto ready{services_.ensure_provider(request)}; !ready)
-                return ready;
+            auto selectedProvider{services_.provider_for(request, plugin::ProviderCapability::Playback)};
+            if (!selectedProvider)
+                return std::unexpected{std::move(selectedProvider.error())};
             /* en: A result key identifies a source only. Check the grant and file identity before editing
              * the queue. Playback reissues its own reference and resolves on the original provider.
              * zh_CN: 结果键只定位来源。编辑队列前复验授权和文件身份。起播时重新签发引用并由原音源解析。 */
@@ -165,7 +167,7 @@ app::Status LocalPlaybackSession::Impl::play_search_result(std::string_view key)
             try
             {
                 auto request{operation(domain::SteadyTimePoint::clock::now() + 5s)};
-                request.provider_ = domain::ProviderId{std::string{plugin::kOfficialLocalPluginId}};
+                request.provider_ = services_.local_provider_id();
                 const domain::QueueItemId item{domain::Uuid::random_v4()};
                 auto                      inserted{write_queue(
                     request,

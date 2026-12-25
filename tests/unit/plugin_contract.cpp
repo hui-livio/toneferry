@@ -383,6 +383,81 @@ domain::OperationContext host_context(domain::SteadyTimePoint deadline = domain:
     };
 }
 
+TEST_CASE("provider registry routes only to the requested active capability", "[plugin][provider-registry]")
+{
+    struct Probe
+    {
+        domain::ProviderId              id_;
+        std::vector<ProviderCapability> capabilities_;
+        unsigned                        calls_{};
+
+        const domain::ProviderId& provider_id() const noexcept
+        {
+            return id_;
+        }
+
+        std::span<const ProviderCapability> capabilities() const noexcept
+        {
+            return capabilities_;
+        }
+    };
+
+    auto                     context{host_context()};
+    const auto               local{*context.provider_};
+    const domain::ProviderId remote{"fixture.anonymous"};
+    auto                     first{std::make_unique<Probe>(local, std::vector{ProviderCapability::Playback})};
+    auto second{std::make_unique<Probe>(remote, std::vector{ProviderCapability::Search, ProviderCapability::Playback})};
+    plugin::ProviderRegistry<Probe> registry;
+    SECTION("local registered first")
+    {
+    }
+    SECTION("remote registered first")
+    {
+        std::swap(first, second);
+    }
+    REQUIRE(registry.activate(std::move(first)));
+    REQUIRE(registry.activate(std::move(second)));
+    const auto dispatch{[&](ProviderCapability capability) {
+        return registry.select(context, capability).transform([](Probe* session) {
+            ++session->calls_;
+            return session->provider_id();
+        });
+    }};
+    const auto duplicate{registry.activate(std::make_unique<Probe>(local, std::vector{ProviderCapability::Search}))};
+    REQUIRE_FALSE(duplicate);
+    CHECK(duplicate.error().code_ == domain::ErrorCode::Conflict);
+    const auto unsupported{dispatch(ProviderCapability::Search)};
+    REQUIRE_FALSE(unsupported);
+    CHECK(unsupported.error().code_ == domain::ErrorCode::Unsupported);
+    CHECK(unsupported.error().provider_ == local);
+    CHECK(unsupported.error().operation_ == context.operationId_);
+    REQUIRE(dispatch(ProviderCapability::Playback) == local);
+    context.provider_ = remote;
+    REQUIRE(dispatch(ProviderCapability::Search) == remote);
+    REQUIRE(dispatch(ProviderCapability::Playback) == remote);
+
+    auto retired{registry.remove(remote)};
+    REQUIRE(retired);
+    CHECK(retired->calls_ == 2);
+    CHECK_FALSE(registry.remove(remote));
+    const auto unavailable{dispatch(ProviderCapability::Playback)};
+    REQUIRE_FALSE(unavailable);
+    CHECK(unavailable.error().code_ == domain::ErrorCode::ProviderUnavailable);
+    context.provider_.reset();
+    const auto missing{dispatch(ProviderCapability::Playback)};
+    REQUIRE_FALSE(missing);
+    CHECK(missing.error().code_ == domain::ErrorCode::InvalidArgument);
+    context.provider_ = local;
+    REQUIRE(dispatch(ProviderCapability::Playback) == local);
+    context.cancellation_.cancel();
+    const auto cancelled{dispatch(ProviderCapability::Playback)};
+    REQUIRE_FALSE(cancelled);
+    CHECK(cancelled.error().code_ == domain::ErrorCode::Cancelled);
+    auto remaining{registry.remove(local)};
+    REQUIRE(remaining);
+    CHECK(remaining->calls_ == 2);
+}
+
 TEST_CASE("LocalMediaHost routes each validated reference to its own asset", "[plugin][local-media]")
 {
     HostProbe  host;

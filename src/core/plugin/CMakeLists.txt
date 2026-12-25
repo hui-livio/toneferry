@@ -16,7 +16,7 @@ add_library(toneferry_core_plugin STATIC
 )
 target_sources(toneferry_core_plugin
     PUBLIC FILE_SET CXX_MODULES FILES plugin.cppm local_media_host.cppm provider_manifest.cppm
-        official_plugin_package.cppm official_plugin_load.cppm
+        official_plugin_package.cppm official_plugin_load.cppm provider_registry.cppm
     PRIVATE FILE_SET internal_modules TYPE CXX_MODULES FILES
         detail/bundle_path.cppm detail/manifest_json_reader.cppm detail/zip_directory.cppm)
 add_library(toneferry::core_plugin ALIAS toneferry_core_plugin)

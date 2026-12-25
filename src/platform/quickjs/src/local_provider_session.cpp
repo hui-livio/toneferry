@@ -66,13 +66,13 @@ detail::MediaTicket make_media_ticket()
     return ticket;
 }
 
-domain::Result<void> check_media_call(const domain::OperationContext& context)
+domain::Result<void> check_media_call(const domain::OperationContext& context, const domain::ProviderId& id)
 {
     if (auto status{plugin::validate_local_media_context(context, Clock::now())}; !status)
     {
         return status;
     }
-    if (context.provider_->value() != plugin::kOfficialLocalPluginId)
+    if (*context.provider_ != id)
     {
         return std::unexpected(domain::ServiceError{.code_        = domain::ErrorCode::Forbidden,
                                                     .messageKey_  = "plugin.runtime_provider_scope_mismatch",
@@ -87,9 +87,16 @@ domain::Result<void> check_media_call(const domain::OperationContext& context)
 
 struct LocalProviderSession::State
 {
-    detail::WorkerSession                 worker_;
-    ProviderLogger                        logger_;
-    std::optional<detail::SessionStorage> storage_;
+    explicit State(plugin::ProviderManifest manifest)
+        : id_{std::move(manifest.id_)}, capabilities_{std::move(manifest.capabilities_)}
+    {
+    }
+
+    domain::ProviderId                      id_;
+    std::vector<plugin::ProviderCapability> capabilities_;
+    detail::WorkerSession                   worker_;
+    ProviderLogger                          logger_;
+    std::optional<detail::SessionStorage>   storage_;
 
     [[nodiscard]] domain::Result<void>
     read_page(detail::SessionCommand command, const domain::OperationContext& operation,
@@ -107,7 +114,7 @@ domain::Result<void> LocalProviderSession::State::call(detail::SessionCommand co
     {
         return status;
     }
-    if (auto status{check_media_call(wait.operation_)}; !status)
+    if (auto status{check_media_call(wait.operation_, id_)}; !status)
     {
         return status;
     }
@@ -284,7 +291,18 @@ bool LocalProviderSession::channel_open() const noexcept
     return state_->worker_.channel_open();
 }
 
-LocalProviderSession::LocalProviderSession() : state_{std::make_unique<State>()}
+const domain::ProviderId& LocalProviderSession::provider_id() const noexcept
+{
+    return state_->id_;
+}
+
+std::span<const plugin::ProviderCapability> LocalProviderSession::capabilities() const noexcept
+{
+    return state_->capabilities_;
+}
+
+LocalProviderSession::LocalProviderSession(plugin::ProviderManifest manifest)
+    : state_{std::make_unique<State>(std::move(manifest))}
 {
 }
 
@@ -299,13 +317,21 @@ LocalProviderSession::start(const std::filesystem::path& trustedWorker, std::spa
     const WorkerWait wait{.operation_   = operation,
                           .deadline_    = std::min(operation.deadline_, Clock::now() + kLifecycleLimit),
                           .deadlineKey_ = "plugin.runtime_startup_deadline"};
-    std::unique_ptr<LocalProviderSession> session{new LocalProviderSession};
+    /* en: Derive routing and storage from the same pinned package. Only expose the session after
+       the worker independently verifies the package and checks the declared methods.
+       zh_CN: 路由与存储授权取自同一固定公钥验签包。Worker 独立验签并检查声明的方法后才交付会话。 */
+    if (auto active{wait.check()}; !active)
+        return std::unexpected{std::move(active.error())};
+    auto verified{plugin::verify_official_local_plugin(archive, officialKey)};
+    if (!verified)
+        return std::unexpected{std::move(verified.error())};
+    auto plan{plugin::prepare_official_local_plugin(std::move(*verified), plugin::kOfficialLocalQuickJsVersion)};
+    if (!plan)
+        return std::unexpected{std::move(plan.error())};
+    std::unique_ptr<LocalProviderSession> session{new LocalProviderSession{plan->manifest()}};
     auto&                                 state{*session->state_};
     state.logger_.sink_ = std::move(logger);
-    auto binding{detail::bind_storage(archive, officialKey, wait, std::move(storage), std::move(writer))};
-    if (!binding)
-        return std::unexpected{std::move(binding.error())};
-    state.storage_ = std::move(*binding);
+    state.storage_      = detail::bind_storage(*plan, std::move(storage), std::move(writer));
     auto info{state.worker_.start(trustedWorker, archive, officialKey, wait)};
     if (!info)
         return std::unexpected{std::move(info.error())};

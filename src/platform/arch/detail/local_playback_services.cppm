@@ -176,7 +176,7 @@ public:
     {
         callsEnabled_ = !starts_disabled();
         return starts_disabled() ? app::Status{}
-                                 : ensure_provider(operation(domain::SteadyTimePoint::clock::now() + 5s));
+                                 : create_provider(operation(domain::SteadyTimePoint::clock::now() + 5s), false);
     }
 
     void set_disable_pending(bool pending) noexcept
@@ -190,14 +190,26 @@ public:
             callsEnabled_ = false;
     }
 
-    app::Status ensure_provider(const domain::OperationContext& context)
+    [[nodiscard]] const domain::ProviderId& local_provider_id() const noexcept
+    {
+        return localProvider_;
+    }
+
+    [[nodiscard]] domain::Result<quickjs::LocalProviderSession*> provider_for(const domain::OperationContext& context,
+                                                                              plugin::ProviderCapability capability)
     {
         /* en: A previously queued lyrics, queue or playback task must not recreate a disabled Worker.
          * Only an explicit enable can reopen admission after a successful verification and commit.
          * zh_CN: 已排队的歌词、队列或播放任务不能重建停用的 Worker。仅显式启用并验签、提交成功后才重新准入。 */
         if (!callsEnabled_)
-            return failure(domain::ErrorCode::ProviderUnavailable, "local_playback.provider_unavailable");
-        return provider_ ? app::Status{} : create_provider(context, false);
+            return std::unexpected{
+                failure(domain::ErrorCode::ProviderUnavailable, "local_playback.provider_unavailable").error()};
+        if (context.provider_ == localProvider_ && !providers_.contains(localProvider_))
+        {
+            if (auto ready{create_provider(context, false)}; !ready)
+                return std::unexpected{std::move(ready.error())};
+        }
+        return providers_.select(context, capability);
     }
 
     app::Status change_provider(bool enabled, const domain::OperationContext& context)
@@ -227,7 +239,7 @@ public:
     app::Status dispose_provider(const domain::OperationContext& context)
     {
         lyricsCache_.clear();
-        const auto provider{std::move(provider_)};
+        const auto provider{providers_.remove(localProvider_)};
         return provider ? provider->shutdown(context) : app::Status{};
     }
 
@@ -428,18 +440,13 @@ public:
         if (error != domain::ErrorCode::Unsupported)
         {
             lyricsCache_.clear();
-            provider_.reset();
+            static_cast<void>(providers_.remove(localProvider_));
         }
     }
 
     LocalLyricsCache& lyrics_cache() noexcept
     {
         return lyricsCache_;
-    }
-
-    quickjs::LocalProviderSession& provider() noexcept
-    {
-        return *provider_;
     }
 
 private:
@@ -472,6 +479,8 @@ private:
             quickjs::LocalProviderSession::start(worker_, archive, key_, context, {}, storageReader_, storageWriter_)};
         if (!session)
             return std::unexpected(std::move(session.error()));
+        if (providers_.contains((*session)->provider_id()))
+            return failure(domain::ErrorCode::Conflict, "plugin.provider_already_active");
         if (explicitEnable)
         {
             /* en: Until the write is acknowledged the verified Worker belongs only to this scope.
@@ -481,10 +490,11 @@ private:
             if (saveActivation_)
                 if (auto saved{saveActivation_(true, context)}; !saved)
                     return saved;
-            callsEnabled_ = true;
         }
-        provider_ = std::move(*session);
-        return {};
+        auto registered{providers_.activate(std::move(*session))};
+        if (registered && explicitEnable)
+            callsEnabled_ = true;
+        return registered;
     }
 
     void clear_final_playback() noexcept
@@ -512,16 +522,17 @@ private:
     std::optional<core::data::FontScaleSnapshot>                                                   startupScale_;
     std::optional<data::LocalQueueSnapshot>                                                        startupQueue_{};
     app::PlaybackCheckpoint                                                                        finalPlayback_{};
-    std::optional<domain::AggregateRevision>       finalQueueRevision_{};
-    std::optional<domain::OperationId>             finalWrite_{};
-    std::vector<LocalPlayStart>                    pendingHistory_;
-    std::filesystem::path                          worker_;
-    std::vector<std::byte>                         archive_;
-    std::optional<plugin::Ed25519PublicKey>        key_;
-    std::unique_ptr<quickjs::LocalProviderSession> provider_;
-    LocalLyricsCache                               lyricsCache_;
-    const domain::PluginId                         localPlugin_{std::string{plugin::kOfficialLocalPluginId}};
-    std::optional<data::PluginActivation>          startupActivation_;
+    std::optional<domain::AggregateRevision>                finalQueueRevision_{};
+    std::optional<domain::OperationId>                      finalWrite_{};
+    std::vector<LocalPlayStart>                             pendingHistory_;
+    std::filesystem::path                                   worker_;
+    std::vector<std::byte>                                  archive_;
+    std::optional<plugin::Ed25519PublicKey>                 key_;
+    plugin::ProviderRegistry<quickjs::LocalProviderSession> providers_;
+    const domain::ProviderId                                localProvider_{std::string{plugin::kOfficialLocalPluginId}};
+    LocalLyricsCache                                        lyricsCache_;
+    const domain::PluginId                                  localPlugin_{localProvider_.value()};
+    std::optional<data::PluginActivation>                   startupActivation_;
     std::function<app::Status(bool, const domain::OperationContext&)> saveActivation_;
     LocalPlaybackSession::ArchiveLoader                               archiveLoader_;
     std::atomic<bool>                                                 callsEnabled_{};

@@ -301,7 +301,7 @@ void LocalPlaybackSession::Impl::save_new_item(const std::shared_ptr<Track>& tra
     try
     {
         auto context{operation(domain::SteadyTimePoint::clock::now() + 5s, track->attempt_.cancellation_.child())};
-        context.provider_ = domain::ProviderId{std::string{plugin::kOfficialLocalPluginId}};
+        context.provider_ = services_.local_provider_id();
         const auto reply{std::make_shared<std::optional<data::LocalQueueSnapshot>>()};
         auto       queued{root_.post(
             app::WorkerDomain::Database, context,
@@ -451,8 +451,7 @@ app::Status LocalPlaybackSession::Impl::submit(std::shared_ptr<Track>           
                                            .deadline_           = attempt.deadline_,
                                            .cancellation_       = track->ioCancellation_,
                                            .retryBudget_        = {},
-                                           .provider_ =
-                                               domain::ProviderId{std::string{plugin::kOfficialLocalPluginId}}};
+                                           .provider_           = services_.local_provider_id()};
 
     finished_ = false;
     /* en: Authorize and resolve on Plugin; the worker only receives scoped references.
@@ -463,10 +462,9 @@ app::Status LocalPlaybackSession::Impl::submit(std::shared_ptr<Track>           
         [this, track, selection = std::move(selection), restored, resumeSaved,
          sealFromStart](const domain::OperationContext& current, std::stop_token stop) -> app::Status {
             const std::stop_callback cancel{stop, [&current] { current.cancellation_.cancel(); }};
-            if (auto ready{services_.ensure_provider(current)}; !ready)
-            {
-                return ready;
-            }
+            auto selectedProvider{services_.provider_for(current, plugin::ProviderCapability::Playback)};
+            if (!selectedProvider)
+                return std::unexpected{std::move(selectedProvider.error())};
             if (restored)
             {
                 /* en: Re-read routing at the click, then reissue only within the signed local provider's scope.
@@ -486,7 +484,7 @@ app::Status LocalPlaybackSession::Impl::submit(std::shared_ptr<Track>           
                 track->sourceId_         = selected.source_;
                 track->resolvedRevision_ = queue->revision_;
             }
-            auto& provider{services_.provider()};
+            auto& provider{**selectedProvider};
             auto  reference = [&]() -> domain::Result<plugin::AssetRef> {
                 if (!selection)
                 {

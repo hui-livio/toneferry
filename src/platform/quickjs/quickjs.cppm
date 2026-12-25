@@ -54,6 +54,14 @@ public:
     LocalProviderSession& operator=(const LocalProviderSession&) = delete;
     ~LocalProviderSession();
 
+    /** en: Borrow the signed identity on Plugin until session destruction.
+     * zh_CN: 在 Plugin 域借用签名身份，有效期至会话销毁。 */
+    [[nodiscard]] const core::domain::ProviderId& provider_id() const noexcept;
+
+    /** en: Borrow the signed capabilities on Plugin until session destruction. No host grants are implied.
+     * zh_CN: 在 Plugin 域借用签名能力列表至会话销毁，不隐含宿主授权。 */
+    [[nodiscard]] std::span<const core::plugin::ProviderCapability> capabilities() const noexcept;
+
     /** 导入本次操作的资产。文件授权和曲目元数据由父进程的 Host 校验。 */
     [[nodiscard]] core::domain::Result<core::plugin::LocalMediaDescription>
     import_local(core::plugin::LocalMediaHost& host, const core::plugin::AssetRef& asset,
@@ -93,7 +101,7 @@ public:
     [[nodiscard]] core::domain::Result<void> shutdown(const core::domain::OperationContext& operation);
 
 private:
-    LocalProviderSession();
+    explicit LocalProviderSession(core::plugin::ProviderManifest manifest);
     struct State;
     std::unique_ptr<State> state_;
 };

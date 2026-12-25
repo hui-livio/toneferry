@@ -22,25 +22,13 @@ struct SessionStorage
     StorageWriter writer_;
 };
 
-[[nodiscard]] domain::Result<std::optional<SessionStorage>>
-bind_storage(std::span<const std::byte> archive, const std::optional<plugin::Ed25519PublicKey>& officialKey,
-             const WorkerWait& wait, StorageHost&& reader, StorageWriter&& writer)
+[[nodiscard]] std::optional<SessionStorage> bind_storage(const plugin::OfficialLocalPluginLoadPlan& plan,
+                                                         StorageHost&& reader, StorageWriter&& writer)
 {
-    if (!reader)
-        return std::nullopt;
-    /* en: Derive authority from the pinned archive, never from the worker or its reported version.
-       zh_CN: 只从固定公钥验证过的包提取授权，不使用 Worker 提供的版本或身份。 */
-    if (auto active{wait.check()}; !active)
-        return std::unexpected{std::move(active.error())};
-    auto verified{plugin::verify_official_local_plugin(archive, officialKey)};
-    if (!verified)
-        return std::unexpected{std::move(verified.error())};
-    auto plan{plugin::prepare_official_local_plugin(std::move(*verified), plugin::kOfficialLocalQuickJsVersion)};
-    if (!plan)
-        return std::unexpected{std::move(plan.error())};
-    if (auto permission{plan->host_grants().storage_}; permission && permission->maxKeys_ && permission->quotaBytes_)
+    if (auto permission{plan.host_grants().storage_};
+        reader && permission && permission->maxKeys_ && permission->quotaBytes_)
     {
-        auto manifest{plan->manifest()};
+        auto manifest{plan.manifest()};
         return SessionStorage{
             .scope_ = {domain::PluginId{std::move(manifest.id_)}, std::move(manifest.version_), permission->quotaBytes_,
                        permission->maxKeys_},

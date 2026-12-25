@@ -3,6 +3,7 @@ export module ToneFerry.Core.Plugin;
 import std;
 
 export import :ProviderManifest;
+export import :ProviderRegistry;
 export import :LocalMediaHost;
 export import :OfficialPluginPackage;
 export import :OfficialPluginLoad;
