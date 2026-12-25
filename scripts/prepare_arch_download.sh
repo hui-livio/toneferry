@@ -1,10 +1,17 @@
 #!/usr/bin/env bash
 # Assemble local D-042 download files without signing or publishing them.
 set -euo pipefail
+name=toneferry-candidate
+if [[ ${1:-} == --release ]]; then
+    name=toneferry
+    shift
+fi
+checker=$(realpath "$(dirname "$0")/check_arch_package.py")
 manifest() (
     cd "$1"
-    packages=(toneferry-candidate-*.pkg.tar.zst)
+    packages=(*.pkg.tar.zst)
     [[ ${#packages[@]} == 1 && -f ${packages[0]} ]] || exit 1
+    python3 -B "$checker" "$name" "${packages[0]}"
     sha256sum "${packages[0]}" install-inventory.json runtime.txt sbom.cdx.json dependencies.txt relink.tar
 )
 
@@ -14,7 +21,7 @@ if [[ $# == 2 && $1 == --check ]]; then
     exit 0
 fi
 if [[ $# != 4 ]]; then
-    echo "Usage: $0 OFFICIAL_BUILD CANDIDATE_DIR FFMPEG_SOURCE NEW_DOWNLOAD_DIR | --check DOWNLOAD_DIR" >&2
+    echo "Usage: $0 [--release] OFFICIAL_BUILD PACKAGE_DIR FFMPEG_SOURCE NEW_DOWNLOAD_DIR | [--release] --check DOWNLOAD_DIR" >&2
     exit 2
 fi
 build=$(realpath -e "$1")
@@ -27,10 +34,11 @@ grep -qx 'TONEFERRY_OFFICIAL_PROVIDER:BOOL=ON' "$build/CMakeCache.txt"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/stage" "$work/files"
-cp "$bundle"/toneferry-candidate-*.pkg.tar.zst "$bundle"/{install-inventory.json,runtime.txt,sbom.cdx.json,dependencies.txt} "$work/files/"
-packages=("$work/files"/toneferry-candidate-*.pkg.tar.zst)
+cp "$bundle"/*.pkg.tar.zst "$bundle"/{install-inventory.json,runtime.txt,sbom.cdx.json,dependencies.txt} "$work/files/"
+packages=("$work/files"/*.pkg.tar.zst)
 [[ ${#packages[@]} == 1 ]] || exit 1
 pkg=${packages[0]##*/}
+python3 -B "$checker" "$name" "${packages[0]}" --build "$build"
 (cd "$work/files" && sha256sum "$pkg" install-inventory.json | cmp "$bundle/SHA256SUMS" -)
 bsdtar -xf "${packages[0]}" -C "$work/stage"
 python3 -B scripts/check_release_assets.py --build "$build" --stage "$work/stage" \
