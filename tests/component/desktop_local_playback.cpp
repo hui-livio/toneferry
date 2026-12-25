@@ -5471,18 +5471,139 @@ TEST_CASE("desktop recent tracks survive fifty repeats across routes and privacy
     REQUIRE(wait_for([&] { return suggestions->rowCount() == 1; }));
     CHECK(suggestions->index(0, 0).data().toString().contains(QStringLiteral("Recent plays 2")));
     QTest::keyClick(search, Qt::Key_Escape);
+    library->setSelectedIndex(1);
+    REQUIRE(library->selectionModel()->hasSelection());
     record->click();
     REQUIRE(wait_for([&] { return record->isEnabled() && !record->isChecked(); }));
     CHECK_FALSE(library->isVisible());
+    CHECK_FALSE(library->selectionModel()->hasSelection());
     CHECK(suggestions->rowCount() == 0);
     record->click();
     REQUIRE(wait_for([&] { return record->isEnabled() && record->isChecked(); }));
     checkRows(*library);
+    CHECK_FALSE(library->selectionModel()->hasSelection());
+    CHECK_FALSE(library->currentIndex().isValid());
     pages->setCurrentIndex(0);
     REQUIRE(wait_for([&] { return home->isVisible(); }));
     checkRows(*home);
     CHECK(has_queue_row(db.get(), "SELECT 1 WHERE (SELECT count(*) FROM play_history)=51"));
     CHECK(device.starts_ == 0);
+    REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("recent plays keep the reading track across library receipts", "[desktop-local-library]")
+{
+    const bool onLibrary{GENERATE(false, true)};
+    CAPTURE(onLibrary);
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const fixture::FixtureKey   key{1};
+    auto                        output{std::make_unique<RecordingOutput>()};
+    auto&                       device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, {}};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* pages{window->findChild<QTabWidget*>("localRoutes")};
+    auto* favorite{window->findChild<QPushButton*>("favoritePlayback")};
+    auto* view{window->findChild<fluent::collections::ListView*>(onLibrary ? "localRecentPlays" : "homeRecentPlays")};
+    auto* search{window->findChild<QLineEdit*>("desktopSearch")};
+    REQUIRE((pages && favorite && view && search));
+    REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "Same"));
+    shell.media_command_accepted(false);
+    REQUIRE(wait_for([&] {
+        return playback.state().snapshot_.state_ == arch::LocalPlaybackState::Playing && favorite->isEnabled() &&
+               device.starts_ == 1;
+    }));
+    REQUIRE(session.pause());
+    REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == arch::LocalPlaybackState::Paused; }));
+    const auto playing{playback.state().snapshot_.queue_.playbackItem_};
+    REQUIRE(playing);
+
+    /* en: Use a second ID with identical text. A favorite receipt refreshes both the track order
+       and the favorite button without changing which queue item is playing.
+       zh_CN: 另一个曲目标识使用相同标题。收藏回执同时刷新曲目顺序和收藏按钮，不改变正在播放的队列项。 */
+    const auto db{open_queue_probe(directory)};
+    const auto execute{
+        [&](const char* sql) { REQUIRE(sqlite3_exec(db.get(), sql, nullptr, nullptr, nullptr) == SQLITE_OK); }};
+    execute(R"sql(
+        INSERT INTO tracks(track_id,title,version_json,created_at,updated_at)
+        SELECT '00000000-0000-4000-8000-000000000001',title,'{}',0,0 FROM tracks;
+        INSERT INTO play_history(history_id,track_id,started_at,listened_ms,completion,result)
+        VALUES('earlier','00000000-0000-4000-8000-000000000001',0,0,0,'started');
+    )sql");
+    pages->setCurrentIndex(1);
+    pages->setCurrentIndex(onLibrary ? 2 : 0);
+    REQUIRE(wait_for([&] { return view->isVisible() && view->model()->rowCount() == 2 && favorite->isEnabled(); }));
+    REQUIRE(view->model()->index(0, 0).data() == view->model()->index(1, 0).data());
+    window->activateWindow();
+    view->setFocus(Qt::TabFocusReason);
+    REQUIRE(wait_for([&] { return view->hasFocus(); }));
+    QTest::keyClick(view, Qt::Key_Down);
+    REQUIRE(view->currentIndex().row() == 1);
+    const auto refresh{[&] {
+        const bool wasFavorite{favorite->isChecked()};
+        favorite->click();
+        REQUIRE(wait_for([&] { return favorite->isEnabled() && favorite->isChecked() != wasFavorite; }));
+        CHECK(playback.state().snapshot_.queue_.playbackItem_ == playing);
+        CHECK(device.starts_ == 1);
+    }};
+    const auto checkSelection{[&](int row) {
+        CHECK(view->currentIndex().row() == row);
+        CHECK(view->selectionModel()->selectedRows() == QModelIndexList{view->model()->index(row, 0)});
+        auto* accessible{QAccessible::queryAccessibleInterface(view)};
+        REQUIRE(accessible);
+        auto* item{accessible->child(row)};
+        REQUIRE(item);
+        CHECK(item->text(QAccessible::Name) == view->currentIndex().data().toString());
+        CHECK(item->state().selected);
+    }};
+    QSignalSpy resets{view->model(), &QAbstractItemModel::modelReset};
+    refresh();
+    CHECK(resets.isEmpty());
+    checkSelection(1);
+    CHECK(view->hasFocus());
+
+    execute(
+        "UPDATE play_history SET started_at=(SELECT MAX(started_at)+1 FROM play_history) WHERE history_id='earlier'");
+    refresh();
+    checkSelection(0);
+    CHECK(view->hasFocus());
+
+    search->setFocus();
+    REQUIRE(search->hasFocus());
+    resets.clear();
+    execute("UPDATE tracks SET title='Renamed' WHERE track_id='00000000-0000-4000-8000-000000000001'");
+    refresh();
+    CHECK(search->hasFocus());
+    checkSelection(0);
+    CHECK(view->currentIndex().data().toString() == QStringLiteral("Renamed"));
+    CHECK(resets.isEmpty());
+    execute("UPDATE play_history SET started_at=0 WHERE history_id='earlier'");
+    refresh();
+    CHECK(search->hasFocus());
+    checkSelection(1);
+
+    view->setFocus(Qt::TabFocusReason);
+    REQUIRE(view->hasFocus());
+    execute("DELETE FROM play_history WHERE history_id='earlier'");
+    refresh();
+    REQUIRE(view->model()->rowCount() == 1);
+    CHECK_FALSE(view->selectionModel()->hasSelection());
+    CHECK_FALSE(view->currentIndex().isValid());
+    if (onLibrary)
+    {
+        auto* record{window->findChild<QCheckBox*>("recordPlayHistory")};
+        REQUIRE(record);
+        CHECK(record->hasFocus());
+    }
+    else
+        CHECK(view->hasFocus());
     REQUIRE(shell.shutdown());
 }
 
@@ -5600,6 +5721,7 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
             }
             CHECK(entry->state().selected);
             CHECK(view->selectionModel()->isSelected(view->currentIndex()));
+            CAPTURE(view->objectName().toStdString(), row, window->isActiveWindow(), window->focusWidget() == view);
             CHECK(view->hasFocus());
         }};
         navigate(Qt::Key_Home, 0);

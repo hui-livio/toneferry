@@ -7,10 +7,28 @@ import ToneFerry.UI.Desktop.ViewTypes;
 
 export namespace tone_ferry::ui::desktop::view_detail
 {
-/** en: Configure a borrowed Fluent list once after binding its model on the UI thread.
- * Selection tracks the reading position only. The list owns the signal connections.
- * zh_CN: 在 UI 线程绑定模型后为借用的 Fluent 列表配置一次。选中项仅标记阅读位置，信号连接随列表释放。 */
-void configure_recent_plays(fluent::collections::ListView& view);
+/** en: UI-thread binding for a single recent plays list. The view owns its model and signal connections.
+ * zh_CN: 在 UI 线程绑定一份最近播放列表。视图拥有模型和信号连接。 */
+class RecentPlayRows
+{
+public:
+    /** en: Bind once to a borrowed Fluent view that outlives this object. Update its model only through this binding.
+     * zh_CN: 仅绑定一次，借用的 Fluent 视图须比本对象长寿。绑定后只能通过本对象更新模型。 */
+    explicit RecentPlayRows(fluent::collections::ListView& view);
+    RecentPlayRows(const RecentPlayRows&)            = delete;
+    RecentPlayRows& operator=(const RecentPlayRows&) = delete;
+
+    /** en: Copy up to 50 ordered, distinct tracks on the UI thread. Restore only the same selected ID.
+     * An empty span forgets the reading position. No playback or focus change is requested.
+     * zh_CN: 在 UI 线程复制最多 50 首已排序且去重的曲目，仅恢复相同标识的选中项。
+     * 空列表清除阅读位置，不请求播放或改变焦点。 */
+    void update(std::span<const core::domain::LocalLibraryTrack> tracks);
+
+private:
+    fluent::collections::ListView&     view_;
+    QStringListModel* const            model_;
+    std::vector<core::domain::TrackId> ids_;
+};
 
 /** en: Attach or update a Fluent hint on a borrowed UI-thread widget. Empty text clears the hint.
  * zh_CN: 在 UI 线程为借用控件挂载或更新 Fluent 提示，空文本清除提示。 */

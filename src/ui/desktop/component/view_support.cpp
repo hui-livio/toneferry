@@ -13,6 +13,7 @@ module;
 #include <QPointer>
 #include <QPropertyAnimation>
 #include <QPushButton>
+#include <QStringListModel>
 #include <QStyleOptionButton>
 #include <QTimer>
 #include <QVariantAnimation>
@@ -178,8 +179,9 @@ void RouteButton::initStyleOption(QStyleOptionButton* option) const
     }
 }
 
-void configure_recent_plays(fluent::collections::ListView& view)
+RecentPlayRows::RecentPlayRows(fluent::collections::ListView& view) : view_{view}, model_{new QStringListModel{&view}}
 {
+    view.setModel(model_);
     view.setEditTriggers(QAbstractItemView::NoEditTriggers);
     view.setSelectionMode(fluent::collections::SelectionMode::Single);
     view.setAccessibleName(text("Recent plays"));
@@ -196,6 +198,46 @@ void configure_recent_plays(fluent::collections::ListView& view)
         if (focus == &view && view.currentIndex().isValid() && !view.selectionModel()->hasSelection())
             view.setSelectedIndex(view.currentIndex().row());
     });
+}
+
+void RecentPlayRows::update(std::span<const domain::LocalLibraryTrack> tracks)
+{
+    /* en: Remember the selected identity before updating titles. Identical titles can hide a
+       reorder, and removing a current row would otherwise select its neighbor.
+       zh_CN: 更新标题前记住所选曲目标识。同名曲目可能换序，删除当前行还可能误选相邻行。 */
+    const auto         current{view_.currentIndex()};
+    std::optional<int> restore;
+    if (current.isValid() && view_.selectionModel()->isSelected(current))
+    {
+        const auto id{ids_.at(static_cast<std::size_t>(current.row()))};
+        const auto found{std::ranges::find(tracks, id, &domain::LocalLibraryTrack::track_)};
+        if (found != tracks.end())
+            restore = static_cast<int>(found - tracks.begin());
+        if (restore != current.row())
+            view_.selectionModel()->clear();
+    }
+
+    /* en: Keep existing model indexes valid for assistive technology. A full reset can leave
+       cached accessible children pointing to invalid indexes after repeated reorders.
+       zh_CN: 为辅助技术保留现有模型索引。反复换序时重置整个模型可能导致缓存的无障碍子项指向失效索引。 */
+    const int count{static_cast<int>(tracks.size())};
+    const int previous{model_->rowCount()};
+    if (count < previous)
+        model_->removeRows(count, previous - count);
+    else if (count > previous)
+        model_->insertRows(previous, count - previous);
+    ids_.clear();
+    ids_.reserve(tracks.size());
+    for (const auto& track : tracks)
+    {
+        const auto index{model_->index(static_cast<int>(ids_.size()), 0)};
+        const auto title{QString::fromStdString(track.title_)};
+        ids_.push_back(track.track_);
+        if (index.data().toString() != title)
+            model_->setData(index, title);
+    }
+    if (restore && view_.currentIndex().row() != *restore)
+        view_.setSelectedIndex(*restore);
 }
 
 void set_tooltip(QWidget& target, const QString& message)

@@ -22,6 +22,7 @@ export extern "C++"
     class QPushButton;
     class QSlider;
     class QString;
+    class QStringListModel;
     class QTabWidget;
     class QTimer;
     class QVBoxLayout;

@@ -7,7 +7,6 @@ module;
 #include <QLabel>
 #include <QPushButton>
 #include <QScrollArea>
-#include <QStringListModel>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <FluentQt/components/basicinput/Button.h>
@@ -94,8 +93,6 @@ public:
         homeAction_.hide();
         connect(&homeAction_, &QPushButton::clicked, this, [this] { activate_(homeMode_); });
         homeRecentLabel_.setProperty("toneferryHeadingScale", 1.3);
-        homeRecent_.setModel(&homeRows_);
-        configure_recent_plays(homeRecent_);
         homeRecent_.setObjectName(QStringLiteral("homeRecentPlays"));
         homeRecent_.setMaximumHeight(160);
         auto* recentHeader{new QHBoxLayout{}};
@@ -123,14 +120,11 @@ public:
 
     void show_recent(const HomeViewModel& model) override
     {
-        QStringList titles;
-        for (const auto& row : model.recent_)
-            titles.append(QString::fromStdString(row.title_));
-        if (titles != homeRows_.stringList())
-            homeRows_.setStringList(titles);
-        homeRecentLabel_.setVisible(!titles.isEmpty());
-        viewQueue_.setVisible(!titles.isEmpty());
-        homeRecent_.setVisible(!titles.isEmpty());
+        homeRows_.update(model.recent_);
+        const bool visible{!model.recent_.empty()};
+        homeRecentLabel_.setVisible(visible);
+        viewQueue_.setVisible(visible);
+        homeRecent_.setVisible(visible);
     }
 
     void set_source(const QString& summary) override
@@ -249,8 +243,8 @@ private:
     QLabel                        sourceState_{&page_};
     QLabel                        homeRecentLabel_{text("Recent plays"), &page_};
     fluent::basicinput::Button    viewQueue_{text("View queue"), &page_};
-    QStringListModel              homeRows_;
     fluent::collections::ListView homeRecent_{&page_};
+    RecentPlayRows                homeRows_{homeRecent_};
 };
 } /* namespace */
 

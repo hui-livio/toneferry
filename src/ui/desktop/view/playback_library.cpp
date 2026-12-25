@@ -11,7 +11,6 @@ module;
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
-#include <QStringListModel>
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -102,8 +101,8 @@ private:
     QListWidget               favorites_{&libraryControls_};
     QGraphicsOpacityEffect*   favoritesOpacity_{new QGraphicsOpacityEffect{favorites_.viewport()}};
     QPropertyAnimation        favoritesFade_{favoritesOpacity_, "opacity", this};
-    QStringListModel          recentRows_;
     fluent::collections::ListView recentPlays_{&libraryControls_};
+    RecentPlayRows                recentRows_{recentPlays_};
     QLabel                        recentLabel_{text("&Recent plays"), &libraryControls_};
     ShellButton                   addFavorite_{text("Add current track to favorites"), &libraryControls_};
     ShellButton                   removeFavorite_{text("Remove selected favorite"), &libraryControls_};
@@ -121,7 +120,7 @@ void LibraryView::refresh_row_height()
     /* en: Orca counts showing list items. Let the page scroll before the first two rows are
        clipped, while keeping a long history scrollable inside the list.
        zh_CN: Orca 按可见列表项计数。优先让页面滚动以完整显示前两行，长历史仍在列表内滚动。 */
-    const int rows{std::min(2, recentRows_.rowCount())};
+    const int rows{std::min(2, recentPlays_.model()->rowCount())};
     int       height{2 * recentPlays_.frameWidth()};
     for (int row{}; row < rows; ++row)
         height += recentPlays_.sizeHintForRow(row) + 2 * recentPlays_.spacing();
@@ -193,8 +192,6 @@ void LibraryView::setup_library()
     removeFavorite_.setObjectName(QStringLiteral("removeLocalFavorite"));
     controls->addWidget(&addFavorite_);
     controls->addWidget(&removeFavorite_);
-    recentPlays_.setModel(&recentRows_);
-    configure_recent_plays(recentPlays_);
     recentLabel_.setBuddy(&recentPlays_);
     recentPlays_.setObjectName(QStringLiteral("localRecentPlays"));
     controls->addWidget(&recentLabel_);
@@ -320,7 +317,6 @@ void LibraryView::update_library(std::optional<domain::TrackId> selected)
 {
     finish_favorites_fade();
     favorites_.clear();
-    recentRows_.setStringList({});
     const bool loaded{favoritesVM_.snapshot_.has_value()};
     const bool populated{loaded && !favoritesVM_.snapshot_->favorites_.empty()};
     const auto track{host_.session_.saved_track()};
@@ -334,17 +330,19 @@ void LibraryView::update_library(std::optional<domain::TrackId> selected)
     for (auto* action : {&removeFavorite_, &playFavorite_, &enqueueFavorite_, &reselectFavorite_})
         action->setVisible(populated);
     if (!favoritesVM_.snapshot_)
+    {
+        recentRows_.update({});
         return;
+    }
     for (const auto& entry : favoritesVM_.snapshot_->favorites_)
     {
         favorites_.addItem(QString::fromStdString(entry.title_));
         if (selected == entry.track_)
             favorites_.setCurrentRow(favorites_.count() - 1);
     }
-    QStringList titles;
-    for (const auto& entry : favoritesVM_.snapshot_->recentPlays_)
-        titles.append(QString::fromStdString(entry.title_));
-    recentRows_.setStringList(titles);
+    recentRows_.update(favoritesVM_.snapshot_->recentPlays_);
+    if (!favoritesVM_.snapshot_->recordPlayHistory_)
+        recentPlays_.selectionModel()->clear();
     refresh_row_height();
     const QSignalBlocker blocker{&recordHistory_};
     recordHistory_.setChecked(favoritesVM_.snapshot_->recordPlayHistory_);
@@ -405,7 +403,10 @@ void LibraryView::request_library(const LocalLibraryCommand& command)
     host_.searchVM_.begin_library(token, privacyChange);
     if (privacyChange)
         host_.clearSearch_();
-    const QPointer<QWidget> focus{host_.pages_.currentWidget() == this ? focusWidget() : nullptr};
+    /* en: The page remembers its last focused child even after focus leaves for the search field.
+       Only park focus if a control being disabled currently owns it.
+       zh_CN: 移焦至搜索框后页面仍记得上次聚焦的子控件。仅在即将禁用的控件仍持有焦点时暂存焦点。 */
+    const QPointer<QWidget> focus{host_.pages_.currentWidget() == this ? host_.owner_.focusWidget() : nullptr};
     if (focus && libraryControls_.isAncestorOf(focus))
         libraryStatus_.setFocus();
     libraryControls_.setEnabled(false);
@@ -465,8 +466,14 @@ void LibraryView::request_library(const LocalLibraryCommand& command)
         }
         if (page->libraryStatus_.hasFocus() && page->favoritesVM_.snapshot_)
         {
-            auto* next{focus && focus->isEnabled() && focus->isVisible() ? focus.data() : &page->recordHistory_};
-            next->setFocus();
+            /* en: Refocusing the list selects its first row. If the previous track vanished,
+               use the history control instead of marking an unrelated track as read.
+               zh_CN: 列表重新获焦会选中首行。若原曲目已消失，将焦点交给历史开关，避免误选其他曲目。 */
+            const bool lostTrack{focus == &page->recentPlays_ && !page->recentPlays_.selectionModel()->hasSelection()};
+            if (focus && !lostTrack && focus->isEnabled() && focus->isVisible())
+                focus->setFocus();
+            else
+                page->recordHistory_.setFocus();
         }
     }};
     if (auto submitted{libraryService_.submit(command, complete)}; !submitted)
