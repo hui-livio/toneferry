@@ -181,8 +181,9 @@ def exercise(launcher, sample, root, observe=None):
             expect("CanSeek", "boolean true")
             play("OpenUri", "string:https://private.invalid/test.flac", success=False)
             play("OpenUri", "string:" + first.as_uri())
-            reopened = wait_for(primary, lambda: current(first.name), "repeated open")
-            check(reopened != first_id, "OpenUri must select a new queue entry")
+            # An odd number of switches leaves the first title visible until OpenUri completes.
+            wait_for(primary, lambda: current(first.name) not in (None, first_id),
+                     "OpenUri must select a new queue entry")
             call(ROOT + ".Quit")
             check(primary.wait(timeout=8) == 0, "Quit did not shut down cleanly")
             # B1 uses the same profile and installed launcher after a clean shutdown.
