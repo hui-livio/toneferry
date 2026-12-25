@@ -132,8 +132,14 @@ void LibraryView::load_page()
     if (host_.closing_)
         return;
     libraryRequests_.invalidate();
-    host_.homeVM_.recent_.clear();
-    host_.refreshHomeRows_();
+    /* en: Leaving Home already erased its titles. On return, rendering an empty snapshot
+       before the read completes would invalidate the hidden rows still known to Orca.
+       zh_CN: 离开首页时已清除曲名。返回时若在读取完成前渲染空快照，会让 Orca 缓存的隐藏行失效。 */
+    if (host_.pages_.currentWidget() != &host_.homePage_)
+    {
+        host_.homeVM_.recent_.clear();
+        host_.refreshHomeRows_();
+    }
     favoritesVM_.snapshot_.reset();
     update_library();
     if (!host_.playback_.state().snapshot_.queue_.revision_ ||

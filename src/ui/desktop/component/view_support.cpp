@@ -262,13 +262,13 @@ QStringListModel& bind_track_lists(fluent::collections::ListView& first, const Q
 RecentPlayRows::RecentPlayRows(fluent::collections::ListView& view)
     : view_{view}, model_{&bind_track_lists(view, text("Recent plays"))}
 {
-    /* en: Tab can establish a current row without selecting it. Home on that same row then emits no
-       change, so expose the reading position to assistive technology as soon as focus arrives.
-       zh_CN: Tab 可能只定位当前行而未选中，随后在同一行按 Home 不会触发行变化。
-       因此获得焦点时就向辅助技术暴露阅读位置。 */
+    /* en: Tab can leave a row unselected, or no current row at all after a route change.
+       Expose a reading position on focus, without selecting anything during the reload.
+       zh_CN: Tab 可能只定位当前行而未选中，切页回来后甚至没有当前行。
+       等列表获焦后再向辅助技术标明阅读位置，重新加载期间不选中任何行。 */
     QObject::connect(qApp, &QApplication::focusChanged, &view, [&view](QWidget*, QWidget* focus) {
-        if (focus == &view && view.currentIndex().isValid() && !view.selectionModel()->hasSelection())
-            view.setSelectedIndex(view.currentIndex().row());
+        if (focus == &view && !view.selectionModel()->hasSelection() && view.model()->rowCount() > 0)
+            view.setSelectedIndex(std::max(0, view.currentIndex().row()));
     });
 }
 
@@ -323,15 +323,20 @@ void RecentPlayRows::update(std::span<const domain::LocalLibraryTrack> tracks)
 
 void RecentPlayRows::leave_page()
 {
+    /* en: A stacked page remembers its last focused child even while hidden. Forget that
+       child so showing the list on a later receipt cannot take focus from another control.
+       zh_CN: 页面隐藏后仍记得上次聚焦的子控件。清除此记忆，避免回执重新显示列表时抢走其他控件的焦点。 */
+    view_.clearFocus();
+    view_.hide();
+    view_.selectionModel()->clear();
+    if (ids_.empty())
+        return;
+
     /* en: Orca can query the previous focus after Qt has hidden its page. Removing rows
        invalidates their accessible objects. Qt derives each item's visibility from its
        own rectangle, so hiding only the parent leaves items marked as showing.
        zh_CN: Qt 隐藏页面后，Orca 仍可能查询原焦点，删除行会让对应的无障碍对象失效。
        Qt 根据每行自身的矩形判断可见性，仅隐藏父控件仍会将行标为可见。 */
-    view_.hide();
-    view_.selectionModel()->clear();
-    if (ids_.empty())
-        return;
     ids_.clear();
     for (int row{}; row < model_->rowCount(); ++row)
     {

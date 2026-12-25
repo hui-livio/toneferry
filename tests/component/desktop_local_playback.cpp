@@ -5753,14 +5753,31 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
         for (int row{}; row < view.model()->rowCount(); ++row)
             CHECK(view.model()->index(row, 0).data().toString().isEmpty());
     }};
-    for (auto* view : {home, library})
-    {
-        if (view == library)
-            leavePage(*home, [&] { openLibrary->click(); });
+    const auto readPage{[&](fluent::collections::ListView* view) {
+        CAPTURE(view->objectName().toStdString());
         REQUIRE(wait_for([&] { return view->isVisible() && view->model()->rowCount() == total; }));
+        CHECK_FALSE(view->hasFocus());
+        CHECK_FALSE(view->selectionModel()->hasSelection());
+        auto* accessible{QAccessible::queryAccessibleInterface(view)};
+        REQUIRE(accessible);
+        CHECK(accessible->text(QAccessible::Name) == QStringLiteral("Recent plays"));
+        REQUIRE(accessible->childCount() == total);
+        std::vector<QAccessible::Id> ids;
+        for (int row{}; row < total; ++row)
+        {
+            CAPTURE(row);
+            CHECK_FALSE(view->isRowHidden(row));
+            const auto& title{names.at(total - row - 1)};
+            CHECK(view->model()->index(row, 0).data().toString() == title);
+            auto* entry{accessible->child(row)};
+            REQUIRE(entry);
+            CHECK(entry->text(QAccessible::Name).toStdString() == title.toStdString());
+            ids.push_back(QAccessible::uniqueId(entry));
+        }
         view->setFocus(Qt::TabFocusReason);
         REQUIRE(wait_for([&] { return view->hasFocus(); }));
         CHECK(view->themeColors().strokeDefault == view->themeColors().strokeFocusOuter);
+        CAPTURE(view->currentIndex().row());
         REQUIRE(view->currentIndex() == view->model()->index(0, 0));
         CHECK(view->selectionModel()->isSelected(view->currentIndex()));
         /* en: The first two rows must fit vertically before navigation. Scrolling to the second item
@@ -5775,10 +5792,6 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
             CHECK(bounds.top() >= 0);
             CHECK(bounds.bottom() < view->viewport()->height());
         }
-        auto* accessible{QAccessible::queryAccessibleInterface(view)};
-        REQUIRE(accessible);
-        CHECK(accessible->text(QAccessible::Name) == QStringLiteral("Recent plays"));
-        REQUIRE(accessible->childCount() == total);
         REQUIRE(view->viewport()->width() > 0);
         REQUIRE(view->fontMetrics().horizontalAdvance(prefix) > view->viewport()->width());
         REQUIRE(view->model()->index(0, 0).data() != view->model()->index(1, 0).data());
@@ -5835,24 +5848,28 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
         if (probingAccessibility)
             CHECK(playback.state().snapshot_.state_ == arch::LocalPlaybackState::Paused);
         CHECK(device.starts_ == static_cast<unsigned>(total));
-    }
-    auto* pages{window->findChild<QTabWidget*>("localRoutes")};
+        return ids;
+    }};
+    auto*      pages{window->findChild<QTabWidget*>("localRoutes")};
     REQUIRE(pages);
+    const auto homeIds{readPage(home)};
+    QSignalSpy homeRemoved{home->model(), &QAbstractItemModel::rowsRemoved};
+    leavePage(*home, [&] { openLibrary->click(); });
+    const auto libraryIds{readPage(library)};
+    QSignalSpy libraryRemoved{library->model(), &QAbstractItemModel::rowsRemoved};
+    /* en: Revisit both lists before closing the window. An unchanged history must not
+       retire the reader's cached rows while the new snapshot is still pending.
+       zh_CN: 关窗前重新访问两个列表。历史未变时，不能在等候新快照期间使读屏缓存的行失效。 */
     leavePage(*library, [&] { pages->setCurrentIndex(0); });
-    for (auto* view : {home, library})
-    {
-        if (view == library)
-            openLibrary->click();
-        REQUIRE(wait_for([&] { return view->isVisible() && view->model()->rowCount() == total; }));
-        CHECK_FALSE(view->selectionModel()->hasSelection());
-        for (int row{}; row < total; ++row)
-        {
-            CHECK_FALSE(view->isRowHidden(row));
-            CHECK(view->model()->index(row, 0).data().toString() == names.at(total - row - 1));
-        }
-    }
-    CHECK(playback.state().snapshot_.queue_.playbackItem_ == item);
-    CHECK(device.starts_ == static_cast<unsigned>(total));
+    const auto returnedHome{readPage(home)};
+    CHECK(returnedHome == homeIds);
+    leavePage(*home, [&] { openLibrary->click(); });
+    const auto returnedLibrary{readPage(library)};
+    CHECK(returnedLibrary == libraryIds);
+    CHECK(homeRemoved.isEmpty());
+    CHECK(libraryRemoved.isEmpty());
+    if (const auto log{qEnvironmentVariable("TONEFERRY_TEST_ORCA_LOG")}; !log.isEmpty())
+        std::cout << "before-shutdown-bytes=" << QFileInfo{log}.size() << '\n';
     REQUIRE(shell.shutdown());
 }
 
