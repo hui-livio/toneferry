@@ -24,6 +24,11 @@ public:
      * 空列表清除阅读位置，不请求播放或改变焦点。 */
     void update(std::span<const core::domain::LocalLibraryTrack> tracks);
 
+    /** en: On the UI thread hide the outgoing list and erase its tracks. Keep empty rows
+     * available to pending accessibility queries until the next update.
+     * zh_CN: 在 UI 线程隐藏离开页面的列表并清除曲目信息。保留空行供尚未完成的无障碍查询使用，直至下次更新。 */
+    void leave_page();
+
 private:
     fluent::collections::ListView&     view_;
     QStringListModel* const            model_;

@@ -21,6 +21,17 @@ if [[ $# == 3 && $1 =~ ^[0-9]+$ ]]; then
     start=$(cat "$ORCA_RUN/offset")
     for _ in {1..100}; do
         if tail -c +"$start" "$ORCA_RUN/debug" | grep -F "SPEECH OUTPUT: '$expected" >/dev/null; then
+            # en: By the first library announcement, Orca has processed the route change.
+            # Check only the last selected Home item, not unrelated transient controls.
+            # zh_CN: 资料库首次播报时，Orca 已处理切页。仅核对首页最后选中的行，排除无关的临时控件。
+            if (( step == steps )); then
+                previous=$(sed -n 's/^index=.* selected=1 path=//p' "$ORCA_RUN/step-$((step - 1))")
+                [[ -n $previous ]]
+                if grep -F "No such object path '$previous'" "$ORCA_RUN/debug" >/dev/null; then
+                    echo "Orca lost the previous recent item: $previous" >&2
+                    exit 1
+                fi
+            fi
             echo "$3" >>"$ORCA_RUN/rows"
             echo $(( $(stat -c%s "$ORCA_RUN/debug") + 1 )) >"$ORCA_RUN/offset"
             exit 0

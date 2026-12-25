@@ -331,7 +331,8 @@ void LibraryView::update_library(std::optional<domain::TrackId> selected)
         action->setVisible(populated);
     if (!favoritesVM_.snapshot_)
     {
-        recentRows_.update({});
+        recentLabel_.hide();
+        recentRows_.leave_page();
         return;
     }
     for (const auto& entry : favoritesVM_.snapshot_->favorites_)

@@ -120,8 +120,11 @@ public:
 
     void show_recent(const HomeViewModel& model) override
     {
-        homeRows_.update(model.recent_);
         const bool visible{!model.recent_.empty()};
+        if (!visible && page_.isHidden())
+            homeRows_.leave_page();
+        else
+            homeRows_.update(model.recent_);
         homeRecentLabel_.setVisible(visible);
         viewQueue_.setVisible(visible);
         homeRecent_.setVisible(visible);

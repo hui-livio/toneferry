@@ -5667,10 +5667,32 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
     window->activateWindow();
     REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
     const auto item{playback.state().snapshot_.queue_.playbackItem_};
+    const auto leavePage{[](fluent::collections::ListView& view, const auto& navigate) {
+        auto* list{QAccessible::queryAccessibleInterface(&view)};
+        REQUIRE(list);
+        auto* selected{list->child(view.currentIndex().row())};
+        REQUIRE(selected);
+        const auto id{QAccessible::uniqueId(selected)};
+        navigate();
+        /* en: A reader can still query the previous focus while processing the route change.
+           The old item must remain addressable without revealing a title or selection.
+           zh_CN: 读屏软件处理切页事件时仍可能查询原焦点。旧行应可查询，但不得暴露标题或选择状态。 */
+        CHECK_FALSE(view.isVisible());
+        CHECK_FALSE(view.currentIndex().isValid());
+        CHECK_FALSE(view.selectionModel()->hasSelection());
+        auto* previous{QAccessible::accessibleInterface(id)};
+        REQUIRE(previous);
+        REQUIRE(previous->isValid());
+        CHECK(previous->state().invisible);
+        CHECK_FALSE(previous->state().selected);
+        CHECK(previous->text(QAccessible::Name).isEmpty());
+        for (int row{}; row < view.model()->rowCount(); ++row)
+            CHECK(view.model()->index(row, 0).data().toString().isEmpty());
+    }};
     for (auto* view : {home, library})
     {
         if (view == library)
-            openLibrary->click();
+            leavePage(*home, [&] { openLibrary->click(); });
         REQUIRE(wait_for([&] { return view->isVisible() && view->model()->rowCount() == total; }));
         view->setFocus(Qt::TabFocusReason);
         REQUIRE(wait_for([&] { return view->hasFocus(); }));
@@ -5726,12 +5748,17 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
         }};
         navigate(Qt::Key_Home, 0);
         navigate(Qt::Key_Down, 1);
+        /* en: Orca can forward Tab asynchronously too. Send Shift+Tab only once another
+           control in the active window has actually received focus.
+           zh_CN: Orca 也可能异步转发 Tab。等活动窗口中的其他控件真正获焦后再发送 Shift+Tab。 */
         QTest::keyClick(view, Qt::Key_Tab);
+        REQUIRE(wait_for([&] {
+            auto* focus{window->focusWidget()};
+            return focus && focus != view && focus->hasFocus();
+        }));
         auto* next{window->focusWidget()};
-        REQUIRE(next);
-        REQUIRE(next != view);
         QTest::keyClick(next, Qt::Key_Tab, Qt::ShiftModifier);
-        REQUIRE(view->hasFocus());
+        REQUIRE(wait_for([&] { return view->hasFocus(); }));
         CHECK(view->currentIndex() == view->model()->index(1, 0));
         CHECK(view->selectionModel()->isSelected(view->currentIndex()));
         navigate(Qt::Key_Up, 0);
@@ -5742,6 +5769,23 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
             CHECK(playback.state().snapshot_.state_ == arch::LocalPlaybackState::Paused);
         CHECK(device.starts_ == static_cast<unsigned>(total));
     }
+    auto* pages{window->findChild<QTabWidget*>("localRoutes")};
+    REQUIRE(pages);
+    leavePage(*library, [&] { pages->setCurrentIndex(0); });
+    for (auto* view : {home, library})
+    {
+        if (view == library)
+            openLibrary->click();
+        REQUIRE(wait_for([&] { return view->isVisible() && view->model()->rowCount() == total; }));
+        CHECK_FALSE(view->selectionModel()->hasSelection());
+        for (int row{}; row < total; ++row)
+        {
+            CHECK_FALSE(view->isRowHidden(row));
+            CHECK(view->model()->index(row, 0).data().toString() == names.at(total - row - 1));
+        }
+    }
+    CHECK(playback.state().snapshot_.queue_.playbackItem_ == item);
+    CHECK(device.starts_ == static_cast<unsigned>(total));
     REQUIRE(shell.shutdown());
 }
 

@@ -207,7 +207,16 @@ void RecentPlayRows::update(std::span<const domain::LocalLibraryTrack> tracks)
        zh_CN: 更新标题前记住所选曲目标识。同名曲目可能换序，删除当前行还可能误选相邻行。 */
     const auto         current{view_.currentIndex()};
     std::optional<int> restore;
-    if (current.isValid() && view_.selectionModel()->isSelected(current))
+    /* en: Only a departed page has rows without track IDs. Restore their visibility while
+       the list is still hidden, before resizing it for the incoming snapshot.
+       zh_CN: 仅已离开的页面保留无曲目标识的行。趁列表仍隐藏时恢复各行可见性，再按新快照调整行数。 */
+    if (ids_.empty() && model_->rowCount() > 0)
+    {
+        view_.selectionModel()->clear();
+        for (int row{}; row < model_->rowCount(); ++row)
+            view_.setRowHidden(row, false);
+    }
+    else if (current.isValid() && view_.selectionModel()->isSelected(current))
     {
         const auto id{ids_.at(static_cast<std::size_t>(current.row()))};
         const auto found{std::ranges::find(tracks, id, &domain::LocalLibraryTrack::track_)};
@@ -238,6 +247,25 @@ void RecentPlayRows::update(std::span<const domain::LocalLibraryTrack> tracks)
     }
     if (restore && view_.currentIndex().row() != *restore)
         view_.setSelectedIndex(*restore);
+}
+
+void RecentPlayRows::leave_page()
+{
+    /* en: Orca can query the previous focus after Qt has hidden its page. Removing rows
+       invalidates their accessible objects. Qt derives each item's visibility from its
+       own rectangle, so hiding only the parent leaves items marked as showing.
+       zh_CN: Qt 隐藏页面后，Orca 仍可能查询原焦点，删除行会让对应的无障碍对象失效。
+       Qt 根据每行自身的矩形判断可见性，仅隐藏父控件仍会将行标为可见。 */
+    view_.hide();
+    view_.selectionModel()->clear();
+    if (ids_.empty())
+        return;
+    ids_.clear();
+    for (int row{}; row < model_->rowCount(); ++row)
+    {
+        view_.setRowHidden(row, true);
+        model_->setData(model_->index(row, 0), QString{});
+    }
 }
 
 void set_tooltip(QWidget& target, const QString& message)
