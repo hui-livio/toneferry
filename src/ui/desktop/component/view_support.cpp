@@ -17,6 +17,7 @@ module;
 #include <QTimer>
 #include <QVariantAnimation>
 #include <FluentQt/components/basicinput/Button.h>
+#include <FluentQt/components/collections/ListView.h>
 #include <FluentQt/components/dialogs_flyouts/TeachingTip.h>
 #include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/foundation/ThemeRegistry.h>
@@ -175,6 +176,26 @@ void RouteButton::initStyleOption(QStyleOptionButton* option) const
             option->state |= QStyle::State_MouseOver;
         option->state.setFlag(QStyle::State_HasFocus, false);
     }
+}
+
+void configure_recent_plays(fluent::collections::ListView& view)
+{
+    view.setEditTriggers(QAbstractItemView::NoEditTriggers);
+    view.setSelectionMode(fluent::collections::SelectionMode::Single);
+    view.setAccessibleName(text("Recent plays"));
+    const auto syncIndicator{
+        [&view] { view.setSelectedIndicatorAnimationEnabled(fluent::MotionPolicy::instance().shouldAnimate()); }};
+    QObject::connect(&fluent::MotionPolicy::instance(), &fluent::MotionPolicy::modeChanged, &view, syncIndicator);
+    syncIndicator();
+
+    /* en: Tab can establish a current row without selecting it. Home on that same row then emits no
+       change, so expose the reading position to assistive technology as soon as focus arrives.
+       zh_CN: Tab 可能只定位当前行而未选中，随后在同一行按 Home 不会触发行变化。
+       因此获得焦点时就向辅助技术暴露阅读位置。 */
+    QObject::connect(qApp, &QApplication::focusChanged, &view, [&view](QWidget*, QWidget* focus) {
+        if (focus == &view && view.currentIndex().isValid() && !view.selectionModel()->hasSelection())
+            view.setSelectedIndex(view.currentIndex().row());
+    });
 }
 
 void set_tooltip(QWidget& target, const QString& message)

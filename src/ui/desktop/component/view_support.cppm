@@ -7,6 +7,11 @@ import ToneFerry.UI.Desktop.ViewTypes;
 
 export namespace tone_ferry::ui::desktop::view_detail
 {
+/** en: Configure a borrowed Fluent list once after binding its model on the UI thread.
+ * Selection tracks the reading position only. The list owns the signal connections.
+ * zh_CN: 在 UI 线程绑定模型后为借用的 Fluent 列表配置一次。选中项仅标记阅读位置，信号连接随列表释放。 */
+void configure_recent_plays(fluent::collections::ListView& view);
+
 /** en: Attach or update a Fluent hint on a borrowed UI-thread widget. Empty text clears the hint.
  * zh_CN: 在 UI 线程为借用控件挂载或更新 Fluent 提示，空文本清除提示。 */
 void set_tooltip(QWidget& target, const QString& message);

@@ -332,6 +332,19 @@ QWidget* playback_window()
     return nullptr;
 }
 
+void open_source_settings(QWidget& window, QPushButton& action)
+{
+    auto* nav{window.findChild<QFrame*>("workspaceNavigation")};
+    REQUIRE(nav);
+    const auto entries{nav->findChildren<QPushButton*>()};
+    const auto manage{std::ranges::find_if(
+        entries, [](const auto* entry) { return entry->accessibleName() == QStringLiteral("Manage sources"); })};
+    REQUIRE(manage != entries.end());
+    (*manage)->click();
+    REQUIRE(action.isVisible());
+    REQUIRE(action.isEnabled());
+}
+
 bool select_file(QPushButton& open, const QString& path, const QString& lyrics = {}, bool waitForFocus = false)
 {
     open.click();
@@ -5427,8 +5440,7 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
     auto* home{window->findChild<fluent::collections::ListView*>("homeRecentPlays")};
     auto* library{window->findChild<fluent::collections::ListView*>("localRecentPlays")};
     auto* openLibrary{window->findChild<QPushButton*>("openLocalLibrary")};
-    auto* open{window->findChild<QPushButton*>("openLocalFile")};
-    REQUIRE((home && library && openLibrary && open));
+    REQUIRE((home && library && openLibrary));
     /* en: Only the suffix distinguishes the tracks. Keep the shared prefix wider than either
        viewport and compare accessible names against the files, independent of model truncation.
        zh_CN: 仅后缀能区分各首歌。公共前缀宽于两个视口，用原文件名独立核对无障碍名称，防止模型也被截断。 */
@@ -5442,25 +5454,25 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
                         QStringLiteral(TONE_FERRY_SEEK_FIXTURES "/offline_local.flac")});
     const int   total{static_cast<int>(sources.size())};
     QStringList names;
-    /* en: Use the window command so it starts the session pump. Wait for each history receipt
-       before opening the next track to keep the first row observable.
-       zh_CN: 通过窗口命令启动会话轮询。逐曲等待历史回执，确保打开下一曲前能观察到首行。 */
+    /* en: Prepare real history without modal dialogs whose delayed focus events could interrupt
+       keyboard navigation. Wait for each receipt before opening the next track.
+       zh_CN: 逐曲等候回执以准备真实历史，避免模态对话框的迟到焦点事件打断键盘导航。 */
     for (int count{1}; count <= total; ++count)
     {
         CAPTURE(count);
         names.append(prefix + QStringLiteral("0%1.flac").arg(count));
         const auto path{profile.filePath(names.back())};
         REQUIRE(QFile::copy(sources.at(count - 1), path));
-        REQUIRE(wait_for([&] { return open->isEnabled(); }));
-        REQUIRE(select_file(*open, path));
+        REQUIRE(session.open_file(path.toStdString(), names.back().toStdString()));
+        shell.media_command_accepted(false);
         REQUIRE(wait_for([&] { return device.starts_ == static_cast<unsigned>(count); }));
         REQUIRE(wait_for([&] { return home->model()->rowCount() == count; }));
     }
-    const bool readSpeech{qEnvironmentVariableIsSet("TONEFERRY_TEST_ORCA")};
-    if (readSpeech)
+    const bool probingAccessibility{qEnvironmentVariableIsSet("TONEFERRY_TEST_ATSPI_PROBE")};
+    if (probingAccessibility)
     {
-        /* en: The recording sink never drains. Pause before speech waits can trigger a stall alert.
-           zh_CN: 录制替身不会排空，先暂停以免等待播报时触发播放超时提示。 */
+        /* en: The recording sink never drains. Pause before external probes can trigger a stall alert.
+           zh_CN: 录制替身不会排空，先暂停以免等待外部探针时触发播放超时提示。 */
         REQUIRE(session.pause());
         REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == arch::LocalPlaybackState::Paused; }));
     }
@@ -5474,6 +5486,8 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
         REQUIRE(wait_for([&] { return view->isVisible() && view->model()->rowCount() == total; }));
         view->setFocus(Qt::TabFocusReason);
         REQUIRE(wait_for([&] { return view->hasFocus(); }));
+        REQUIRE(view->currentIndex() == view->model()->index(0, 0));
+        CHECK(view->selectionModel()->isSelected(view->currentIndex()));
         /* en: The first two rows must fit vertically before navigation. Scrolling to the second item
            afterwards would mask an initial undercount by screen readers.
            zh_CN: 导航前，最前面两行必须在垂直方向完整可见。滚动到第二行后再检查会掩盖读屏初始少报。 */
@@ -5509,9 +5523,8 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
                 reader.setProcessChannelMode(QProcess::ForwardedChannels);
                 reader.start(probe, {QString::number(QCoreApplication::applicationPid()), title, QString::number(row)});
                 REQUIRE(reader.waitForStarted());
-                /* en: The first read follows all file dialogs. Let Orca drain their pending events
-                   without blocking incoming accessibility calls on the UI thread.
-                   zh_CN: 首次读取紧随多次选文件操作，等待 Orca 处理积压事件，同时响应界面线程的无障碍查询。 */
+                /* en: Keep serving accessibility requests while the external reader checks the row.
+                   zh_CN: 外部读屏进程核对行信息期间，界面线程须继续响应无障碍查询。 */
                 QSignalSpy finished{&reader, &QProcess::finished};
                 if (reader.state() != QProcess::NotRunning)
                     REQUIRE(finished.wait(7s));
@@ -5524,11 +5537,19 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
         }};
         navigate(Qt::Key_Home, 0);
         navigate(Qt::Key_Down, 1);
+        QTest::keyClick(view, Qt::Key_Tab);
+        auto* next{window->focusWidget()};
+        REQUIRE(next);
+        REQUIRE(next != view);
+        QTest::keyClick(next, Qt::Key_Tab, Qt::ShiftModifier);
+        REQUIRE(view->hasFocus());
+        CHECK(view->currentIndex() == view->model()->index(1, 0));
+        CHECK(view->selectionModel()->isSelected(view->currentIndex()));
         navigate(Qt::Key_Up, 0);
         if (total > 2)
             navigate(Qt::Key_End, total - 1);
         CHECK(playback.state().snapshot_.queue_.playbackItem_ == item);
-        if (readSpeech)
+        if (probingAccessibility)
             CHECK(playback.state().snapshot_.state_ == arch::LocalPlaybackState::Paused);
         CHECK(device.starts_ == static_cast<unsigned>(total));
     }
@@ -6498,7 +6519,10 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
     CHECK(group->findChild<fluent::layout::Divider*>());
     auto* home{window->findChild<QWidget*>("homeContent")};
     REQUIRE(home);
-    CHECK(home->findChildren<fluent::layout::Card*>().size() == 2);
+    const auto cards{home->findChildren<fluent::layout::Card*>()};
+    REQUIRE(cards.size() == 1);
+    CHECK(cards.front()->findChild<QLabel*>("homeHeroTitle"));
+    CHECK(cards.front()->findChild<QPushButton*>("openLocalFile"));
     for (const auto* id : {"settingsFontScale", "settingsAnimations", "settingsAccessibilityMode"})
     {
         auto* control{group->findChild<QWidget*>(QString::fromLatin1(id))};
@@ -7068,7 +7092,8 @@ TEST_CASE("B3 newer requests replace pending queries and paginate current result
     REQUIRE(session.shutdown());
 }
 
-TEST_CASE("desktop search refreshes unchanged input and selects distinct same-name queue items", "[desktop-settings]")
+TEST_CASE("desktop search refreshes unchanged input and selects distinct same-name queue items",
+          "[desktop-suggestions]")
 {
     bool chinese{};
 #ifdef TONE_FERRY_ZH_CATALOG
@@ -8902,26 +8927,24 @@ TEST_CASE("desktop font size keeps the committed value when storage rejects the 
     REQUIRE(pages);
     REQUIRE(page);
     pages->setCurrentWidget(page);
-    const auto change{[&](QComboBox* source, QLabel* message, int committed) {
-        REQUIRE(source->isVisible());
-        source->setFocus();
-        REQUIRE(wait_for([&] { return source->hasFocus(); }));
-        QTest::keyClick(source, Qt::Key_Down);
-        CHECK_FALSE(settings->isEnabled());
+    const auto change{[&](int committed) {
+        REQUIRE(settings->isVisible());
+        settings->setFocus(Qt::TabFocusReason);
+        REQUIRE(wait_for([&] { return settings->hasFocus(); }));
+        QTest::keyClick(settings, Qt::Key_Down);
         CHECK_FALSE(settings->isEnabled());
         CHECK(settings->currentData().toInt() == committed);
+        CHECK(session.font_scale() == committed);
         CHECK(qFuzzyCompare(fluent::ThemeRegistry::instance().fontScale(), committed / 100.0));
-        CHECK(settings->currentData().toInt() == committed);
-        CHECK(window->focusWidget() == message);
-        REQUIRE(wait_for([&] { return settings->isEnabled() && settings->isEnabled(); }));
-        CHECK(message->isVisible());
-        CHECK(window->focusWidget() == source);
+        CHECK(window->focusWidget() == status);
+        REQUIRE(wait_for([&] { return settings->isEnabled(); }));
+        CHECK(status->isVisible());
+        CHECK(window->focusWidget() == settings);
     }};
-    change(settings, status, 100);
+    change(100);
     REQUIRE(session.font_scale() == 125);
     REQUIRE(settings->currentData().toInt() == 125);
-    pages->setCurrentWidget(page);
-    change(settings, status, 125);
+    change(125);
     REQUIRE(session.font_scale() == 150);
     REQUIRE(settings->currentData().toInt() == 150);
     const auto savedFont{window->font()};
@@ -8940,10 +8963,10 @@ TEST_CASE("desktop font size keeps the committed value when storage rejects the 
                          "CREATE TRIGGER reject_update BEFORE UPDATE ON settings "
                          "BEGIN SELECT RAISE(ABORT, 'test'); END;",
                          nullptr, nullptr, nullptr) == SQLITE_OK);
-    change(settings, status, 150);
+    change(150);
     CHECK(status->text().contains(QStringLiteral("could not")));
 
-    change(settings, status, 150);
+    change(150);
     CHECK(status->text().contains(QStringLiteral("could not")));
     CHECK(settings->currentText() == QStringLiteral("150%"));
     CHECK(window->font() == savedFont);
@@ -8967,11 +8990,21 @@ TEST_CASE("desktop font size reconciles pending saves with session state", "[fon
     REQUIRE(shell.start());
     auto* window{playback_window()};
     REQUIRE(window);
-    auto* combo{window->findChild<QComboBox*>(QStringLiteral("settingsFontScale"))};
-    window->findChild<QTabWidget*>("localRoutes")->setCurrentWidget(window->findChild<QWidget*>("localSettingsPage"));
-    auto* feedback{window->findChild<QLabel*>(QStringLiteral("settingsFontStatus"))};
-    REQUIRE(combo);
-    REQUIRE(feedback);
+    auto* pages{window->findChild<QTabWidget*>("localRoutes")};
+    auto* page{window->findChild<QWidget*>("localSettingsPage")};
+    REQUIRE((pages && page));
+    pages->setCurrentWidget(page);
+    auto* combo{page->findChild<QComboBox*>("settingsFontScale")};
+    auto* feedback{page->findChild<QLabel*>("settingsFontStatus")};
+    REQUIRE((combo && feedback));
+    window->activateWindow();
+    combo->setFocus(Qt::TabFocusReason);
+    REQUIRE(wait_for([&] { return combo->hasFocus(); }));
+    const auto chooseNext{[&] {
+        REQUIRE(combo->hasFocus());
+        QTest::keyClick(combo, Qt::Key_Down);
+        REQUIRE_FALSE(combo->isEnabled());
+    }};
     const auto original{window->font()};
     const auto open_probe = [&](int flags) {
         sqlite3*   raw{};
@@ -8995,7 +9028,7 @@ TEST_CASE("desktop font size reconciles pending saves with session state", "[fon
     SECTION("external shutdown drains the successful callback without updating the window")
     {
         const auto reader{open_probe(SQLITE_OPEN_READONLY)};
-        QTest::keyClick(combo, Qt::Key_Down);
+        chooseNext();
         /* en: Observe a real commit via a separate snapshot, without polling the session or processing Qt events.
          * zh_CN: 通过独立快照观察真实提交，等待期间既不轮询会话，也不处理 Qt 事件。
          */
@@ -9020,7 +9053,7 @@ TEST_CASE("desktop font size reconciles pending saves with session state", "[fon
                              "VALUES ('appearance.fontScale','150',1,0)",
                              nullptr, nullptr, nullptr) == SQLITE_OK);
         REQUIRE(session.font_scale() == 100);
-        QTest::keyClick(combo, Qt::Key_Down);
+        chooseNext();
         REQUIRE(wait_for([&] { return combo->isEnabled(); }));
         CHECK(session.font_scale() == 150);
         CHECK(combo->currentData().toInt() == 150);
@@ -9031,7 +9064,7 @@ TEST_CASE("desktop font size reconciles pending saves with session state", "[fon
         REQUIRE(feedback->isVisible());
         CHECK(feedback->text().contains(QStringLiteral("changed elsewhere")));
         CHECK(stored_scale(writer.get()) == 150);
-        QTest::keyClick(combo, Qt::Key_Down);
+        chooseNext();
         REQUIRE(wait_for([&] { return combo->isEnabled(); }));
         CHECK(session.font_scale() == 175);
         CHECK(combo->currentData().toInt() == 175);
@@ -9555,7 +9588,6 @@ TEST_CASE("desktop source settings stay disabled across restart until verified e
         window->activateWindow();
         REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
         auto* home{window->findChild<QPushButton*>("homePrimaryAction")};
-        auto* toggle{window->findChild<QPushButton*>("settingsLocalProvider")};
         auto* settings{window->findChild<QPushButton*>("settingsLocalProvider")};
         auto* play{window->findChild<QPushButton*>("pausePlayback")};
         auto* open{window->findChild<QPushButton*>("openLocalFile")};
@@ -9563,23 +9595,26 @@ TEST_CASE("desktop source settings stay disabled across restart until verified e
         auto* status{window->findChild<QLabel*>("playbackStatus")};
         auto* resume{window->findChild<QPushButton*>("resumeSavedPlayback")};
         auto* search{window->findChild<QLineEdit*>("desktopSearch")};
-        REQUIRE((home && toggle && settings && play && open && sample && status && resume && search));
+        REQUIRE((home && settings && play && open && sample && status && resume && search));
         CHECK(device.writes_ == 0);
         CHECK(device.starts_ == 0);
         if (step == Step::Disable)
         {
             REQUIRE(shell.open_files({first}));
             REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == arch::LocalPlaybackState::Playing; }));
+            open_source_settings(*window, *settings);
+            settings->setFocus(Qt::TabFocusReason);
+            REQUIRE(settings->hasFocus());
             auto db{open_queue_probe(directory)};
             REQUIRE(sqlite3_exec(db.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK);
-            toggle->setFocus();
-            toggle->click();
-            REQUIRE_FALSE(toggle->isEnabled());
-            CHECK_FALSE(settings->isEnabled());
+            QTest::keyClick(settings, Qt::Key_Space);
+            REQUIRE_FALSE(settings->isEnabled());
+            CHECK_FALSE(open->isEnabled());
+            CHECK_FALSE(play->isEnabled());
             search->setFocus();
             REQUIRE(sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr) == SQLITE_OK);
             REQUIRE(
-                wait_for([&] { return toggle->isEnabled() && session.plugins().local_source_state() == Disabled; }));
+                wait_for([&] { return settings->isEnabled() && session.plugins().local_source_state() == Disabled; }));
             CHECK(search->hasFocus());
             CHECK(home->isEnabled());
             CHECK(home->text() == QStringLiteral("Enable local source"));
@@ -9597,7 +9632,7 @@ TEST_CASE("desktop source settings stay disabled across restart until verified e
             REQUIRE(session.plugins().local_source_state() == Enabled);
             CHECK(open->isEnabled());
             CHECK(sample->isEnabled());
-            CHECK(toggle->text() == QStringLiteral("Disable local source"));
+            CHECK(settings->text() == QStringLiteral("Disable local source"));
             CHECK(play->isEnabled());
             REQUIRE(shell.shutdown());
             continue;
@@ -9612,20 +9647,13 @@ TEST_CASE("desktop source settings stay disabled across restart until verified e
         CHECK(home->isVisible());
         CHECK(home->isEnabled());
         CHECK(home->text() == QStringLiteral("Enable local source"));
-        CHECK(toggle->text() == home->text());
-        auto* nav{window->findChild<QFrame*>("workspaceNavigation")};
-        REQUIRE(nav);
-        const auto entries{nav->findChildren<QPushButton*>()};
-        const auto manage{std::ranges::find_if(
-            entries, [](const auto* entry) { return entry->accessibleName() == QStringLiteral("Manage sources"); })};
-        REQUIRE(manage != entries.end());
-        (*manage)->click();
-        REQUIRE(settings->isVisible());
-        CHECK(settings->text() == toggle->text());
-        settings->setFocus();
-        settings->click();
+        open_source_settings(*window, *settings);
+        CHECK(settings->text() == home->text());
+        settings->setFocus(Qt::TabFocusReason);
+        REQUIRE(settings->hasFocus());
+        QTest::keyClick(settings, Qt::Key_Space);
         REQUIRE_FALSE(settings->isEnabled());
-        CHECK_FALSE(toggle->isEnabled());
+        CHECK_FALSE(open->isEnabled());
         REQUIRE(wait_for([&] { return settings->isEnabled(); }));
         CHECK(device.writes_ == 0);
         CHECK(device.starts_ == 0);
@@ -10390,7 +10418,7 @@ TEST_CASE("LOCAL-01 installed missing file recovery", "[.][offline-acceptance]")
 
 namespace
 {
-std::filesystem::path extract_installed_sample(QProcess& desktop, const std::filesystem::path& bin, bool requireAudio)
+void check_installed_startup(QProcess& desktop, const std::filesystem::path& bin, bool requireAudio)
 {
     REQUIRE(!qEnvironmentVariableIsEmpty("TMPDIR"));
     const QDir scratch{QDir::tempPath()};
@@ -10419,22 +10447,9 @@ std::filesystem::path extract_installed_sample(QProcess& desktop, const std::fil
     {
         REQUIRE(log.contains(start + "Forbidden\""));
     }
-    /* en: The installed desktop extracts its embedded FLAC before reporting startup. Use the source asset
-     * only as a byte-for-byte reference; the worker must play the file produced by the installed binary.
-     * zh_CN: 安装版桌面在报告启动结果前解出内嵌 FLAC。源码样例只用于逐字节比对，Worker 播放的是安装产物解出的文件。
-     */
-    QFile reference{QString::fromUtf8(TONE_FERRY_SAMPLE)};
-    REQUIRE(reference.open(QIODevice::ReadOnly));
-    const auto expected{reference.readAll()};
-    REQUIRE(!expected.isEmpty());
-    const auto files{scratch.entryInfoList(QDir::Files | QDir::NoSymLinks)};
-    const auto sample{std::ranges::find_if(files, [&](const QFileInfo& info) {
-        QFile file{info.absoluteFilePath()};
-        return info.size() == expected.size() && file.open(QIODevice::ReadOnly) && file.readAll() == expected;
-    })};
-    REQUIRE(sample != files.end());
-
-    return QFile::encodeName(sample->absoluteFilePath()).constData();
+    /* en: The desktop starts with no sample resource. Opening media requires an explicit file choice.
+       zh_CN: 桌面启动时不再解出样例资源，打开媒体须明确选择文件。 */
+    CHECK(scratch.entryList(QDir::Files).isEmpty());
 }
 
 enum class OfflineHomeScenario
@@ -10455,13 +10470,17 @@ void check_offline_home_playback(OfflineHomeScenario scenario)
     REQUIRE(home.exists());
     REQUIRE(home.entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot).isEmpty());
 
-    QProcess                   installed;
-    const auto                 sample{extract_installed_sample(installed, bin, true)};
+    QProcess installed;
+    check_installed_startup(installed, bin, true);
+    const QTemporaryDir files;
+    REQUIRE(files.isValid());
+    const auto sample{files.filePath(QStringLiteral("First choice.flac"))};
+    REQUIRE(QFile::copy(QString::fromUtf8(TONE_FERRY_SAMPLE), sample));
     const fixture::FixtureKey  key{1};
     arch::LocalPlaybackSession session{bin / "toneferry_quickjs_startup_worker", signed_provider(key), key.publicKey_,
                                        arch::make_qt_audio_output()};
     desktop::PlaybackViewModel playback{session};
-    desktop::LocalPlayback     shell{session, playback, sample};
+    desktop::LocalPlayback     shell{session, playback, {}};
     const auto                 started{shell.start()};
     INFO((started ? "Desktop playback started" : started.error().messageKey_));
     REQUIRE(started);
@@ -10469,36 +10488,39 @@ void check_offline_home_playback(OfflineHomeScenario scenario)
 
     auto* window{playback_window()};
     REQUIRE(window);
-    auto*       play{window->findChild<QAction*>(QStringLiteral("temporarySample"))};
+    auto* open{window->findChild<QPushButton*>("openLocalFile")};
+    CHECK_FALSE(window->findChild<QAction*>("temporarySample"));
     const auto* status{window->findChild<QLabel*>(QStringLiteral("playbackStatus"))};
     const auto* title{window->findChild<QLabel*>(QStringLiteral("playbackTitle"))};
     const auto* progress{window->findChild<QSlider*>(QStringLiteral("playbackProgress"))};
-    REQUIRE(play);
+    REQUIRE(open);
     REQUIRE(status);
     REQUIRE(title);
     REQUIRE(progress);
-    REQUIRE(play->isEnabled());
+    REQUIRE(open->isEnabled());
     CHECK(title->text() == QStringLiteral("No track playing"));
     const auto expect_status{[&](const QString& text) {
         const auto matched{wait_for([&] { return status->text() == text; })};
         CAPTURE(text.toStdString(), status->text().toStdString());
         REQUIRE(matched);
     }};
-    const auto start_sample{[&] {
-        REQUIRE(play->isEnabled());
-        play->trigger();
-        CHECK(title->text() == QStringLiteral("Bundled sample"));
+    const auto startSample{[&] {
+        REQUIRE(open->isVisible());
+        REQUIRE(open->isEnabled());
+        REQUIRE(select_file(*open, sample));
+        CHECK(title->text() == QFileInfo{sample}.fileName());
         expect_status(QStringLiteral("Playing"));
     }};
-    start_sample();
+    startSample();
     if (scenario == OfflineHomeScenario::SourceToggle)
     {
-        auto* toggle{window->findChild<QPushButton*>(QStringLiteral("settingsLocalProvider"))};
-        auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
-        REQUIRE(toggle);
-        REQUIRE(open);
+        auto* toggle{window->findChild<QPushButton*>("settingsLocalProvider")};
+        auto* play{window->findChild<QPushButton*>("pausePlayback")};
+        auto* homeAction{window->findChild<QPushButton*>("homePrimaryAction")};
+        auto* routes{window->findChild<QTabWidget*>("localRoutes")};
+        REQUIRE((toggle && play && homeAction && routes));
         REQUIRE_FALSE(toggle->isVisible());
-        REQUIRE(toggle->isEnabled());
+        open_source_settings(*window, *toggle);
         REQUIRE(toggle->text() == QStringLiteral("Disable local source"));
         toggle->click();
         CHECK_FALSE(play->isEnabled());
@@ -10508,41 +10530,40 @@ void check_offline_home_playback(OfflineHomeScenario scenario)
         CHECK(status->isVisible());
         REQUIRE(toggle->isEnabled());
         REQUIRE(toggle->text() == QStringLiteral("Enable local source"));
+        routes->setCurrentIndex(0);
+        REQUIRE(homeAction->isVisible());
+        REQUIRE(homeAction->text() == toggle->text());
         CHECK_FALSE(play->isEnabled());
         CHECK_FALSE(open->isEnabled());
         CHECK(title->text() == QStringLiteral("No track playing"));
         CHECK(session.poll().state_ == arch::LocalPlaybackState::Stopped);
-        const auto denied{session.open_file(sample, "Disabled sample")};
+        const auto denied{session.open_file(sample.toStdString(), "Disabled sample")};
         REQUIRE_FALSE(denied);
         CHECK(denied.error().code_ == domain::ErrorCode::ProviderUnavailable);
-        play->trigger();
+        play->click();
         open->click();
         CHECK(status->text() == prompt);
         const auto* picker{window->findChild<QFileDialog*>()};
         REQUIRE(picker);
         CHECK_FALSE(picker->isVisible());
 
-        toggle->click();
+        homeAction->click();
         expect_status(QStringLiteral("Local source enabled. Open a FLAC file."));
         CHECK(open->isEnabled());
         CHECK(title->text() == QStringLiteral("No track playing"));
         CHECK(session.poll().state_ == arch::LocalPlaybackState::Stopped);
-        start_sample();
+        startSample();
     }
     expect_status(QStringLiteral("Playback finished."));
     REQUIRE(progress->maximum() == 1800);
     CHECK(progress->value() == progress->maximum());
     if (scenario == OfflineHomeScenario::LocalFile)
     {
-        /* en: A shorter FLAC distinguishes the chosen file from a second playback of the bundled sample.
-         * zh_CN: 用更短的 FLAC 区分选中的文件和再次播放随包样例。
+        /* en: A shorter FLAC distinguishes the chosen file from replaying the first selection.
+         * zh_CN: 用更短的 FLAC 区分选中的文件和再次播放首次选中的文件。
          */
-        const QTemporaryDir files;
-        REQUIRE(files.isValid());
         const auto path{files.filePath(QStringLiteral("Offline choice.flac"))};
         REQUIRE(QFile::copy(QString::fromUtf8(TONE_FERRY_SEEK_FIXTURES) + "/offline_local_with_cover.flac", path));
-        auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
-        REQUIRE(open);
         REQUIRE(open->isVisible());
         REQUIRE(open->isEnabled());
         REQUIRE(select_file(*open, path));
@@ -10577,8 +10598,12 @@ TEST_CASE("staged desktop starts and its sibling worker can play a signed local 
 {
     const std::filesystem::path bin{qgetenv("TONEFERRY_TEST_INSTALL_BIN").toStdString()};
     REQUIRE(bin.is_absolute());
-    QProcess   desktop;
-    const auto sample{extract_installed_sample(desktop, bin, false)};
+    QProcess desktop;
+    check_installed_startup(desktop, bin, false);
+    const QTemporaryDir files;
+    REQUIRE(files.isValid());
+    const auto sample{files.filePath(QStringLiteral("Installed worker.flac"))};
+    REQUIRE(QFile::copy(QString::fromUtf8(TONE_FERRY_SAMPLE), sample));
 
     const fixture::FixtureKey  key{1};
     auto                       output{std::make_unique<RecordingOutput>()};
@@ -10586,7 +10611,7 @@ TEST_CASE("staged desktop starts and its sibling worker can play a signed local 
     arch::LocalPlaybackSession session{bin / "toneferry_quickjs_startup_worker", signed_provider(key), key.publicKey_,
                                        std::move(output)};
     REQUIRE(session.start());
-    REQUIRE(session.open_file(sample, "Installed worker sample"));
+    REQUIRE(session.open_file(sample.toStdString(), "Installed worker sample"));
     REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
     CHECK(device.frames_ == 86'400 + 48'000);
     REQUIRE(session.shutdown());

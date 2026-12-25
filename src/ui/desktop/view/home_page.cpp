@@ -12,7 +12,6 @@ module;
 #include <QVBoxLayout>
 #include <FluentQt/components/basicinput/Button.h>
 #include <FluentQt/components/collections/ListView.h>
-#include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/scrolling/ScrollBar.h>
 #include <FluentQt/components/textfields/Label.h>
 
@@ -96,17 +95,8 @@ public:
         connect(&homeAction_, &QPushButton::clicked, this, [this] { activate_(homeMode_); });
         homeRecentLabel_.setProperty("toneferryHeadingScale", 1.3);
         homeRecent_.setModel(&homeRows_);
-        homeRecent_.setEditTriggers(QAbstractItemView::NoEditTriggers);
-        /* en: Selection only marks the reading position. Playback stays independent.
-       zh_CN: 选中只标识阅读位置，播放状态保持独立。 */
-        homeRecent_.setSelectionMode(fluent::collections::SelectionMode::Single);
-        const auto syncIndicator{[this] {
-            homeRecent_.setSelectedIndicatorAnimationEnabled(fluent::MotionPolicy::instance().shouldAnimate());
-        }};
-        connect(&fluent::MotionPolicy::instance(), &fluent::MotionPolicy::modeChanged, this, syncIndicator);
-        syncIndicator();
+        configure_recent_plays(homeRecent_);
         homeRecent_.setObjectName(QStringLiteral("homeRecentPlays"));
-        homeRecent_.setAccessibleName(text("Recent plays"));
         homeRecent_.setMaximumHeight(160);
         auto* recentHeader{new QHBoxLayout{}};
         recentHeader->addWidget(&homeRecentLabel_, 1);

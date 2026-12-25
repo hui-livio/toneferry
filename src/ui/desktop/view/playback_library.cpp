@@ -194,17 +194,8 @@ void LibraryView::setup_library()
     controls->addWidget(&addFavorite_);
     controls->addWidget(&removeFavorite_);
     recentPlays_.setModel(&recentRows_);
-    recentPlays_.setEditTriggers(QAbstractItemView::NoEditTriggers);
-    /* en: Selection only marks the reading position. Playback stays independent.
-       zh_CN: 选中只标识阅读位置，播放状态保持独立。 */
-    recentPlays_.setSelectionMode(fluent::collections::SelectionMode::Single);
-    const auto syncIndicator{[this] {
-        recentPlays_.setSelectedIndicatorAnimationEnabled(fluent::MotionPolicy::instance().shouldAnimate());
-    }};
-    connect(&fluent::MotionPolicy::instance(), &fluent::MotionPolicy::modeChanged, this, syncIndicator);
-    syncIndicator();
+    configure_recent_plays(recentPlays_);
     recentLabel_.setBuddy(&recentPlays_);
-    recentPlays_.setAccessibleName(text("Recent plays"));
     recentPlays_.setObjectName(QStringLiteral("localRecentPlays"));
     controls->addWidget(&recentLabel_);
     controls->addWidget(&recentPlays_);

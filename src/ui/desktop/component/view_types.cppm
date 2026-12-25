@@ -32,6 +32,11 @@ export extern "C++"
     class Window;
     }
 
+    namespace fluent::collections
+    {
+    class ListView;
+    }
+
     namespace fluent::basicinput
     {
     class Button;
