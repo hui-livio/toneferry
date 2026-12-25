@@ -422,16 +422,6 @@ void LibraryView::request_library(const LocalLibraryCommand& command)
             page->libraryPump_.stop();
         /* en: Search spans routes. A route change alone must not discard the newest global data.
            zh_CN: 搜索跨路由共享；仅因切页不能丢弃最新的全局数据。 */
-        /* en: Preserve every play in storage. Both lists use the newest occurrence of each track ID.
-           zh_CN: 存储保留每次播放，两处列表只显示每个曲目 ID 最新的一次。 */
-        if (result)
-        {
-            std::vector<domain::LocalLibraryTrack> unique;
-            for (auto& row : result->recentPlays_)
-                if (std::ranges::find(unique, row.track_, &domain::LocalLibraryTrack::track_) == unique.end())
-                    unique.push_back(std::move(row));
-            result->recentPlays_ = std::move(unique);
-        }
         if (result && page->host_.searchVM_.apply_library(token, *result))
             page->host_.refreshSearch_();
         page->update_current_favorite();

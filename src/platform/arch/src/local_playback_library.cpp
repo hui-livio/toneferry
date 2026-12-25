@@ -201,14 +201,19 @@ LocalPlaybackSession::Impl::set_current_lyrics_offset(LocalLyricsSelection expec
 
 app::Status LocalPlaybackSession::Impl::load_local_library(LibraryCompletion completion)
 {
-    return post_library(&data::DatabaseService::load_local_library, std::move(completion));
+    return post_library(
+        [](data::DatabaseService& db) { return db.load_local_library(data::RecentPlayView::DistinctTracks); },
+        std::move(completion));
 }
 
 app::Status LocalPlaybackSession::Impl::set_local_favorite(domain::TrackId track, bool favorite,
                                                            LibraryCompletion completion)
 {
-    return post_library([=](data::DatabaseService& db) { return db.set_local_favorite(track, favorite); },
-                        std::move(completion));
+    return post_library(
+        [=](data::DatabaseService& db) {
+            return db.set_local_favorite(track, favorite, data::RecentPlayView::DistinctTracks);
+        },
+        std::move(completion));
 }
 
 app::Status LocalPlaybackSession::Impl::set_play_history_enabled(bool enabled, std::int64_t revision,
@@ -216,12 +221,15 @@ app::Status LocalPlaybackSession::Impl::set_play_history_enabled(bool enabled, s
 {
     if (!completion)
         return failure(domain::ErrorCode::InvalidArgument, "library.emptyCompletion");
-    return post_library([=](data::DatabaseService& db) { return db.set_play_history_enabled(enabled, revision); },
-                        [this, revision, completion = std::move(completion)](auto&& result) mutable noexcept {
-                            if (result && scale_ && scale_->revision_ == revision)
-                                scale_->revision_ = result->settingsRevision_;
-                            completion(std::move(result));
-                        });
+    return post_library(
+        [=](data::DatabaseService& db) {
+            return db.set_play_history_enabled(enabled, revision, data::RecentPlayView::DistinctTracks);
+        },
+        [this, revision, completion = std::move(completion)](auto&& result) mutable noexcept {
+            if (result && scale_ && scale_->revision_ == revision)
+                scale_->revision_ = result->settingsRevision_;
+            completion(std::move(result));
+        });
 }
 
 app::Status LocalPlaybackSession::Impl::clear_play_history(LibraryCompletion completion)

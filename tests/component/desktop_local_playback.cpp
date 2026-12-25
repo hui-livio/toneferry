@@ -5419,6 +5419,73 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
     REQUIRE(session.shutdown());
 }
 
+TEST_CASE("desktop recent tracks survive fifty repeats across routes and privacy changes", "[desktop-local-library]")
+{
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const fixture::FixtureKey   key{1};
+    auto                        output{std::make_unique<RecordingOutput>()};
+    auto&                       device{*output};
+    arch::LocalPlaybackSession  session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                        directory};
+    desktop::PlaybackViewModel  playback{session};
+    desktop::LocalPlayback      shell{session, playback, {}};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* pages{window->findChild<QTabWidget*>("localRoutes")};
+    auto* home{window->findChild<fluent::collections::ListView*>("homeRecentPlays")};
+    auto* library{window->findChild<fluent::collections::ListView*>("localRecentPlays")};
+    auto* record{window->findChild<QCheckBox*>("recordPlayHistory")};
+    auto* search{window->findChild<QLineEdit*>("desktopSearch")};
+    REQUIRE((pages && home && library && record && search));
+    auto* suggestions{search->property("suggestionModel").value<QAbstractItemModel*>()};
+    REQUIRE(suggestions);
+
+    /* en: Seed history only. Neither the queue nor favorites can supply the older suggestion.
+       zh_CN: 只预置历史，确保较早的建议不可能来自队列或收藏。 */
+    const auto db{open_queue_probe(directory)};
+    REQUIRE(sqlite3_exec(db.get(), R"sql(
+        INSERT INTO tracks(track_id,title,version_json,created_at,updated_at) VALUES
+          ('00000000-0000-4000-8000-000000000001','Earlier','{}',0,0),
+          ('00000000-0000-4000-8000-000000000002','Repeated','{}',0,0);
+        WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM seq WHERE n<50)
+        INSERT INTO play_history(history_id,track_id,started_at,listened_ms,completion,result)
+        SELECT 'history-'||n,track_id,n,0,0,'started' FROM seq JOIN tracks
+        ON title=CASE WHEN n=0 THEN 'Earlier' ELSE 'Repeated' END;
+    )sql",
+                         nullptr, nullptr, nullptr) == SQLITE_OK);
+
+    const auto checkRows{[](const auto& view) {
+        REQUIRE(view.isVisible());
+        REQUIRE(view.model()->rowCount() == 2);
+        CHECK(view.model()->index(0, 0).data().toString() == QStringLiteral("Repeated"));
+        CHECK(view.model()->index(1, 0).data().toString() == QStringLiteral("Earlier"));
+    }};
+    pages->setCurrentIndex(2);
+    REQUIRE(wait_for([&] { return record->isVisible() && record->isEnabled(); }));
+    checkRows(*library);
+    search->setFocus();
+    QTest::keyClicks(search, "Earlier");
+    REQUIRE(wait_for([&] { return suggestions->rowCount() == 1; }));
+    CHECK(suggestions->index(0, 0).data().toString().contains(QStringLiteral("Recent plays 2")));
+    QTest::keyClick(search, Qt::Key_Escape);
+    record->click();
+    REQUIRE(wait_for([&] { return record->isEnabled() && !record->isChecked(); }));
+    CHECK_FALSE(library->isVisible());
+    CHECK(suggestions->rowCount() == 0);
+    record->click();
+    REQUIRE(wait_for([&] { return record->isEnabled() && record->isChecked(); }));
+    checkRows(*library);
+    pages->setCurrentIndex(0);
+    REQUIRE(wait_for([&] { return home->isVisible(); }));
+    checkRows(*home);
+    CHECK(has_queue_row(db.get(), "SELECT 1 WHERE (SELECT count(*) FROM play_history)=51"));
+    CHECK(device.starts_ == 0);
+    REQUIRE(shell.shutdown());
+}
+
 TEST_CASE("desktop recent plays expose both keyboard rows without changing playback", "[desktop-local-library]")
 {
     const QTemporaryDir profile;
