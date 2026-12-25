@@ -10,6 +10,25 @@ import tempfile
 GENERATOR = Path(__file__).resolve().parents[2] / "scripts/arch_sbom.py"
 
 
+def verify_host_licenses(components):
+    """Compare each complete license entry to the local package database, including exceptions."""
+    database = Path(subprocess.check_output(["pacman-conf", "DBPath"], text=True).strip()) / "local"
+    checked = set()
+    for entry in components:
+        if not any(prop["name"] == "toneferry:usage" for prop in entry.get("properties", [])):
+            continue
+        name = entry["name"]
+        lines = (database / f"{name}-{entry['version']}" / "desc").read_text().splitlines()
+        start = lines.index("%LICENSE%") + 1
+        expected = lines[start:lines.index("", start)]
+        actual = [item["license"]["name"] for item in entry["licenses"]]
+        if not expected or actual != expected:
+            raise AssertionError(("Host license mismatch", name, expected, actual))
+        checked.add(name)
+    if not {"fluent-qt", "libgcc", "qt6-base"} <= checked:
+        raise AssertionError("Missing host license evidence")
+
+
 def verify(build, bundle, stage):
     package, = bundle.glob("toneferry-*.pkg.tar.zst")
     report = stage / "runtime.txt"
@@ -28,6 +47,7 @@ def verify(build, bundle, stage):
 
     generate()
     bom = json.loads((bundle / "sbom.cdx.json").read_text())
+    verify_host_licenses(bom["components"])
     app = bom["metadata"]["component"]
     if app["hashes"] != [{"alg": "SHA-256", "content": hashlib.sha256(package.read_bytes()).hexdigest()}]:
         raise AssertionError("Wrong package digest")
