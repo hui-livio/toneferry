@@ -1644,6 +1644,60 @@ TEST_CASE("signed storage reads are scoped to the current media call", "[plugin]
     REQUIRE((*session)->shutdown(operation()));
 }
 
+TEST_CASE("a signed provider round trips a multi-chunk storage value before its media request",
+          "[plugin][quickjs][storage]")
+{
+    const fixture::FixtureKey key{1};
+    std::string               manifest{fixture::kManifest};
+    manifest.insert(manifest.find("\"localMedia\""), "\"storage\":{\"quotaBytes\":262144,\"maxKeys\":1},");
+    const auto canonical{fixture::plugin::canonical_manifest_json(manifest)};
+    REQUIRE(canonical);
+    /* en: Cross two 64 KiB boundaries in both directions, then verify the next frame on the same channel.
+       zh_CN: 双向传输均跨过两个 64 KiB 边界，再验证同一通道的下一帧。 */
+    constexpr auto script{R"(export default { initialize(){}, resolvePlayback(){}, async importLocal(ctx, {assetRef}) {
+        const payload = 'ab'.repeat(65536) + 'z';
+        const write = await ctx.storage.set('setting', payload);
+        if (!write.ok) throw Error('write');
+        const read = await ctx.storage.get('setting');
+        if (!read.ok || read.value !== payload) throw Error('read');
+        const r = await ctx.localMedia.describe(assetRef);
+        return {ok:true, value:{stableId:r.value.asset, title:r.value.displayName}};
+    } };)"};
+    const auto archive{
+        fixture::archive_bytes(fixture::sign_files(key, {{"index.js", script}},
+         {manifest, *canonical}
+         ))
+    };
+    std::optional<std::vector<std::byte>> stored;
+    unsigned                              writes{};
+    unsigned                              reads{};
+    runtime::StorageWriter                writer{[&](const auto&, auto changes, const auto&) -> domain::Result<void> {
+        ++writes;
+        REQUIRE(changes.size() == 1);
+        CHECK(changes.front().key_ == "setting");
+        stored = std::move(changes.front().value_);
+        return {};
+    }};
+    runtime::StorageHost                  reader{
+        [&](const auto&, auto name, const auto&) -> domain::Result<std::optional<std::vector<std::byte>>> {
+            ++reads;
+            CHECK(name == "setting");
+            return stored;
+        }};
+    auto session{runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive, key.publicKey_,
+                                                      operation(), {}, std::move(reader), std::move(writer))};
+    REQUIRE(session);
+    auto ctx{operation()};
+    ctx.provider_ = domain::ProviderId{std::string{fixture::plugin::kOfficialLocalPluginId}};
+    SessionMediaHost host;
+    const auto       asset{host.authorize({.path_ = "test.flac", .displayName_ = "Local.flac"}, ctx)};
+    REQUIRE(asset);
+    REQUIRE((*session)->import_local(host, asset->assetRef_, ctx));
+    CHECK(writes == 1);
+    CHECK(reads == 1);
+    REQUIRE((*session)->shutdown(operation()));
+}
+
 TEST_CASE("losing a storage acknowledgement never retries a dispatched write", "[plugin][quickjs][storage-ack]")
 {
     const fixture::FixtureKey key{1};

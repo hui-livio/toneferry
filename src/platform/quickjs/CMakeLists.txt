@@ -46,7 +46,9 @@ add_library(toneferry_quickjs_adapter STATIC
 )
 target_sources(toneferry_quickjs_adapter
     PUBLIC FILE_SET CXX_MODULES FILES quickjs.cppm
-    PRIVATE FILE_SET internal_modules TYPE CXX_MODULES FILES detail/startup_process.cppm)
+    PRIVATE FILE_SET internal_modules TYPE CXX_MODULES FILES
+        detail/startup_process.cppm
+        detail/worker_channel.cppm)
 add_library(toneferry::quickjs_adapter ALIAS toneferry_quickjs_adapter)
 target_link_libraries(toneferry_quickjs_adapter PUBLIC toneferry::core_plugin PRIVATE toneferry_quickjs_protocol Threads::Threads)
 toneferry_enable_warnings(toneferry_quickjs_adapter)
