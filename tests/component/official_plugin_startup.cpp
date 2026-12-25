@@ -1570,6 +1570,7 @@ TEST_CASE("signed storage reads are scoped to the current media call", "[plugin]
     const fixture::FixtureKey key{1};
     bool                      grant{true};
     bool                      hostEnabled{true};
+    runtime::StorageWriter    writer;
     SECTION("signed read and missing key")
     {
     }
@@ -1580,6 +1581,14 @@ TEST_CASE("signed storage reads are scoped to the current media call", "[plugin]
     SECTION("no reader cannot expose storage")
     {
         hostEnabled = false;
+    }
+    SECTION("a writer alone cannot expose storage")
+    {
+        hostEnabled = false;
+        writer      = [](const auto&, auto, const auto&) -> domain::Result<void> {
+            FAIL("storage dispatched without a reader");
+            return {};
+        };
     }
     std::string manifest{fixture::kManifest};
     if (grant)
@@ -1634,7 +1643,7 @@ TEST_CASE("signed storage reads are scoped to the current media call", "[plugin]
          ))
     };
     auto session{runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive, key.publicKey_,
-                                                      operation(), {}, std::move(storage))};
+                                                      operation(), {}, std::move(storage), std::move(writer))};
     REQUIRE(session);
     SessionMediaHost host;
     const auto       asset{host.authorize({.path_ = "test.flac", .displayName_ = "Local.flac"}, ctx)};
@@ -1648,7 +1657,7 @@ TEST_CASE("a signed provider round trips a multi-chunk storage value before its 
           "[plugin][quickjs][storage]")
 {
     const fixture::FixtureKey key{1};
-    std::string               manifest{fixture::kManifest};
+    std::string               manifest{fixture::kSearchManifest};
     manifest.insert(manifest.find("\"localMedia\""), "\"storage\":{\"quotaBytes\":262144,\"maxKeys\":1},");
     const auto canonical{fixture::plugin::canonical_manifest_json(manifest)};
     REQUIRE(canonical);
@@ -1662,6 +1671,14 @@ TEST_CASE("a signed provider round trips a multi-chunk storage value before its 
         if (!read.ok || read.value !== payload) throw Error('read');
         const r = await ctx.localMedia.describe(assetRef);
         return {ok:true, value:{stableId:r.value.asset, title:r.value.displayName}};
+    },
+    async getLyrics(ctx, {assetRef}) {
+        if ('storage' in ctx) throw Error('lyrics storage');
+        return ctx.localMedia.getLyrics(assetRef);
+    },
+    async search(ctx, {queryRef}) {
+        if ('storage' in ctx) throw Error('search storage');
+        return ctx.localMedia.query(queryRef);
     } };)"};
     const auto archive{
         fixture::archive_bytes(fixture::sign_files(key, {{"index.js", script}},
@@ -1693,6 +1710,25 @@ TEST_CASE("a signed provider round trips a multi-chunk storage value before its 
     const auto       asset{host.authorize({.path_ = "test.flac", .displayName_ = "Local.flac"}, ctx)};
     REQUIRE(asset);
     REQUIRE((*session)->import_local(host, asset->assetRef_, ctx));
+    /* en: A confirmed write must not grant storage to page requests or mask their cancellation.
+       zh_CN: 已确认的写入不能向页面请求授予存储权限，也不能掩盖后续请求的取消。 */
+    const auto load{[](const auto&) -> domain::Result<void> { return {}; }};
+    REQUIRE((*session)->get_lyrics(ctx, load));
+    REQUIRE((*session)->search(ctx, load));
+    SECTION("shutdown after a confirmed write")
+    {
+        CHECK((*session)->channel_open());
+    }
+    SECTION("cancellation belongs to the next command")
+    {
+        const auto cancelled{(*session)->search(ctx, [](const auto& operation) -> domain::Result<void> {
+            operation.cancellation_.cancel();
+            return {};
+        })};
+        REQUIRE_FALSE(cancelled);
+        CHECK(cancelled.error().code_ == domain::ErrorCode::Cancelled);
+        CHECK_FALSE((*session)->channel_open());
+    }
     CHECK(writes == 1);
     CHECK(reads == 1);
     REQUIRE((*session)->shutdown(operation()));

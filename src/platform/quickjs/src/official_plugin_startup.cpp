@@ -7,6 +7,8 @@ module ToneFerry.Platform.QuickJS;
 import std;
 import :StartupProcess;
 import :WorkerChannel;
+import :HostReply;
+import :SessionStorage;
 import ToneFerry.Core.Domain;
 import ToneFerry.Core.Plugin;
 import ToneFerry.Platform.QuickJS.Protocol;
@@ -22,6 +24,7 @@ using Clock      = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
 constexpr auto kLifecycleLimit = 5s;
+using detail::media_error;
 using detail::WorkerChannel;
 using detail::WorkerWait;
 
@@ -208,14 +211,12 @@ domain::Result<void> check_official_plugin_startup(const std::filesystem::path& 
 
 struct LocalProviderSession::State
 {
-    detail::WorkerProcess               worker_;
-    std::optional<detail::Fd>           channel_;
-    std::optional<domain::Result<void>> shutdownResult_;
-    ProviderLogger                      logger_;
-    StorageHost                         storage_;
-    StorageWriter                       writer_;
-    std::optional<StorageScope>         scope_;
-    bool                                calling_{};
+    detail::WorkerProcess                 worker_;
+    std::optional<detail::Fd>             channel_;
+    std::optional<domain::Result<void>>   shutdownResult_;
+    ProviderLogger                        logger_;
+    std::optional<detail::SessionStorage> storage_;
+    bool                                  calling_{};
 
     [[nodiscard]] detail::Cleanup close() noexcept
     {
@@ -239,158 +240,6 @@ detail::MediaTicket make_media_ticket()
     detail::MediaTicket ticket{};
     std::ranges::copy(domain::Uuid::random_v4().to_string(), ticket.begin());
     return ticket;
-}
-
-std::string_view media_error_code(domain::ErrorCode code) noexcept
-{
-    using enum domain::ErrorCode;
-    switch (code)
-    {
-    case InvalidArgument:
-        return "invalid_argument";
-    case InvalidState:
-        return "invalid_state";
-    case NotFound:
-        return "not_found";
-    case Conflict:
-        return "conflict";
-    case Cancelled:
-        return "cancelled";
-    case DeadlineExceeded:
-        return "deadline_exceeded";
-    case Busy:
-        return "busy";
-    case Unsupported:
-        return "unsupported";
-    case Unauthorized:
-        return "unauthorized";
-    case Forbidden:
-        return "forbidden";
-    case NetworkUnavailable:
-        return "network_unavailable";
-    case RateLimited:
-        return "rate_limited";
-    case ProviderUnavailable:
-        return "provider_unavailable";
-    case ResolveFailed:
-        return "resolve_failed";
-    case StreamOpenFailed:
-        return "stream_open_failed";
-    case DecodeFailed:
-        return "decode_failed";
-    case AudioDeviceUnavailable:
-        return "audio_device_unavailable";
-    case StorageFailure:
-        return "storage_failure";
-    case PluginFailure:
-        return "plugin_failure";
-    case IntegrityFailure:
-        return "integrity_failure";
-    case CredentialExpired:
-        return "credential_expired";
-    case ReauthRequired:
-        return "reauth_required";
-    case CredentialStoreUnavailable:
-        return "credential_store_unavailable";
-    case AuthMethodUnsupported:
-        return "auth_method_unsupported";
-    case AuthActionExpired:
-        return "auth_action_expired";
-    case AuthUserCancelled:
-        return "auth_user_cancelled";
-    case AuthInputInvalid:
-        return "auth_input_invalid";
-    case AuthRateLimited:
-        return "auth_rate_limited";
-    case AuthBrowserCallbackRejected:
-        return "auth_browser_callback_rejected";
-    case AuthCredentialRejected:
-        return "auth_credential_rejected";
-    case AuthProviderUnavailable:
-        return "auth_provider_unavailable";
-    case OutcomeUnknown:
-        return "outcome_unknown";
-    case Internal:
-        return "internal";
-    }
-    return "internal";
-}
-
-detail::MediaReply media_error(const domain::ServiceError& error)
-{
-    detail::MediaReply reply{.retryable_ = error.retryable_, .userActionRequired_ = error.userActionRequired_};
-    std::ranges::copy(media_error_code(error.code_), reply.code_.begin());
-    const auto reason{error.safeDetails_.find("reason")};
-    const bool quota{error.code_ == domain::ErrorCode::StorageFailure && reason != error.safeDetails_.end() &&
-                     reason->second == "StorageQuotaExceeded"};
-    const std::string_view key{quota ? std::string_view{"plugin.storage_quota_exceeded"} : error.messageKey_};
-    const bool             stableKey{
-        !key.empty() && key.size() < reply.messageKey_.size() && std::ranges::all_of(key, [](char value) {
-            return (value >= 'a' && value <= 'z') || (value >= '0' && value <= '9') || value == '_' || value == '.';
-        })};
-    std::ranges::copy(stableKey ? key : "local_media.host_failure", reply.messageKey_.begin());
-    return reply;
-}
-
-/* en: A framing failure closes the session. Never allocate from an unbounded length or expose a batch prefix.
- * zh_CN: 帧错误会关闭会话；不按未校验长度分配内存，也不向宿主交付部分批次。 */
-std::optional<std::vector<StorageWrite>> receive_storage_batch(const WorkerChannel& io)
-{
-    std::uint32_t count{};
-    if (!io.receive(count) || count > detail::kStorageBatchMax)
-        return std::nullopt;
-    std::vector<StorageWrite> batch;
-    batch.reserve(count);
-    auto remaining{detail::kStorageBatchBytes};
-    for (std::uint32_t i{}; i < count; ++i)
-    {
-        std::uint32_t keyLen{}, byteLen{};
-        if (!io.receive(keyLen) || !io.receive(byteLen) || keyLen > detail::kStorageKeyMax || keyLen > remaining)
-            return std::nullopt;
-        remaining -= keyLen;
-        const bool set{byteLen != detail::kStorageMissing};
-        if (set && (byteLen > detail::kStorageValueMax || byteLen > remaining))
-            return std::nullopt;
-        auto& change{batch.emplace_back()};
-        change.key_.resize(keyLen);
-        if (!io.receive_bytes(std::as_writable_bytes(std::span{change.key_})))
-            return std::nullopt;
-        if (set)
-        {
-            remaining -= byteLen;
-            if (!io.receive_bytes(std::span{change.value_.emplace(byteLen)}))
-                return std::nullopt;
-        }
-    }
-    return batch;
-}
-
-domain::Result<void> validate_storage_batch(const std::vector<StorageWrite>& batch, const StorageScope& scope,
-                                            const WorkerWait& wait)
-{
-    /* en: Only final sets contribute to the minimum possible occupancy. The writer must check existing rows atomically.
-     * zh_CN: 仅最终保留的键计入最低占用量；写入回调必须在事务内核对已有记录。 */
-    std::map<std::string_view, std::size_t> sizes;
-    for (const auto& [key, value] : batch)
-    {
-        if (auto active{wait.check()}; !active)
-            return active;
-        if (!value)
-            sizes.erase(key);
-        else
-        {
-            if (value->empty() ||
-                !plugin::storage_json_allowed({reinterpret_cast<const char*>(value->data()), value->size()}))
-                return wait.fail(domain::ErrorCode::Forbidden, "plugin.storage_payload_forbidden");
-            sizes[key] = value->size();
-        }
-    }
-    std::size_t bytes{};
-    for (const auto size : sizes | std::views::values)
-        bytes += size;
-    if (sizes.size() > scope.maxKeys_ || bytes > scope.quotaBytes_)
-        return wait.fail(domain::ErrorCode::StorageFailure, "plugin.storage_quota_exceeded");
-    return {};
 }
 
 domain::Result<void> check_media_call(const domain::OperationContext& context)
@@ -455,12 +304,8 @@ domain::Result<void> LocalProviderSession::State::call(detail::SessionCommand co
     bool                  complete{};
     bool                  dispatched{};
     detail::StartupReply  reply{};
-    const bool readOnly{command == detail::SessionCommand::GetLyrics || command == detail::SessionCommand::Search};
-    const std::uint8_t grant{readOnly ? std::uint8_t{0}
-                                      : static_cast<std::uint8_t>((scope_ ? detail::kStorageRead : 0) |
-                                                                  (writer_ ? detail::kStorageWrite : 0))};
-    bool               commitUnconfirmed{};
-    if (io.send(command) && io.send(ticket) && io.send(grant))
+    detail::StorageCall   storage{storage_, command, io, wait};
+    if (io.send(command) && io.send(ticket) && io.send(storage.grant()))
     {
         while (io.receive(event) && wait.active())
         {
@@ -476,69 +321,7 @@ domain::Result<void> LocalProviderSession::State::call(detail::SessionCommand co
                     break;
                 continue;
             }
-            /* en: Lyrics and search are read-only even when the signed provider also has storage grants.
-               zh_CN: 即使已签名音源另有存储授权，歌词与搜索请求仍是只读。 */
-            if (readOnly)
-                break;
-            if (event == detail::ProviderEvent::StorageApply)
-            {
-                auto batch{receive_storage_batch(io)};
-                if (!batch || !wait.active())
-                    break;
-                domain::Result<void> result{scope_ && writer_
-                                                ? validate_storage_batch(*batch, *scope_, wait)
-                                                : domain::Result<void>{wait.fail(domain::ErrorCode::Forbidden,
-                                                                                 "plugin.storage_permission_missing")}};
-                if (result)
-                {
-                    auto operation{wait.operation_};
-                    operation.deadline_ = wait.deadline_;
-                    if (!wait.active())
-                        break;
-                    try
-                    {
-                        result = writer_(*scope_, std::move(*batch), operation);
-                    }
-                    catch (...)
-                    {
-                        result = wait.fail(domain::ErrorCode::OutcomeUnknown, "plugin.storage_commit_unconfirmed");
-                    }
-                }
-                const bool outcomeUnknown{!result && result.error().code_ == domain::ErrorCode::OutcomeUnknown};
-                if (outcomeUnknown)
-                    result.error().retryable_ = false;
-                /* en: A socket send does not acknowledge the write. Keep possible commits until the call completes.
-                 * zh_CN: 写入套接字不代表写回执已确认；可能已提交的写入须跟踪到调用完成。 */
-                commitUnconfirmed |= result.has_value() || outcomeUnknown;
-                if (!io.send(result ? detail::MediaReply{.ok_ = 1} : media_error(result.error())))
-                    break;
-                continue;
-            }
-            if (event != detail::ProviderEvent::StorageGet || !scope_)
-                break;
-            std::uint32_t size{};
-            if (!io.receive(size) || size > detail::kStorageKeyMax)
-                break;
-            std::string key(size, '\0');
-            if (!io.receive_bytes(std::as_writable_bytes(std::span{key})) || !wait.active())
-                break;
-            auto operation{wait.operation_};
-            operation.deadline_ = wait.deadline_;
-            auto value{storage_(*scope_, key, operation)};
-            if (value && *value &&
-                ((*value)->size() > detail::kStorageValueMax || (*value)->size() > scope_->quotaBytes_))
-                value = wait.fail(domain::ErrorCode::StorageFailure, "plugin.storage_value_size");
-            if (!value)
-            {
-                if (!io.send(detail::kStorageError) || !io.send(media_error(value.error())))
-                    break;
-            }
-            else if (!*value)
-            {
-                if (!io.send(detail::kStorageMissing))
-                    break;
-            }
-            else if (!io.send(static_cast<std::uint32_t>((*value)->size())) || !io.send_bytes(**value))
+            if (!storage.dispatch(event))
                 break;
         }
     }
@@ -570,7 +353,7 @@ domain::Result<void> LocalProviderSession::State::call(detail::SessionCommand co
     }
     /* en: A lost reply or expired call cannot turn an uncertain commit into a retryable transport error.
      * zh_CN: 回包丢失或调用超时不能将未知提交结果变成可重试的传输错误。 */
-    if (commitUnconfirmed && !complete)
+    if (storage.commit_unconfirmed() && !complete)
         status = wait.fail(domain::ErrorCode::OutcomeUnknown, "plugin.storage_commit_unconfirmed");
     const auto cleanup{close()};
     end.keep_ = true;
@@ -706,28 +489,10 @@ LocalProviderSession::start(const std::filesystem::path& trustedWorker, std::spa
     std::unique_ptr<LocalProviderSession> session{new LocalProviderSession};
     auto&                                 state{*session->state_};
     state.logger_.sink_ = std::move(logger);
-    if (storage)
-    {
-        /* en: Derive authority from the pinned archive, never from the worker or its reported version.
-           zh_CN: 只从固定公钥验证过的包提取授权，不使用 Worker 提供的版本或身份。 */
-        if (auto active{wait.check()}; !active)
-            return std::unexpected{std::move(active.error())};
-        auto verified{plugin::verify_official_local_plugin(archive, officialKey)};
-        if (!verified)
-            return std::unexpected{std::move(verified.error())};
-        auto plan{plugin::prepare_official_local_plugin(std::move(*verified), plugin::kOfficialLocalQuickJsVersion)};
-        if (!plan)
-            return std::unexpected{std::move(plan.error())};
-        if (auto permission{plan->host_grants().storage_};
-            permission && permission->maxKeys_ && permission->quotaBytes_)
-        {
-            auto manifest{plan->manifest()};
-            state.scope_.emplace(StorageScope{domain::PluginId{std::move(manifest.id_)}, std::move(manifest.version_),
-                                              permission->quotaBytes_, permission->maxKeys_});
-            state.storage_ = std::move(storage);
-            state.writer_  = std::move(writer);
-        }
-    }
+    auto binding{detail::bind_storage(archive, officialKey, wait, std::move(storage), std::move(writer))};
+    if (!binding)
+        return std::unexpected{std::move(binding.error())};
+    state.storage_ = std::move(*binding);
     if (auto status{start_worker(trustedWorker, archive, officialKey, detail::StartupMode::Session, wait, state.worker_,
                                  state.channel_, &state.logger_)};
         !status)
