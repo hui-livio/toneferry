@@ -2462,7 +2462,7 @@ TEST_CASE("B3 official search dispatch requires a signed capability and an exact
         const bool legacy{GENERATE(true, false)};
         auto       session{start(legacy)};
         REQUIRE(session);
-        fixture::plugin::ProviderRegistry<runtime::LocalProviderSession> registry;
+        fixture::plugin::ProviderRegistry registry;
         REQUIRE(registry.activate(std::move(*session)));
         const auto selected{registry.select(context, fixture::plugin::ProviderCapability::Search)};
         if (legacy)
@@ -2474,7 +2474,7 @@ TEST_CASE("B3 official search dispatch requires a signed capability and an exact
         else
         {
             REQUIRE(selected);
-            REQUIRE((*selected)->search(context, loader));
+            REQUIRE(selected->session_.search(context, loader));
             CHECK(calls == 1);
         }
         REQUIRE(registry.select(context, fixture::plugin::ProviderCapability::Playback));

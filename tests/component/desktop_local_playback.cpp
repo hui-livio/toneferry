@@ -6979,8 +6979,29 @@ TEST_CASE("B3 newer requests replace pending queries and paginate current result
     const std::filesystem::path profile{directory.path().toStdString()};
     const auto                  lock{arch::InstanceLock::acquire(profile)};
     REQUIRE(lock);
-    const fixture::FixtureKey  key{1};
-    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_search_provider(key), key.publicKey_,
+    const fixture::FixtureKey key{1};
+    const bool                failAppend{GENERATE(false, true)};
+    CAPTURE(failAppend);
+    auto archive{signed_search_provider(key)};
+    if (failAppend)
+    {
+        /* en: Fail the second page after the host read. The next worker starts with a fresh counter.
+           zh_CN: 第二页在宿主读取后失败。新 Worker 从零开始计数。 */
+        std::ifstream          provider{TONE_FERRY_PROVIDER, std::ios::binary};
+        std::string            code{std::istreambuf_iterator<char>{provider}, {}};
+        const std::string_view query{"return ctx.localMedia.query(queryRef);"};
+        const auto             pos{code.find(query)};
+        REQUIRE(pos != code.npos);
+        code.replace(pos, query.size(), R"(
+            const page = await ctx.localMedia.query(queryRef);
+            if (this.queried) throw Error('second page');
+            this.queried = true;
+            return page;)");
+        archive = fixture::archive_bytes(fixture::sign_search_files(key, {
+                                                                             {"index.js", code}
+        }));
+    }
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, std::move(archive), key.publicKey_,
                                        std::make_unique<RecordingOutput>(), profile};
     REQUIRE(session.start());
     REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "sample.flac", arch::LocalFileLifetime::UserSelection, {},
@@ -6992,14 +7013,19 @@ TEST_CASE("B3 newer requests replace pending queries and paginate current result
     std::optional<Result> cancelled;
     std::optional<Result> page;
     const auto            receive{[&](Result value) noexcept { page.emplace(std::move(value)); }};
-    REQUIRE(session.search_local("absent", false, [&](Result value) noexcept { cancelled.emplace(std::move(value)); }));
+    if (!failAppend)
+        REQUIRE(
+            session.search_local("absent", false, [&](Result value) noexcept { cancelled.emplace(std::move(value)); }));
     REQUIRE(session.search_local("sample", false, receive));
     REQUIRE(wait_for([&] {
         static_cast<void>(session.poll());
-        return cancelled && page;
+        return (failAppend || cancelled) && page;
     }));
-    REQUIRE_FALSE(*cancelled);
-    CHECK(cancelled->error().code_ == domain::ErrorCode::Cancelled);
+    if (!failAppend)
+    {
+        REQUIRE_FALSE(*cancelled);
+        CHECK(cancelled->error().code_ == domain::ErrorCode::Cancelled);
+    }
     REQUIRE(*page);
     REQUIRE((*page)->rows_.size() == 20);
     REQUIRE((*page)->more_);
@@ -7011,6 +7037,27 @@ TEST_CASE("B3 newer requests replace pending queries and paginate current result
         static_cast<void>(session.poll());
         return page.has_value();
     }));
+    if (failAppend)
+    {
+        REQUIRE_FALSE(*page);
+        CHECK(page->error().code_ == domain::ErrorCode::PluginFailure);
+        const auto stale{session.play_search_result(first)};
+        REQUIRE_FALSE(stale);
+        CHECK(stale.error().code_ == domain::ErrorCode::NotFound);
+        CHECK_FALSE(session.search_local("sample", true, receive));
+        page.reset();
+        REQUIRE(session.search_local("sample", false, receive));
+        REQUIRE(wait_for([&] {
+            static_cast<void>(session.poll());
+            return page.has_value();
+        }));
+        REQUIRE(*page);
+        REQUIRE((*page)->rows_.size() == 20);
+        CHECK_FALSE(session.play_search_result(first));
+        CHECK(session.queue().size() == 21);
+        REQUIRE(session.shutdown());
+        return;
+    }
     REQUIRE(*page);
     REQUIRE((*page)->rows_.size() == 1);
     CHECK_FALSE((*page)->more_);

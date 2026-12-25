@@ -103,7 +103,14 @@ app::Status LocalPlaybackSession::Impl::load_current_lyrics(LyricsCompletion com
     const auto  asset{domain::Uuid::parse(route.stableId_)};
     if (route.provider_ != *context.provider_ || !asset || asset->to_string() != route.stableId_)
         return failure(domain::ErrorCode::NotFound, "lyrics.noSavedSource");
-    auto reply{std::make_shared<std::optional<LocalLyricsDocument>>()};
+
+    struct LyricsReply
+    {
+        plugin::ProviderGeneration         generation_;
+        std::optional<LocalLyricsDocument> document_;
+    };
+
+    auto reply{std::make_shared<LyricsReply>()};
     auto stale{failure(domain::ErrorCode::Cancelled, "lyrics.staleSource", context.operationId_).error()};
     auto posted{root_.post(
         app::WorkerDomain::Plugin, context,
@@ -117,7 +124,7 @@ app::Status LocalPlaybackSession::Impl::load_current_lyrics(LyricsCompletion com
                 return std::unexpected(queue.error());
             if (queue->current_ != item || queue->selection_ != route)
                 return failure(domain::ErrorCode::Cancelled, "lyrics.staleSource", request.operationId_);
-            auto selectedProvider{services_.provider_for(request, plugin::ProviderCapability::Lyrics)};
+            auto selectedProvider{services_.local_provider_for(request, plugin::ProviderCapability::Lyrics)};
             if (!selectedProvider)
                 return std::unexpected{std::move(selectedProvider.error())};
             const auto host{services_.make_track_host(LocalFileLifetime::UserSelection)};
@@ -125,8 +132,8 @@ app::Status LocalPlaybackSession::Impl::load_current_lyrics(LyricsCompletion com
             if (!ref)
                 return std::unexpected(std::move(ref.error()));
             std::optional<app::LyricsTimeline> timeline;
-            auto                               loaded{
-                (*selectedProvider)->get_lyrics(request, [&](const domain::OperationContext& scoped) -> app::Status {
+            auto                               loaded{selectedProvider->session_.get_lyrics(
+                request, [&](const domain::OperationContext& scoped) -> app::Status {
                     auto parsed{load_local_lyrics(*host, *ref, scoped, &services_.lyrics_cache())};
                     if (!parsed)
                         return std::unexpected(std::move(parsed.error()));
@@ -138,14 +145,15 @@ app::Status LocalPlaybackSession::Impl::load_current_lyrics(LyricsCompletion com
                 /* en: Missing or malformed lyrics are ordinary host errors; a live Worker and its cache
                    remain usable. Only a closed transport invalidates this session's cache.
                    zh_CN: 歌词缺失或损坏是普通宿主错误；仍在运行的 Worker 及其缓存可继续使用。通道关闭才失效。 */
-                if (!(*selectedProvider)->channel_open())
+                if (!selectedProvider->session_.channel_open())
                     services_.discard_failed_provider(loaded.error().code_);
                 return loaded;
             }
             auto offset{services_.lyrics_offset(track, request)};
             if (!offset)
                 return std::unexpected(std::move(offset.error()));
-            reply->emplace(item, track, route.source_, std::move(*timeline), *offset);
+            reply->generation_ = selectedProvider->generation_;
+            reply->document_.emplace(item, track, route.source_, std::move(*timeline), *offset);
             return {};
         },
         [this, reply, completion = std::move(completion), item = item->id_, route, stale = std::move(stale),
@@ -154,14 +162,15 @@ app::Status LocalPlaybackSession::Impl::load_current_lyrics(LyricsCompletion com
             const auto  now{player_.snapshot()};
             const auto* current{find_queue_item(now.currentItem_)};
             if (closing_ || sourceEpoch != sourceEpoch_ || lyricsRequest_ != id || now.generation_ != generation ||
-                !current || current->id_ != item || current->selection_ != route)
+                !current || current->id_ != item || current->selection_ != route ||
+                (result && !reply->generation_.active()))
             {
                 completion(std::unexpected(std::move(stale)));
             }
             else if (!result)
                 completion(std::unexpected(std::move(result.error())));
             else
-                completion(std::move(**reply));
+                completion(std::move(*reply->document_));
         })};
     if (posted)
         lyricsRequest_ = context.operationId_;

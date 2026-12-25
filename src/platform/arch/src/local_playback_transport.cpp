@@ -462,7 +462,7 @@ app::Status LocalPlaybackSession::Impl::submit(std::shared_ptr<Track>           
         [this, track, selection = std::move(selection), restored, resumeSaved,
          sealFromStart](const domain::OperationContext& current, std::stop_token stop) -> app::Status {
             const std::stop_callback cancel{stop, [&current] { current.cancellation_.cancel(); }};
-            auto selectedProvider{services_.provider_for(current, plugin::ProviderCapability::Playback)};
+            auto selectedProvider{services_.local_provider_for(current, plugin::ProviderCapability::Playback)};
             if (!selectedProvider)
                 return std::unexpected{std::move(selectedProvider.error())};
             if (restored)
@@ -484,7 +484,7 @@ app::Status LocalPlaybackSession::Impl::submit(std::shared_ptr<Track>           
                 track->sourceId_         = selected.source_;
                 track->resolvedRevision_ = queue->revision_;
             }
-            auto& provider{**selectedProvider};
+            auto& provider{selectedProvider->session_};
             auto  reference = [&]() -> domain::Result<plugin::AssetRef> {
                 if (!selection)
                 {

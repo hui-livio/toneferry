@@ -39,7 +39,7 @@ using ProviderLogSink = std::move_only_function<void(const ProviderLogEvent&) no
  * start 使用宿主配置的 Worker 绝对路径和官方公钥。调用方在同一 Plugin 执行域串行调用。
  * 显式关停会在原实例上运行可选的 dispose。析构仅触发进程清理兜底。
  */
-class LocalProviderSession
+class LocalProviderSession final : public core::plugin::IProviderSession
 {
 public:
     /** en: The session owns its callbacks. Storage requires a signed grant and reader; writes also require a writer.
@@ -52,15 +52,15 @@ public:
 
     LocalProviderSession(const LocalProviderSession&)            = delete;
     LocalProviderSession& operator=(const LocalProviderSession&) = delete;
-    ~LocalProviderSession();
+    ~LocalProviderSession() override;
 
     /** en: Borrow the signed identity on Plugin until session destruction.
      * zh_CN: 在 Plugin 域借用签名身份，有效期至会话销毁。 */
-    [[nodiscard]] const core::domain::ProviderId& provider_id() const noexcept;
+    [[nodiscard]] const core::domain::ProviderId& provider_id() const noexcept override;
 
     /** en: Borrow the signed capabilities on Plugin until session destruction. No host grants are implied.
      * zh_CN: 在 Plugin 域借用签名能力列表至会话销毁，不隐含宿主授权。 */
-    [[nodiscard]] std::span<const core::plugin::ProviderCapability> capabilities() const noexcept;
+    [[nodiscard]] std::span<const core::plugin::ProviderCapability> capabilities() const noexcept override;
 
     /** 导入本次操作的资产。文件授权和曲目元数据由父进程的 Host 校验。 */
     [[nodiscard]] core::domain::Result<core::plugin::LocalMediaDescription>
@@ -90,15 +90,15 @@ public:
      * 仅在成功后发布该页。旧包返回 Unsupported 且不调用读取器。异常会关闭通道并向上传递。 */
     [[nodiscard]] core::domain::Result<void>
     search(const core::domain::OperationContext&                                                   operation,
-           const std::function<core::domain::Result<void>(const core::domain::OperationContext&)>& loader);
+           const std::function<core::domain::Result<void>(const core::domain::OperationContext&)>& loader) override;
 
     /** en: On Plugin, report whether the local channel is still open after a call. This does not probe the
      * Worker or promise that another call will succeed.
      * zh_CN: 在 Plugin 域查询调用结束后本地通道是否仍打开。不探测 Worker，也不保证下次调用成功。 */
-    [[nodiscard]] bool channel_open() const noexcept;
+    [[nodiscard]] bool channel_open() const noexcept override;
 
     /** 到期或取消时请求终止和回收子进程。重复调用返回首次关停的结果。 */
-    [[nodiscard]] core::domain::Result<void> shutdown(const core::domain::OperationContext& operation);
+    [[nodiscard]] core::domain::Result<void> shutdown(const core::domain::OperationContext& operation) override;
 
 private:
     explicit LocalProviderSession(core::plugin::ProviderManifest manifest);

@@ -195,8 +195,9 @@ public:
         return localProvider_;
     }
 
-    [[nodiscard]] domain::Result<quickjs::LocalProviderSession*> provider_for(const domain::OperationContext& context,
-                                                                              plugin::ProviderCapability capability)
+    [[nodiscard]] domain::Result<plugin::ProviderSelection>
+    select_provider(const domain::OperationContext& context, plugin::ProviderCapability capability,
+                    const plugin::ProviderGeneration* expected = nullptr)
     {
         /* en: A previously queued lyrics, queue or playback task must not recreate a disabled Worker.
          * Only an explicit enable can reopen admission after a successful verification and commit.
@@ -204,12 +205,34 @@ public:
         if (!callsEnabled_)
             return std::unexpected{
                 failure(domain::ErrorCode::ProviderUnavailable, "local_playback.provider_unavailable").error()};
-        if (context.provider_ == localProvider_ && !providers_.contains(localProvider_))
+        if (!expected && context.provider_ == localProvider_ && !providers_.contains(localProvider_))
         {
             if (auto ready{create_provider(context, false)}; !ready)
                 return std::unexpected{std::move(ready.error())};
         }
-        return providers_.select(context, capability);
+        return providers_.select(context, capability, expected);
+    }
+
+    struct LocalSelection
+    {
+        quickjs::LocalProviderSession& session_;
+        plugin::ProviderGeneration     generation_;
+    };
+
+    [[nodiscard]] domain::Result<LocalSelection>
+    local_provider_for(const domain::OperationContext& context, plugin::ProviderCapability capability,
+                       const plugin::ProviderGeneration* expected = nullptr)
+    {
+        auto selected{select_provider(context, capability, expected)};
+        if (!selected)
+            return std::unexpected{std::move(selected.error())};
+        /* en: A generic playback capability never grants access to local asset references.
+           zh_CN: 通用播放能力不授予本地资产引用的访问权。 */
+        if (auto* local{dynamic_cast<quickjs::LocalProviderSession*>(&selected->session_)})
+            return LocalSelection{*local, selected->generation_};
+        return std::unexpected{
+            failure(domain::ErrorCode::Forbidden, "plugin.runtime_provider_scope_mismatch", context.operationId_)
+                .error()};
     }
 
     app::Status change_provider(bool enabled, const domain::OperationContext& context)
@@ -522,17 +545,17 @@ private:
     std::optional<core::data::FontScaleSnapshot>                                                   startupScale_;
     std::optional<data::LocalQueueSnapshot>                                                        startupQueue_{};
     app::PlaybackCheckpoint                                                                        finalPlayback_{};
-    std::optional<domain::AggregateRevision>                finalQueueRevision_{};
-    std::optional<domain::OperationId>                      finalWrite_{};
-    std::vector<LocalPlayStart>                             pendingHistory_;
-    std::filesystem::path                                   worker_;
-    std::vector<std::byte>                                  archive_;
-    std::optional<plugin::Ed25519PublicKey>                 key_;
-    plugin::ProviderRegistry<quickjs::LocalProviderSession> providers_;
-    const domain::ProviderId                                localProvider_{std::string{plugin::kOfficialLocalPluginId}};
-    LocalLyricsCache                                        lyricsCache_;
-    const domain::PluginId                                  localPlugin_{localProvider_.value()};
-    std::optional<data::PluginActivation>                   startupActivation_;
+    std::optional<domain::AggregateRevision> finalQueueRevision_{};
+    std::optional<domain::OperationId>       finalWrite_{};
+    std::vector<LocalPlayStart>              pendingHistory_;
+    std::filesystem::path                    worker_;
+    std::vector<std::byte>                   archive_;
+    std::optional<plugin::Ed25519PublicKey>  key_;
+    plugin::ProviderRegistry                 providers_;
+    const domain::ProviderId                 localProvider_{std::string{plugin::kOfficialLocalPluginId}};
+    LocalLyricsCache                         lyricsCache_;
+    const domain::PluginId                   localPlugin_{localProvider_.value()};
+    std::optional<data::PluginActivation>    startupActivation_;
     std::function<app::Status(bool, const domain::OperationContext&)> saveActivation_;
     LocalPlaybackSession::ArchiveLoader                               archiveLoader_;
     std::atomic<bool>                                                 callsEnabled_{};

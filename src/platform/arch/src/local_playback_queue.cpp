@@ -129,14 +129,14 @@ app::Status LocalPlaybackSession::Impl::queue_file(std::filesystem::path path, s
          selection = plugin::LocalFileSelection{std::move(path), std::move(displayName), std::move(lyrics)}](
             const domain::OperationContext& current, std::stop_token stop) -> app::Status {
             const std::stop_callback cancel{stop, [&current] { current.cancellation_.cancel(); }};
-            auto selectedProvider{services_.provider_for(current, plugin::ProviderCapability::ImportLocal)};
+            auto selectedProvider{services_.local_provider_for(current, plugin::ProviderCapability::ImportLocal)};
             if (!selectedProvider)
                 return std::unexpected{std::move(selectedProvider.error())};
             auto host{services_.make_track_host(LocalFileLifetime::UserSelection)};
             auto grant{host->authorize(selection, current)};
             if (!grant)
                 return std::unexpected{std::move(grant.error())};
-            auto imported{(*selectedProvider)->import_local(*host, grant->assetRef_, current)};
+            auto imported{selectedProvider->session_.import_local(*host, grant->assetRef_, current)};
             if (!imported)
             {
                 services_.discard_failed_provider(imported.error().code_);
@@ -290,7 +290,7 @@ app::Status LocalPlaybackSession::Impl::favorite_command(domain::TrackId track, 
         [this, prepared, track, replacement = std::move(replacement)](const domain::OperationContext& request,
                                                                       std::stop_token stop) -> app::Status {
             const std::stop_callback cancel{stop, [&request] { request.cancellation_.cancel(); }};
-            auto selectedProvider{services_.provider_for(request, plugin::ProviderCapability::ImportLocal)};
+            auto selectedProvider{services_.local_provider_for(request, plugin::ProviderCapability::ImportLocal)};
             if (!selectedProvider)
                 return std::unexpected{std::move(selectedProvider.error())};
             auto host  = services_.make_track_host(LocalFileLifetime::UserSelection);
@@ -317,7 +317,7 @@ app::Status LocalPlaybackSession::Impl::favorite_command(domain::TrackId track, 
             }();
             if (!grant)
                 return std::unexpected{grant.error()};
-            auto imported = (*selectedProvider)->import_local(*host, *grant, request);
+            auto imported = selectedProvider->session_.import_local(*host, *grant, request);
             if (!imported)
             {
                 services_.discard_failed_provider(imported.error().code_);
