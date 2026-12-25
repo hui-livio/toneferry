@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Use only a private null sink. The policy profile does not enumerate host devices.
+# Use only a private virtual sink. The policy profile does not enumerate host devices.
 set -euo pipefail
 runtime=$(mktemp -d /tmp/toneferry-audio.XXXXXXXX)
 export HOME="$runtime" XDG_RUNTIME_DIR="$runtime" XDG_CONFIG_HOME="$runtime/config"
@@ -16,7 +16,26 @@ cleanup() {
 }
 trap 'cleanup' EXIT
 mkdir -p "$XDG_CONFIG_HOME/pipewire/pipewire.conf.d"
-cat >"$XDG_CONFIG_HOME/pipewire/pipewire.conf.d/ci.conf" <<'CONF'
+config="$XDG_CONFIG_HOME/pipewire/pipewire.conf.d/ci.conf"
+if [[ ${1:-} == --pcm-fifo ]]; then
+    shift
+    export TONEFERRY_TEST_PCM_FIFO="$runtime/output.pcm"
+    cat >"$config" <<CONF
+context.modules = [
+  { name = libpipewire-module-pipe-tunnel
+    args = {
+      tunnel.mode = sink
+      pipe.filename = "$TONEFERRY_TEST_PCM_FIFO"
+      audio.format = S16LE
+      audio.rate = 48000
+      audio.position = [ FL FR ]
+      stream.props = { node.name = toneferry_ci }
+    }
+  }
+]
+CONF
+else
+    cat >"$config" <<'CONF'
 context.objects = [
   { factory = adapter args = {
       factory.name = support.null-audio-sink
@@ -26,6 +45,7 @@ context.objects = [
   } }
 ]
 CONF
+fi
 pipewire >"$runtime/pipewire.log" 2>&1 &
 pids+=("$!")
 for _ in {1..100}; do

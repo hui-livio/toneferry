@@ -141,6 +141,28 @@ def exercise(launcher, sample, root):
             play("Next")
             wait_for(primary, lambda: current(second.name) == second_id, "next queue entry")
             expect("CanSeek", "boolean true")
+            # Optional installed-package soak. Keep the original session, queue and process.
+            duration = int(os.getenv("TONEFERRY_TEST_SOAK_SECONDS", "0"))
+            check(duration >= 0, "negative soak duration")
+            if duration:
+                started = time.monotonic()
+                switches = 0
+                while time.monotonic() - started < duration:
+                    play("Previous" if switches % 2 == 0 else "Next")
+                    switches += 1
+                    title, item = (first.name, first_id) if switches % 2 else (second.name, second_id)
+                    wait_for(primary, lambda: current(title) == item, "stable queue identity")
+                    expect("PlaybackStatus", 'string "Playing"')
+                    if switches % 4 == 0:
+                        play("Pause")
+                        expect("PlaybackStatus", 'string "Paused"')
+                        play("Play")
+                        expect("PlaybackStatus", 'string "Playing"')
+                    start = int(get("Position").split()[-1])
+                    time.sleep(1.35)
+                    check(int(get("Position").split()[-1]) > start, "stalled playback")
+                    check(current(title) == item and owner_pid(env) == primary.pid, "item or instance changed")
+                    print(f"soak elapsed={time.monotonic() - started:.3f} switches={switches}", flush=True)
             play("Stop")
             expect("PlaybackStatus", 'string "Stopped"')
             capture("stopped")
