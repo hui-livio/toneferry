@@ -48,8 +48,19 @@ if [[ ${1:-} == 'desktop recent plays expose*' ]]; then
     for _ in {1..100}; do
         kill -0 "$reader"
         if grep -q 'Starting Atspi main event loop' "$ORCA_RUN/debug" 2>/dev/null; then
-            "$ORCA_TEST_BIN" "$1"
+            "$ORCA_TEST_BIN" "$1" | tee "$ORCA_RUN/component.log"
             test "$(wc -l <"$ORCA_RUN/rows")" -eq "$((steps * 2))"
+            # en: The two views keep distinct accessible objects for the same queue item.
+            # Qt's AT-SPI bridge uses each accessible ID as the final path component.
+            # zh_CN: 两个视图对同一队列项各有独立的无障碍对象。Qt 的 AT-SPI 桥用对象 ID 作为路径末段。
+            mapfile -t ids < <(sed -n 's/^queue-first-id=\([0-9][0-9]*\)$/\1/p' "$ORCA_RUN/component.log")
+            [[ ${#ids[@]} == 2 && ${ids[0]} != "${ids[1]}" ]]
+            for id in "${ids[@]}"; do
+                if grep -F "No such object path '/org/a11y/atspi/accessible/$id'" "$ORCA_RUN/debug" >/dev/null; then
+                    echo "Orca lost the first queue item: $id" >&2
+                    exit 1
+                fi
+            done
             exit 0
         fi
         sleep .1

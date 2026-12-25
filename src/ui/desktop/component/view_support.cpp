@@ -179,17 +179,89 @@ void RouteButton::initStyleOption(QStyleOptionButton* option) const
     }
 }
 
-RecentPlayRows::RecentPlayRows(fluent::collections::ListView& view) : view_{view}, model_{new QStringListModel{&view}}
+const QJsonObject& desktop_tokens()
 {
-    view.setModel(model_);
+    static const auto kTokens{[] {
+        QFile file{QStringLiteral(":/toneferry/design/tokens/toneferry-tokens.json")};
+        if (!file.open(QIODevice::ReadOnly))
+            return QJsonObject{};
+        return QJsonDocument::fromJson(file.readAll()).object();
+    }()};
+    return kTokens;
+}
+
+void bind_track_list(fluent::collections::ListView& view, QStringListModel& model, const QString& name)
+{
+    view.setModel(&model);
     view.setEditTriggers(QAbstractItemView::NoEditTriggers);
     view.setSelectionMode(fluent::collections::SelectionMode::Single);
-    view.setAccessibleName(text("Recent plays"));
+    view.setAccessibleName(name);
     const auto syncIndicator{
         [&view] { view.setSelectedIndicatorAnimationEnabled(fluent::MotionPolicy::instance().shouldAnimate()); }};
     QObject::connect(&fluent::MotionPolicy::instance(), &fluent::MotionPolicy::modeChanged, &view, syncIndicator);
     syncIndicator();
 
+    /* en: The SDK keeps the selection indicator when focus leaves. Change only the list
+       stroke so keyboard focus stays distinct from the reading position across themes.
+       zh_CN: SDK 在移焦后保留选中标记。仅切换列表边框颜色，让各主题下的键盘焦点与阅读位置可区分。 */
+    static const auto kFocusColors{[] {
+        const auto themes{desktop_tokens().value("themes").toObject()};
+        const auto stroke{[&](const char* mode) {
+            return QJsonObject{
+                {"strokeDefault", themes.value(QLatin1StringView{mode}).toObject().value("focusRing")}
+            };
+        }};
+        return QJsonObject{
+            {"light",    stroke("light")       },
+            {"dark",     stroke("dark")        },
+            {"contrast", stroke("highContrast")}
+        };
+    }()};
+    const auto        syncFocus{[widget = static_cast<QWidget*>(&view)](QWidget* from, QWidget* to) {
+        if (widget != from && widget != to)
+            return;
+        /* en: QWidget clears focus after the Fluent base is destroyed, while the QObject
+           connection still exists. Touch theme state only on a live ListView.
+           zh_CN: QWidget 析构时才清除焦点，此时 Fluent 基类已销毁，QObject 连接却仍有效。
+           仅在列表仍是完整的 ListView 时访问主题状态。 */
+        if (auto* list{qobject_cast<fluent::collections::ListView*>(widget)})
+        {
+            if (widget == to)
+                list->setThemeOverrides(kFocusColors);
+            else
+                list->clearThemeOverrides();
+        }
+    }};
+    QObject::connect(qApp, &QApplication::focusChanged, &view, syncFocus);
+}
+
+QStringListModel& bind_track_lists(fluent::collections::ListView& first, const QString& name,
+                                   fluent::collections::ListView* second)
+{
+    class TrackModel final : public QStringListModel
+    {
+    public:
+        using QStringListModel::QStringListModel;
+
+        Qt::ItemFlags flags(const QModelIndex& index) const override
+        {
+            /* en: NoEditTriggers alone leaves the input method active on editable items,
+               which suppresses transport shortcuts reserved for non-editors.
+               zh_CN: 仅关闭编辑触发器仍会为可编辑项启用输入法，导致只在非编辑区生效的播放快捷键被禁用。 */
+            return QStringListModel::flags(index) & ~Qt::ItemIsEditable;
+        }
+    };
+
+    auto* model{new TrackModel{&first}};
+    bind_track_list(first, *model, name);
+    if (second)
+        bind_track_list(*second, *model, name);
+    return *model;
+}
+
+RecentPlayRows::RecentPlayRows(fluent::collections::ListView& view)
+    : view_{view}, model_{&bind_track_lists(view, text("Recent plays"))}
+{
     /* en: Tab can establish a current row without selecting it. Home on that same row then emits no
        change, so expose the reading position to assistive technology as soon as focus arrives.
        zh_CN: Tab 可能只定位当前行而未选中，随后在同一行按 Home 不会触发行变化。
@@ -372,18 +444,10 @@ void refresh_control_fonts(QWidget& window, QWidget& stage)
         menu->onThemeUpdated();
 }
 
-QJsonObject desktop_tokens()
-{
-    QFile tokens{QStringLiteral(":/toneferry/design/tokens/toneferry-tokens.json")};
-    if (!tokens.open(QIODevice::ReadOnly))
-        return {};
-    return QJsonDocument::fromJson(tokens.readAll()).object();
-}
-
 QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVisible)
 {
-    static const auto tokens{desktop_tokens()};
-    const auto        theme{tokens.value(QStringLiteral("themes")).toObject().value(name).toObject()};
+    const auto& tokens{desktop_tokens()};
+    const auto  theme{tokens.value(QStringLiteral("themes")).toObject().value(name).toObject()};
     if (theme.isEmpty())
         return window.palette();
     const auto color{[&](const char* role) { return QColor{theme.value(QLatin1StringView{role}).toString()}; }};
@@ -498,8 +562,6 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVis
             "selection-background-color:%4; selection-color:%7; "
             "}"
             "QComboBox[toneferryFallback=\"true\"]:focus { border:1px solid %8; }"
-            "QListWidget#fullscreenQueueList::item:selected { background:%4; color:%7; }"
-            "QListWidget#fullscreenQueueList:focus { border-color:%8; }"
             "QComboBox[toneferryFallback=\"true\"]:disabled { "
             "color:%3; }")
             .arg(background.name(), foreground.name(), secondary.name(), accent.name(), surface.name(), border.name(),

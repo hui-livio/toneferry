@@ -7,6 +7,14 @@ import ToneFerry.UI.Desktop.ViewTypes;
 
 export namespace tone_ferry::ui::desktop::view_detail
 {
+/** en: Bind one or two read-only Fluent lists once on the UI thread. The first owns the
+ * returned model and must outlive the optional second view. Update labels through the model.
+ * Each view keeps independent selection, local focus colors and motion policy connections.
+ * zh_CN: 在 UI 线程一次绑定一至两个只读 Fluent 列表。首个视图拥有返回的模型，须比可选的第二个视图长寿。
+ * 通过模型更新曲名。各视图独立管理选择、局部焦点颜色和动效策略连接。 */
+[[nodiscard]] QStringListModel& bind_track_lists(fluent::collections::ListView& first, const QString& name,
+                                                 fluent::collections::ListView* second = nullptr);
+
 /** en: UI-thread binding for a single recent plays list. The view owns its model and signal connections.
  * zh_CN: 在 UI 线程绑定一份最近播放列表。视图拥有模型和信号连接。 */
 class RecentPlayRows
