@@ -1,0 +1,70 @@
+# Arch 0.1.1 许可审查材料
+
+2026-12-25，第 23 轮 P004。按[发布流程](../../docs/14-版本发布与兼容性设计.md#3-发布流程)和[决策清单](../../docs/10-设计决策与缺口清单.md)核对本机 `build/r22-download`。记录供审查者复核，不含法律意见或发布批准。
+
+## 审查对象
+
+Arch Linux x86_64，`toneferry 0.1.1-1`。沿用第 20 轮代码 `08c1b6a` 的安装包，第 22 轮修正 SBOM 许可表达式并更新校验清单。本次以 `63ba107` 的工具复查，未重打包。目录内没有系统包签名，`.PKGINFO` 的打包者为 `Unknown Packager`。以下七个文件的 SHA-256 只绑定内容，无法认证发布者。
+
+```text
+f581242f4c1c7e41e0ca7f158548969a044d73d674d21b09eda09c06891a7ef2  SHA256SUMS
+3729482b1f7a9d1251d5779a94b3b088f3d4edf0fe90578605bc950a938f68c2  toneferry-0.1.1-1-x86_64.pkg.tar.zst
+06c644a90d2e843ebb7726561a7372270e130d439087f9eb2bc6d91e09e47252  install-inventory.json
+6e84453c39be6ec8e5036aa0a9f55892006d86b36c28397f4577fe56d6356491  runtime.txt
+427818e03812d49dc2c211512074d638a5e216d164eca3ecadfddda9e70e9bd7  sbom.cdx.json
+e80998c4923a81ed221b4d906f31b1350a560e1c9082a9821a49befb93e5e9fc  dependencies.txt
+d4cc42d44e3b36ef9f78f142dfc5949f79f9a3f177b5a71edf6b480eefec77c0  relink.tar
+```
+
+## 逐项核对
+
+安装清单见 `install-inventory.json`。下表中的许可路径相对于包内 `usr/share/licenses/toneferry/`。该目录与 `relink.tar` 内的 `relink/licenses/` 逐文件相同，共 14 个文件。包元数据列出 Apache-2.0、MIT、OFL-1.1 和 LGPL-2.1-or-later。下表记录随附声明，不替审查者选择多许可条款。
+
+| 范围 | 实物和证据 |
+| --- | --- |
+| 项目及资源 | `LICENSE`、`NOTICE`、`release_assets.json`。安装树含桌面入口、SVG 和六种尺寸的 PNG 图标。资源清单也列出开发预览 FLAC 与生成器，安装树未见单独的曲目、封面或歌词文件。当前主页由用户选取本地文件首播，桌面只关联 `audio/flac`。 |
+| 本地插件 | `usr/share/toneferry/plugins/local-file/1.1.0/local-provider.zip`，SBOM 记为 Apache-2.0。包摘要 `a450a402d9fef72d40abd5a0d4067741aa9c4e4f022aef2e89f8eb7385ff0e5e`，验签公钥指纹 SHA-256 为 `a1279b92f5c7505d66819cf9e7f4dd5cc111dc74aadcffd25e15f6c5467a0fdb`。D-004 插件验签范围仅含插件。 |
+| 头文件依赖 | iguana `8079084ca28e392816c63bf6e346ef255bea33dd`、ormpp `3db4ad34e0d42ac4da3a6e43e31484f0b810d11e`，分别附 `iguana/LICENSE` 和 `ormpp/LICENSE`，均标 Apache-2.0。 |
+| 静态界面库及资源 | fluent-qt 1.13.5-2，`inputs/libFluentQt.a` 的 SHA-256 为 `f7310b7f223a0ae86416dac9d19a5716c9cd837ec4b7cf9abd8b8fcf1a3051bc`。见 `FluentQt/` 下的 `LICENSE`（MIT）、`TRADEMARKS.md` 和 `THIRD_PARTY_NOTICES.md`。Inter 4.1 的 OFL-1.1 文本见 `third_party/inter/LICENSE.txt`，Fluent UI System Icons 1.1.328 的 MIT 文本与署名见同一目录树的 `third_party/fluentui-system-icons/{LICENSE.txt,NOTICE.txt}`。 |
+| 静态编解码库 | FFmpeg 9.1，SBOM 记为 LGPL-2.1-or-later。见 `ffmpeg/{COPYING.LGPLv2.1,LICENSE.md,local-build.txt}`。构建记录含 `CONFIG_NETWORK=0`、四个静态库的摘要和源码包 `ffmpeg-9.1.tar.xz` 的 SHA-256 `1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433`。 |
+
+### 系统依赖与 SBOM
+
+`dependencies.txt` 记录 11 个声明依赖的版本。对照 `runtime.txt`，桌面、QuickJS 工作进程和数据库工具合计直接依赖的系统包为 glibc、libgcc、libstdc++、libpipewire、libsodium、libzip、qt6-base、quickjs-ng、sqlite、util-linux-libs。qt6-svg 在播放采样中出现。Qt 由系统动态提供。
+
+`sbom.cdx.json` 的 46 个组件不含顶层应用。40 个 Arch 包包括上述 11 个、传递依赖或运行采样涉及的另外 28 个和静态 fluent-qt。其余六项为两份头文件依赖、两项界面资源、FFmpeg 和本地插件。系统包的许可表达式按[生成脚本](../../scripts/arch_sbom.py)记录，核查时保留 OR、WITH 等连接关系。采样只覆盖已执行的路径。
+
+## 复验方法与结果
+
+在可信归档和匹配的 Arch 构建环境中，从仓库根目录执行。需保留原构建目录和第 22 轮播放采样。下列步骤重算采样报告，不重新播放。运行归档内脚本前须独立确认来源。
+
+```bash
+set -euo pipefail
+b=build/r22-download
+d=$(mktemp -d)
+mkdir "$d/stage" "$d/kit"
+(cd "$b" && sha256sum SHA256SUMS && sha256sum --strict --check SHA256SUMS)
+scripts/prepare_arch_download.sh --release --check "$b"
+bsdtar -xf "$b/toneferry-0.1.1-1-x86_64.pkg.tar.zst" -C "$d/stage"
+tar -xf "$b/relink.tar" -C "$d/kit"
+diff -rq "$d/stage/usr/share/licenses/toneferry" "$d/kit/relink/licenses"
+python3 -B tests/e2e/arch_sbom.py build/official-release "$b"
+python3 -B scripts/check_release_assets.py --stage "$d/stage" --build build/official-release \
+  --provider-pin "$(cat keys/official-plugin.pub)" --local-codec --inventory "$d/install.json"
+cmp "$d/install.json" "$b/install-inventory.json"
+python3 -B tools/check_runtime_dependencies.py "$d/stage/usr/bin" --local-only \
+  --require-phases --playback build/r22/playback-libs.txt | cmp "$b/runtime.txt" -
+bwrap --unshare-net --ro-bind /usr /usr --symlink /usr/bin /bin --symlink /usr/lib /lib \
+  --symlink /usr/lib /lib64 --dev /dev --proc /proc --tmpfs /tmp \
+  --ro-bind "$d/kit/relink" /kit --chdir /tmp --clearenv --setenv PATH /usr/bin \
+  --setenv HOME /tmp /usr/bin/python3 -I -B /kit/relink_desktop.py --output /tmp/player
+```
+
+六份摘要、下载集检查、许可目录比对、SBOM、资产和插件验签通过，安装清单及运行报告与交付文件逐字节一致。`relink/relink.json` 列出 48 个文件，其中 30 个输入含项目对象、静态库和 FFmpeg 的 avcodec、avformat、avutil、swresample。另有 14 个许可文件、源码压缩包、`build_local_ffmpeg.sh`、`relink_desktop.py` 和 `install-rpath.cmake`。断网使用原输入重链接返回 `original_verified=true`，安装态桌面程序 SHA-256 为 `759660a4e033a67a6fca55dc295b6b45c0111fa67e096938d51744fe8a7593a4`。本次未重新编译或替换 FFmpeg。
+
+## 待审查者和发布负责人确认
+
+- D-005 逐项确认实际嵌入的字体、图标及其派生资源的命名、署名和通知展示范围。若增加音频、封面或歌词，逐件补齐来源、许可和署名，再对新包复验。
+- 核对 FFmpeg 构建选项、许可选择、源码与重链接交付是否充分。替换验证可用所附脚本从源码另建兼容静态库，再向 `relink_desktop.py` 传入 `--codec-dir` 和新输出路径，单独记录运行结果。
+- D-032 按最终下载件复验系统包版本、传递依赖和动态加载路径，逐项审查多许可选择和例外。环境变更后重采播放记录。
+- D-042 发布负责人核实发布者身份和最终下载来源，说明系统包签名状态及本地策略限制，保留同批校验清单、SBOM、许可和重链接材料。正式下载件变化时重新绑定证据。

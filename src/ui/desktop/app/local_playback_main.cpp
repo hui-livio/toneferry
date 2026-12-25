@@ -2,9 +2,9 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QFile>
 #include <QLocale>
 #include <QStandardPaths>
-#include <QTemporaryFile>
 #include <QTranslator>
 #include <QUrl>
 
@@ -22,6 +22,9 @@ import ToneFerry.UI.Desktop.LocalProviderPackage;
 import ToneFerry.Platform.Arch.PipeWireAudioOutput;
 #else
 import ToneFerry.Platform.Arch.QtAudioOutput;
+#ifdef TONE_FERRY_WSLG_AUDIO
+import ToneFerry.Platform.Arch.WslgAudioOutput;
+#endif
 #endif
 import ToneFerry.Platform.Arch.InstanceLock;
 import ToneFerry.Platform.Arch.LocalPlaybackSession;
@@ -222,8 +225,6 @@ try
             return std::unexpected{selected.error()};
         return (*selected)();
     }};
-    const std::unique_ptr<QTemporaryFile> sample{
-        QTemporaryFile::createNativeFile(QStringLiteral(":/toneferry/sample.flac"))};
     /* en: Resolve the worker next to the executable, never from the selected file or search path.
  * zh_CN: 在可执行文件旁定位 Worker，不从选中的文件或搜索路径获取。
  */
@@ -232,22 +233,30 @@ try
     arch::LocalPlaybackSession::OutputDiscovery discover;
 #ifdef TONE_FERRY_DESKTOP_PIPEWIRE
     discover = arch::discover_pipewire_devices;
+    auto output{arch::make_pipewire_audio_output()};
+#else
+    auto output{[] {
+#ifdef TONE_FERRY_WSLG_AUDIO
+        /* en: Only the dedicated WSLg socket opts into native Pulse. Respect explicit Qt backend
+         * selection and never change an already opened route after failure.
+         * zh_CN: 仅 WSLg 专用套接字启用原生 Pulse。尊重显式 Qt 后端选择，已打开路由失败后不换设备。 */
+        const auto server{qgetenv("PULSE_SERVER")};
+        if ((server == "unix:/mnt/wslg/PulseServer" || server == "/mnt/wslg/PulseServer") &&
+            qEnvironmentVariableIsEmpty("QT_AUDIO_BACKEND"))
+            return arch::make_wslg_audio_output();
+#endif
+        return arch::make_qt_audio_output();
+    }()};
 #endif
     tone_ferry::platform::arch::LocalPlaybackSession session{QFile::encodeName(worker).constData(),
                                                              {},
                                                              publicKey,
-#ifdef TONE_FERRY_DESKTOP_PIPEWIRE
-                                                             arch::make_pipewire_audio_output(),
-#else
-                                                             tone_ferry::platform::arch::make_qt_audio_output(),
-#endif
+                                                             std::move(output),
                                                              dataDirectory,
                                                              std::move(loadPackage),
                                                              std::move(discover)};
-    tone_ferry::ui::desktop::PlaybackViewModel playback{session};
-    tone_ferry::ui::desktop::LocalPlayback     shell{
-        session, playback,
-        sample ? std::filesystem::path{QFile::encodeName(sample->fileName()).constData()} : std::filesystem::path{}};
+    tone_ferry::ui::desktop::PlaybackViewModel       playback{session};
+    tone_ferry::ui::desktop::LocalPlayback           shell{session, playback, {}};
     const bool started{run_logged_host_operation(std::clog, HostOperation::Start, [&] { return shell.start(); })};
     if (started && !files->empty())
         if (auto accepted{shell.open_files(std::move(*files))}; !accepted)

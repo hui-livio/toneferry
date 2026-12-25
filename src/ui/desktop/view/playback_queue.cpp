@@ -4,20 +4,21 @@ module;
 #include <QFrame>
 #include <QGraphicsOpacityEffect>
 #include <QHBoxLayout>
+#include <QItemSelectionModel>
 #include <QLabel>
-#include <QListWidget>
 #include <QPushButton>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QStringListModel>
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QVariantAnimation>
 #include <FluentQt/components/basicinput/Button.h>
+#include <FluentQt/components/collections/ListView.h>
 #include <FluentQt/components/dialogs_flyouts/ContentDialog.h>
 #include <FluentQt/components/foundation/MotionPolicy.h>
-#include <FluentQt/components/scrolling/ScrollBar.h>
 #include <FluentQt/components/textfields/Label.h>
 #include <FluentQt/design/Animation.h>
 
@@ -39,25 +40,21 @@ namespace app     = core::application;
 namespace domain  = core::domain;
 namespace arch    = platform::arch;
 using ShellButton = fluent::basicinput::Button;
+using QueueList   = fluent::collections::ListView;
 
 class QueueView final : public QWidget, public QueuePage
 {
 public:
     explicit QueueView(QueueHost host) : QWidget{&host.owner_}, host_{std::move(host)}
     {
-        for (auto* list : {&queueList_, &stageQueueList_})
-        {
-            list->setVerticalScrollBar(new fluent::scrolling::ScrollBar{Qt::Vertical, list});
-            list->setProperty("toneferryFallback", true);
-        }
     }
 
     ~QueueView() override
     {
-        /* en: Both lists emit selection signals on row removal, including during destruction.
-           zh_CN: 两个列表在行被移除时都会发出选中项信号，包括析构期间。 */
-        disconnect(&queueList_, nullptr, this, nullptr);
-        disconnect(&stageQueueList_, nullptr, this, nullptr);
+        /* en: Disconnect before destruction of the actions captured by the selection handlers.
+           zh_CN: 在选中回调使用的操作控件析构前断开连接。 */
+        disconnect(queueList_.selectionModel(), nullptr, this, nullptr);
+        disconnect(stageQueueList_.selectionModel(), nullptr, this, nullptr);
     }
 
     QWidget& widget() override
@@ -90,15 +87,15 @@ private:
     bool eventFilter(QObject* target, QEvent* event) override;
     void show_queue_error(const domain::ServiceError& error);
     void show_options();
-    void render_queue_rows(QListWidget& list, std::optional<domain::QueueItemId> selected);
-    void focus_queue_list(QListWidget& list);
+    void render_queue_rows(std::optional<domain::QueueItemId> workspace, std::optional<domain::QueueItemId> stage);
+    void focus_queue_list(QueueList& list);
     void focus_stage_queue();
     void update_stage_queue_actions();
     void play_stage_queue_row();
     void remove_stage_queue_row();
 
     QueueHost                 host_;
-    QListWidget               queueList_{this};
+    QueueList                 queueList_{this};
     fluent::textfields::Label heading_{this};
     QWidget                   emptyPanel_{this};
     fluent::textfields::Label empty_{text("Queue is empty."), this};
@@ -118,14 +115,15 @@ private:
     QGraphicsOpacityEffect* exitOpacity_{new QGraphicsOpacityEffect{&queueExit_}};
     QVariantAnimation       motion_{&stageQueue_};
 
-    QLabel      stageQueueCount_{text("Queue (0)"), &stageQueue_};
-    QLabel      stageQueueEmpty_{text("Queue is empty."), &stageQueue_};
-    ShellButton closeStageQueue_{text("Close queue"), &stageQueue_};
-    QListWidget stageQueueList_{&stageQueue_};
-    ShellButton stageQueueAdd_{text("Add to queue…"), &stageQueue_};
-    ShellButton stageQueueNext_{text("Play next…"), &stageQueue_};
-    ShellButton stageQueuePlay_{text("Play selected"), &stageQueue_};
-    ShellButton stageQueueRemove_{text("Remove selected"), &stageQueue_};
+    QLabel            stageQueueCount_{text("Queue (0)"), &stageQueue_};
+    QLabel            stageQueueEmpty_{text("Queue is empty."), &stageQueue_};
+    ShellButton       closeStageQueue_{text("Close queue"), &stageQueue_};
+    QueueList         stageQueueList_{&stageQueue_};
+    QStringListModel& queueRows_{bind_track_lists(queueList_, text("Playback queue"), &stageQueueList_)};
+    ShellButton       stageQueueAdd_{text("Add to queue…"), &stageQueue_};
+    ShellButton       stageQueueNext_{text("Play next…"), &stageQueue_};
+    ShellButton       stageQueuePlay_{text("Play selected"), &stageQueue_};
+    ShellButton       stageQueueRemove_{text("Remove selected"), &stageQueue_};
 };
 
 void QueueView::setup_queue()
@@ -158,7 +156,6 @@ void QueueView::setup_queue()
     connect(&search_, &QPushButton::clicked, this, [this] { host_.focusSearch_(); });
     panel->addStretch();
     queueList_.setObjectName(QStringLiteral("localPlaybackQueue"));
-    queueList_.setAccessibleName(text("Playback queue"));
     layout->addWidget(&queueList_, 1);
     auto* actions{new QHBoxLayout{}};
     for (auto* button : {&addToQueue_, &playNext_, &playQueued_, &removeQueued_})
@@ -174,16 +171,17 @@ void QueueView::setup_queue()
     queueStatus_.setWordWrap(true);
     connect(&addToQueue_, &QPushButton::clicked, this, [this] { host_.chooseFile_(app::QueueInsertion::Append); });
     connect(&playNext_, &QPushButton::clicked, this, [this] { host_.chooseFile_(app::QueueInsertion::Next); });
-    connect(&queueList_, &QListWidget::currentRowChanged, this, [this](int row) {
+    connect(queueList_.selectionModel(), &QItemSelectionModel::currentChanged, this, [this](const QModelIndex& index) {
+        const int row{index.row()};
         playQueued_.setEnabled(host_.queueVM_.editable() && row >= 0);
         removeQueued_.setEnabled(host_.queueVM_.editable() && row >= 0);
     });
     connect(&playQueued_, &QPushButton::clicked, this, [this] {
-        if (auto result{host_.queueVM_.play_selected(queueList_.currentRow())})
+        if (auto result{host_.queueVM_.play_selected(queueList_.currentIndex().row())})
             submit_queue(std::move(*result));
     });
     connect(&removeQueued_, &QPushButton::clicked, this, [this] {
-        if (auto result{host_.queueVM_.remove_selected(queueList_.currentRow())})
+        if (auto result{host_.queueVM_.remove_selected(queueList_.currentIndex().row())})
         {
             if (*result && removeQueued_.hasFocus())
                 queueList_.setFocus();
@@ -240,7 +238,7 @@ void QueueView::setup_queue()
 
 void QueueView::update_workspace_queue()
 {
-    const int count{queueList_.count()};
+    const int count{queueRows_.rowCount()};
     heading_.setText(text("Playback &queue (%1)").arg(count));
     heading_.setBuddy(count ? static_cast<QWidget*>(&queueList_) : &addToQueue_);
     queueList_.setVisible(count != 0);
@@ -308,32 +306,65 @@ void QueueView::change_options(domain::PlaybackOptionsPatch patch)
     submit_queue(std::move(result));
 }
 
-void QueueView::render_queue_rows(QListWidget& list, std::optional<domain::QueueItemId> selected)
+void QueueView::render_queue_rows(std::optional<domain::QueueItemId> workspace,
+                                  std::optional<domain::QueueItemId> stage)
 {
-    const QSignalBlocker blocker{list};
-    const int            previousRow{list.currentRow()};
-    list.clear();
-    int currentRow{-1};
-    int selectedRow{-1};
-    for (const auto& row : host_.queueVM_.rows())
+    const auto& rows{host_.queueVM_.rows()};
+    const int   count{static_cast<int>(rows.size())};
+    const int   previous{queueRows_.rowCount()};
+    /* en: Resolve each view by queue item ID before changing labels. Even for duplicate
+       titles the old selection must not silently transfer to another item at the same index.
+       A focused view follows the successor or new tail if its item disappeared.
+       zh_CN: 改名之前按队列项标识分别定位。即使标题相同，也不能把原选择悄悄转给同一行的其他项。
+       选中项消失时，持有焦点的视图跟随后继项或新的末项。 */
+    const auto prepare{[&](QueueList& list, std::optional<domain::QueueItemId> selected) {
+        if (!selected)
+            return -1;
+        const int  oldRow{list.currentIndex().row()};
+        const auto found{std::ranges::find(rows, *selected, &arch::LocalQueueRowView::id_)};
+        const int  target{found != rows.end() ? static_cast<int>(found - rows.begin()) : -1};
+        if (oldRow != target)
+            list.selectionModel()->clear();
+        return target < 0 && list.hasFocus() ? std::min(oldRow, count - 1) : target;
+    }};
+    const int  workspaceRow{prepare(queueList_, workspace)};
+    const int  stageRow{prepare(stageQueueList_, stage)};
+
+    /* en: A model reset invalidates pending screen reader queries even on append. Keep
+       existing row objects and change only the tail and labels that actually differ.
+       zh_CN: 即使仅追加，重置模型也会使读屏软件尚未处理的查询失效。保留原有行对象，
+       仅调整尾部行数并更新有变化的文字。 */
+    if (count < previous)
+        queueRows_.removeRows(count, previous - count);
+    else if (count > previous)
+        queueRows_.insertRows(previous, count - previous);
+    if (!count)
+        return;
+
+    int currentRow{};
+    for (int index{}; index < count; ++index)
     {
-        auto label{QString::fromUtf8(row.title_)};
+        const auto& row{rows[static_cast<std::size_t>(index)]};
+        auto        label{QString::fromUtf8(row.title_)};
         if (row.current_)
         {
-            currentRow = list.count();
+            currentRow = index;
             label      = text("Current: %1").arg(label);
         }
         if (row.unavailable_)
             label = text("%1 (unavailable)").arg(label);
-        if (row.id_ == selected)
-            selectedRow = list.count();
-        list.addItem(label);
+        const auto item{queueRows_.index(index, 0)};
+        if (item.data().toString() != label)
+            queueRows_.setData(item, label);
     }
-    /* en: Keep a focused list on the successor or the new tail when its selected ID disappears.
-       zh_CN: 选中标识消失时，让持有焦点的列表停在后继行或新的末行。 */
-    if (selected && selectedRow < 0 && list.hasFocus())
-        selectedRow = std::min(previousRow, list.count() - 1);
-    list.setCurrentRow(selectedRow >= 0 ? selectedRow : currentRow >= 0 ? currentRow : list.count() ? 0 : -1);
+
+    const auto restore{[currentRow](QueueList& list, int row) {
+        const int target{row >= 0 ? row : currentRow};
+        if (list.currentIndex().row() != target || !list.selectionModel()->isSelected(list.currentIndex()))
+            list.setSelectedIndex(target);
+    }};
+    restore(queueList_, workspaceRow);
+    restore(stageQueueList_, stageRow);
 }
 
 void QueueView::refresh_queue(const arch::LocalQueueControls& controls, bool itemChanged)
@@ -351,8 +382,8 @@ void QueueView::refresh_queue(const arch::LocalQueueControls& controls, bool ite
     queueShortcut_.setEnabled(available);
     if (!visible)
         show_stage_queue(false, false);
-    const auto workspaceSelection{host_.queueVM_.selected(queueList_.currentRow())};
-    const auto stageSelection{host_.queueVM_.selected(stageQueueList_.currentRow())};
+    const auto workspaceSelection{host_.queueVM_.selected(queueList_.currentIndex().row())};
+    const auto stageSelection{host_.queueVM_.selected(stageQueueList_.currentIndex().row())};
     const bool rowsChanged{host_.queueVM_.apply(controls)};
     host_.updateFavoriteActions_();
     addToQueue_.setEnabled(host_.queueVM_.editable());
@@ -363,13 +394,12 @@ void QueueView::refresh_queue(const arch::LocalQueueControls& controls, bool ite
     if (rowsChanged)
     {
         host_.refreshSearch_();
-        render_queue_rows(queueList_, workspaceSelection);
-        render_queue_rows(stageQueueList_, stageSelection);
+        render_queue_rows(workspaceSelection, stageSelection);
     }
     update_stage_queue_actions();
     if (rowsChanged)
     {
-        const auto count{stageQueueList_.count()};
+        const auto count{queueRows_.rowCount()};
         stageQueueCount_.setText(text("Queue (%1)").arg(count));
         /* en: Resolve empty-state focus after refreshing enabled actions and before hiding the list.
            zh_CN: 先刷新操作可用性，再在隐藏列表前确定空态焦点。 */
@@ -381,8 +411,8 @@ void QueueView::refresh_queue(const arch::LocalQueueControls& controls, bool ite
         stageQueueList_.setVisible(count != 0);
         stageQueueEmpty_.setVisible(count == 0);
     }
-    playQueued_.setEnabled(host_.queueVM_.editable() && queueList_.currentRow() >= 0);
-    removeQueued_.setEnabled(host_.queueVM_.editable() && queueList_.currentRow() >= 0);
+    playQueued_.setEnabled(host_.queueVM_.editable() && queueList_.currentIndex().row() >= 0);
+    removeQueued_.setEnabled(host_.queueVM_.editable() && queueList_.currentIndex().row() >= 0);
     if (itemChanged || rowsChanged)
     {
         const auto item{
@@ -436,7 +466,6 @@ void QueueView::setup_stage_queue()
     connect(&fluent::MotionPolicy::instance(), &fluent::MotionPolicy::modeChanged, this, &QueueView::settle_motion);
     closeStageQueue_.setObjectName(QStringLiteral("closeFullscreenQueue"));
     stageQueueList_.setObjectName(QStringLiteral("fullscreenQueueList"));
-    stageQueueList_.setAccessibleName(text("Playback queue"));
     stageQueueList_.setWordWrap(true);
     stageQueueEmpty_.setObjectName(QStringLiteral("fullscreenQueueEmpty"));
     stageQueueAdd_.setObjectName(QStringLiteral("fullscreenQueueAdd"));
@@ -479,13 +508,14 @@ void QueueView::setup_stage_queue()
     connect(&closeStageQueue_, &QPushButton::clicked, this, [this] { show_stage_queue(false); });
     connect(&stageQueueAdd_, &QPushButton::clicked, this, [this] { host_.chooseFile_(app::QueueInsertion::Append); });
     connect(&stageQueueNext_, &QPushButton::clicked, this, [this] { host_.chooseFile_(app::QueueInsertion::Next); });
-    connect(&stageQueueList_, &QListWidget::currentRowChanged, this, [this] { update_stage_queue_actions(); });
+    connect(stageQueueList_.selectionModel(), &QItemSelectionModel::currentChanged, this,
+            [this] { update_stage_queue_actions(); });
     connect(&stageQueuePlay_, &QPushButton::clicked, this, [this] { play_stage_queue_row(); });
     connect(&stageQueueRemove_, &QPushButton::clicked, this, [this] { remove_stage_queue_row(); });
     /* en: Route keys through the enabled actions of the focused list only. Holding Delete
        must not remove the successor after a queue refresh.
        zh_CN: 按键只触发当前焦点列表中可用的操作。按住 Delete 不能在刷新后继续移除下一项。 */
-    const auto listShortcut{[](QListWidget& list, Qt::Key key, QPushButton& action) {
+    const auto listShortcut{[](QueueList& list, Qt::Key key, QPushButton& action) {
         auto* shortcut{
             new QShortcut{QKeySequence{key}, &list}
         };
@@ -507,7 +537,7 @@ void QueueView::open_queue_page()
     if (host_.closing_ || !host_.queueVM_.revision())
         return;
     host_.pages_.setCurrentWidget(this);
-    if (queueList_.count())
+    if (queueRows_.rowCount())
         focus_queue_list(queueList_);
     else if (addToQueue_.isEnabled())
         addToQueue_.setFocus();
@@ -515,17 +545,17 @@ void QueueView::open_queue_page()
         search_.setFocus();
 }
 
-void QueueView::focus_queue_list(QListWidget& list)
+void QueueView::focus_queue_list(QueueList& list)
 {
     if (const auto current{std::ranges::find(host_.queueVM_.rows(), true, &arch::LocalQueueRowView::current_)};
         current != host_.queueVM_.rows().end())
-        list.setCurrentRow(static_cast<int>(current - host_.queueVM_.rows().begin()));
+        list.setSelectedIndex(static_cast<int>(current - host_.queueVM_.rows().begin()));
     list.setFocus();
 }
 
 void QueueView::focus_stage_queue()
 {
-    if (stageQueueList_.count())
+    if (queueRows_.rowCount())
         focus_queue_list(stageQueueList_);
     else if (stageQueueAdd_.isEnabled())
         stageQueueAdd_.setFocus();
@@ -617,7 +647,7 @@ void QueueView::show_stage_queue(bool visible, bool restoreFocus)
 
 void QueueView::update_stage_queue_actions()
 {
-    const auto selected{stageQueueList_.currentRow()};
+    const auto selected{stageQueueList_.currentIndex().row()};
     const bool valid{host_.queueVM_.editable() && host_.queueVM_.selected(selected).has_value()};
     stageQueuePlay_.setEnabled(host_.queueVM_.can_play_in_stage(selected));
     stageQueueRemove_.setEnabled(valid);
@@ -628,14 +658,14 @@ void QueueView::update_stage_queue_actions()
 void QueueView::play_stage_queue_row()
 {
     if (stageQueue_.isVisible() && stageQueuePlay_.isEnabled())
-        if (auto result{host_.queueVM_.play_selected(stageQueueList_.currentRow())})
+        if (auto result{host_.queueVM_.play_selected(stageQueueList_.currentIndex().row())})
             submit_queue(std::move(*result));
 }
 
 void QueueView::remove_stage_queue_row()
 {
     if (stageQueue_.isVisible() && stageQueueRemove_.isEnabled())
-        if (auto result{host_.queueVM_.remove_selected(stageQueueList_.currentRow())})
+        if (auto result{host_.queueVM_.remove_selected(stageQueueList_.currentIndex().row())})
         {
             if (*result && stageQueueRemove_.hasFocus())
                 stageQueueList_.setFocus();

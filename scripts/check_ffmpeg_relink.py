@@ -27,15 +27,17 @@ def digest(path):
 def link_command(build):
     """Use only the final link edge, preserving repeated archives and their order."""
     ninja = cache_entry(build, "CMAKE_MAKE_PROGRAM", "FILEPATH")
-    raw = subprocess.check_output([ninja, "-t", "commands", "-s", DESKTOP], cwd=build, text=True)
+    target = str((build / DESKTOP).resolve(strict=True).relative_to(build))
+    raw = subprocess.check_output([ninja, "-t", "commands", "-s", target], cwd=build, text=True)
     tokens = shlex.split(raw)
     if tokens[:2] != [":", "&&"] or tokens[-2:] != ["&&", ":"]:
         raise ValueError("Expected a single CMake Ninja link command")
     command = tokens[2:-2]
-    if (command.count("-o") != 1 or command[-1] == "-o" or command[command.index("-o") + 1] != DESKTOP
+    if (command.count("-o") != 1 or command[-1] == "-o" or command[command.index("-o") + 1] != target
             or any(arg in ("&&", ";", "||") or arg.startswith("@") for arg in command)):
         raise ValueError("Unsupported desktop link command")
 
+    command[command.index("-o") + 1] = DESKTOP
     # Run in a disposable directory. Only inputs are resolved against the build tree.
     for i, arg in enumerate(command):
         if arg.startswith("--dependency-file="):
@@ -52,7 +54,7 @@ def link_command(build):
 def install_relinked(build, work):
     """Apply Qt's actual install-time RUNPATH rewrite to the fresh executable only."""
     script = (build / "src/ui/desktop/cmake_install.cmake").read_text()
-    source = f'FILES "{build / DESKTOP}"'
+    source = f'FILES "{(build / DESKTOP).resolve(strict=True)}"'
     if script.count(source) != 1:
         raise ValueError("Expected one desktop install input")
     temporary = work / "install.cmake"
@@ -95,6 +97,23 @@ def verify(build, stage, source):
             inputs[name] = digest(path)
     return {"build_sha256": before, "installed_sha256": after, "inputs": inputs,
             "source_verified": bool(source)}
+
+
+def check_export_paths(kit, build):
+    """Reject local paths in the copied bytes, including unused members of static libraries."""
+    roots = (Path.home(), Path(__file__).resolve().parents[1], build)
+    markers = [os.fsencode(root) + b"/" for root in roots if root != Path("/")]
+    markers.extend((b"/home/", b"/root/", b"/Users/"))
+    for path in kit.rglob("*"):
+        if not path.is_file():
+            continue
+        data = path.read_bytes()
+        if any(marker in data for marker in markers):
+            raise ValueError(f"Local path in relink material: {path.relative_to(kit)}")
+        if path.parent == kit / "inputs" and path.name in {f"lib{name}.a" for name in CODECS}:
+            # A different build host can have an unrelated home and checkout location.
+            if data.count(b"--prefix=") != 1 or b"--prefix=/usr " not in data:
+                raise ValueError(f"Unexpected FFmpeg build prefix: {path.name}")
 
 
 def export_kit(build, stage, source, destination, result):
@@ -151,6 +170,7 @@ def export_kit(build, stage, source, destination, result):
         manifest = {"command": command, "codecs": codecs, "files": files, "build_sha256": result["build_sha256"],
                     "installed_sha256": result["installed_sha256"]}
         (kit / "relink.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+        check_export_paths(kit, build)
         subprocess.run([sys.executable, "-I", "-B", kit / "relink_desktop.py"], cwd=tmp,
                        check=True, stdout=subprocess.DEVNULL, timeout=160)
         kit.rename(destination)

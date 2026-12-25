@@ -26,6 +26,14 @@ endif()
 if(TONEFERRY_BUILD_QT_AUDIO_OUTPUT)
     add_executable(toneferry_qt_audio_tests qt_audio_output.cpp)
     target_link_libraries(toneferry_qt_audio_tests PRIVATE toneferry_arch_qt_audio_output Qt6::Core Catch2::Catch2WithMain)
+    if(TARGET toneferry_arch_wslg_audio_output)
+        target_link_libraries(toneferry_qt_audio_tests PRIVATE toneferry_arch_wslg_audio_output)
+        target_compile_definitions(toneferry_qt_audio_tests PRIVATE TONE_FERRY_WSLG_AUDIO)
+        if(EXISTS "/mnt/wslg/PulseServer" AND "$ENV{PULSE_SERVER}" MATCHES "^(unix:)?/mnt/wslg/PulseServer$")
+            add_test(NAME toneferry.wslg.output COMMAND toneferry_qt_audio_tests "[wslg-output]")
+            set_tests_properties(toneferry.wslg.output PROPERTIES TIMEOUT 15)
+        endif()
+    endif()
     toneferry_enable_warnings(toneferry_qt_audio_tests)
     add_test(NAME toneferry.qt_audio.buffer COMMAND toneferry_qt_audio_tests "[qt-buffer]")
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -109,8 +117,9 @@ if(TARGET toneferry_desktop_local_playback AND TARGET toneferry_arch_qt_audio_ou
         "TONE_FERRY_WORKER=\"$<TARGET_FILE:toneferry_quickjs_startup_worker>\"")
     set_target_properties(toneferry_desktop_local_playback_tests PROPERTIES CXX_SCAN_FOR_MODULES ON)
     toneferry_enable_warnings(toneferry_desktop_local_playback_tests)
-    add_test(NAME toneferry.desktop.local_playback COMMAND toneferry_desktop_local_playback_tests "~[desktop-signed-provider]~[desktop-playback-vm]~[desktop-restored-play]~[desktop-queue-restart]~[desktop-queue-navigation]~[desktop-local-library]~[desktop-local-lyrics]~[desktop-fullscreen-queue]~[desktop-fullscreen-controls]~[desktop-settings]")
+    add_test(NAME toneferry.desktop.local_playback COMMAND toneferry_desktop_local_playback_tests "~[desktop-signed-provider]~[desktop-playback-vm]~[desktop-restored-play]~[desktop-queue-restart]~[desktop-queue-navigation]~[desktop-local-library]~[desktop-local-lyrics]~[desktop-fullscreen-queue]~[desktop-fullscreen-controls]~[desktop-settings]~[desktop-suggestions]")
     add_test(NAME toneferry.desktop.local_playback.signed_provider COMMAND toneferry_desktop_local_playback_tests "[desktop-signed-provider]")
+    add_test(NAME toneferry.desktop.local_playback.suggestions COMMAND toneferry_desktop_local_playback_tests "[desktop-suggestions]")
     add_test(NAME toneferry.desktop.local_playback.settings COMMAND toneferry_desktop_local_playback_tests "[desktop-settings]~[desktop-startup-ux]")
     add_test(NAME toneferry.desktop.local_playback.startup_ux COMMAND toneferry_desktop_local_playback_tests "[desktop-startup-ux]")
     add_test(NAME toneferry.desktop.settings_focus_125 COMMAND toneferry_desktop_local_playback_tests "desktop settings focus rings*")
@@ -131,7 +140,7 @@ if(TARGET toneferry_desktop_local_playback AND TARGET toneferry_arch_qt_audio_ou
         toneferry.desktop.local_playback.queue_restart toneferry.desktop.local_playback.queue_navigation
         toneferry.desktop.local_playback.library toneferry.desktop.local_playback.lyrics toneferry.desktop.local_playback.fullscreen_queue
         toneferry.desktop.local_playback.fullscreen_controls toneferry.desktop.local_playback.settings
-        toneferry.desktop.local_playback.startup_ux PROPERTIES
+        toneferry.desktop.local_playback.suggestions toneferry.desktop.local_playback.startup_ux PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_STYLE_OVERRIDE=Fusion" TIMEOUT 20)
 endif()
 

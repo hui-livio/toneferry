@@ -69,6 +69,13 @@ endif()
 
 if(TONEFERRY_BUILD_DESKTOP)
     if(TARGET toneferry_desktop_local_playback)
+        set(bundled_provider "${PROJECT_SOURCE_DIR}/plugins/local_file/local-provider.toneplugin")
+        if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT TONEFERRY_OFFICIAL_PROVIDER AND
+           ((NOT TONEFERRY_LOCAL_PROVIDER_ARCHIVE AND NOT TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY)
+            OR TONEFERRY_LOCAL_PROVIDER_ARCHIVE STREQUAL bundled_provider))
+            set(TONEFERRY_LOCAL_PROVIDER_ARCHIVE "${bundled_provider}" CACHE FILEPATH "Signed local provider" FORCE)
+            include(tone_ferry_official_provider)
+        endif()
         set(TONEFERRY_LOCAL_PROVIDER_ARCHIVE "" CACHE FILEPATH "Signed official local provider ZIP to install")
         set(TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY "" CACHE STRING "Pinned Ed25519 public key as 64 hexadecimal digits")
         if(TONEFERRY_LOCAL_PROVIDER_ARCHIVE OR TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY)
@@ -109,6 +116,10 @@ if(TONEFERRY_BUILD_DESKTOP)
             target_compile_definitions(toneferry_desktop PRIVATE TONE_FERRY_DESKTOP_PIPEWIRE)
         else()
             target_link_libraries(toneferry_desktop PRIVATE toneferry_arch_qt_audio_output)
+            if(TARGET toneferry_arch_wslg_audio_output)
+                target_link_libraries(toneferry_desktop PRIVATE toneferry_arch_wslg_audio_output)
+                target_compile_definitions(toneferry_desktop PRIVATE TONE_FERRY_WSLG_AUDIO)
+            endif()
         endif()
         target_compile_definitions(toneferry_desktop PRIVATE TONE_FERRY_VERSION="${PROJECT_VERSION}")
         configure_file(app/toneferry.desktop.in "${CMAKE_CURRENT_BINARY_DIR}/${TONEFERRY_APPLICATION_ID}.desktop" @ONLY)
@@ -128,9 +139,6 @@ if(TONEFERRY_BUILD_DESKTOP)
             DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT ToneFerryDesktop)
         target_compile_definitions(toneferry_desktop PRIVATE
             "TONE_FERRY_PROVIDER_PUBLIC_KEY=\"${TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY}\"")
-        set(sample_file "${PROJECT_SOURCE_DIR}/assets/audio/sample.flac")
-        qt_add_resources(toneferry_desktop toneferry_desktop_sample
-            PREFIX "/toneferry" BASE "${PROJECT_SOURCE_DIR}/assets/audio" FILES "${sample_file}")
         if(TONEFERRY_LOCAL_PROVIDER_ARCHIVE)
             # en: Stage only bytes authenticated by Core, keeping previous build inputs out of the next install.
             # zh_CN: 仅暂存 Core 验签成功的字节，避免上次构建的包混入本次安装。
@@ -145,6 +153,17 @@ if(TONEFERRY_BUILD_DESKTOP)
                     "${TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY}" "${provider_stage}"
                 VERBATIM)
             add_dependencies(toneferry_desktop toneferry_local_provider)
+            if(CMAKE_BUILD_TYPE STREQUAL "Release" AND CMAKE_RUNTIME_OUTPUT_DIRECTORY STREQUAL PROJECT_BINARY_DIR
+               AND CMAKE_INSTALL_BINDIR STREQUAL "bin" AND CMAKE_INSTALL_DATADIR STREQUAL "share")
+                set_target_properties(toneferry_desktop PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin")
+                add_custom_target(toneferry_deploy_provider
+                    COMMAND "${CMAKE_COMMAND}" "-Dstage=${provider_stage}" "-Dprefix=${PROJECT_BINARY_DIR}"
+                        "-Dworker=$<TARGET_FILE:toneferry_quickjs_startup_worker>"
+                        -P "${PROJECT_SOURCE_DIR}/cmake/deploy_local_provider.cmake"
+                    VERBATIM)
+                add_dependencies(toneferry_deploy_provider toneferry_local_provider toneferry_quickjs_startup_worker)
+                add_dependencies(toneferry_desktop toneferry_deploy_provider)
+            endif()
             install(DIRECTORY "${provider_stage}/" DESTINATION "${provider_dir}" COMPONENT ToneFerryDesktop)
         endif()
     else()

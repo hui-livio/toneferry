@@ -22,6 +22,7 @@ export extern "C++"
     class QPushButton;
     class QSlider;
     class QString;
+    class QStringListModel;
     class QTabWidget;
     class QTimer;
     class QVBoxLayout;
@@ -30,6 +31,11 @@ export extern "C++"
     namespace fluent::windowing
     {
     class Window;
+    }
+
+    namespace fluent::collections
+    {
+    class ListView;
     }
 
     namespace fluent::basicinput

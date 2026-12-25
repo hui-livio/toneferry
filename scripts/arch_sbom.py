@@ -77,7 +77,7 @@ def runtime_packages(report, declared):
     return roles
 
 
-def host_component(name, roles, installed):
+def host_component(name, roles, installed, database):
     info = {}
     for line in command("pacman", "-Qi", name).splitlines():
         if " : " in line and not line.startswith(" "):
@@ -86,7 +86,12 @@ def host_component(name, roles, installed):
     version = info["Version"]
     if f"{name}-{version}-{info['Architecture']}" not in installed:
         raise ValueError(f"Host package differs from .BUILDINFO: {name}")
-    entry = component(name, version, info["Licenses"].split())
+    # pacman -Qi formats a list for display. An individual license can contain AND, OR or WITH.
+    desc = (database / f"{name}-{version}" / "desc").read_text()
+    sections = [block.splitlines()[1:] for block in desc.split("\n\n") if block.startswith("%LICENSE%\n")]
+    if len(sections) != 1 or not sections[0] or not all(value.strip() for value in sections[0]):
+        raise ValueError(f"Missing or ambiguous host license: {name}")
+    entry = component(name, version, sections[0])
     entry["properties"] = [{"name": "toneferry:usage", "value": role} for role in sorted(roles)]
     return entry
 
@@ -96,11 +101,13 @@ def generate(build, package, stage, report):
     installed = set(fields(stage / ".BUILDINFO")["installed"])
     app = component(info["pkgname"][0], info["pkgver"][0], info["license"], "application", sha256(package))
     roles = runtime_packages(report, set(info["depend"]))
-    link = shlex.split(command("ninja", "-C", build, "-t", "commands", "-s", "toneferry_desktop"))
+    target = (build / "toneferry_desktop").resolve(strict=True).relative_to(build.resolve())
+    link = shlex.split(command("ninja", "-C", build, "-t", "commands", "-s", target))
     if "/usr/lib/libFluentQt.a" not in link:
         raise ValueError("Expected the static FluentQt SDK")
     roles[command("pacman", "-Qqo", "/usr/lib/libFluentQt.a")].add("static")
-    entries = [host_component(name, roles[name], installed) for name in sorted(roles)]
+    database = Path(command("pacman-conf", "DBPath")) / "local"
+    entries = [host_component(name, roles[name], installed, database) for name in sorted(roles)]
 
     notices = stage / "usr/share/licenses/toneferry"
     attribution = (notices / "FluentQt/THIRD_PARTY_NOTICES.md").read_text()

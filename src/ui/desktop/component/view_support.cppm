@@ -7,6 +7,43 @@ import ToneFerry.UI.Desktop.ViewTypes;
 
 export namespace tone_ferry::ui::desktop::view_detail
 {
+/** en: Bind one or two read-only Fluent lists once on the UI thread. The first owns the
+ * returned model and must outlive the optional second view. Update labels through the model.
+ * Each view keeps independent selection, local focus colors and motion policy connections.
+ * zh_CN: 在 UI 线程一次绑定一至两个只读 Fluent 列表。首个视图拥有返回的模型，须比可选的第二个视图长寿。
+ * 通过模型更新曲名。各视图独立管理选择、局部焦点颜色和动效策略连接。 */
+[[nodiscard]] QStringListModel& bind_track_lists(fluent::collections::ListView& first, const QString& name,
+                                                 fluent::collections::ListView* second = nullptr);
+
+/** en: UI-thread binding for a single recent plays list. The view owns its model and signal connections.
+ * zh_CN: 在 UI 线程绑定一份最近播放列表。视图拥有模型和信号连接。 */
+class RecentPlayRows
+{
+public:
+    /** en: Bind once to a borrowed Fluent view that outlives this object. Update its model only through this binding.
+     * zh_CN: 仅绑定一次，借用的 Fluent 视图须比本对象长寿。绑定后只能通过本对象更新模型。 */
+    explicit RecentPlayRows(fluent::collections::ListView& view);
+    RecentPlayRows(const RecentPlayRows&)            = delete;
+    RecentPlayRows& operator=(const RecentPlayRows&) = delete;
+
+    /** en: Copy up to 50 ordered, distinct tracks on the UI thread. Restore only the same selected ID.
+     * An empty span forgets the reading position. No playback or focus change is requested.
+     * zh_CN: 在 UI 线程复制最多 50 首已排序且去重的曲目，仅恢复相同标识的选中项。
+     * 空列表清除阅读位置，不请求播放或改变焦点。 */
+    void update(std::span<const core::domain::LocalLibraryTrack> tracks);
+
+    /** en: On the UI thread hide the outgoing list, forget its focus and clear its tracks.
+     * Keep empty rows available to pending accessibility queries until the next update.
+     * zh_CN: 在 UI 线程隐藏离开页面的列表，清除焦点记录和曲目信息。
+     * 保留空行供尚未完成的无障碍查询使用，直至下次更新。 */
+    void leave_page();
+
+private:
+    fluent::collections::ListView&     view_;
+    QStringListModel* const            model_;
+    std::vector<core::domain::TrackId> ids_;
+};
+
 /** en: Attach or update a Fluent hint on a borrowed UI-thread widget. Empty text clears the hint.
  * zh_CN: 在 UI 线程为借用控件挂载或更新 Fluent 提示，空文本清除提示。 */
 void set_tooltip(QWidget& target, const QString& message);

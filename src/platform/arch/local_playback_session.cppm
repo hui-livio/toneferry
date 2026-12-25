@@ -245,8 +245,10 @@ public:
     [[nodiscard]] core::application::Status set_appearance(core::domain::AppearancePreferences            preferences,
                                                            std::function<void(core::application::Status)> completion);
 
-    /** en: Owner-thread callback receiving a committed view or an error. Must not throw.
-     * zh_CN: 在拥有者线程接收已提交视图或错误的回调，不得抛异常。 */
+    /** en: Non-throwing owner-thread callback receiving a committed library view or an error.
+     * Recent plays contain at most 50 distinct tracks, newest first. Hide them when recording is off.
+     * zh_CN: 在拥有者线程接收已提交资料库视图或错误的回调，不得抛异常。
+     * 最近播放按最新优先返回最多 50 首不同曲目。关闭记录时应隐藏这些曲目。 */
     using LibraryCompletion =
         std::move_only_function<void(core::domain::Result<core::domain::LocalLibrarySnapshot>&&) noexcept>;
 

@@ -2,6 +2,7 @@
 #include <QAbstractItemModel>
 #include <QAbstractItemView>
 #include <QAccessible>
+#include <QAction>
 #include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
@@ -331,6 +332,19 @@ QWidget* playback_window()
     return nullptr;
 }
 
+void open_source_settings(QWidget& window, QPushButton& action)
+{
+    auto* nav{window.findChild<QFrame*>("workspaceNavigation")};
+    REQUIRE(nav);
+    const auto entries{nav->findChildren<QPushButton*>()};
+    const auto manage{std::ranges::find_if(
+        entries, [](const auto* entry) { return entry->accessibleName() == QStringLiteral("Manage sources"); })};
+    REQUIRE(manage != entries.end());
+    (*manage)->click();
+    REQUIRE(action.isVisible());
+    REQUIRE(action.isEnabled());
+}
+
 bool select_file(QPushButton& open, const QString& path, const QString& lyrics = {}, bool waitForFocus = false)
 {
     open.click();
@@ -435,7 +449,7 @@ bool run(bool realDevice, bool failStop = false)
         return false;
     }
     auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
-    auto* sample{window->findChild<QPushButton*>(QStringLiteral("playSample"))};
+    auto* sample{window->findChild<QAction*>(QStringLiteral("temporarySample"))};
     auto* stop{window->findChild<QPushButton*>(QStringLiteral("stopPlayback"))};
     REQUIRE(stop);
     CHECK_FALSE(stop->isEnabled());
@@ -449,7 +463,7 @@ bool run(bool realDevice, bool failStop = false)
     if (failStop)
     {
         recording->block_ = true;
-        sample->click();
+        sample->trigger();
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
         recording->failStop_ = true;
         SECTION("Stop closes the failing output")
@@ -459,7 +473,7 @@ bool run(bool realDevice, bool failStop = false)
         }
         SECTION("Disable reports the closed output as well as the disabled source")
         {
-            auto* toggle{window->findChild<QPushButton*>(QStringLiteral("toggleLocalProvider"))};
+            auto* toggle{window->findChild<QPushButton*>(QStringLiteral("settingsLocalProvider"))};
             REQUIRE(toggle);
             toggle->click();
             REQUIRE(wait_for([&] { return toggle->isEnabled(); }));
@@ -501,7 +515,7 @@ bool run(bool realDevice, bool failStop = false)
         return false;
     }
     const auto expectedPcm{realDevice ? std::vector<std::byte>{} : recording->lastPcm_};
-    sample->click();
+    sample->trigger();
     REQUIRE(pause->isEnabled());
     pause->click();
     REQUIRE(status->text() == QStringLiteral("Pausing…"));
@@ -526,7 +540,7 @@ bool run(bool realDevice, bool failStop = false)
         CHECK(recording->lastPcm_ == expectedPcm);
         recording->frames_ = 0;
         recording->block_  = true;
-        sample->click();
+        sample->trigger();
         if (!check(wait_for([&] { return status->text() == QStringLiteral("Playing"); }),
                    "Playing was not delivered after the output accepted PCM"))
         {
@@ -550,7 +564,7 @@ bool run(bool realDevice, bool failStop = false)
         REQUIRE(progress);
         recording->frames_      = 0;
         recording->manualDrain_ = true;
-        sample->click();
+        sample->trigger();
         REQUIRE(wait_for([&] { return progress->isEnabled() && recording->frames_ == 86'400 + 48'000; }));
         const auto   beforeReturn{recording->stops_.load()};
         const auto   origin{progress->value()};
@@ -628,7 +642,7 @@ bool run(bool realDevice, bool failStop = false)
         REQUIRE(title->text() == QStringLiteral("Selected.flac"));
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
         CHECK(title->text() == QStringLiteral("Selected.flac"));
-        sample->click();
+        sample->trigger();
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
         CHECK(title->text() == QStringLiteral("Bundled sample"));
         stop->click();
@@ -636,7 +650,7 @@ bool run(bool realDevice, bool failStop = false)
         recording->manualDrain_ = false;
         recording->frames_      = 0;
         recording->block_       = true;
-        sample->click();
+        sample->trigger();
         REQUIRE(wait_for([&] { return progress->isEnabled(); }));
         REQUIRE(progress->maximum() == 1800);
         const auto& shared{playback.state()};
@@ -670,7 +684,7 @@ bool run(bool realDevice, bool failStop = false)
 
         recording->frames_ = 0;
         recording->block_  = true;
-        sample->click();
+        sample->trigger();
         REQUIRE(wait_for([&] { return progress->isEnabled(); }));
         const auto beforeEnd{recording->frames_.load()};
         progress->triggerAction(QAbstractSlider::SliderToMaximum);
@@ -678,7 +692,7 @@ bool run(bool realDevice, bool failStop = false)
         CHECK_FALSE(progress->isEnabled());
         CHECK(recording->frames_ == beforeEnd);
         recording->frames_ = 0;
-        sample->click();
+        sample->trigger();
         REQUIRE(wait_for([&] { return progress->isEnabled(); }));
         progress->setValue(400);
         stop->click();
@@ -738,7 +752,7 @@ bool run(bool realDevice, bool failStop = false)
         REQUIRE(wait_for([&] { return status->text().contains(QStringLiteral("selected file has changed")); }));
         recording->frames_ = 0;
         recording->block_  = true;
-        sample->click();
+        sample->trigger();
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
         pause->click();
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Paused"); }));
@@ -749,7 +763,7 @@ bool run(bool realDevice, bool failStop = false)
         CHECK_FALSE(pause->isEnabled());
         recording->failTiming_ = false;
         recording->frames_     = 0;
-        sample->click();
+        sample->trigger();
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
         pause->click();
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Paused"); }));
@@ -773,7 +787,7 @@ bool run(bool realDevice, bool failStop = false)
         CHECK(recording->stops_ == stopsBefore + 1);
         CHECK(status->text() == QStringLiteral("Playback stopped."));
         CHECK_FALSE(stop->isEnabled());
-        CHECK(window->focusWidget() == sample);
+        CHECK(window->focusWidget() == open);
         const auto stoppedFrames{recording->frames_.load()};
         const auto stoppedWrites{recording->writes_.load()};
         recording->block_ = false;
@@ -781,19 +795,19 @@ bool run(bool realDevice, bool failStop = false)
         CHECK(recording->frames_ == stoppedFrames);
         CHECK(recording->writes_ == stoppedWrites);
 
-        sample->click();
+        sample->trigger();
         REQUIRE(stop->isEnabled());
         stop->click();
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playback stopped."); }));
         CHECK(recording->writes_ == stoppedWrites);
 
-        sample->click();
+        sample->trigger();
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playback finished."); }));
         CHECK(recording->frames_ == stoppedFrames + 86'400 + 48'000);
 
         recording->frames_ = 0;
         recording->block_  = true;
-        sample->click();
+        sample->trigger();
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
         recording->failWrites_ = true;
         REQUIRE(wait_for([&] { return status->text().contains(QStringLiteral("Audio output is unavailable")); }));
@@ -801,14 +815,14 @@ bool run(bool realDevice, bool failStop = false)
 
         recording->frames_ = 0;
         recording->block_  = true;
-        sample->click();
+        sample->trigger();
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
         pause->click();
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Paused"); }));
     }
     else
     {
-        sample->click();
+        sample->trigger();
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
         pause->click();
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Paused"); }));
@@ -825,7 +839,7 @@ bool run(bool realDevice, bool failStop = false)
         CHECK(title->text() == QStringLiteral("Selected.flac"));
         stop->click();
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playback stopped."); }));
-        sample->click();
+        sample->trigger();
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
     }
     return check(window->close() && shell.shutdown().has_value(), "closing didn't cancel and reap playback");
@@ -1783,7 +1797,7 @@ TEST_CASE("RAL-RACE-10 desktop serializes explicit open batches across first-fra
         REQUIRE(shell.open_files({first}));
         REQUIRE(shell.open_files({second}));
         REQUIRE(wait_for([&] { return device.writes_ > 0; }));
-        const std::string_view action{GENERATE("stopPlayback", "toggleLocalProvider", "close")};
+        const std::string_view action{GENERATE("stopPlayback", "settingsLocalProvider", "close")};
         const bool             lateFrame{GENERATE(false, true)};
         CAPTURE(action, lateFrame);
         auto* window{playback_window()};
@@ -2323,7 +2337,7 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
     auto* openQueue{window->findChild<QPushButton*>(QStringLiteral("openPlaybackQueue"))};
     auto* queuePanel{window->findChild<QWidget*>(QStringLiteral("fullscreenQueuePanel"))};
-    auto* queueRows{window->findChild<QListWidget*>(QStringLiteral("fullscreenQueueList"))};
+    auto* queueRows{window->findChild<fluent::collections::ListView*>("fullscreenQueueList")};
     auto* source{window->findChild<QPushButton*>(QStringLiteral("fullscreenTrackSource"))};
     auto* files{window->findChild<QListWidget*>(QStringLiteral("fullscreenSourceList"))};
     REQUIRE((openQueue && queuePanel && queueRows && source && files));
@@ -2383,7 +2397,7 @@ TEST_CASE("desktop co-selects LRC and requests local lyrics without restarting p
     CHECK(progress->value() == 1100);
     CHECK(window->findChildren<QSlider*>(QStringLiteral("playbackProgress")).size() == 1);
     CHECK(device.starts_ == startsAtExit);
-    auto* scale{window->findChild<QComboBox*>(QStringLiteral("fontScale"))};
+    auto* scale{window->findChild<QComboBox*>(QStringLiteral("settingsFontScale"))};
     REQUIRE((scale && scale->isEnabled()));
     const auto initialWindowFont{fontSize(window->font())};
     scale->setFocus();
@@ -2620,8 +2634,8 @@ TEST_CASE("UI-14 home keeps a long title accessible on one line", "[desktop-full
     REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
     auto* hero{window->findChild<fluent::textfields::Label*>(QStringLiteral("homeHeroTitle"))};
     auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
-    auto* action{window->findChild<QPushButton*>(QStringLiteral("playSample"))};
-    auto* scale{window->findChild<QComboBox*>(QStringLiteral("fontScale"))};
+    auto* action{open};
+    auto* scale{window->findChild<QComboBox*>(QStringLiteral("settingsFontScale"))};
     REQUIRE((hero && open && action && scale));
     using Theme = domain::AppearanceTheme;
     const auto theme{GENERATE(Theme::Light, Theme::Dark, Theme::HighContrast)};
@@ -2645,36 +2659,21 @@ TEST_CASE("UI-14 home keeps a long title accessible on one line", "[desktop-full
     CHECK(scroll->verticalScrollBar()->value() == scroll->verticalScrollBar()->minimum());
     CHECK(action->visibleRegion().boundingRect() == action->rect());
     CHECK(open->visibleRegion().boundingRect() == open->rect());
-    auto* toggle{window->findChild<QPushButton*>("toggleLocalProvider")};
     auto* library{window->findChild<QPushButton*>("openLocalLibrary")};
-    REQUIRE((toggle && library));
-    REQUIRE(wait_for([&] { return toggle->isEnabled() && library->isEnabled(); }));
+    REQUIRE(library);
+    CHECK_FALSE(home->findChild<QComboBox*>());
+    CHECK_FALSE(home->findChild<QPushButton*>("settingsLocalProvider"));
+    CHECK_FALSE(home->findChild<QPushButton*>("playSample"));
     const auto tabBetweenActions{[&](bool scrollAway) {
-        auto*      bar{scroll->verticalScrollBar()};
-        const auto focusNext{[&](QWidget* from, QWidget* to, Qt::KeyboardModifiers modifiers) {
-            if (scrollAway)
-            {
-                bar->setValue(bar->maximum());
-                REQUIRE(to->visibleRegion().isEmpty());
-            }
-            QTest::keyClick(from, Qt::Key_Tab, modifiers);
-            REQUIRE(wait_for([&] { return to->hasFocus() && to->visibleRegion().boundingRect() == to->rect(); }));
-            if (scrollAway)
-                CHECK(bar->value() < bar->maximum());
-        }};
-        action->setFocus(Qt::TabFocusReason);
-        REQUIRE(action->hasFocus());
-        focusNext(action, open, Qt::NoModifier);
-        if (!scrollAway && recent->isHidden())
-        {
-            focusNext(open, toggle, Qt::NoModifier);
-            focusNext(toggle, scale, Qt::NoModifier);
-            focusNext(scale, library, Qt::NoModifier);
-            focusNext(library, scale, Qt::ShiftModifier);
-            focusNext(scale, toggle, Qt::ShiftModifier);
-            focusNext(toggle, open, Qt::ShiftModifier);
-        }
-        focusNext(open, action, Qt::ShiftModifier);
+        if (!recent->isHidden())
+            return;
+        open->setFocus(Qt::TabFocusReason);
+        QTest::keyClick(open, Qt::Key_Tab);
+        REQUIRE(wait_for([&] { return library->hasFocus(); }));
+        if (scrollAway)
+            scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());
+        QTest::keyClick(library, Qt::Key_Tab, Qt::ShiftModifier);
+        REQUIRE(wait_for([&] { return open->hasFocus() && open->visibleRegion().boundingRect() == open->rect(); }));
     }};
     tabBetweenActions(false);
     /* en: Force overflow only for scroll recovery. The natural layout may fit with smaller fonts.
@@ -2828,9 +2827,9 @@ TEST_CASE("UI-14 route indicator follows activation and retargets in flight", "[
         const auto* progress{window->findChild<QSlider*>("playbackProgress")};
         if (measurePlayback)
         {
-            auto* sample{window->findChild<QPushButton*>("playSample")};
+            auto* sample{window->findChild<QAction*>("temporarySample")};
             REQUIRE((sample && sample->isEnabled() && progress && progress->isVisible()));
-            sample->click();
+            sample->trigger();
             REQUIRE(
                 wait_for([&] { return state.state_ == arch::LocalPlaybackState::Playing && progress->value() > 0; }));
             REQUIRE(state.queue_.playbackItem_);
@@ -2998,7 +2997,7 @@ TEST_CASE("UI-14 route indicator follows activation and retargets in flight", "[
     CHECK(aligned(settings));
     CHECK(motion->state() == QAbstractAnimation::Stopped);
     home->click();
-    auto* scale{window->findChild<QComboBox*>("fontScale")};
+    auto* scale{window->findChild<QComboBox*>("settingsFontScale")};
     REQUIRE(scale);
     scale->setFocus();
     QTest::keyClick(scale, Qt::Key_End);
@@ -3056,7 +3055,7 @@ TEST_CASE("UI-14 keeps navigation and inline volume usable across desktop breakp
     auto* frame{window->findChild<QFrame*>(QStringLiteral("playbackControls"))};
     auto* nav{window->findChild<QFrame*>(QStringLiteral("workspaceNavigation"))};
     auto* volume{window->findChild<QSlider*>(QStringLiteral("playbackVolume"))};
-    auto* scale{window->findChild<QComboBox*>(QStringLiteral("fontScale"))};
+    auto* scale{window->findChild<QComboBox*>(QStringLiteral("settingsFontScale"))};
     auto* expand{window->findChild<QPushButton*>(QStringLiteral("openFullscreenPlayback"))};
     auto* back{window->findChild<QPushButton*>(QStringLiteral("closeFullscreenPlayback"))};
     auto* volumeIcon{frame ? frame->findChild<QPushButton*>(QStringLiteral("playbackMuted")) : nullptr};
@@ -3128,7 +3127,7 @@ TEST_CASE("UI-14 keeps navigation and inline volume usable across desktop breakp
                 REQUIRE(scroll);
                 scroll->verticalScrollBar()->setValue(0);
                 QApplication::processEvents();
-                for (const auto* name : {"playSample", "openLocalFile"})
+                for (const auto* name : {"openLocalFile"})
                 {
                     auto* action{home->findChild<QPushButton*>(name)};
                     REQUIRE(action);
@@ -3417,10 +3416,11 @@ TEST_CASE("UI-12 routes playback shortcuts without overriding editors or duplica
     QTest::keyClick(back, Qt::Key_Right);
     CHECK(progress->value() == 0);
     auto* queue{window->findChild<QPushButton*>(QStringLiteral("openPlaybackQueue"))};
-    auto* rows{window->findChild<QListWidget*>(QStringLiteral("fullscreenQueueList"))};
+    auto* rows{window->findChild<fluent::collections::ListView*>("fullscreenQueueList")};
     REQUIRE((queue && rows));
     queue->click();
     REQUIRE(rows->hasFocus());
+    CHECK_FALSE(rows->testAttribute(Qt::WA_InputMethodEnabled));
     QTest::keyClick(rows, Qt::Key_Right);
     CHECK(progress->value() == 0);
     QTest::keyClick(rows, Qt::Key_Escape);
@@ -3463,8 +3463,10 @@ TEST_CASE("UI-12 routes playback shortcuts without overriding editors or duplica
     CHECK(state.positionMs_ == 0);
     back->click();
     queue->click();
-    auto* workspaceRows{window->findChild<QListWidget*>(QStringLiteral("localPlaybackQueue"))};
+    auto* workspaceRows{window->findChild<fluent::collections::ListView*>("localPlaybackQueue")};
     REQUIRE((workspaceRows && workspaceRows->hasFocus()));
+    CHECK_FALSE(workspaceRows->currentIndex().flags().testFlag(Qt::ItemIsEditable));
+    CHECK_FALSE(workspaceRows->testAttribute(Qt::WA_InputMethodEnabled));
     QTest::keyClick(workspaceRows, Qt::Key_Left, Qt::ControlModifier);
     REQUIRE(wait_for([&] { return state.queue_.playbackItem_ == first && !state.queue_.pending_; }));
     CHECK(state.state_ == arch::LocalPlaybackState::Paused);
@@ -3630,11 +3632,11 @@ TEST_CASE("fullscreen queue panel shares committed rows and separates focus from
     auto* panel{window->findChild<QWidget*>(QStringLiteral("fullscreenQueuePanel"))};
     auto* empty{window->findChild<QLabel*>(QStringLiteral("fullscreenQueueEmpty"))};
     auto* stage{window->findChild<QWidget*>(QStringLiteral("fullscreenPlayback"))};
-    auto* list{window->findChild<QListWidget*>(QStringLiteral("fullscreenQueueList"))};
+    auto* list{window->findChild<fluent::collections::ListView*>("fullscreenQueueList")};
     auto* add{window->findChild<QPushButton*>(QStringLiteral("fullscreenQueueAdd"))};
     auto* play{window->findChild<QPushButton*>(QStringLiteral("fullscreenQueuePlay"))};
     auto* routes{window->findChild<QTabWidget*>(QStringLiteral("localRoutes"))};
-    auto* workspaceList{window->findChild<QListWidget*>(QStringLiteral("localPlaybackQueue"))};
+    auto* workspaceList{window->findChild<fluent::collections::ListView*>("localPlaybackQueue")};
     REQUIRE((expand && openQueue && panel && empty && stage && list && add && play && routes && workspaceList));
     auto* source{window->findChild<QPushButton*>(QStringLiteral("fullscreenTrackSource"))};
     auto* sources{window->findChild<QWidget*>(QStringLiteral("fullscreenSourcePanel"))};
@@ -3678,18 +3680,22 @@ TEST_CASE("fullscreen queue panel shares committed rows and separates focus from
     auto& policy{fluent::MotionPolicy::instance()};
     policy.setMode(Mode::Disabled);
     CHECK(motion->state() == QAbstractAnimation::Stopped);
+    CHECK_FALSE(list->selectedIndicatorAnimationEnabled());
+    CHECK_FALSE(workspaceList->selectedIndicatorAnimationEnabled());
     QTest::keyClick(add, Qt::Key_Escape);
     CHECK_FALSE(exitLayer->isVisible());
     QTest::keyClick(openQueue, Qt::Key_L, Qt::ControlModifier);
     CHECK(motion->state() == QAbstractAnimation::Stopped);
     policy.setMode(Mode::Full);
+    CHECK(list->selectedIndicatorAnimationEnabled());
+    CHECK(workspaceList->selectedIndicatorAnimationEnabled());
     CHECK(empty->isVisible());
     CHECK_FALSE(list->isVisible());
     CHECK_FALSE(play->isEnabled());
     CHECK(window->focusWidget() == add);
     CHECK(device.starts_ == 0);
     REQUIRE(select_file(*add, first));
-    REQUIRE(wait_for([&] { return list->isVisible() && list->count() == 1 && add->isEnabled(); }));
+    REQUIRE(wait_for([&] { return list->isVisible() && list->model()->rowCount() == 1 && add->isEnabled(); }));
     window->activateWindow();
     REQUIRE(QTest::qWaitForWindowFocused(window));
     list->setFocus();
@@ -3697,42 +3703,56 @@ TEST_CASE("fullscreen queue panel shares committed rows and separates focus from
     QTest::keyClick(list, Qt::Key_Delete);
     REQUIRE(wait_for([&] { return empty->isVisible() && add->isEnabled(); }));
     CHECK(add->hasFocus());
-    CHECK(workspaceList->count() == 0);
+    CHECK(workspaceList->model()->rowCount() == 0);
     CHECK(device.starts_ == 0);
     REQUIRE(select_file(*add, first));
-    REQUIRE(wait_for([&] { return list->isVisible() && list->count() == 1 && add->isEnabled(); }));
+    REQUIRE(wait_for([&] { return list->isVisible() && list->model()->rowCount() == 1 && add->isEnabled(); }));
     window->activateWindow();
     REQUIRE(QTest::qWaitForWindowFocused(window));
     REQUIRE(select_file(*add, second));
-    REQUIRE(wait_for([&] { return list->count() == 2 && add->isEnabled(); }));
-    CHECK(workspaceList->count() == 2);
+    REQUIRE(wait_for([&] { return list->model()->rowCount() == 2 && add->isEnabled(); }));
+    CHECK(workspaceList->model()->rowCount() == 2);
+    workspaceList->setSelectedIndex(1);
+    CHECK(list->currentIndex().row() == 0);
     window->activateWindow();
     REQUIRE(QTest::qWaitForWindowFocused(window));
     REQUIRE(select_file(*add, first));
-    REQUIRE(wait_for([&] { return list->count() == 3 && add->isEnabled(); }));
+    REQUIRE(wait_for([&] { return list->model()->rowCount() == 3 && add->isEnabled(); }));
     window->activateWindow();
     REQUIRE(QTest::qWaitForWindowFocused(window));
     list->setFocus();
-    list->setCurrentRow(2);
+    list->setSelectedIndex(2);
+    CHECK(workspaceList->currentIndex().row() == 1);
     QTest::keyClick(list, Qt::Key_Delete);
-    REQUIRE(wait_for([&] { return list->count() == 2 && add->isEnabled(); }));
+    REQUIRE(wait_for([&] { return list->model()->rowCount() == 2 && add->isEnabled(); }));
     CHECK(list->hasFocus());
-    CHECK(list->currentRow() == 1);
-    list->setCurrentRow(0);
+    CHECK(list->currentIndex().row() == 1);
+    list->setSelectedIndex(0);
     CHECK(!playback.state().snapshot_.queue_.playbackItem_);
     CHECK(device.starts_ == 0);
     CHECK(device.writes_ == 0);
     window->activateWindow();
     REQUIRE(QTest::qWaitForWindowFocused(window));
-    REQUIRE(list->currentRow() == 0);
+    REQUIRE(list->currentIndex().row() == 0);
     REQUIRE(play->isEnabled());
-    list->setFocus();
+    const auto border{[&] {
+        const auto image{list->grab().toImage()};
+        return image.pixelColor(image.width() / 2, 0);
+    }};
+    add->setFocus(Qt::TabFocusReason);
+    REQUIRE(add->hasFocus());
+    const auto idleBorder{border()};
+    list->setFocus(Qt::TabFocusReason);
     REQUIRE(list->hasFocus());
+    CHECK(border() == list->themeColors().strokeFocusOuter);
+    CHECK(border() != idleBorder);
     QTest::keyClick(list, Qt::Key_Return);
     REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == Playing && device.starts_ == 1; }));
     const auto current{session.queue().front().id_};
-    REQUIRE(wait_for([&] { return list->item(0)->text() == QStringLiteral("Current: first.flac"); }));
+    REQUIRE(wait_for(
+        [&] { return list->model()->index(0, 0).data().toString() == QStringLiteral("Current: first.flac"); }));
     CHECK(panel->isVisible());
+    CHECK(workspaceList->currentIndex().row() == 1);
     CHECK(stage->isAncestorOf(panel));
     CHECK(panel->geometry().right() == panel->parentWidget()->contentsRect().right());
     CHECK(panel->width() < panel->parentWidget()->width());
@@ -3741,11 +3761,11 @@ TEST_CASE("fullscreen queue panel shares committed rows and separates focus from
 
     list->setFocus();
     QTest::keyClick(list, Qt::Key_Down);
-    CHECK(list->currentRow() == 1);
+    CHECK(list->currentIndex().row() == 1);
     CHECK(playback.state().snapshot_.queue_.playbackItem_ == current);
     CHECK(device.starts_ == 1);
     QTest::keyClick(list, Qt::Key_Delete);
-    REQUIRE(wait_for([&] { return list->count() == 1 && workspaceList->count() == 1; }));
+    REQUIRE(wait_for([&] { return list->model()->rowCount() == 1 && workspaceList->model()->rowCount() == 1; }));
     CHECK(playback.state().snapshot_.queue_.playbackItem_ == current);
     CHECK(device.starts_ == 1);
 
@@ -3858,7 +3878,7 @@ TEST_CASE("fullscreen queue panel shares committed rows and separates focus from
     REQUIRE(wait_for([&] { return playback.state().snapshot_.positionMs_ > position; }));
     CHECK(device.pauses_ == 0);
     CHECK(device.stops_ == 0);
-    CHECK(workspaceList->currentRow() == 0);
+    CHECK(workspaceList->currentIndex().row() == 0);
     CHECK(playback.state().snapshot_.queue_.playbackItem_ == current);
     CHECK(device.starts_ == 1);
     REQUIRE(shell.shutdown());
@@ -3885,7 +3905,7 @@ TEST_CASE("desktop edits the ordered queue, advances at EOF and switches silentl
     REQUIRE(shell.start());
     auto* window{playback_window()};
     REQUIRE(window);
-    auto* list{window->findChild<QListWidget*>(QStringLiteral("localPlaybackQueue"))};
+    auto* list{window->findChild<fluent::collections::ListView*>("localPlaybackQueue")};
     auto* add{window->findChild<QPushButton*>(QStringLiteral("addLocalToQueue"))};
     auto* playNext{window->findChild<QPushButton*>(QStringLiteral("playLocalNext"))};
     auto* play{window->findChild<QPushButton*>(QStringLiteral("pausePlayback"))};
@@ -3917,7 +3937,7 @@ TEST_CASE("desktop edits the ordered queue, advances at EOF and switches silentl
         QTest::keyClick(search, Qt::Key_Escape);
     }
     REQUIRE(select_file(*add, profile.filePath(QStringLiteral("first.flac")), {}, removeLast));
-    REQUIRE(wait_for([&] { return list->count() == 1 && play->isEnabled(); }));
+    REQUIRE(wait_for([&] { return list->model()->rowCount() == 1 && play->isEnabled(); }));
     CHECK(state(Idle));
     CHECK_FALSE(session.queue().front().current_);
     CHECK(title->text() == QStringLiteral("No track selected"));
@@ -3930,7 +3950,7 @@ TEST_CASE("desktop edits the ordered queue, advances at EOF and switches silentl
         CHECK_FALSE(goSearch->isVisible());
         REQUIRE(heading->isVisible());
         CHECK(heading->text().contains(QStringLiteral("(1)")));
-        list->setCurrentRow(0);
+        list->setSelectedIndex(0);
         REQUIRE(remove->isEnabled());
         const auto key{GENERATE(Qt::Key_Return, Qt::Key_Enter, Qt::Key_Delete, Qt::Key_Space)};
         CAPTURE(key);
@@ -3938,7 +3958,7 @@ TEST_CASE("desktop edits the ordered queue, advances at EOF and switches silentl
         REQUIRE(add->hasFocus());
         QTest::keyClick(add, Qt::Key_Delete);
         CHECK_FALSE(session.poll().queue_.pending_);
-        CHECK(list->count() == 1);
+        CHECK(list->model()->rowCount() == 1);
         if (key == Qt::Key_Space)
         {
             remove->setFocus(Qt::TabFocusReason);
@@ -3959,7 +3979,7 @@ TEST_CASE("desktop edits the ordered queue, advances at EOF and switches silentl
                 return;
             }
         }
-        REQUIRE(wait_for([&] { return list->count() == 0 && empty->isVisible() && add->hasFocus(); }));
+        REQUIRE(wait_for([&] { return list->model()->rowCount() == 0 && empty->isVisible() && add->hasFocus(); }));
         CHECK(openFile->isVisible());
         CHECK(goSearch->isVisible());
         CHECK(title->text() == QStringLiteral("No track playing"));
@@ -3968,7 +3988,7 @@ TEST_CASE("desktop edits the ordered queue, advances at EOF and switches silentl
         CHECK(empty->isVisible());
         CHECK(device.starts_ == 0);
         REQUIRE(select_file(*openFile, profile.filePath(QStringLiteral("first.flac"))));
-        REQUIRE(wait_for([&] { return state(Playing) && list->count() == 1; }));
+        REQUIRE(wait_for([&] { return state(Playing) && list->model()->rowCount() == 1; }));
         CHECK(device.starts_ == 1);
         CHECK_FALSE(empty->isVisible());
         REQUIRE(shell.shutdown());
@@ -3984,13 +4004,20 @@ TEST_CASE("desktop edits the ordered queue, advances at EOF and switches silentl
     play->click();
     REQUIRE(wait_for([&] { return state(Playing) && add->isEnabled(); }));
     REQUIRE(select_file(*add, profile.filePath(QStringLiteral("appended.flac"))));
-    REQUIRE(wait_for([&] { return list->count() == 2 && playNext->isEnabled(); }));
+    REQUIRE(wait_for([&] { return list->model()->rowCount() == 2 && playNext->isEnabled(); }));
+    auto* stageList{window->findChild<fluent::collections::ListView*>("fullscreenQueueList")};
+    REQUIRE(stageList);
+    list->setSelectedIndex(1);
+    REQUIRE(stageList->currentIndex().row() == 0);
     REQUIRE(select_file(*playNext, profile.filePath(QStringLiteral("next.flac"))));
-    REQUIRE(wait_for([&] { return list->count() == 3 && next->isEnabled(); }));
+    REQUIRE(wait_for([&] { return list->model()->rowCount() == 3 && next->isEnabled(); }));
     const auto order{session.queue()};
     CHECK(order[0].title_ == "first.flac");
     CHECK(order[1].title_ == "next.flac");
     CHECK(order[2].title_ == "appended.flac");
+    CHECK(list->currentIndex().row() == 2);
+    CHECK(list->currentIndex().data().toString() == QStringLiteral("appended.flac"));
+    CHECK(stageList->currentIndex().row() == 0);
     CHECK(device.starts_ == 1);
 
     constexpr std::size_t kTrackWithTail{134'400};
@@ -4088,10 +4115,10 @@ TEST_CASE("desktop edits the ordered queue, advances at EOF and switches silentl
     REQUIRE(wait_for([&] { return state(Paused) && title->text() == QStringLiteral("appended.flac"); }));
     CHECK(device.starts_ == 2);
     CHECK(device.writes_ == writesWhilePaused);
-    list->setCurrentRow(2);
+    list->setSelectedIndex(2);
     REQUIRE(remove->isEnabled());
     remove->click();
-    REQUIRE(wait_for([&] { return list->count() == 2 && state(Stopped); }));
+    REQUIRE(wait_for([&] { return list->model()->rowCount() == 2 && state(Stopped); }));
     CHECK(session.queue().back().id_ == order[1].id_);
     CHECK(session.queue().back().current_);
     CHECK(device.starts_ == 2);
@@ -4418,13 +4445,13 @@ TEST_CASE("disabling the provider fences a queued play receipt before it can ope
     REQUIRE(shell.start());
     auto* window{playback_window()};
     REQUIRE(window);
-    auto* list{window->findChild<QListWidget*>(QStringLiteral("localPlaybackQueue"))};
+    auto* list{window->findChild<fluent::collections::ListView*>("localPlaybackQueue")};
     auto* add{window->findChild<QPushButton*>(QStringLiteral("addLocalToQueue"))};
     auto* play{window->findChild<QPushButton*>(QStringLiteral("playQueuedItem"))};
-    auto* toggle{window->findChild<QPushButton*>(QStringLiteral("toggleLocalProvider"))};
+    auto* toggle{window->findChild<QPushButton*>(QStringLiteral("settingsLocalProvider"))};
     REQUIRE((list && add && play && toggle));
     REQUIRE(select_file(*add, QString::fromUtf8(TONE_FERRY_SAMPLE)));
-    REQUIRE(wait_for([&] { return list->count() == 1 && play->isEnabled(); }));
+    REQUIRE(wait_for([&] { return list->model()->rowCount() == 1 && play->isEnabled(); }));
     auto db{open_queue_probe(directory)};
     REQUIRE(sqlite3_exec(db.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK);
     play->click();
@@ -4444,7 +4471,8 @@ TEST_CASE("disabling the provider fences a queued play receipt before it can ope
         REQUIRE(
             wait_for([&] { return toggle->isEnabled() && toggle->text() == QStringLiteral("Disable local source"); }));
     }
-    REQUIRE(wait_for([&] { return list->item(0)->text().startsWith(QStringLiteral("Current: ")); }));
+    REQUIRE(
+        wait_for([&] { return list->model()->index(0, 0).data().toString().startsWith(QStringLiteral("Current: ")); }));
     CHECK(add->isEnabled() == reenable);
     CHECK(session.poll().state_ == arch::LocalPlaybackState::Stopped);
     CHECK(device.starts_ == 0);
@@ -4824,7 +4852,7 @@ TEST_CASE("desktop explicitly starts a saved local item only after revalidation"
 
     SECTION("a disabled source does not offer the dormant saved selection")
     {
-        auto* toggle{window->findChild<QPushButton*>(QStringLiteral("toggleLocalProvider"))};
+        auto* toggle{window->findChild<QPushButton*>(QStringLiteral("settingsLocalProvider"))};
         REQUIRE(toggle);
         toggle->click();
         REQUIRE(
@@ -5420,6 +5448,199 @@ TEST_CASE("local queue restart child", "[.][queue-restart-child]")
     REQUIRE(session.shutdown());
 }
 
+TEST_CASE("desktop recent tracks survive fifty repeats across routes and privacy changes", "[desktop-local-library]")
+{
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const fixture::FixtureKey   key{1};
+    auto                        output{std::make_unique<RecordingOutput>()};
+    auto&                       device{*output};
+    arch::LocalPlaybackSession  session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                        directory};
+    desktop::PlaybackViewModel  playback{session};
+    desktop::LocalPlayback      shell{session, playback, {}};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* pages{window->findChild<QTabWidget*>("localRoutes")};
+    auto* home{window->findChild<fluent::collections::ListView*>("homeRecentPlays")};
+    auto* library{window->findChild<fluent::collections::ListView*>("localRecentPlays")};
+    auto* record{window->findChild<QCheckBox*>("recordPlayHistory")};
+    auto* search{window->findChild<QLineEdit*>("desktopSearch")};
+    REQUIRE((pages && home && library && record && search));
+    auto* suggestions{search->property("suggestionModel").value<QAbstractItemModel*>()};
+    REQUIRE(suggestions);
+
+    /* en: Seed history only. Neither the queue nor favorites can supply the older suggestion.
+       zh_CN: 只预置历史，确保较早的建议不可能来自队列或收藏。 */
+    const auto db{open_queue_probe(directory)};
+    REQUIRE(sqlite3_exec(db.get(), R"sql(
+        INSERT INTO tracks(track_id,title,version_json,created_at,updated_at) VALUES
+          ('00000000-0000-4000-8000-000000000001','Earlier','{}',0,0),
+          ('00000000-0000-4000-8000-000000000002','Repeated','{}',0,0);
+        WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM seq WHERE n<50)
+        INSERT INTO play_history(history_id,track_id,started_at,listened_ms,completion,result)
+        SELECT 'history-'||n,track_id,n,0,0,'started' FROM seq JOIN tracks
+        ON title=CASE WHEN n=0 THEN 'Earlier' ELSE 'Repeated' END;
+    )sql",
+                         nullptr, nullptr, nullptr) == SQLITE_OK);
+
+    const auto checkRows{[](const auto& view) {
+        REQUIRE(view.isVisible());
+        REQUIRE(view.model()->rowCount() == 2);
+        CHECK(view.model()->index(0, 0).data().toString() == QStringLiteral("Repeated"));
+        CHECK(view.model()->index(1, 0).data().toString() == QStringLiteral("Earlier"));
+    }};
+    pages->setCurrentIndex(2);
+    REQUIRE(wait_for([&] { return record->isVisible() && record->isEnabled(); }));
+    checkRows(*library);
+    search->setFocus();
+    QTest::keyClicks(search, "Earlier");
+    REQUIRE(wait_for([&] { return suggestions->rowCount() == 1; }));
+    CHECK(suggestions->index(0, 0).data().toString().contains(QStringLiteral("Recent plays 2")));
+    QTest::keyClick(search, Qt::Key_Escape);
+    library->setSelectedIndex(1);
+    REQUIRE(library->selectionModel()->hasSelection());
+    record->click();
+    REQUIRE(wait_for([&] { return record->isEnabled() && !record->isChecked(); }));
+    CHECK_FALSE(library->isVisible());
+    CHECK_FALSE(library->selectionModel()->hasSelection());
+    CHECK(suggestions->rowCount() == 0);
+    record->click();
+    REQUIRE(wait_for([&] { return record->isEnabled() && record->isChecked(); }));
+    checkRows(*library);
+    CHECK_FALSE(library->selectionModel()->hasSelection());
+    CHECK_FALSE(library->currentIndex().isValid());
+    pages->setCurrentIndex(0);
+    REQUIRE(wait_for([&] { return home->isVisible(); }));
+    checkRows(*home);
+    CHECK(has_queue_row(db.get(), "SELECT 1 WHERE (SELECT count(*) FROM play_history)=51"));
+    CHECK(device.starts_ == 0);
+    REQUIRE(shell.shutdown());
+}
+
+TEST_CASE("recent plays keep the reading track across library receipts", "[desktop-local-library]")
+{
+    const bool onLibrary{GENERATE(false, true)};
+    CAPTURE(onLibrary);
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const fixture::FixtureKey   key{1};
+    auto                        output{std::make_unique<RecordingOutput>()};
+    auto&                       device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    desktop::PlaybackViewModel playback{session};
+    desktop::LocalPlayback     shell{session, playback, {}};
+    REQUIRE(shell.start());
+    auto* window{playback_window()};
+    REQUIRE(window);
+    auto* pages{window->findChild<QTabWidget*>("localRoutes")};
+    auto* favorite{window->findChild<QPushButton*>("favoritePlayback")};
+    auto* view{window->findChild<fluent::collections::ListView*>(onLibrary ? "localRecentPlays" : "homeRecentPlays")};
+    auto* search{window->findChild<QLineEdit*>("desktopSearch")};
+    REQUIRE((pages && favorite && view && search));
+    REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "Same"));
+    shell.media_command_accepted(false);
+    REQUIRE(wait_for([&] {
+        return playback.state().snapshot_.state_ == arch::LocalPlaybackState::Playing && favorite->isEnabled() &&
+               device.starts_ == 1;
+    }));
+    REQUIRE(session.pause());
+    REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == arch::LocalPlaybackState::Paused; }));
+    const auto playing{playback.state().snapshot_.queue_.playbackItem_};
+    REQUIRE(playing);
+
+    /* en: Use a second ID with identical text. A favorite receipt refreshes both the track order
+       and the favorite button without changing which queue item is playing.
+       zh_CN: 另一个曲目标识使用相同标题。收藏回执同时刷新曲目顺序和收藏按钮，不改变正在播放的队列项。 */
+    const auto db{open_queue_probe(directory)};
+    const auto execute{
+        [&](const char* sql) { REQUIRE(sqlite3_exec(db.get(), sql, nullptr, nullptr, nullptr) == SQLITE_OK); }};
+    execute(R"sql(
+        INSERT INTO tracks(track_id,title,version_json,created_at,updated_at)
+        SELECT '00000000-0000-4000-8000-000000000001',title,'{}',0,0 FROM tracks;
+        INSERT INTO play_history(history_id,track_id,started_at,listened_ms,completion,result)
+        VALUES('earlier','00000000-0000-4000-8000-000000000001',0,0,0,'started');
+    )sql");
+    pages->setCurrentIndex(1);
+    pages->setCurrentIndex(onLibrary ? 2 : 0);
+    REQUIRE(wait_for([&] { return view->isVisible() && view->model()->rowCount() == 2 && favorite->isEnabled(); }));
+    REQUIRE(view->model()->index(0, 0).data() == view->model()->index(1, 0).data());
+    window->activateWindow();
+    view->setFocus(Qt::TabFocusReason);
+    REQUIRE(wait_for([&] { return view->hasFocus(); }));
+    QTest::keyClick(view, Qt::Key_Down);
+    REQUIRE(view->currentIndex().row() == 1);
+    const auto refresh{[&] {
+        const bool wasFavorite{favorite->isChecked()};
+        favorite->click();
+        REQUIRE(wait_for([&] { return favorite->isEnabled() && favorite->isChecked() != wasFavorite; }));
+        CHECK(playback.state().snapshot_.queue_.playbackItem_ == playing);
+        CHECK(device.starts_ == 1);
+    }};
+    const auto checkSelection{[&](int row) {
+        CHECK(view->currentIndex().row() == row);
+        CHECK(view->selectionModel()->selectedRows() == QModelIndexList{view->model()->index(row, 0)});
+        auto* accessible{QAccessible::queryAccessibleInterface(view)};
+        REQUIRE(accessible);
+        auto* item{accessible->child(row)};
+        REQUIRE(item);
+        CHECK(item->text(QAccessible::Name) == view->currentIndex().data().toString());
+        CHECK(item->state().selected);
+    }};
+    QSignalSpy resets{view->model(), &QAbstractItemModel::modelReset};
+    refresh();
+    CHECK(resets.isEmpty());
+    checkSelection(1);
+    CHECK(view->hasFocus());
+
+    execute(
+        "UPDATE play_history SET started_at=(SELECT MAX(started_at)+1 FROM play_history) WHERE history_id='earlier'");
+    refresh();
+    checkSelection(0);
+    CHECK(view->hasFocus());
+
+    search->setFocus();
+    REQUIRE(search->hasFocus());
+    resets.clear();
+    execute("UPDATE tracks SET title='Renamed' WHERE track_id='00000000-0000-4000-8000-000000000001'");
+    refresh();
+    CHECK(search->hasFocus());
+    checkSelection(0);
+    CHECK(view->currentIndex().data().toString() == QStringLiteral("Renamed"));
+    CHECK(resets.isEmpty());
+    execute("UPDATE play_history SET started_at=0 WHERE history_id='earlier'");
+    refresh();
+    CHECK(search->hasFocus());
+    checkSelection(1);
+
+    view->setFocus(Qt::TabFocusReason);
+    REQUIRE(view->hasFocus());
+    execute("DELETE FROM play_history WHERE history_id='earlier'");
+    refresh();
+    REQUIRE(view->model()->rowCount() == 1);
+    CHECK_FALSE(view->selectionModel()->hasSelection());
+    CHECK_FALSE(view->currentIndex().isValid());
+    if (onLibrary)
+    {
+        auto* record{window->findChild<QCheckBox*>("recordPlayHistory")};
+        REQUIRE(record);
+        CHECK(record->hasFocus());
+    }
+    else
+        CHECK(view->hasFocus());
+    /* en: Destroy the window with a focused list and its local focus colors still active.
+       zh_CN: 在列表仍持有焦点、局部焦点颜色仍生效时销毁窗口。 */
+    view->setFocus(Qt::TabFocusReason);
+    REQUIRE(view->hasFocus());
+    REQUIRE_FALSE(view->themeOverrides().isEmpty());
+    REQUIRE(shell.shutdown());
+}
+
 TEST_CASE("desktop recent plays expose both keyboard rows without changing playback", "[desktop-local-library]")
 {
     const QTemporaryDir profile;
@@ -5441,8 +5662,7 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
     auto* home{window->findChild<fluent::collections::ListView*>("homeRecentPlays")};
     auto* library{window->findChild<fluent::collections::ListView*>("localRecentPlays")};
     auto* openLibrary{window->findChild<QPushButton*>("openLocalLibrary")};
-    auto* open{window->findChild<QPushButton*>("openLocalFile")};
-    REQUIRE((home && library && openLibrary && open));
+    REQUIRE((home && library && openLibrary));
     /* en: Only the suffix distinguishes the tracks. Keep the shared prefix wider than either
        viewport and compare accessible names against the files, independent of model truncation.
        zh_CN: 仅后缀能区分各首歌。公共前缀宽于两个视口，用原文件名独立核对无障碍名称，防止模型也被截断。 */
@@ -5456,38 +5676,110 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
                         QStringLiteral(TONE_FERRY_SEEK_FIXTURES "/offline_local.flac")});
     const int   total{static_cast<int>(sources.size())};
     QStringList names;
-    /* en: Use the window command so it starts the session pump. Wait for each history receipt
-       before opening the next track to keep the first row observable.
-       zh_CN: 通过窗口命令启动会话轮询。逐曲等待历史回执，确保打开下一曲前能观察到首行。 */
+    auto*       workspaceQueue{window->findChild<fluent::collections::ListView*>("localPlaybackQueue")};
+    auto*       stageQueue{window->findChild<fluent::collections::ListView*>("fullscreenQueueList")};
+    REQUIRE((workspaceQueue && stageQueue));
+    REQUIRE(workspaceQueue->model() == stageQueue->model());
+    REQUIRE(workspaceQueue->selectionModel() != stageQueue->selectionModel());
+    QSignalSpy                     resets{workspaceQueue->model(), &QAbstractItemModel::modelReset};
+    std::array<QAccessible::Id, 2> firstItems{};
+    /* en: Prepare real history without modal dialogs whose delayed focus events could interrupt
+       keyboard navigation. Wait for each receipt before opening the next track.
+       zh_CN: 逐曲等候回执以准备真实历史，避免模态对话框的迟到焦点事件打断键盘导航。 */
     for (int count{1}; count <= total; ++count)
     {
         CAPTURE(count);
         names.append(prefix + QStringLiteral("0%1.flac").arg(count));
         const auto path{profile.filePath(names.back())};
         REQUIRE(QFile::copy(sources.at(count - 1), path));
-        REQUIRE(wait_for([&] { return open->isEnabled(); }));
-        REQUIRE(select_file(*open, path));
+        REQUIRE(session.open_file(path.toStdString(), names.back().toStdString()));
+        shell.media_command_accepted(false);
         REQUIRE(wait_for([&] { return device.starts_ == static_cast<unsigned>(count); }));
         REQUIRE(wait_for([&] { return home->model()->rowCount() == count; }));
+        /* en: Opening the next file changes the current label but keeps the first queue
+           item selected. Orca must still be able to resolve its original object in each view.
+           zh_CN: 打开下一首只改变播放标记，首个队列项仍被选中。Orca 在两处都应能查询原来的行对象。 */
+        for (const auto& [slot, queue] : std::views::enumerate(std::array{workspaceQueue, stageQueue}))
+        {
+            CAPTURE(queue->objectName().toStdString());
+            auto* list{QAccessible::queryAccessibleInterface(queue)};
+            REQUIRE(list);
+            REQUIRE(list->childCount() == count);
+            auto* first{list->child(0)};
+            REQUIRE(first);
+            const auto id{QAccessible::uniqueId(first)};
+            if (count == 1)
+                firstItems[slot] = id;
+            CHECK(id == firstItems[slot]);
+            CHECK(first->text(QAccessible::Name) ==
+                  (count == 1 ? QStringLiteral("Current: ") : QString{}) + names.front());
+            CHECK(first->state().selected);
+        }
     }
-    const bool readSpeech{qEnvironmentVariableIsSet("TONEFERRY_TEST_ORCA")};
-    if (readSpeech)
+    CHECK(resets.isEmpty());
+    if (qEnvironmentVariableIsSet("TONEFERRY_TEST_ORCA"))
+        for (auto id : firstItems)
+            std::cout << "queue-first-id=" << id << '\n';
+    const bool probingAccessibility{qEnvironmentVariableIsSet("TONEFERRY_TEST_ATSPI_PROBE")};
+    if (probingAccessibility)
     {
-        /* en: The recording sink never drains. Pause before speech waits can trigger a stall alert.
-           zh_CN: 录制替身不会排空，先暂停以免等待播报时触发播放超时提示。 */
+        /* en: The recording sink never drains. Pause before external probes can trigger a stall alert.
+           zh_CN: 录制替身不会排空，先暂停以免等待外部探针时触发播放超时提示。 */
         REQUIRE(session.pause());
         REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == arch::LocalPlaybackState::Paused; }));
     }
     window->activateWindow();
     REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
     const auto item{playback.state().snapshot_.queue_.playbackItem_};
-    for (auto* view : {home, library})
-    {
-        if (view == library)
-            openLibrary->click();
+    const auto leavePage{[](fluent::collections::ListView& view, const auto& navigate) {
+        auto* list{QAccessible::queryAccessibleInterface(&view)};
+        REQUIRE(list);
+        auto* selected{list->child(view.currentIndex().row())};
+        REQUIRE(selected);
+        const auto id{QAccessible::uniqueId(selected)};
+        navigate();
+        /* en: A reader can still query the previous focus while processing the route change.
+           The old item must remain addressable without revealing a title or selection.
+           zh_CN: 读屏软件处理切页事件时仍可能查询原焦点。旧行应可查询，但不得暴露标题或选择状态。 */
+        CHECK_FALSE(view.isVisible());
+        CHECK_FALSE(view.currentIndex().isValid());
+        CHECK_FALSE(view.selectionModel()->hasSelection());
+        auto* previous{QAccessible::accessibleInterface(id)};
+        REQUIRE(previous);
+        REQUIRE(previous->isValid());
+        CHECK(previous->state().invisible);
+        CHECK_FALSE(previous->state().selected);
+        CHECK(previous->text(QAccessible::Name).isEmpty());
+        for (int row{}; row < view.model()->rowCount(); ++row)
+            CHECK(view.model()->index(row, 0).data().toString().isEmpty());
+    }};
+    const auto readPage{[&](fluent::collections::ListView* view) {
+        CAPTURE(view->objectName().toStdString());
         REQUIRE(wait_for([&] { return view->isVisible() && view->model()->rowCount() == total; }));
+        CHECK_FALSE(view->hasFocus());
+        CHECK_FALSE(view->selectionModel()->hasSelection());
+        auto* accessible{QAccessible::queryAccessibleInterface(view)};
+        REQUIRE(accessible);
+        CHECK(accessible->text(QAccessible::Name) == QStringLiteral("Recent plays"));
+        REQUIRE(accessible->childCount() == total);
+        std::vector<QAccessible::Id> ids;
+        for (int row{}; row < total; ++row)
+        {
+            CAPTURE(row);
+            CHECK_FALSE(view->isRowHidden(row));
+            const auto& title{names.at(total - row - 1)};
+            CHECK(view->model()->index(row, 0).data().toString() == title);
+            auto* entry{accessible->child(row)};
+            REQUIRE(entry);
+            CHECK(entry->text(QAccessible::Name).toStdString() == title.toStdString());
+            ids.push_back(QAccessible::uniqueId(entry));
+        }
         view->setFocus(Qt::TabFocusReason);
         REQUIRE(wait_for([&] { return view->hasFocus(); }));
+        CHECK(view->themeColors().strokeDefault == view->themeColors().strokeFocusOuter);
+        CAPTURE(view->currentIndex().row());
+        REQUIRE(view->currentIndex() == view->model()->index(0, 0));
+        CHECK(view->selectionModel()->isSelected(view->currentIndex()));
         /* en: The first two rows must fit vertically before navigation. Scrolling to the second item
            afterwards would mask an initial undercount by screen readers.
            zh_CN: 导航前，最前面两行必须在垂直方向完整可见。滚动到第二行后再检查会掩盖读屏初始少报。 */
@@ -5500,10 +5792,6 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
             CHECK(bounds.top() >= 0);
             CHECK(bounds.bottom() < view->viewport()->height());
         }
-        auto* accessible{QAccessible::queryAccessibleInterface(view)};
-        REQUIRE(accessible);
-        CHECK(accessible->text(QAccessible::Name) == QStringLiteral("Recent plays"));
-        REQUIRE(accessible->childCount() == total);
         REQUIRE(view->viewport()->width() > 0);
         REQUIRE(view->fontMetrics().horizontalAdvance(prefix) > view->viewport()->width());
         REQUIRE(view->model()->index(0, 0).data() != view->model()->index(1, 0).data());
@@ -5523,29 +5811,65 @@ TEST_CASE("desktop recent plays expose both keyboard rows without changing playb
                 reader.setProcessChannelMode(QProcess::ForwardedChannels);
                 reader.start(probe, {QString::number(QCoreApplication::applicationPid()), title, QString::number(row)});
                 REQUIRE(reader.waitForStarted());
-                /* en: The first read follows all file dialogs. Let Orca drain their pending events
-                   without blocking incoming accessibility calls on the UI thread.
-                   zh_CN: 首次读取紧随多次选文件操作，等待 Orca 处理积压事件，同时响应界面线程的无障碍查询。 */
+                /* en: Keep serving accessibility requests while the external reader checks the row.
+                   zh_CN: 外部读屏进程核对行信息期间，界面线程须继续响应无障碍查询。 */
                 QSignalSpy finished{&reader, &QProcess::finished};
                 if (reader.state() != QProcess::NotRunning)
                     REQUIRE(finished.wait(7s));
                 REQUIRE(reader.exitStatus() == QProcess::NormalExit);
                 REQUIRE(reader.exitCode() == 0);
             }
-            CHECK_FALSE(entry->state().selected);
-            CHECK(view->selectionModel()->selectedIndexes().isEmpty());
+            CHECK(entry->state().selected);
+            CHECK(view->selectionModel()->isSelected(view->currentIndex()));
+            CAPTURE(view->objectName().toStdString(), row, window->isActiveWindow(), window->focusWidget() == view);
             CHECK(view->hasFocus());
         }};
         navigate(Qt::Key_Home, 0);
         navigate(Qt::Key_Down, 1);
+        /* en: Orca can forward Tab asynchronously too. Send Shift+Tab only once another
+           control in the active window has actually received focus.
+           zh_CN: Orca 也可能异步转发 Tab。等活动窗口中的其他控件真正获焦后再发送 Shift+Tab。 */
+        QTest::keyClick(view, Qt::Key_Tab);
+        REQUIRE(wait_for([&] {
+            auto* focus{window->focusWidget()};
+            return focus && focus != view && focus->hasFocus();
+        }));
+        auto* next{window->focusWidget()};
+        CHECK(view->themeOverrides().isEmpty());
+        QTest::keyClick(next, Qt::Key_Tab, Qt::ShiftModifier);
+        REQUIRE(wait_for([&] { return view->hasFocus(); }));
+        CHECK(view->themeColors().strokeDefault == view->themeColors().strokeFocusOuter);
+        CHECK(view->currentIndex() == view->model()->index(1, 0));
+        CHECK(view->selectionModel()->isSelected(view->currentIndex()));
         navigate(Qt::Key_Up, 0);
         if (total > 2)
             navigate(Qt::Key_End, total - 1);
         CHECK(playback.state().snapshot_.queue_.playbackItem_ == item);
-        if (readSpeech)
+        if (probingAccessibility)
             CHECK(playback.state().snapshot_.state_ == arch::LocalPlaybackState::Paused);
         CHECK(device.starts_ == static_cast<unsigned>(total));
-    }
+        return ids;
+    }};
+    auto*      pages{window->findChild<QTabWidget*>("localRoutes")};
+    REQUIRE(pages);
+    const auto homeIds{readPage(home)};
+    QSignalSpy homeRemoved{home->model(), &QAbstractItemModel::rowsRemoved};
+    leavePage(*home, [&] { openLibrary->click(); });
+    const auto libraryIds{readPage(library)};
+    QSignalSpy libraryRemoved{library->model(), &QAbstractItemModel::rowsRemoved};
+    /* en: Revisit both lists before closing the window. An unchanged history must not
+       retire the reader's cached rows while the new snapshot is still pending.
+       zh_CN: 关窗前重新访问两个列表。历史未变时，不能在等候新快照期间使读屏缓存的行失效。 */
+    leavePage(*library, [&] { pages->setCurrentIndex(0); });
+    const auto returnedHome{readPage(home)};
+    CHECK(returnedHome == homeIds);
+    leavePage(*home, [&] { openLibrary->click(); });
+    const auto returnedLibrary{readPage(library)};
+    CHECK(returnedLibrary == libraryIds);
+    CHECK(homeRemoved.isEmpty());
+    CHECK(libraryRemoved.isEmpty());
+    if (const auto log{qEnvironmentVariable("TONEFERRY_TEST_ORCA_LOG")}; !log.isEmpty())
+        std::cout << "before-shutdown-bytes=" << QFileInfo{log}.size() << '\n';
     REQUIRE(shell.shutdown());
 }
 
@@ -5584,8 +5908,8 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
     auto*      viewQueue{button("homeViewQueue")};
     CHECK(viewQueue->isHidden());
     CHECK_FALSE(homeAction->isVisible());
-    CHECK(button("playSample")->isVisible());
-    CHECK(button("playSample")->property("toneferryAccent").toBool());
+    CHECK_FALSE(window->findChild<QPushButton*>("playSample"));
+    CHECK(button("openLocalFile")->property("toneferryAccent").toBool());
     REQUIRE(pages->isTabVisible(1));
     pages->setCurrentIndex(1);
     REQUIRE(select_file(*button("addLocalToQueue"), QString::fromStdString(original.string())));
@@ -5602,7 +5926,7 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
         REQUIRE(window->grab().save(path + QStringLiteral("-queued.png")));
     }
     CHECK(homeAction->property("toneferryAccent").toBool());
-    CHECK_FALSE(button("playSample")->property("toneferryAccent").toBool());
+    CHECK_FALSE(button("openLocalFile")->property("toneferryAccent").toBool());
     homeAction->click();
     REQUIRE(pages->currentIndex() == 1);
     CHECK(device.writes_ == 0);
@@ -5682,14 +6006,13 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
         const auto row{view.visualRect(view.model()->index(0, 0)).center()};
         auto*      viewport{view.viewport()};
         REQUIRE(viewport->rect().contains(row));
-        /* en: A read-only row can be current for keyboard navigation without becoming selected or starting playback.
-           zh_CN: 只读行可作为键盘导航的当前行，但不能因此被选中或开始播放。 */
+        /* en: Selection must never start playback. zh_CN: 选中不得触发播放。 */
         view.setFocus(Qt::TabFocusReason);
         REQUIRE(view.hasFocus());
         QTest::keyClick(&view, Qt::Key_Home);
         REQUIRE(view.currentIndex() == view.model()->index(0, 0));
         QTest::keyClick(&view, Qt::Key_Return);
-        CHECK(view.selectionModel()->selectedIndexes().isEmpty());
+        CHECK(view.selectionModel()->isSelected(view.currentIndex()));
         CHECK(state.queue_.playbackItem_ == item);
         CHECK(device.starts_ == 1);
         QTest::keyClick(&view, Qt::Key_Tab);
@@ -5698,14 +6021,14 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
         REQUIRE(next != &view);
         QTest::keyClick(next, Qt::Key_Tab, Qt::ShiftModifier);
         REQUIRE(view.hasFocus());
-        CHECK(view.selectionModel()->selectedIndexes().isEmpty());
+        CHECK(view.selectionModel()->isSelected(view.currentIndex()));
         QTest::mouseMove(viewport, row);
         QTest::mousePress(viewport, Qt::LeftButton, Qt::NoModifier, row);
         QTest::mouseRelease(viewport, Qt::LeftButton, Qt::NoModifier, QPoint{-2, -2});
-        CHECK(view.selectionModel()->selectedIndexes().isEmpty());
+        CHECK(view.selectionModel()->isSelected(view.currentIndex()));
         QTest::mouseClick(viewport, Qt::LeftButton, Qt::NoModifier, row);
         QTest::mouseMove(viewport, QPoint{-2, -2});
-        CHECK(view.selectionModel()->selectedIndexes().isEmpty());
+        CHECK(view.selectionModel()->isSelected(view.currentIndex()));
         CHECK(window->focusWidget() == &view);
         CHECK(device.starts_ == 1);
         if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_RECENT_CAPTURE")}; !path.isEmpty())
@@ -5713,7 +6036,7 @@ TEST_CASE("desktop routes share playback and reselect an unavailable favorite wi
     }};
     checkRecent(*recent);
     CHECK(homeAction->isHidden());
-    CHECK(button("playSample")->property("toneferryAccent").toBool());
+    CHECK(button("openLocalFile")->property("toneferryAccent").toBool());
     REQUIRE(viewQueue->isVisible());
     QTest::keyClick(recent, Qt::Key_Tab, Qt::ShiftModifier);
     REQUIRE(viewQueue->hasFocus());
@@ -5889,7 +6212,7 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
     REQUIRE(library);
     auto* openLibrary{window->findChild<QPushButton*>(QStringLiteral("openLocalLibrary"))};
     auto* openFile{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
-    auto* playSample{window->findChild<QPushButton*>(QStringLiteral("playSample"))};
+    auto* playSample{window->findChild<QAction*>(QStringLiteral("temporarySample"))};
     auto* addFavorite{library->findChild<QPushButton*>(QStringLiteral("addLocalFavorite"))};
     auto* removeFavorite{library->findChild<QPushButton*>(QStringLiteral("removeLocalFavorite"))};
     auto* favorites{library->findChild<QListWidget*>(QStringLiteral("localFavorites"))};
@@ -5943,7 +6266,8 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
                 ++count;
                 REQUIRE(wait_for([&] {
                     return state.state_ == Playing && state.queue_.playbackItem_ == rows[index].id_ &&
-                           home->model()->rowCount() == count;
+                           home->model()->rowCount() == std::min(count, 2) &&
+                           home->model()->index(0, 0).data().toString() == QString::fromStdString(rows[index].title_);
                 }));
                 CHECK(home->model()->index(0, 0).data().toString() == QString::fromStdString(rows[index].title_));
                 historyCount(count);
@@ -5959,10 +6283,10 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
         {
             REQUIRE(state.state_ == Paused);
             CHECK(device.starts_ == 0);
-            REQUIRE(wait_for([&] { return home->isVisible() && home->model()->rowCount() == 3; }));
+            REQUIRE(wait_for([&] { return home->isVisible() && home->model()->rowCount() == 2; }));
             CHECK(home->model()->index(0, 0).data().toString() == QStringLiteral("A.flac"));
             CHECK(home->model()->index(1, 0).data().toString() == QStringLiteral("B.flac"));
-            CHECK(home->model()->index(2, 0).data().toString() == QStringLiteral("A.flac"));
+
             showLibrary();
             REQUIRE(record->isChecked());
             if (phase == "history-remove")
@@ -5996,7 +6320,7 @@ TEST_CASE("local library restart child", "[.][local-library-child]")
 
     if (phase == "write")
     {
-        QTest::mouseClick(playSample, Qt::LeftButton);
+        playSample->trigger();
         REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
         QTest::mouseClick(openLibrary, Qt::LeftButton);
         REQUIRE(wait_for([&] { return library->isVisible() && record->isEnabled(); }));
@@ -6135,8 +6459,8 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
         const auto original{window->font()};
         REQUIRE_FALSE(session.font_scale().has_value());
         const auto started{shell.start()};
-        auto*      combo{window->findChild<QComboBox*>(QStringLiteral("fontScale"))};
-        auto*      sample{window->findChild<QPushButton*>(QStringLiteral("playSample"))};
+        auto*      combo{window->findChild<QComboBox*>(QStringLiteral("settingsFontScale"))};
+        auto*      sample{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
         REQUIRE(combo);
         REQUIRE(sample);
         if (phase == "audio-open-failure")
@@ -6151,7 +6475,7 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
                 CHECK(status->font().pixelSize() == original.pixelSize() * 2);
             else
                 CHECK(qFuzzyCompare(status->font().pointSizeF(), original.pointSizeF() * 2));
-            CHECK_FALSE(combo->isEnabled());
+            CHECK(combo->isEnabled());
             CHECK(session.font_scale() == 200);
             const auto edit{session.set_font_scale(100, [](auto) {})};
             REQUIRE_FALSE(edit);
@@ -6161,6 +6485,8 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
             return;
         }
         REQUIRE(started);
+        window->findChild<QTabWidget*>("localRoutes")
+            ->setCurrentWidget(window->findChild<QWidget*>("localSettingsPage"));
         REQUIRE(combo->isVisible());
         REQUIRE(combo->isEnabled());
         CHECK((combo->focusPolicy() & Qt::TabFocus) != 0);
@@ -6223,13 +6549,9 @@ TEST_CASE("font scale persistence child", "[.][settings-child]")
         check_motion(Motion::Off);
         if (!restart)
         {
-            auto* toggle{window->findChild<QPushButton*>(QStringLiteral("toggleLocalProvider"))};
-            REQUIRE(toggle);
             window->activateWindow();
-            toggle->setFocus();
-            REQUIRE(wait_for([&] { return toggle->hasFocus(); }));
-            QTest::keyClick(toggle, Qt::Key_Tab);
-            REQUIRE(combo->hasFocus());
+            combo->setFocus(Qt::TabFocusReason);
+            REQUIRE(wait_for([&] { return combo->hasFocus(); }));
             for (const auto& [keyCode, percent] : {
                      std::pair{Qt::Key_Down, 125},
                      std::pair{Qt::Key_End,  200}
@@ -6514,7 +6836,10 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
     CHECK(group->findChild<fluent::layout::Divider*>());
     auto* home{window->findChild<QWidget*>("homeContent")};
     REQUIRE(home);
-    CHECK(home->findChildren<fluent::layout::Card*>().size() == 2);
+    const auto cards{home->findChildren<fluent::layout::Card*>()};
+    REQUIRE(cards.size() == 1);
+    CHECK(cards.front()->findChild<QLabel*>("homeHeroTitle"));
+    CHECK(cards.front()->findChild<QPushButton*>("openLocalFile"));
     for (const auto* id : {"settingsFontScale", "settingsAnimations", "settingsAccessibilityMode"})
     {
         auto* control{group->findChild<QWidget*>(QString::fromLatin1(id))};
@@ -6595,21 +6920,13 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
            should receive the window's type-specific style rules.
            zh_CN: Fluent 控件与原生控件共享基类，窗口中的类型样式只能命中明确保留的回退控件。 */
         for (const auto* id : {"desktopBrand", "settingsFontScale", "settingsAnimations", "fullscreenLyricsSize",
-                               "playbackShuffle", "playbackRepeat"})
+                               "playbackShuffle", "playbackRepeat", "localPlaybackQueue", "fullscreenQueueList"})
         {
             CAPTURE(id);
             auto* control{window->findChild<QWidget*>(QString::fromLatin1(id))};
             REQUIRE(control);
             control->ensurePolished();
             CHECK_FALSE(control->testAttribute(Qt::WA_StyleSheetTarget));
-        }
-        for (const auto* id : {"localPlaybackQueue"})
-        {
-            CAPTURE(id);
-            auto* control{window->findChild<QWidget*>(QString::fromLatin1(id))};
-            REQUIRE(control);
-            control->ensurePolished();
-            CHECK(control->testAttribute(Qt::WA_StyleSheetTarget));
         }
         auto image{window->grab().toImage()};
         if (const auto path{qEnvironmentVariable("TONEFERRY_TEST_HEADER_CAPTURE")}; !path.isEmpty())
@@ -6691,10 +7008,10 @@ TEST_CASE("desktop Fluent title bar centers search and opens the theme menu", "[
     QTest::keyClick(about, Qt::Key_Escape);
     REQUIRE(wait_for([&] { return !window->findChild<Dialog*>(); }));
     auto* add{window->findChild<QPushButton*>(QStringLiteral("addLocalToQueue"))};
-    auto* list{window->findChild<QListWidget*>(QStringLiteral("localPlaybackQueue"))};
+    auto* list{window->findChild<fluent::collections::ListView*>("localPlaybackQueue")};
     REQUIRE((add && list));
     REQUIRE(select_file(*add, QString::fromUtf8(TONE_FERRY_SAMPLE)));
-    REQUIRE(wait_for([&] { return list->count() == 1 && add->isEnabled(); }));
+    REQUIRE(wait_for([&] { return list->model()->rowCount() == 1 && add->isEnabled(); }));
     window->activateWindow();
     REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
     QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier);
@@ -6995,8 +7312,29 @@ TEST_CASE("B3 newer requests replace pending queries and paginate current result
     const std::filesystem::path profile{directory.path().toStdString()};
     const auto                  lock{arch::InstanceLock::acquire(profile)};
     REQUIRE(lock);
-    const fixture::FixtureKey  key{1};
-    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_search_provider(key), key.publicKey_,
+    const fixture::FixtureKey key{1};
+    const bool                failAppend{GENERATE(false, true)};
+    CAPTURE(failAppend);
+    auto archive{signed_search_provider(key)};
+    if (failAppend)
+    {
+        /* en: Fail the second page after the host read. The next worker starts with a fresh counter.
+           zh_CN: 第二页在宿主读取后失败。新 Worker 从零开始计数。 */
+        std::ifstream          provider{TONE_FERRY_PROVIDER, std::ios::binary};
+        std::string            code{std::istreambuf_iterator<char>{provider}, {}};
+        const std::string_view query{"return ctx.localMedia.query(queryRef);"};
+        const auto             pos{code.find(query)};
+        REQUIRE(pos != code.npos);
+        code.replace(pos, query.size(), R"(
+            const page = await ctx.localMedia.query(queryRef);
+            if (this.queried) throw Error('second page');
+            this.queried = true;
+            return page;)");
+        archive = fixture::archive_bytes(fixture::sign_search_files(key, {
+                                                                             {"index.js", code}
+        }));
+    }
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, std::move(archive), key.publicKey_,
                                        std::make_unique<RecordingOutput>(), profile};
     REQUIRE(session.start());
     REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "sample.flac", arch::LocalFileLifetime::UserSelection, {},
@@ -7008,14 +7346,19 @@ TEST_CASE("B3 newer requests replace pending queries and paginate current result
     std::optional<Result> cancelled;
     std::optional<Result> page;
     const auto            receive{[&](Result value) noexcept { page.emplace(std::move(value)); }};
-    REQUIRE(session.search_local("absent", false, [&](Result value) noexcept { cancelled.emplace(std::move(value)); }));
+    if (!failAppend)
+        REQUIRE(
+            session.search_local("absent", false, [&](Result value) noexcept { cancelled.emplace(std::move(value)); }));
     REQUIRE(session.search_local("sample", false, receive));
     REQUIRE(wait_for([&] {
         static_cast<void>(session.poll());
-        return cancelled && page;
+        return (failAppend || cancelled) && page;
     }));
-    REQUIRE_FALSE(*cancelled);
-    CHECK(cancelled->error().code_ == domain::ErrorCode::Cancelled);
+    if (!failAppend)
+    {
+        REQUIRE_FALSE(*cancelled);
+        CHECK(cancelled->error().code_ == domain::ErrorCode::Cancelled);
+    }
     REQUIRE(*page);
     REQUIRE((*page)->rows_.size() == 20);
     REQUIRE((*page)->more_);
@@ -7027,6 +7370,27 @@ TEST_CASE("B3 newer requests replace pending queries and paginate current result
         static_cast<void>(session.poll());
         return page.has_value();
     }));
+    if (failAppend)
+    {
+        REQUIRE_FALSE(*page);
+        CHECK(page->error().code_ == domain::ErrorCode::PluginFailure);
+        const auto stale{session.play_search_result(first)};
+        REQUIRE_FALSE(stale);
+        CHECK(stale.error().code_ == domain::ErrorCode::NotFound);
+        CHECK_FALSE(session.search_local("sample", true, receive));
+        page.reset();
+        REQUIRE(session.search_local("sample", false, receive));
+        REQUIRE(wait_for([&] {
+            static_cast<void>(session.poll());
+            return page.has_value();
+        }));
+        REQUIRE(*page);
+        REQUIRE((*page)->rows_.size() == 20);
+        CHECK_FALSE(session.play_search_result(first));
+        CHECK(session.queue().size() == 21);
+        REQUIRE(session.shutdown());
+        return;
+    }
     REQUIRE(*page);
     REQUIRE((*page)->rows_.size() == 1);
     CHECK_FALSE((*page)->more_);
@@ -7037,7 +7401,8 @@ TEST_CASE("B3 newer requests replace pending queries and paginate current result
     REQUIRE(session.shutdown());
 }
 
-TEST_CASE("desktop search refreshes unchanged input and selects distinct same-name queue items", "[desktop-settings]")
+TEST_CASE("desktop search refreshes unchanged input and selects distinct same-name queue items",
+          "[desktop-suggestions]")
 {
     bool chinese{};
 #ifdef TONE_FERRY_ZH_CATALOG
@@ -7091,16 +7456,14 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
     auto* search{window->findChild<QLineEdit*>(QStringLiteral("desktopSearch"))};
     auto* add{window->findChild<QPushButton*>(QStringLiteral("addLocalToQueue"))};
     auto* remove{window->findChild<QPushButton*>(QStringLiteral("removeQueuedItem"))};
-    auto* list{window->findChild<QListWidget*>(QStringLiteral("localPlaybackQueue"))};
+    auto* list{window->findChild<fluent::collections::ListView*>("localPlaybackQueue")};
     REQUIRE((search && add && remove && list));
 #ifdef TONE_FERRY_ZH_CATALOG
     if (chinese)
     {
-        auto* sample{window->findChild<fluent::basicinput::Button*>("playSample")};
         auto* open{window->findChild<fluent::basicinput::Button*>("openLocalFile")};
         auto* heading{window->findChild<fluent::textfields::Label*>("homeHeroTitle")};
-        REQUIRE((sample && open && heading));
-        CHECK(sample->text() == QStringLiteral("播放样例"));
+        REQUIRE((open && heading));
         CHECK(open->text() == QStringLiteral("打开文件…"));
         CHECK(heading->text() == QStringLiteral("听你喜欢的音乐"));
         auto* accessibility{window->findChild<QWidget*>("settingsAccessibilityMode")};
@@ -7113,7 +7476,6 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
         REQUIRE(appMenu->actions().size() == 4);
         CHECK(appMenu->actions().at(1)->text() == QStringLiteral("关于 ToneFerry"));
         CHECK(appMenu->actions().last()->text() == QStringLiteral("退出"));
-        CHECK(sample->width() >= sample->minimumSizeHint().width());
         CHECK(open->width() >= open->minimumSizeHint().width());
     }
 #endif
@@ -7139,7 +7501,7 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
         REQUIRE(select_file(*add, path, {}, true));
         window->activateWindow();
         REQUIRE(QTest::qWaitForWindowFocused(window));
-        REQUIRE(wait_for([&] { return list->count() == i && add->isEnabled(); }));
+        REQUIRE(wait_for([&] { return list->model()->rowCount() == i && add->isEnabled(); }));
         CHECK(search->text() == QStringLiteral("SAME"));
         REQUIRE(wait_for([&] { return suggestions().size() == i; }));
     }
@@ -7197,9 +7559,9 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
         auto& policy{fluent::MotionPolicy::instance()};
         policy.setMode(Mode::Disabled);
         CHECK(motion->state() == QAbstractAnimation::Stopped);
-        list->setCurrentRow(0);
+        list->setSelectedIndex(0);
         remove->click();
-        REQUIRE(wait_for([&] { return list->count() == 1 && add->isEnabled(); }));
+        REQUIRE(wait_for([&] { return list->model()->rowCount() == 1 && add->isEnabled(); }));
         CHECK_FALSE(search->property("isSuggestionListOpen").toBool());
         CHECK(model->rowCount() == 0);
         CHECK(search->text() == QStringLiteral("SaMe"));
@@ -7262,11 +7624,11 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
             search->selectAll();
             QTest::keyClicks(search, "same");
             REQUIRE(wait_for([&] { return model->rowCount() >= 2; }));
-            list->setCurrentRow(0);
+            list->setSelectedIndex(0);
             remove->click();
             QTest::keyClick(search, Qt::Key_Down);
             QTest::keyClick(search, Qt::Key_Down);
-            REQUIRE(wait_for([&] { return list->count() == 1 && add->isEnabled(); }));
+            REQUIRE(wait_for([&] { return list->model()->rowCount() == 1 && add->isEnabled(); }));
             REQUIRE(model->rowCount() == 1);
             CHECK(search->text() == suggestions().first());
             CHECK(device.starts_ == 0);
@@ -7278,10 +7640,10 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
             search->selectAll();
             QTest::keyClicks(search, "same");
             REQUIRE(wait_for([&] { return model->rowCount() >= 2; }));
-            list->setCurrentRow(0);
+            list->setSelectedIndex(0);
             remove->click();
             QTest::keyClick(search, Qt::Key_Down);
-            REQUIRE(wait_for([&] { return list->count() == 1 && add->isEnabled(); }));
+            REQUIRE(wait_for([&] { return list->model()->rowCount() == 1 && add->isEnabled(); }));
             REQUIRE(model->rowCount() == 1);
             CHECK(search->text() == QStringLiteral("same"));
             QTest::keyClick(search, Qt::Key_Return);
@@ -7295,10 +7657,10 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
             search->selectAll();
             QTest::keyClicks(search, "same");
             REQUIRE(wait_for([&] { return model->rowCount() >= 2; }));
-            list->setCurrentRow(1);
+            list->setSelectedIndex(1);
             remove->click();
             QTest::keyClick(search, Qt::Key_Down);
-            REQUIRE(wait_for([&] { return list->count() == 1 && add->isEnabled(); }));
+            REQUIRE(wait_for([&] { return list->model()->rowCount() == 1 && add->isEnabled(); }));
             REQUIRE(model->rowCount() == 1);
             CHECK(device.starts_ == 0);
             QTest::keyClick(search, Qt::Key_Return);
@@ -7342,9 +7704,9 @@ TEST_CASE("desktop search refreshes unchanged input and selects distinct same-na
             search->selectAll();
             QTest::keyClicks(search, "same");
             REQUIRE(wait_for([&] { return model->rowCount() >= 2; }));
-            list->setCurrentRow(1);
+            list->setSelectedIndex(1);
             remove->click();
-            REQUIRE(wait_for([&] { return list->count() == 1; }));
+            REQUIRE(wait_for([&] { return list->model()->rowCount() == 1; }));
             CHECK(search->text() == QStringLiteral("same"));
             CHECK(suggestions().filter(QStringLiteral("Queue")).size() == 1);
         }
@@ -7729,6 +8091,9 @@ TEST_CASE("desktop without a signed source previews themes from both mouse entry
     auto*      primary{window->findChild<QPushButton*>("homePrimaryAction")};
     REQUIRE(primary);
     CHECK(primary->text() == QStringLiteral("View source settings"));
+    auto* missingSource{window->findChild<QLabel*>("settingsSourceState")};
+    REQUIRE(missingSource);
+    CHECK(missingSource->text().contains(QStringLiteral("Repair")));
     auto* bar{window->findChild<QFrame*>("playbackControls")};
     REQUIRE(bar);
     for (const auto* id :
@@ -7904,8 +8269,7 @@ TEST_CASE("desktop settings gate all appearance controls until the shared save s
     auto* follow{window->findChild<QCheckBox*>("settingsFollowSystemMotion")};
     REQUIRE(follow);
     auto* scale{window->findChild<QComboBox*>("settingsFontScale")};
-    auto* homeScale{window->findChild<QComboBox*>("fontScale")};
-    REQUIRE((pages && settings && toggle && choices && menu && skin && motion && stageMotion && scale && homeScale));
+    REQUIRE((pages && settings && toggle && choices && menu && skin && motion && stageMotion && scale));
     pages->setCurrentWidget(settings);
     window->activateWindow();
     auto* dark{choices->button(static_cast<int>(domain::AppearanceTheme::Dark))};
@@ -7919,7 +8283,6 @@ TEST_CASE("desktop settings gate all appearance controls until the shared save s
         CHECK(stageMotion->isEnabled() == enabled);
         CHECK(follow->isEnabled() == enabled);
         CHECK(scale->isEnabled() == enabled);
-        CHECK(homeScale->isEnabled() == enabled);
         for (auto* button : choices->buttons())
             CHECK(button->isEnabled() == enabled);
         for (auto* action : menu->actions())
@@ -8245,7 +8608,7 @@ TEST_CASE("desktop settings categories expose keyboard focus and accessible sele
     REQUIRE(wait_for([&] { return QApplication::activeWindow() == window && QApplication::focusWidget(); }));
     if (narrow)
     {
-        auto* scale{window->findChild<QComboBox*>(QStringLiteral("fontScale"))};
+        auto* scale{window->findChild<QComboBox*>(QStringLiteral("settingsFontScale"))};
         REQUIRE(scale);
         scale->setFocus();
         QTest::keyClick(scale, Qt::Key_End);
@@ -8598,7 +8961,7 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
     auto* summaryStatus{window->findChild<QLabel*>(QStringLiteral("diagnosticsOutputStatus"))};
     auto* guidance{window->findChild<QLabel*>(QStringLiteral("settingsOutputGuidance"))};
     REQUIRE((summaryStatus && guidance));
-    auto* sample{window->findChild<QPushButton*>(QStringLiteral("playSample"))};
+    auto* sample{window->findChild<QAction*>(QStringLiteral("temporarySample"))};
     auto* stop{window->findChild<QPushButton*>(QStringLiteral("stopPlayback"))};
     REQUIRE((devices && diagnostics && copy && name && details && sample && stop));
     using Hint = fluent::status_info::ToolTip;
@@ -8641,7 +9004,7 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
     window->resize(960, 600);
     if (!noDevice)
     {
-        auto* scale{window->findChild<QComboBox*>(QStringLiteral("fontScale"))};
+        auto* scale{window->findChild<QComboBox*>(QStringLiteral("settingsFontScale"))};
         REQUIRE(scale);
         scale->setFocus();
         QTest::keyClick(scale, Qt::Key_End);
@@ -8664,6 +9027,15 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
     {
         REQUIRE(started.error().code_ == domain::ErrorCode::AudioDeviceUnavailable);
         CHECK_FALSE(sample->isEnabled());
+        auto* source{window->findChild<QLabel*>("settingsSourceState")};
+        auto* action{window->findChild<QPushButton*>("settingsLocalProvider")};
+        REQUIRE((source && action));
+        CHECK(source->text().contains(QStringLiteral("audio output"), Qt::CaseInsensitive));
+        CHECK_FALSE(source->text().contains(QStringLiteral("Repair")));
+        REQUIRE(action->isEnabled());
+        CHECK(action->text() == QStringLiteral("View device settings"));
+        action->click();
+        CHECK(name->isVisible());
         CHECK(name->text() == fallback);
         CHECK(details->text().contains(QStringLiteral("Could not open the default output")));
         CHECK(details->text().contains(QStringLiteral("restart ToneFerry")));
@@ -8689,7 +9061,7 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
     REQUIRE_FALSE(devices->icon().isNull());
     const auto openedIcon{devices->icon().cacheKey()};
     recording->block_ = true;
-    sample->click();
+    sample->trigger();
     REQUIRE(wait_for([&] { return recording->frames_ > 0; }));
     recording->failWrites_ = true;
     REQUIRE(wait_for([&] {
@@ -8750,7 +9122,7 @@ TEST_CASE("desktop output settings distinguish startup failure, interrupted play
     const auto warningIcon{devices->icon().cacheKey()};
     recording->frames_     = 0;
     recording->failWrites_ = false;
-    sample->click();
+    sample->trigger();
     REQUIRE(wait_for([&] {
         return recording->frames_ > 0 && devices->minimumSizeHint().width() == deviceWidth &&
                devices->icon().cacheKey() != warningIcon;
@@ -8855,42 +9227,35 @@ TEST_CASE("desktop font size keeps the committed value when storage rejects the 
     REQUIRE(shell.start());
     auto* window{playback_window()};
     REQUIRE(window);
-    auto* combo{window->findChild<QComboBox*>(QStringLiteral("fontScale"))};
-    auto* feedback{window->findChild<QLabel*>(QStringLiteral("fontScaleStatus"))};
     auto* settings{window->findChild<QComboBox*>(QStringLiteral("settingsFontScale"))};
     auto* status{window->findChild<QLabel*>(QStringLiteral("settingsFontStatus"))};
     auto* pages{window->findChild<QTabWidget*>(QStringLiteral("localRoutes"))};
     auto* page{window->findChild<QWidget*>(QStringLiteral("localSettingsPage"))};
-    REQUIRE(combo);
-    REQUIRE(feedback);
     REQUIRE(settings);
     REQUIRE(status);
     REQUIRE(pages);
     REQUIRE(page);
-    const auto change{[&](QComboBox* source, QLabel* message, int committed) {
-        REQUIRE(source->isVisible());
-        source->setFocus();
-        REQUIRE(wait_for([&] { return source->hasFocus(); }));
-        QTest::keyClick(source, Qt::Key_Down);
-        CHECK_FALSE(combo->isEnabled());
+    pages->setCurrentWidget(page);
+    const auto change{[&](int committed) {
+        REQUIRE(settings->isVisible());
+        settings->setFocus(Qt::TabFocusReason);
+        REQUIRE(wait_for([&] { return settings->hasFocus(); }));
+        QTest::keyClick(settings, Qt::Key_Down);
         CHECK_FALSE(settings->isEnabled());
-        CHECK(combo->currentData().toInt() == committed);
-        CHECK(qFuzzyCompare(fluent::ThemeRegistry::instance().fontScale(), committed / 100.0));
         CHECK(settings->currentData().toInt() == committed);
-        CHECK(window->focusWidget() == message);
-        REQUIRE(wait_for([&] { return combo->isEnabled() && settings->isEnabled(); }));
-        CHECK(message->isVisible());
-        CHECK(window->focusWidget() == source);
-        CHECK(combo->currentData() == settings->currentData());
-        CHECK(feedback->text() == status->text());
+        CHECK(session.font_scale() == committed);
+        CHECK(qFuzzyCompare(fluent::ThemeRegistry::instance().fontScale(), committed / 100.0));
+        CHECK(window->focusWidget() == status);
+        REQUIRE(wait_for([&] { return settings->isEnabled(); }));
+        CHECK(status->isVisible());
+        CHECK(window->focusWidget() == settings);
     }};
-    change(combo, feedback, 100);
+    change(100);
     REQUIRE(session.font_scale() == 125);
     REQUIRE(settings->currentData().toInt() == 125);
-    pages->setCurrentWidget(page);
-    change(settings, status, 125);
+    change(125);
     REQUIRE(session.font_scale() == 150);
-    REQUIRE(combo->currentData().toInt() == 150);
+    REQUIRE(settings->currentData().toInt() == 150);
     const auto savedFont{window->font()};
 
     /* en: Reject only settings writes in this disposable database, without waiting for a lock timeout.
@@ -8907,12 +9272,12 @@ TEST_CASE("desktop font size keeps the committed value when storage rejects the 
                          "CREATE TRIGGER reject_update BEFORE UPDATE ON settings "
                          "BEGIN SELECT RAISE(ABORT, 'test'); END;",
                          nullptr, nullptr, nullptr) == SQLITE_OK);
-    change(settings, status, 150);
+    change(150);
     CHECK(status->text().contains(QStringLiteral("could not")));
-    pages->setCurrentIndex(0);
-    change(combo, feedback, 150);
-    CHECK(feedback->text().contains(QStringLiteral("could not")));
-    CHECK(combo->currentText() == QStringLiteral("150%"));
+
+    change(150);
+    CHECK(status->text().contains(QStringLiteral("could not")));
+    CHECK(settings->currentText() == QStringLiteral("150%"));
     CHECK(window->font() == savedFont);
     CHECK(qFuzzyCompare(fluent::ThemeRegistry::instance().fontScale(), 1.5));
     CHECK(session.font_scale() == 150);
@@ -8934,10 +9299,21 @@ TEST_CASE("desktop font size reconciles pending saves with session state", "[fon
     REQUIRE(shell.start());
     auto* window{playback_window()};
     REQUIRE(window);
-    auto* combo{window->findChild<QComboBox*>(QStringLiteral("fontScale"))};
-    auto* feedback{window->findChild<QLabel*>(QStringLiteral("fontScaleStatus"))};
-    REQUIRE(combo);
-    REQUIRE(feedback);
+    auto* pages{window->findChild<QTabWidget*>("localRoutes")};
+    auto* page{window->findChild<QWidget*>("localSettingsPage")};
+    REQUIRE((pages && page));
+    pages->setCurrentWidget(page);
+    auto* combo{page->findChild<QComboBox*>("settingsFontScale")};
+    auto* feedback{page->findChild<QLabel*>("settingsFontStatus")};
+    REQUIRE((combo && feedback));
+    window->activateWindow();
+    combo->setFocus(Qt::TabFocusReason);
+    REQUIRE(wait_for([&] { return combo->hasFocus(); }));
+    const auto chooseNext{[&] {
+        REQUIRE(combo->hasFocus());
+        QTest::keyClick(combo, Qt::Key_Down);
+        REQUIRE_FALSE(combo->isEnabled());
+    }};
     const auto original{window->font()};
     const auto open_probe = [&](int flags) {
         sqlite3*   raw{};
@@ -8961,7 +9337,7 @@ TEST_CASE("desktop font size reconciles pending saves with session state", "[fon
     SECTION("external shutdown drains the successful callback without updating the window")
     {
         const auto reader{open_probe(SQLITE_OPEN_READONLY)};
-        QTest::keyClick(combo, Qt::Key_Down);
+        chooseNext();
         /* en: Observe a real commit via a separate snapshot, without polling the session or processing Qt events.
          * zh_CN: 通过独立快照观察真实提交，等待期间既不轮询会话，也不处理 Qt 事件。
          */
@@ -8986,7 +9362,7 @@ TEST_CASE("desktop font size reconciles pending saves with session state", "[fon
                              "VALUES ('appearance.fontScale','150',1,0)",
                              nullptr, nullptr, nullptr) == SQLITE_OK);
         REQUIRE(session.font_scale() == 100);
-        QTest::keyClick(combo, Qt::Key_Down);
+        chooseNext();
         REQUIRE(wait_for([&] { return combo->isEnabled(); }));
         CHECK(session.font_scale() == 150);
         CHECK(combo->currentData().toInt() == 150);
@@ -8997,7 +9373,7 @@ TEST_CASE("desktop font size reconciles pending saves with session state", "[fon
         REQUIRE(feedback->isVisible());
         CHECK(feedback->text().contains(QStringLiteral("changed elsewhere")));
         CHECK(stored_scale(writer.get()) == 150);
-        QTest::keyClick(combo, Qt::Key_Down);
+        chooseNext();
         REQUIRE(wait_for([&] { return combo->isEnabled(); }));
         CHECK(session.font_scale() == 175);
         CHECK(combo->currentData().toInt() == 175);
@@ -9235,11 +9611,11 @@ TEST_CASE("desktop controls remain usable across pre-PCM resume and natural comp
     REQUIRE(shell.start());
     auto* window{playback_window()};
     REQUIRE(window);
-    const auto* fontScale{window->findChild<QComboBox*>(QStringLiteral("fontScale"))};
+    const auto* fontScale{window->findChild<QComboBox*>(QStringLiteral("settingsFontScale"))};
     REQUIRE(fontScale);
     CHECK_FALSE(fontScale->isVisible());
     CHECK_FALSE(fontScale->isEnabled());
-    auto* sample{window->findChild<QPushButton*>(QStringLiteral("playSample"))};
+    auto* sample{window->findChild<QAction*>(QStringLiteral("temporarySample"))};
     auto* status{window->findChild<QLabel*>(QStringLiteral("playbackStatus"))};
     REQUIRE(sample);
     REQUIRE(status);
@@ -9249,7 +9625,7 @@ TEST_CASE("desktop controls remain usable across pre-PCM resume and natural comp
         device.block_          = true;
         auto* pause{window->findChild<QPushButton*>(QStringLiteral("pausePlayback"))};
         REQUIRE(pause);
-        sample->click();
+        sample->trigger();
         pause->click();
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Paused"); }));
         SECTION("initial opening")
@@ -9274,7 +9650,7 @@ TEST_CASE("desktop controls remain usable across pre-PCM resume and natural comp
     {
         window->activateWindow();
         REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
-        sample->click();
+        sample->trigger();
         auto* stop{window->findChild<QPushButton*>(QStringLiteral("stopPlayback"))};
         REQUIRE(stop);
         REQUIRE(window->focusWidget() == stop);
@@ -9287,24 +9663,25 @@ TEST_CASE("desktop controls remain usable across pre-PCM resume and natural comp
         SECTION("focus returns to the launch button if left on the status")
         {
             REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playback stopped."); }));
-            REQUIRE(window->focusWidget() == sample);
+            REQUIRE(window->focusWidget() == window->findChild<QPushButton*>("openLocalFile"));
             QTest::keyClick(window->focusWidget(), Qt::Key_Space);
-            CHECK(status->text() == QStringLiteral("Opening audio…"));
+            CHECK(window->findChild<QFileDialog*>()->isVisible());
         }
         SECTION("explicit Tab navigation out of the status is preserved")
         {
-            auto* toggle{window->findChild<QPushButton*>(QStringLiteral("toggleLocalProvider"))};
-            REQUIRE(toggle);
-            QTest::keyClick(window->focusWidget(), Qt::Key_Tab);
-            REQUIRE(window->focusWidget() == toggle);
+            auto* before{window->focusWidget()};
+            QTest::keyClick(before, Qt::Key_Tab);
+            auto* after{window->focusWidget()};
+            REQUIRE(after);
+            REQUIRE(after != before);
             REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playback stopped."); }));
-            CHECK(window->focusWidget() == toggle);
+            CHECK(window->focusWidget() == after);
         }
     }
     SECTION("EOF preserves the user's Open focus and Space opens the picker")
     {
         device.manualDrain_ = true;
-        sample->click();
+        sample->trigger();
         REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing") && device.frames_ == 134'400; }));
         auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
         REQUIRE(open);
@@ -9520,31 +9897,33 @@ TEST_CASE("desktop source settings stay disabled across restart until verified e
         window->activateWindow();
         REQUIRE(wait_for([&] { return window->isActiveWindow(); }));
         auto* home{window->findChild<QPushButton*>("homePrimaryAction")};
-        auto* toggle{window->findChild<QPushButton*>("toggleLocalProvider")};
         auto* settings{window->findChild<QPushButton*>("settingsLocalProvider")};
         auto* play{window->findChild<QPushButton*>("pausePlayback")};
         auto* open{window->findChild<QPushButton*>("openLocalFile")};
-        auto* sample{window->findChild<QPushButton*>("playSample")};
+        auto* sample{window->findChild<QAction*>("temporarySample")};
         auto* status{window->findChild<QLabel*>("playbackStatus")};
         auto* resume{window->findChild<QPushButton*>("resumeSavedPlayback")};
         auto* search{window->findChild<QLineEdit*>("desktopSearch")};
-        REQUIRE((home && toggle && settings && play && open && sample && status && resume && search));
+        REQUIRE((home && settings && play && open && sample && status && resume && search));
         CHECK(device.writes_ == 0);
         CHECK(device.starts_ == 0);
         if (step == Step::Disable)
         {
             REQUIRE(shell.open_files({first}));
             REQUIRE(wait_for([&] { return playback.state().snapshot_.state_ == arch::LocalPlaybackState::Playing; }));
+            open_source_settings(*window, *settings);
+            settings->setFocus(Qt::TabFocusReason);
+            REQUIRE(settings->hasFocus());
             auto db{open_queue_probe(directory)};
             REQUIRE(sqlite3_exec(db.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK);
-            toggle->setFocus();
-            toggle->click();
-            REQUIRE_FALSE(toggle->isEnabled());
-            CHECK_FALSE(settings->isEnabled());
+            QTest::keyClick(settings, Qt::Key_Space);
+            REQUIRE_FALSE(settings->isEnabled());
+            CHECK_FALSE(open->isEnabled());
+            CHECK_FALSE(play->isEnabled());
             search->setFocus();
             REQUIRE(sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr) == SQLITE_OK);
             REQUIRE(
-                wait_for([&] { return toggle->isEnabled() && session.plugins().local_source_state() == Disabled; }));
+                wait_for([&] { return settings->isEnabled() && session.plugins().local_source_state() == Disabled; }));
             CHECK(search->hasFocus());
             CHECK(home->isEnabled());
             CHECK(home->text() == QStringLiteral("Enable local source"));
@@ -9562,7 +9941,7 @@ TEST_CASE("desktop source settings stay disabled across restart until verified e
             REQUIRE(session.plugins().local_source_state() == Enabled);
             CHECK(open->isEnabled());
             CHECK(sample->isEnabled());
-            CHECK(toggle->text() == QStringLiteral("Disable local source"));
+            CHECK(settings->text() == QStringLiteral("Disable local source"));
             CHECK(play->isEnabled());
             REQUIRE(shell.shutdown());
             continue;
@@ -9577,20 +9956,13 @@ TEST_CASE("desktop source settings stay disabled across restart until verified e
         CHECK(home->isVisible());
         CHECK(home->isEnabled());
         CHECK(home->text() == QStringLiteral("Enable local source"));
-        CHECK(toggle->text() == home->text());
-        auto* nav{window->findChild<QFrame*>("workspaceNavigation")};
-        REQUIRE(nav);
-        const auto entries{nav->findChildren<QPushButton*>()};
-        const auto manage{std::ranges::find_if(
-            entries, [](const auto* entry) { return entry->accessibleName() == QStringLiteral("Manage sources"); })};
-        REQUIRE(manage != entries.end());
-        (*manage)->click();
-        REQUIRE(settings->isVisible());
-        CHECK(settings->text() == toggle->text());
-        settings->setFocus();
-        settings->click();
+        open_source_settings(*window, *settings);
+        CHECK(settings->text() == home->text());
+        settings->setFocus(Qt::TabFocusReason);
+        REQUIRE(settings->hasFocus());
+        QTest::keyClick(settings, Qt::Key_Space);
         REQUIRE_FALSE(settings->isEnabled());
-        CHECK_FALSE(toggle->isEnabled());
+        CHECK_FALSE(open->isEnabled());
         REQUIRE(wait_for([&] { return settings->isEnabled(); }));
         CHECK(device.writes_ == 0);
         CHECK(device.starts_ == 0);
@@ -9617,7 +9989,7 @@ TEST_CASE("desktop source settings stay disabled across restart until verified e
     }
 }
 
-TEST_CASE("home disables the local provider and requires fresh startup before playback")
+TEST_CASE("source settings disable the local provider and requires fresh startup before playback")
 {
     const fixture::FixtureKey key{1};
     const QTemporaryDir       dir;
@@ -9634,15 +10006,15 @@ TEST_CASE("home disables the local provider and requires fresh startup before pl
     REQUIRE(shell.start());
     auto* window{playback_window()};
     REQUIRE(window);
-    auto* toggle{window->findChild<QPushButton*>(QStringLiteral("toggleLocalProvider"))};
-    auto* sample{window->findChild<QPushButton*>(QStringLiteral("playSample"))};
+    auto* toggle{window->findChild<QPushButton*>(QStringLiteral("settingsLocalProvider"))};
+    auto* sample{window->findChild<QAction*>(QStringLiteral("temporarySample"))};
     auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
     auto* status{window->findChild<QLabel*>(QStringLiteral("playbackStatus"))};
     REQUIRE(toggle);
     REQUIRE(sample);
     REQUIRE(open);
     REQUIRE(status);
-    sample->click();
+    sample->trigger();
     REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
     toggle->click();
     CHECK_FALSE(sample->isEnabled());
@@ -9663,7 +10035,7 @@ TEST_CASE("home disables the local provider and requires fresh startup before pl
     toggle->click();
     REQUIRE(wait_for([&] { return sample->isEnabled() && open->isEnabled(); }));
     CHECK(device.starts_ == 1);
-    sample->click();
+    sample->trigger();
     REQUIRE(wait_for([&] { return status->text() == QStringLiteral("Playing"); }));
     CHECK(device.starts_ == 2);
 }
@@ -9730,7 +10102,7 @@ TEST_CASE("a failed provider dispose stays unavailable until a fresh lifecycle c
     REQUIRE(shell.start());
     auto* window{playback_window()};
     REQUIRE(window);
-    auto* toggle{window->findChild<QPushButton*>(QStringLiteral("toggleLocalProvider"))};
+    auto* toggle{window->findChild<QPushButton*>(QStringLiteral("settingsLocalProvider"))};
     REQUIRE(toggle);
     auto& plugins{session.plugins()};
     toggle->click();
@@ -9741,8 +10113,11 @@ TEST_CASE("a failed provider dispose stays unavailable until a fresh lifecycle c
     auto* retry{window->findChild<QPushButton*>("homePrimaryAction")};
     REQUIRE(retry);
     CHECK(retry->isEnabled());
-    CHECK(retry->text() == toggle->text());
+    CHECK(retry->text() == QStringLiteral("View source settings"));
     retry->click();
+    REQUIRE(toggle->isVisible());
+    CHECK(plugins.local_source_state() == Unavailable);
+    toggle->click();
     REQUIRE(wait_for([&] { return toggle->isEnabled(); }));
     CHECK(plugins.local_source_state() == Disabled);
 }
@@ -10352,7 +10727,7 @@ TEST_CASE("LOCAL-01 installed missing file recovery", "[.][offline-acceptance]")
 
 namespace
 {
-std::filesystem::path extract_installed_sample(QProcess& desktop, const std::filesystem::path& bin, bool requireAudio)
+void check_installed_startup(QProcess& desktop, const std::filesystem::path& bin, bool requireAudio)
 {
     REQUIRE(!qEnvironmentVariableIsEmpty("TMPDIR"));
     const QDir scratch{QDir::tempPath()};
@@ -10381,22 +10756,9 @@ std::filesystem::path extract_installed_sample(QProcess& desktop, const std::fil
     {
         REQUIRE(log.contains(start + "Forbidden\""));
     }
-    /* en: The installed desktop extracts its embedded FLAC before reporting startup. Use the source asset
-     * only as a byte-for-byte reference; the worker must play the file produced by the installed binary.
-     * zh_CN: 安装版桌面在报告启动结果前解出内嵌 FLAC。源码样例只用于逐字节比对，Worker 播放的是安装产物解出的文件。
-     */
-    QFile reference{QString::fromUtf8(TONE_FERRY_SAMPLE)};
-    REQUIRE(reference.open(QIODevice::ReadOnly));
-    const auto expected{reference.readAll()};
-    REQUIRE(!expected.isEmpty());
-    const auto files{scratch.entryInfoList(QDir::Files | QDir::NoSymLinks)};
-    const auto sample{std::ranges::find_if(files, [&](const QFileInfo& info) {
-        QFile file{info.absoluteFilePath()};
-        return info.size() == expected.size() && file.open(QIODevice::ReadOnly) && file.readAll() == expected;
-    })};
-    REQUIRE(sample != files.end());
-
-    return QFile::encodeName(sample->absoluteFilePath()).constData();
+    /* en: The desktop starts with no sample resource. Opening media requires an explicit file choice.
+       zh_CN: 桌面启动时不再解出样例资源，打开媒体须明确选择文件。 */
+    CHECK(scratch.entryList(QDir::Files).isEmpty());
 }
 
 enum class OfflineHomeScenario
@@ -10417,13 +10779,17 @@ void check_offline_home_playback(OfflineHomeScenario scenario)
     REQUIRE(home.exists());
     REQUIRE(home.entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot).isEmpty());
 
-    QProcess                   installed;
-    const auto                 sample{extract_installed_sample(installed, bin, true)};
+    QProcess installed;
+    check_installed_startup(installed, bin, true);
+    const QTemporaryDir files;
+    REQUIRE(files.isValid());
+    const auto sample{files.filePath(QStringLiteral("First choice.flac"))};
+    REQUIRE(QFile::copy(QString::fromUtf8(TONE_FERRY_SAMPLE), sample));
     const fixture::FixtureKey  key{1};
     arch::LocalPlaybackSession session{bin / "toneferry_quickjs_startup_worker", signed_provider(key), key.publicKey_,
                                        arch::make_qt_audio_output()};
     desktop::PlaybackViewModel playback{session};
-    desktop::LocalPlayback     shell{session, playback, sample};
+    desktop::LocalPlayback     shell{session, playback, {}};
     const auto                 started{shell.start()};
     INFO((started ? "Desktop playback started" : started.error().messageKey_));
     REQUIRE(started);
@@ -10431,52 +10797,56 @@ void check_offline_home_playback(OfflineHomeScenario scenario)
 
     auto* window{playback_window()};
     REQUIRE(window);
-    auto*       play{window->findChild<QPushButton*>(QStringLiteral("playSample"))};
+    auto* open{window->findChild<QPushButton*>("openLocalFile")};
+    CHECK_FALSE(window->findChild<QAction*>("temporarySample"));
     const auto* status{window->findChild<QLabel*>(QStringLiteral("playbackStatus"))};
     const auto* title{window->findChild<QLabel*>(QStringLiteral("playbackTitle"))};
     const auto* progress{window->findChild<QSlider*>(QStringLiteral("playbackProgress"))};
-    REQUIRE(play);
+    REQUIRE(open);
     REQUIRE(status);
     REQUIRE(title);
     REQUIRE(progress);
-    REQUIRE(play->isVisible());
-    REQUIRE(play->isEnabled());
+    REQUIRE(open->isEnabled());
     CHECK(title->text() == QStringLiteral("No track playing"));
     const auto expect_status{[&](const QString& text) {
         const auto matched{wait_for([&] { return status->text() == text; })};
         CAPTURE(text.toStdString(), status->text().toStdString());
         REQUIRE(matched);
     }};
-    const auto start_sample{[&] {
-        REQUIRE(play->isEnabled());
-        play->click();
-        CHECK(title->text() == QStringLiteral("Bundled sample"));
+    const auto startSample{[&] {
+        REQUIRE(open->isVisible());
+        REQUIRE(open->isEnabled());
+        REQUIRE(select_file(*open, sample));
+        CHECK(title->text() == QFileInfo{sample}.fileName());
         expect_status(QStringLiteral("Playing"));
     }};
-    start_sample();
+    startSample();
     if (scenario == OfflineHomeScenario::SourceToggle)
     {
-        auto* toggle{window->findChild<QPushButton*>(QStringLiteral("toggleLocalProvider"))};
-        auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
-        REQUIRE(toggle);
-        REQUIRE(open);
-        REQUIRE(toggle->isVisible());
-        REQUIRE(toggle->isEnabled());
+        auto* toggle{window->findChild<QPushButton*>("settingsLocalProvider")};
+        auto* play{window->findChild<QPushButton*>("pausePlayback")};
+        auto* homeAction{window->findChild<QPushButton*>("homePrimaryAction")};
+        auto* routes{window->findChild<QTabWidget*>("localRoutes")};
+        REQUIRE((toggle && play && homeAction && routes));
+        REQUIRE_FALSE(toggle->isVisible());
+        open_source_settings(*window, *toggle);
         REQUIRE(toggle->text() == QStringLiteral("Disable local source"));
         toggle->click();
         CHECK_FALSE(play->isEnabled());
         CHECK_FALSE(open->isEnabled());
-        const auto prompt{QStringLiteral("Local source disabled. Enable it to read files you choose or play the "
-                                         "bundled sample.")};
+        const auto prompt{QStringLiteral("Local source disabled.")};
         expect_status(prompt);
         CHECK(status->isVisible());
         REQUIRE(toggle->isEnabled());
         REQUIRE(toggle->text() == QStringLiteral("Enable local source"));
+        routes->setCurrentIndex(0);
+        REQUIRE(homeAction->isVisible());
+        REQUIRE(homeAction->text() == toggle->text());
         CHECK_FALSE(play->isEnabled());
         CHECK_FALSE(open->isEnabled());
         CHECK(title->text() == QStringLiteral("No track playing"));
         CHECK(session.poll().state_ == arch::LocalPlaybackState::Stopped);
-        const auto denied{session.open_file(sample, "Disabled sample")};
+        const auto denied{session.open_file(sample.toStdString(), "Disabled sample")};
         REQUIRE_FALSE(denied);
         CHECK(denied.error().code_ == domain::ErrorCode::ProviderUnavailable);
         play->click();
@@ -10486,27 +10856,23 @@ void check_offline_home_playback(OfflineHomeScenario scenario)
         REQUIRE(picker);
         CHECK_FALSE(picker->isVisible());
 
-        toggle->click();
-        expect_status(QStringLiteral("Local source enabled. Choose a file or play the bundled sample."));
+        homeAction->click();
+        expect_status(QStringLiteral("Local source enabled. Open a FLAC file."));
         CHECK(open->isEnabled());
         CHECK(title->text() == QStringLiteral("No track playing"));
         CHECK(session.poll().state_ == arch::LocalPlaybackState::Stopped);
-        start_sample();
+        startSample();
     }
     expect_status(QStringLiteral("Playback finished."));
     REQUIRE(progress->maximum() == 1800);
     CHECK(progress->value() == progress->maximum());
     if (scenario == OfflineHomeScenario::LocalFile)
     {
-        /* en: A shorter FLAC distinguishes the chosen file from a second playback of the bundled sample.
-         * zh_CN: 用更短的 FLAC 区分选中的文件和再次播放随包样例。
+        /* en: A shorter FLAC distinguishes the chosen file from replaying the first selection.
+         * zh_CN: 用更短的 FLAC 区分选中的文件和再次播放首次选中的文件。
          */
-        const QTemporaryDir files;
-        REQUIRE(files.isValid());
         const auto path{files.filePath(QStringLiteral("Offline choice.flac"))};
         REQUIRE(QFile::copy(QString::fromUtf8(TONE_FERRY_SEEK_FIXTURES) + "/offline_local_with_cover.flac", path));
-        auto* open{window->findChild<QPushButton*>(QStringLiteral("openLocalFile"))};
-        REQUIRE(open);
         REQUIRE(open->isVisible());
         REQUIRE(open->isEnabled());
         REQUIRE(select_file(*open, path));
@@ -10541,8 +10907,12 @@ TEST_CASE("staged desktop starts and its sibling worker can play a signed local 
 {
     const std::filesystem::path bin{qgetenv("TONEFERRY_TEST_INSTALL_BIN").toStdString()};
     REQUIRE(bin.is_absolute());
-    QProcess   desktop;
-    const auto sample{extract_installed_sample(desktop, bin, false)};
+    QProcess desktop;
+    check_installed_startup(desktop, bin, false);
+    const QTemporaryDir files;
+    REQUIRE(files.isValid());
+    const auto sample{files.filePath(QStringLiteral("Installed worker.flac"))};
+    REQUIRE(QFile::copy(QString::fromUtf8(TONE_FERRY_SAMPLE), sample));
 
     const fixture::FixtureKey  key{1};
     auto                       output{std::make_unique<RecordingOutput>()};
@@ -10550,7 +10920,7 @@ TEST_CASE("staged desktop starts and its sibling worker can play a signed local 
     arch::LocalPlaybackSession session{bin / "toneferry_quickjs_startup_worker", signed_provider(key), key.publicKey_,
                                        std::move(output)};
     REQUIRE(session.start());
-    REQUIRE(session.open_file(sample, "Installed worker sample"));
+    REQUIRE(session.open_file(sample.toStdString(), "Installed worker sample"));
     REQUIRE(wait_for([&] { return session.poll().state_ == arch::LocalPlaybackState::Finished; }));
     CHECK(device.frames_ == 86'400 + 48'000);
     REQUIRE(session.shutdown());

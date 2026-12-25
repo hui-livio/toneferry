@@ -21,6 +21,16 @@ if [[ $# == 3 && $1 =~ ^[0-9]+$ ]]; then
     start=$(cat "$ORCA_RUN/offset")
     for _ in {1..100}; do
         if tail -c +"$start" "$ORCA_RUN/debug" | grep -F "SPEECH OUTPUT: '$expected" >/dev/null; then
+            # en: Check the outgoing focus after each route announcement.
+            # zh_CN: 每次切页播报后检查离开页面时的焦点。
+            if (( step > 0 && step % steps == 0 )); then
+                previous=$(sed -n 's/^index=.* selected=1 path=//p' "$ORCA_RUN/step-$((step - 1))")
+                [[ -n $previous ]]
+                if grep -F "No such object path '$previous'" "$ORCA_RUN/debug" >/dev/null; then
+                    echo "Orca lost the previous recent item: $previous" >&2
+                    exit 1
+                fi
+            fi
             echo "$3" >>"$ORCA_RUN/rows"
             echo $(( $(stat -c%s "$ORCA_RUN/debug") + 1 )) >"$ORCA_RUN/offset"
             exit 0
@@ -37,8 +47,38 @@ if [[ ${1:-} == 'desktop recent plays expose*' ]]; then
     for _ in {1..100}; do
         kill -0 "$reader"
         if grep -q 'Starting Atspi main event loop' "$ORCA_RUN/debug" 2>/dev/null; then
-            "$ORCA_TEST_BIN" "$1"
-            test "$(wc -l <"$ORCA_RUN/rows")" -eq "$((steps * 2))"
+            TONEFERRY_TEST_ORCA_LOG="$ORCA_RUN/debug" "$ORCA_TEST_BIN" "$1" | tee "$ORCA_RUN/component.log"
+            test "$(wc -l <"$ORCA_RUN/rows")" -eq "$((steps * 4))"
+            # en: Compare every row across visits, including rows outside the viewport.
+            # The UI records the log size immediately before shutdown, while both lists exist.
+            # zh_CN: 对照两次访问的所有行，包括视口外的行。界面在关停前、两份列表仍存在时记录日志大小。
+            bytes=$(sed -n 's/^before-shutdown-bytes=//p' "$ORCA_RUN/component.log")
+            [[ $bytes =~ ^[1-9][0-9]*$ ]]
+            head -c "$bytes" "$ORCA_RUN/debug" >"$ORCA_RUN/live"
+            for first in 0 "$steps"; do
+                for step in "$first" "$((first + 2 * steps))"; do
+                    sed -n 's/^index=.* path=//p' "$ORCA_RUN/step-$step" >"$ORCA_RUN/paths-$step"
+                    test -s "$ORCA_RUN/paths-$step"
+                done
+                diff -u "$ORCA_RUN/paths-$first" "$ORCA_RUN/paths-$((first + 2 * steps))"
+                while read -r path; do
+                    if grep -F "No such object path '$path'" "$ORCA_RUN/live" >/dev/null; then
+                        echo "Orca lost a recent item before shutdown: $path" >&2
+                        exit 1
+                    fi
+                done <"$ORCA_RUN/paths-$first"
+            done
+            # en: The two views keep distinct accessible objects for the same queue item.
+            # Qt's AT-SPI bridge uses each accessible ID as the final path component.
+            # zh_CN: 两个视图对同一队列项各有独立的无障碍对象。Qt 的 AT-SPI 桥用对象 ID 作为路径末段。
+            mapfile -t ids < <(sed -n 's/^queue-first-id=\([0-9][0-9]*\)$/\1/p' "$ORCA_RUN/component.log")
+            [[ ${#ids[@]} == 2 && ${ids[0]} != "${ids[1]}" ]]
+            for id in "${ids[@]}"; do
+                if grep -F "No such object path '/org/a11y/atspi/accessible/$id'" "$ORCA_RUN/debug" >/dev/null; then
+                    echo "Orca lost the first queue item: $id" >&2
+                    exit 1
+                fi
+            done
             exit 0
         fi
         sleep .1

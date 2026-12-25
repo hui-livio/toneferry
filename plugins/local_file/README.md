@@ -43,6 +43,12 @@ python3 plugins/local_file/package.py --output "$PWD/build/provider-external" \
 
 程序通过标准输入读取完整的 `ToneFerry-Plugin-Signature-V1` 二进制消息，向标准输出仅写入 64 字节 Ed25519 原始签名，成功时退出码为零。私钥由外部程序保管。打包器拒绝测试 ID 和内置测试公钥，按给定公钥验签后才写入归档。外部签名接通本身不代表正式信任已获批准。使用预置公钥按上述暂存流程复验，安装时将 `.toneplugin` 的原始字节复制为 `local-provider.zip`，禁止重压缩。
 
+## 普通 Release 默认音源
+
+`release` 使用本目录内的 `local-provider.toneplugin`。仅更新已签名归档及其匹配的源码，禁止放入私钥。修改入口或清单后须重新签名，`toneferry.local_media.distribution` 会比对归档与源码。显式指定的包和公钥仍成对使用，独立构建目录可避免测试和正式输入混用。
+
+标准 Release 构建在 Core 验签后将发行版本部署到 `bin/../share/toneferry/plugins/local-file/`，与安装树保持相同相对位置。可执行目录与工作目录相互独立。定制安装布局时请使用 `cmake --install` 提供完整前缀。
+
 ## 正式音源构建
 
 先核对发布方 `toneferry.official` 和独立留存的公钥指纹。在可信签名机的仓库根目录执行。脚本只从本机终端读取签名口令。另一台机器可以直接使用相同的已签名归档构建，无需复制签名私钥。
@@ -63,7 +69,7 @@ export TONEFERRY_CI_PLAYBACK_LIBRARIES="$PWD/build/official-release/playback-lib
 dbus-run-session -- ./scripts/with_ci_audio.sh ctest --preset official-release --no-tests=error --output-on-failure
 ```
 
-`official-release` 使用独立构建目录并启用 `TONEFERRY_OFFICIAL_PROVIDER`。覆盖公钥或缺包会导致配置失败，错误签名由 Core 在暂存时拒绝。分发测试比对当前清单和脚本，并检查测试包与正式包不能互换。普通 Release 和测试签名构建仍按原配置运行。音源签名不涵盖宿主可执行文件或安装包。
+`official-release` 使用独立构建目录并启用 `TONEFERRY_OFFICIAL_PROVIDER`。覆盖公钥或缺包会导致配置失败，错误签名由 Core 在暂存时拒绝。分发测试比对当前清单和脚本，并检查测试包与正式包不能互换。普通 Release 默认使用仓库内的签名包，显式测试签名构建沿用原配置。音源签名不涵盖宿主可执行文件或安装包。
 
 ## 桌面 Alpha
 

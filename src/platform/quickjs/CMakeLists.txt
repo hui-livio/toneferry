@@ -42,11 +42,17 @@ toneferry_enable_warnings(toneferry_quickjs_protocol)
 
 add_library(toneferry_quickjs_adapter STATIC
     src/official_plugin_startup.cpp
+    src/local_provider_session.cpp
     src/startup_process.cpp
 )
 target_sources(toneferry_quickjs_adapter
-    PUBLIC FILE_SET CXX_MODULES FILES quickjs.cppm
-    PRIVATE FILE_SET internal_modules TYPE CXX_MODULES FILES detail/startup_process.cppm)
+    PUBLIC FILE_SET CXX_MODULES FILES quickjs.cppm storage_types.cppm
+    PRIVATE FILE_SET internal_modules TYPE CXX_MODULES FILES
+        detail/startup_process.cppm
+        detail/worker_channel.cppm
+        detail/worker_session.cppm
+        detail/host_reply.cppm
+        detail/session_storage.cppm)
 add_library(toneferry::quickjs_adapter ALIAS toneferry_quickjs_adapter)
 target_link_libraries(toneferry_quickjs_adapter PUBLIC toneferry::core_plugin PRIVATE toneferry_quickjs_protocol Threads::Threads)
 toneferry_enable_warnings(toneferry_quickjs_adapter)

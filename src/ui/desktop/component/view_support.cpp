@@ -13,10 +13,12 @@ module;
 #include <QPointer>
 #include <QPropertyAnimation>
 #include <QPushButton>
+#include <QStringListModel>
 #include <QStyleOptionButton>
 #include <QTimer>
 #include <QVariantAnimation>
 #include <FluentQt/components/basicinput/Button.h>
+#include <FluentQt/components/collections/ListView.h>
 #include <FluentQt/components/dialogs_flyouts/TeachingTip.h>
 #include <FluentQt/components/foundation/MotionPolicy.h>
 #include <FluentQt/components/foundation/ThemeRegistry.h>
@@ -177,6 +179,172 @@ void RouteButton::initStyleOption(QStyleOptionButton* option) const
     }
 }
 
+const QJsonObject& desktop_tokens()
+{
+    static const auto kTokens{[] {
+        QFile file{QStringLiteral(":/toneferry/design/tokens/toneferry-tokens.json")};
+        if (!file.open(QIODevice::ReadOnly))
+            return QJsonObject{};
+        return QJsonDocument::fromJson(file.readAll()).object();
+    }()};
+    return kTokens;
+}
+
+void bind_track_list(fluent::collections::ListView& view, QStringListModel& model, const QString& name)
+{
+    view.setModel(&model);
+    view.setEditTriggers(QAbstractItemView::NoEditTriggers);
+    view.setSelectionMode(fluent::collections::SelectionMode::Single);
+    view.setAccessibleName(name);
+    const auto syncIndicator{
+        [&view] { view.setSelectedIndicatorAnimationEnabled(fluent::MotionPolicy::instance().shouldAnimate()); }};
+    QObject::connect(&fluent::MotionPolicy::instance(), &fluent::MotionPolicy::modeChanged, &view, syncIndicator);
+    syncIndicator();
+
+    /* en: The SDK keeps the selection indicator when focus leaves. Change only the list
+       stroke so keyboard focus stays distinct from the reading position across themes.
+       zh_CN: SDK 在移焦后保留选中标记。仅切换列表边框颜色，让各主题下的键盘焦点与阅读位置可区分。 */
+    static const auto kFocusColors{[] {
+        const auto themes{desktop_tokens().value("themes").toObject()};
+        const auto stroke{[&](const char* mode) {
+            return QJsonObject{
+                {"strokeDefault", themes.value(QLatin1StringView{mode}).toObject().value("focusRing")}
+            };
+        }};
+        return QJsonObject{
+            {"light",    stroke("light")       },
+            {"dark",     stroke("dark")        },
+            {"contrast", stroke("highContrast")}
+        };
+    }()};
+    const auto        syncFocus{[widget = static_cast<QWidget*>(&view)](QWidget* from, QWidget* to) {
+        if (widget != from && widget != to)
+            return;
+        /* en: QWidget clears focus after the Fluent base is destroyed, while the QObject
+           connection still exists. Touch theme state only on a live ListView.
+           zh_CN: QWidget 析构时才清除焦点，此时 Fluent 基类已销毁，QObject 连接却仍有效。
+           仅在列表仍是完整的 ListView 时访问主题状态。 */
+        if (auto* list{qobject_cast<fluent::collections::ListView*>(widget)})
+        {
+            if (widget == to)
+                list->setThemeOverrides(kFocusColors);
+            else
+                list->clearThemeOverrides();
+        }
+    }};
+    QObject::connect(qApp, &QApplication::focusChanged, &view, syncFocus);
+}
+
+QStringListModel& bind_track_lists(fluent::collections::ListView& first, const QString& name,
+                                   fluent::collections::ListView* second)
+{
+    class TrackModel final : public QStringListModel
+    {
+    public:
+        using QStringListModel::QStringListModel;
+
+        Qt::ItemFlags flags(const QModelIndex& index) const override
+        {
+            /* en: NoEditTriggers alone leaves the input method active on editable items,
+               which suppresses transport shortcuts reserved for non-editors.
+               zh_CN: 仅关闭编辑触发器仍会为可编辑项启用输入法，导致只在非编辑区生效的播放快捷键被禁用。 */
+            return QStringListModel::flags(index) & ~Qt::ItemIsEditable;
+        }
+    };
+
+    auto* model{new TrackModel{&first}};
+    bind_track_list(first, *model, name);
+    if (second)
+        bind_track_list(*second, *model, name);
+    return *model;
+}
+
+RecentPlayRows::RecentPlayRows(fluent::collections::ListView& view)
+    : view_{view}, model_{&bind_track_lists(view, text("Recent plays"))}
+{
+    /* en: Tab can leave a row unselected, or no current row at all after a route change.
+       Expose a reading position on focus, without selecting anything during the reload.
+       zh_CN: Tab 可能只定位当前行而未选中，切页回来后甚至没有当前行。
+       等列表获焦后再向辅助技术标明阅读位置，重新加载期间不选中任何行。 */
+    QObject::connect(qApp, &QApplication::focusChanged, &view, [&view](QWidget*, QWidget* focus) {
+        if (focus == &view && !view.selectionModel()->hasSelection() && view.model()->rowCount() > 0)
+            view.setSelectedIndex(std::max(0, view.currentIndex().row()));
+    });
+}
+
+void RecentPlayRows::update(std::span<const domain::LocalLibraryTrack> tracks)
+{
+    /* en: Remember the selected identity before updating titles. Identical titles can hide a
+       reorder, and removing a current row would otherwise select its neighbor.
+       zh_CN: 更新标题前记住所选曲目标识。同名曲目可能换序，删除当前行还可能误选相邻行。 */
+    const auto         current{view_.currentIndex()};
+    std::optional<int> restore;
+    /* en: Only a departed page has rows without track IDs. Restore their visibility while
+       the list is still hidden, before resizing it for the incoming snapshot.
+       zh_CN: 仅已离开的页面保留无曲目标识的行。趁列表仍隐藏时恢复各行可见性，再按新快照调整行数。 */
+    if (ids_.empty() && model_->rowCount() > 0)
+    {
+        view_.selectionModel()->clear();
+        for (int row{}; row < model_->rowCount(); ++row)
+            view_.setRowHidden(row, false);
+    }
+    else if (current.isValid() && view_.selectionModel()->isSelected(current))
+    {
+        const auto id{ids_.at(static_cast<std::size_t>(current.row()))};
+        const auto found{std::ranges::find(tracks, id, &domain::LocalLibraryTrack::track_)};
+        if (found != tracks.end())
+            restore = static_cast<int>(found - tracks.begin());
+        if (restore != current.row())
+            view_.selectionModel()->clear();
+    }
+
+    /* en: Keep existing model indexes valid for assistive technology. A full reset can leave
+       cached accessible children pointing to invalid indexes after repeated reorders.
+       zh_CN: 为辅助技术保留现有模型索引。反复换序时重置整个模型可能导致缓存的无障碍子项指向失效索引。 */
+    const int count{static_cast<int>(tracks.size())};
+    const int previous{model_->rowCount()};
+    if (count < previous)
+        model_->removeRows(count, previous - count);
+    else if (count > previous)
+        model_->insertRows(previous, count - previous);
+    ids_.clear();
+    ids_.reserve(tracks.size());
+    for (const auto& track : tracks)
+    {
+        const auto index{model_->index(static_cast<int>(ids_.size()), 0)};
+        const auto title{QString::fromStdString(track.title_)};
+        ids_.push_back(track.track_);
+        if (index.data().toString() != title)
+            model_->setData(index, title);
+    }
+    if (restore && view_.currentIndex().row() != *restore)
+        view_.setSelectedIndex(*restore);
+}
+
+void RecentPlayRows::leave_page()
+{
+    /* en: A stacked page remembers its last focused child even while hidden. Forget that
+       child so showing the list on a later receipt cannot take focus from another control.
+       zh_CN: 页面隐藏后仍记得上次聚焦的子控件。清除此记忆，避免回执重新显示列表时抢走其他控件的焦点。 */
+    view_.clearFocus();
+    view_.hide();
+    view_.selectionModel()->clear();
+    if (ids_.empty())
+        return;
+
+    /* en: Orca can query the previous focus after Qt has hidden its page. Removing rows
+       invalidates their accessible objects. Qt derives each item's visibility from its
+       own rectangle, so hiding only the parent leaves items marked as showing.
+       zh_CN: Qt 隐藏页面后，Orca 仍可能查询原焦点，删除行会让对应的无障碍对象失效。
+       Qt 根据每行自身的矩形判断可见性，仅隐藏父控件仍会将行标为可见。 */
+    ids_.clear();
+    for (int row{}; row < model_->rowCount(); ++row)
+    {
+        view_.setRowHidden(row, true);
+        model_->setData(model_->index(row, 0), QString{});
+    }
+}
+
 void set_tooltip(QWidget& target, const QString& message)
 {
     /* en: Avoid restarting hover feedback on every clock update. The SDK reuses the attachment
@@ -281,18 +449,10 @@ void refresh_control_fonts(QWidget& window, QWidget& stage)
         menu->onThemeUpdated();
 }
 
-QJsonObject desktop_tokens()
-{
-    QFile tokens{QStringLiteral(":/toneferry/design/tokens/toneferry-tokens.json")};
-    if (!tokens.open(QIODevice::ReadOnly))
-        return {};
-    return QJsonDocument::fromJson(tokens.readAll()).object();
-}
-
 QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVisible)
 {
-    static const auto tokens{desktop_tokens()};
-    const auto        theme{tokens.value(QStringLiteral("themes")).toObject().value(name).toObject()};
+    const auto& tokens{desktop_tokens()};
+    const auto  theme{tokens.value(QStringLiteral("themes")).toObject().value(name).toObject()};
     if (theme.isEmpty())
         return window.palette();
     const auto color{[&](const char* role) { return QColor{theme.value(QLatin1StringView{role}).toString()}; }};
@@ -407,8 +567,6 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVis
             "selection-background-color:%4; selection-color:%7; "
             "}"
             "QComboBox[toneferryFallback=\"true\"]:focus { border:1px solid %8; }"
-            "QListWidget#fullscreenQueueList::item:selected { background:%4; color:%7; }"
-            "QListWidget#fullscreenQueueList:focus { border-color:%8; }"
             "QComboBox[toneferryFallback=\"true\"]:disabled { "
             "color:%3; }")
             .arg(background.name(), foreground.name(), secondary.name(), accent.name(), surface.name(), border.name(),
@@ -417,6 +575,8 @@ QPalette apply_desktop_theme(QWidget& window, const QString& name, bool stageVis
         QStringLiteral(
             "QPushButton[toneferryRoute=\"true\"] { color:%1; }"
             "QPushButton[toneferryRoute=\"true\"]:checked { background:transparent; color:%4; }"
+            "QListView#homeRecentPlays, QListView#localRecentPlays { selection-background-color:%2; "
+            "selection-color:%4; }"
             "QFrame#routeSelectionFill { background:%2; border:0; border-radius:8px; }"
             "QFrame#routeSelectionIndicator { background:%3; border:0; border-radius:1px; }"
             "QWidget#localPlaybackWindow[accessibilityMode=\"true\"] QPushButton[toneferryRoute=\"true\"]:focus { "

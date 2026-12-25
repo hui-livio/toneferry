@@ -27,6 +27,7 @@ static gboolean match(AtspiAccessible *node, const char *expected, int row)
         /* en: Keep object paths to correlate stale references with the live page and its rows.
            zh_CN: 记录对象路径，以核对失效引用是否指向当前页面的列表或行。 */
         int visible = 0;
+        int selections = 0;
         gboolean matched = FALSE;
         for (int i = 0; i < total; ++i)
         {
@@ -35,20 +36,22 @@ static gboolean match(AtspiAccessible *node, const char *expected, int row)
                 return FALSE;
             AtspiStateSet *state = atspi_accessible_get_state_set(item);
             gboolean shown = state && atspi_state_set_contains(state, ATSPI_STATE_SHOWING);
+            gboolean selected = state && atspi_state_set_contains(state, ATSPI_STATE_SELECTED);
             g_clear_object(&state);
             visible += shown;
-            printf("index=%d showing=%d path=%s\n", i, shown, ATSPI_OBJECT(item)->path);
+            selections += selected;
+            printf("index=%d showing=%d selected=%d path=%s\n", i, shown, selected, ATSPI_OBJECT(item)->path);
             if (i == row)
             {
                 g_autofree char *title = atspi_accessible_get_name(item, NULL);
                 AtspiRole role = atspi_accessible_get_role(item, NULL);
-                matched = shown && role == ATSPI_ROLE_LIST_ITEM && g_strcmp0(title, expected) == 0;
+                matched = shown && selected && role == ATSPI_ROLE_LIST_ITEM && g_strcmp0(title, expected) == 0;
                 printf("row=%d role=%d title=%s\n", row, role, title ? title : "(null)");
             }
             g_object_unref(item);
         }
         printf("list=%s total=%d showing=%d\n", ATSPI_OBJECT(node)->path, total, visible);
-        return matched;
+        return matched && selections == 1;
     }
     if (row < 0 && g_strcmp0(name, "搜索本地音乐") == 0)
     {

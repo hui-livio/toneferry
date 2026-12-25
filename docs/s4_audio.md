@@ -241,3 +241,15 @@ ctest --test-dir "$b" --no-tests=error -R '^toneferry\.pipewire\.' --output-on-f
 在 WSL2 上，`/dev/snd` 仅有 `timer`，`pw-dump -N` 返回 0 个 Audio/Sink。当前 `PULSE_SERVER=unix:/mnt/wslg/PulseServer`，`--list` 输出 `default`。本轮未打开播放流。
 
 运行 `python3 tests/architecture/test_pipewire_route.py` 通过 3 项。空列表、缺少工具、超时和无效 JSON 均按端点显示占位，路径后缀相似的端点不匹配。真实节点优先。空列表下指定 `--device default` 被拒绝，缺少工具时固定路由保留错误。D-002 仍需在原生 Arch 上按上述步骤核验耳机身份、无外放和显式恢复，T11 继续等待。
+
+## WSLg 输出回归
+
+2026-12-23 在 WSLg 复现普通 Release 启动返回 Unsupported。音源已验签，Qt PulseAudio 输出受既有断连保护限制。WSLg 的 RDPSink 可用，同时 PipeWire 只有驱动节点。修复后 `host.start` 返回 Ok。普通桌面和整目录版均通过静音 FLAC 播放、进度、暂停、定位、切歌、停止及重启检查。测试未判断实体听感。
+
+在 WSLg 默认环境配置 `release` 并构建后执行以下命令。组件测试使用静音 PCM。桌面测试需要 ffmpeg、Bubblewrap 和 D-Bus，会在私有挂载中只断开测试程序自己的 WSLg 连接，要求播放由 Playing 变为 Stopped，退出成功。未改动系统音频服务。
+
+```sh
+ctest --preset release -R 'toneferry[.](wslg[.]output|desktop[.]wslg_audio|desktop[.]local_playback[.]startup_ux)$' --no-tests=error --output-on-failure
+```
+
+普通 Release 429 项启用测试通过，FIRST-01 和 LOCAL-01 在此预设禁用。官方 PipeWire 预设另跑 6 项通过，含上述两项。没有采用静音后端替代缺失的设备。

@@ -21,7 +21,7 @@ OBJECT = "/org/mpris/MediaPlayer2"
 PROPS = "org.freedesktop.DBus.Properties"
 
 
-def exercise(launcher, sample, root):
+def exercise(launcher, sample, root, observe=None):
     env = environment(root, True)
     first, second = root / "First song.flac", root / "Second.flac"
     for file in (first, second):
@@ -141,6 +141,38 @@ def exercise(launcher, sample, root):
             play("Next")
             wait_for(primary, lambda: current(second.name) == second_id, "next queue entry")
             expect("CanSeek", "boolean true")
+            # Optional installed-package soak. Keep the original session, queue and process.
+            duration = int(os.getenv("TONEFERRY_TEST_SOAK_SECONDS", "0"))
+            check(duration >= 0, "negative soak duration")
+            if duration:
+                if observe:
+                    observe("start", primary, 0)
+                started = time.monotonic()
+                switches = 0
+                while time.monotonic() - started < duration:
+                    play("Previous" if switches % 2 == 0 else "Next")
+                    switches += 1
+                    title, item = (first.name, first_id) if switches % 2 else (second.name, second_id)
+                    wait_for(primary, lambda: current(title) == item, "stable queue identity")
+                    expect("PlaybackStatus", 'string "Playing"')
+                    # Opening publishes Playing before the first clock. Exercise rapid
+                    # pause/resume only after this item has actually advanced.
+                    wait_for(primary, lambda: int(get("Position").split()[-1]) > 0, "new track progress")
+                    if switches % 4 == 0:
+                        play("Pause")
+                        expect("PlaybackStatus", 'string "Paused"')
+                        play("Play")
+                        expect("PlaybackStatus", 'string "Playing"')
+                    start = int(get("Position").split()[-1])
+                    time.sleep(1.35)
+                    check(int(get("Position").split()[-1]) > start, "stalled playback")
+                    check(current(title) == item and owner_pid(env) == primary.pid, "item or instance changed")
+                    if observe:
+                        observe("progress", primary, switches)
+                    else:
+                        print(f"soak elapsed={time.monotonic() - started:.3f} switches={switches}", flush=True)
+                if observe:
+                    observe("end", primary, switches)
             play("Stop")
             expect("PlaybackStatus", 'string "Stopped"')
             capture("stopped")
@@ -149,8 +181,9 @@ def exercise(launcher, sample, root):
             expect("CanSeek", "boolean true")
             play("OpenUri", "string:https://private.invalid/test.flac", success=False)
             play("OpenUri", "string:" + first.as_uri())
-            reopened = wait_for(primary, lambda: current(first.name), "repeated open")
-            check(reopened != first_id, "OpenUri must select a new queue entry")
+            # An odd number of switches leaves the first title visible until OpenUri completes.
+            wait_for(primary, lambda: current(first.name) not in (None, first_id),
+                     "OpenUri must select a new queue entry")
             call(ROOT + ".Quit")
             check(primary.wait(timeout=8) == 0, "Quit did not shut down cleanly")
             # B1 uses the same profile and installed launcher after a clean shutdown.

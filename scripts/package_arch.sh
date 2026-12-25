@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Build an unsigned internal archive. Package signing is a separate, explicit operation.
+# Build an unsigned local archive. Package signing is a separate, explicit operation.
 set -euo pipefail
-if [[ $# != 4 || ( $1 != --test && $1 != --candidate ) ]]; then
-    echo "Usage: $0 --test|--candidate BUILD PLAYBACK_LIBS.txt NEW_OUTPUT_DIRECTORY" >&2
+if [[ $# != 4 || ( $1 != --test && $1 != --candidate && $1 != --release ) ]]; then
+    echo "Usage: $0 --test|--candidate|--release BUILD PLAYBACK_LIBS.txt NEW_OUTPUT_DIRECTORY" >&2
     exit 2
 fi
 mode=$1
@@ -11,17 +11,30 @@ build=$(realpath -e "$1")
 playback=$(realpath -e "$2")
 out=$(realpath -m "$3")
 cd "$(dirname "$0")/.."
-if [[ $mode == --candidate ]]; then
+if [[ $mode != --test ]]; then
     grep -qx 'TONEFERRY_OFFICIAL_PROVIDER:BOOL=ON' "$build/CMakeCache.txt" || {
-        echo 'Candidate requires the official-release build' >&2
+        echo "$mode requires the official-release build" >&2
         exit 1
     }
-    name=toneferry-candidate
+    if [[ $mode == --release ]]; then
+        grep -qx 'CMAKE_BUILD_TYPE:STRING=Release' "$build/CMakeCache.txt"
+        name=toneferry
+    else
+        name=toneferry-candidate
+    fi
     signer=(--provider-pin "$(cat keys/official-plugin.pub)")
 else
     name=toneferry-test-only
     signer=(--test-provider)
 fi
+description="ToneFerry offline desktop rehearsal ($name) - DO NOT DISTRIBUTE"
+if [[ $mode == --release ]]; then
+    description='ToneFerry offline desktop music player'
+fi
+conflicts=()
+for other in toneferry toneferry-candidate toneferry-test-only; do
+    if [[ $name != "$other" ]]; then conflicts+=("$other"); fi
+done
 version=$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' "$build/CMakeCache.txt")
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid project version' >&2; exit 1; }
 [[ ! -e $out && ! -L $out ]] || { echo "Output already exists: $out" >&2; exit 1; }
@@ -41,6 +54,7 @@ audit "$work/stage" "$work/before.json"
 tar -cf "$work/recipe/desktop.tar" -C "$work/stage" usr
 digest=$(sha256sum "$work/recipe/desktop.tar")
 sed -e "s/@NAME@/$name/" -e "s/@VERSION@/$version/" -e "s/@SHA256@/${digest%% *}/" \
+    -e "s/@DESCRIPTION@/$description/" -e "s/@CONFLICTS@/${conflicts[*]}/" \
     packaging/arch/PKGBUILD.in > "$work/recipe/PKGBUILD"
 (
     cd "$work/recipe"
@@ -50,6 +64,7 @@ sed -e "s/@NAME@/$name/" -e "s/@VERSION@/$version/" -e "s/@SHA256@/${digest%% *}
 packages=("$work/recipe/$name"-*.pkg.tar.zst)
 [[ ${#packages[@]} == 1 && -f ${packages[0]} ]] || { echo 'Expected one package' >&2; exit 1; }
 pkg=${packages[0]}
+python3 -B scripts/check_arch_package.py "$name" "$pkg" --build "$build"
 bsdtar -xf "$pkg" -C "$work/unpacked"
 audit "$work/unpacked" "$work/install-inventory.json"
 cmp "$work/before.json" "$work/install-inventory.json"
@@ -66,4 +81,4 @@ cp "$work/package-info.txt" "$work/dependencies.txt" "$out/"
 cp "$work/install-inventory.json" "$work/recipe/PKGBUILD" "$out/"
 cp "$pkg" "$out/"
 (cd "$out" && sha256sum "${pkg##*/}" install-inventory.json > SHA256SUMS)
-echo "Unsigned $name - NOT FOR DISTRIBUTION. Evidence in $out"
+echo "Unsigned $name ($mode), local validation only. Evidence in $out"
