@@ -2488,6 +2488,40 @@ TEST_CASE("B3 official search dispatch requires a signed capability and an exact
         CHECK(status.error().messageKey_ == "plugin.runtime_provider_result_invalid");
         CHECK(calls == 1);
     }
+    SECTION("nested calls and shutdown leave the active search intact")
+    {
+        auto session{start(false)};
+        REQUIRE(session);
+        const auto outer{(*session)->search(context, [&](const auto&) -> domain::Result<void> {
+            const auto nested{(*session)->get_lyrics(context, loader)};
+            REQUIRE_FALSE(nested);
+            CHECK(nested.error().code_ == domain::ErrorCode::Busy);
+            const auto shutdown{(*session)->shutdown(operation())};
+            REQUIRE_FALSE(shutdown);
+            CHECK(shutdown.error().code_ == domain::ErrorCode::Busy);
+            return {};
+        })};
+        REQUIRE(outer);
+        CHECK(calls == 0);
+        REQUIRE((*session)->search(context, loader));
+        CHECK(calls == 1);
+        REQUIRE((*session)->shutdown(operation()));
+        CHECK_FALSE((*session)->channel_open());
+    }
+    SECTION("a throwing loader closes the channel before the exception escapes")
+    {
+        auto session{start(false)};
+        REQUIRE(session);
+        const auto fail{[](const auto&) -> domain::Result<void> { throw std::runtime_error{"loader failed"}; }};
+        REQUIRE_THROWS_AS((*session)->search(context, fail), std::runtime_error);
+        CHECK_FALSE((*session)->channel_open());
+        const auto retry{(*session)->search(context, loader)};
+        REQUIRE_FALSE(retry);
+        CHECK(retry.error().code_ == domain::ErrorCode::InvalidState);
+        CHECK(calls == 0);
+        REQUIRE((*session)->shutdown(operation()));
+        REQUIRE((*session)->shutdown(operation()));
+    }
     SECTION("only a completed authorized page is publishable")
     {
         auto session{start(false)};
