@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.dont_write_bytecode = True
 import check_release_assets as audit
+from check_ffmpeg_relink import check_export_paths
 
 
 class AssetTest(unittest.TestCase):
@@ -22,6 +23,25 @@ class AssetTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.temp = Path(temp.name)
+
+    def test_relink_kit_rejects_local_paths_in_binary_members(self):
+        kit = self.temp / "kit"
+        build = self.temp / "build"
+        inputs = kit / "inputs"
+        inputs.mkdir(parents=True)
+        for name in ("avformat", "avcodec", "avutil", "swresample"):
+            library = inputs / f"lib{name}.a"
+            with self.subTest(name=name):
+                library.write_bytes(b"!<arch>\n\0--prefix=/srv/private/codec --disable-network\0")
+                with self.assertRaisesRegex(ValueError, "Unexpected FFmpeg build prefix"):
+                    check_export_paths(kit, build)
+                library.write_bytes(b"!<arch>\n\0--prefix=/usr --disable-network\0")
+        check_export_paths(kit, build)
+        for root in (b"/home/other", os.fsencode(build), os.fsencode(ROOT)):
+            with self.subTest(root=root):
+                (inputs / "desktop.o").write_bytes(b"\x7fELF\0" + root + b"/file.cpp\0")
+                with self.assertRaisesRegex(ValueError, "Local path in relink material: inputs/desktop.o"):
+                    check_export_paths(kit, build)
 
     def test_install_inventory_binds_binaries_links_and_signer(self):
         binary = self.temp / "usr/bin"

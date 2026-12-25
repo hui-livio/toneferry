@@ -99,6 +99,23 @@ def verify(build, stage, source):
             "source_verified": bool(source)}
 
 
+def check_export_paths(kit, build):
+    """Reject local paths in the copied bytes, including unused members of static libraries."""
+    roots = (Path.home(), Path(__file__).resolve().parents[1], build)
+    markers = [os.fsencode(root) + b"/" for root in roots if root != Path("/")]
+    markers.extend((b"/home/", b"/root/", b"/Users/"))
+    for path in kit.rglob("*"):
+        if not path.is_file():
+            continue
+        data = path.read_bytes()
+        if any(marker in data for marker in markers):
+            raise ValueError(f"Local path in relink material: {path.relative_to(kit)}")
+        if path.parent == kit / "inputs" and path.name in {f"lib{name}.a" for name in CODECS}:
+            # A different build host can have an unrelated home and checkout location.
+            if data.count(b"--prefix=") != 1 or b"--prefix=/usr " not in data:
+                raise ValueError(f"Unexpected FFmpeg build prefix: {path.name}")
+
+
 def export_kit(build, stage, source, destination, result):
     """Export only the verified link inputs and notices. Never copy the build tree or local environment."""
     if destination.exists() or destination.is_symlink():
@@ -153,6 +170,7 @@ def export_kit(build, stage, source, destination, result):
         manifest = {"command": command, "codecs": codecs, "files": files, "build_sha256": result["build_sha256"],
                     "installed_sha256": result["installed_sha256"]}
         (kit / "relink.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+        check_export_paths(kit, build)
         subprocess.run([sys.executable, "-I", "-B", kit / "relink_desktop.py"], cwd=tmp,
                        check=True, stdout=subprocess.DEVNULL, timeout=160)
         kit.rename(destination)
