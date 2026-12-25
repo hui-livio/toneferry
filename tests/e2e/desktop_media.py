@@ -21,7 +21,7 @@ OBJECT = "/org/mpris/MediaPlayer2"
 PROPS = "org.freedesktop.DBus.Properties"
 
 
-def exercise(launcher, sample, root):
+def exercise(launcher, sample, root, observe=None):
     env = environment(root, True)
     first, second = root / "First song.flac", root / "Second.flac"
     for file in (first, second):
@@ -145,6 +145,8 @@ def exercise(launcher, sample, root):
             duration = int(os.getenv("TONEFERRY_TEST_SOAK_SECONDS", "0"))
             check(duration >= 0, "negative soak duration")
             if duration:
+                if observe:
+                    observe("start", primary, 0)
                 started = time.monotonic()
                 switches = 0
                 while time.monotonic() - started < duration:
@@ -165,7 +167,12 @@ def exercise(launcher, sample, root):
                     time.sleep(1.35)
                     check(int(get("Position").split()[-1]) > start, "stalled playback")
                     check(current(title) == item and owner_pid(env) == primary.pid, "item or instance changed")
-                    print(f"soak elapsed={time.monotonic() - started:.3f} switches={switches}", flush=True)
+                    if observe:
+                        observe("progress", primary, switches)
+                    else:
+                        print(f"soak elapsed={time.monotonic() - started:.3f} switches={switches}", flush=True)
+                if observe:
+                    observe("end", primary, switches)
             play("Stop")
             expect("PlaybackStatus", 'string "Stopped"')
             capture("stopped")

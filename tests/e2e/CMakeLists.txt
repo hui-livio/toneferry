@@ -58,6 +58,8 @@ if(TARGET toneferry_desktop_local_playback_tests)
             ${official_archive})
     endif()
     if(Python3_Interpreter_FOUND AND TARGET toneferry_arch_instance_bus)
+        add_test(NAME toneferry.desktop.arch_stability COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/test_arch_stability.py")
         add_test(NAME toneferry.desktop.first_pcm_probe COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/test_arch_first_pcm.py")
         set(open_test "${CMAKE_CURRENT_SOURCE_DIR}/desktop_open.py" "${PROJECT_SOURCE_DIR}/assets/audio/sample.flac")
