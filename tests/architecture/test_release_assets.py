@@ -111,9 +111,23 @@ class AssetTest(unittest.TestCase):
         tree = ET.ElementTree(ET.Element("RCC"))
         group = ET.SubElement(tree.getroot(), "qresource", prefix="/toneferry")
         for alias, name in audit.EMBEDDED.items():
+            if alias == "sample.flac":
+                continue
             ET.SubElement(group, "file", alias=alias).text = str(ROOT / name)
         tree.write(qrc)
         audit.check_qrc(ROOT, self.temp)
+        legacy = folder / "toneferry_desktop_sample.qrc"
+        legacy_tree = ET.ElementTree(ET.Element("RCC"))
+        legacy_group = ET.SubElement(legacy_tree.getroot(), "qresource", prefix="/toneferry")
+        entry = ET.SubElement(legacy_group, "file", alias="sample.flac")
+        entry.text = str(ROOT / "assets/audio/sample.flac")
+        legacy_tree.write(legacy)
+        audit.check_qrc(ROOT, self.temp)
+        entry.text = str(ROOT / "LICENSE")
+        legacy_tree.write(legacy)
+        with self.assertRaisesRegex(ValueError, "Qt input mismatch: sample.flac"):
+            audit.check_qrc(ROOT, self.temp)
+        legacy.unlink()
         ET.SubElement(group, "file", alias="local-provider.zip").text = "fixture.zip"
         tree.write(qrc)
         with self.assertRaisesRegex(ValueError, "Unexpected desktop resource"):
