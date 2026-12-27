@@ -13,11 +13,18 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 tar -xf "$archive" -C "$work"
 cd "$work/ffmpeg-9.1"
-./configure --prefix="$prefix" --disable-autodetect --disable-network --disable-everything \
+# FFmpeg embeds configure arguments in each static archive's version.o.
+# Stage under a fixed prefix, then let pkg-config locate the actual installation.
+./configure --prefix=/usr --disable-autodetect --disable-network --disable-everything \
     --disable-programs --disable-doc --disable-avdevice --disable-avfilter --disable-swscale \
     --disable-debug --enable-pic --enable-decoder=flac --enable-demuxer=flac --enable-parser=flac
 make -j"${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
-make install
+make install DESTDIR="$work/stage"
+mkdir -p "$(dirname "$prefix")"
+mv -T "$work/stage/usr" "$prefix"
+sed -i -e 's|^prefix=.*|prefix=${pcfiledir}/../..|' \
+    -e 's|^libdir=.*|libdir=${prefix}/lib|' \
+    -e 's|^includedir=.*|includedir=${prefix}/include|' "$prefix"/lib/pkgconfig/*.pc
 
 # Preserve the exact upstream notices and a path-free inventory for the staged desktop.
 grep -qx '#define CONFIG_NETWORK 0' config.h

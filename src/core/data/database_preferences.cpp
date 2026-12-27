@@ -212,12 +212,13 @@ Result<void> DatabaseService::set_lyrics_offset(domain::TrackId track, std::int3
     });
 }
 
-Result<domain::LocalLibrarySnapshot> DatabaseService::load_local_library() const
+Result<domain::LocalLibrarySnapshot> DatabaseService::load_local_library(RecentPlayView view) const
 {
-    return transact(impl_->db_, TransactionMode::Read, read_local_library);
+    return transact(impl_->db_, TransactionMode::Read, [view](sqlite3* db) { return read_local_library(db, view); });
 }
 
-Result<domain::LocalLibrarySnapshot> DatabaseService::set_local_favorite(domain::TrackId track, bool favorite)
+Result<domain::LocalLibrarySnapshot> DatabaseService::set_local_favorite(domain::TrackId track, bool favorite,
+                                                                         RecentPlayView view)
 {
     return transact(impl_->db_, TransactionMode::Write, [&](sqlite3* db) -> Result<domain::LocalLibrarySnapshot> {
         const auto id{track.value().to_string()};
@@ -229,12 +230,12 @@ Result<domain::LocalLibrarySnapshot> DatabaseService::set_local_favorite(domain:
                                            "DELETE FROM favorites WHERE track_id=?1", id)};
         if (!written)
             return std::unexpected{std::move(written.error())};
-        return read_local_library(db);
+        return read_local_library(db, view);
     });
 }
 
-Result<domain::LocalLibrarySnapshot> DatabaseService::set_play_history_enabled(bool         enabled,
-                                                                               std::int64_t expectedRevision)
+Result<domain::LocalLibrarySnapshot>
+DatabaseService::set_play_history_enabled(bool enabled, std::int64_t expectedRevision, RecentPlayView view)
 {
     return transact(impl_->db_, TransactionMode::Write, [&](sqlite3* db) -> Result<domain::LocalLibrarySnapshot> {
         const auto settings{read_play_history_setting(db)};
@@ -255,7 +256,7 @@ Result<domain::LocalLibrarySnapshot> DatabaseService::set_play_history_enabled(b
             if (!written)
                 return std::unexpected{std::move(written.error())};
         }
-        return read_local_library(db);
+        return read_local_library(db, view);
     });
 }
 
@@ -264,7 +265,7 @@ Result<domain::LocalLibrarySnapshot> DatabaseService::clear_play_history()
     return transact(impl_->db_, TransactionMode::Write, [](sqlite3* db) -> Result<domain::LocalLibrarySnapshot> {
         if (auto cleared{execute(db, "DELETE FROM play_history", "library.clear")}; !cleared)
             return std::unexpected{std::move(cleared.error())};
-        return read_local_library(db);
+        return read_local_library(db, RecentPlayView::Events);
     });
 }
 

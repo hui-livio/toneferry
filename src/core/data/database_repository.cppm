@@ -389,7 +389,7 @@ Result<std::pair<bool, std::int64_t>> read_play_history_setting(sqlite3* db)
     return std::pair{enabled, revision};
 }
 
-Result<domain::LocalLibrarySnapshot> read_local_library(sqlite3* db)
+Result<domain::LocalLibrarySnapshot> read_local_library(sqlite3* db, RecentPlayView view)
 {
     const auto settings{read_play_history_setting(db)};
     if (!settings)
@@ -400,7 +400,7 @@ Result<domain::LocalLibrarySnapshot> read_local_library(sqlite3* db)
                                           .recentPlays_       = {}};
     for (auto* entries : {&snapshot.favorites_, &snapshot.recentPlays_})
     {
-        auto rows{read_local_library_rows(db, entries == &snapshot.favorites_)};
+        auto rows{entries == &snapshot.favorites_ ? read_favorites(db) : read_recent_plays(db, view)};
         if (!rows)
             return sqlite_failure(rows.error(), "library.read");
         entries->reserve(rows->size());

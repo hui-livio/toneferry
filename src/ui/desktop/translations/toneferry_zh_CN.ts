@@ -153,8 +153,8 @@
         <translation>听你喜欢的音乐</translation>
     </message>
     <message>
-        <source>Open a FLAC file or try the bundled sample. No internet required.</source>
-        <translation>打开 FLAC 文件或试听内置样例，无需联网。</translation>
+        <source>Open a FLAC file. No internet required.</source>
+        <translation>打开 FLAC 文件，无需联网。</translation>
     </message>
     <message>
         <source>Play sample</source>

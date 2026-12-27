@@ -16,13 +16,18 @@ TEST_PIN = "197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61"
 PROVIDER = "toneferry.local-file"
 
 
-def stage(build, prefix):
+def stage_binaries(build, prefix):
     # Use copied artifacts, never write the build's install manifest or update the real profile.
     binary = prefix / "bin"
     binary.mkdir(parents=True)
     for name in ("toneferry_desktop", "toneferry_quickjs_startup_worker", "toneferry-db"):
         shutil.copy2(build / name, binary / name)
     (binary / "toneferry").symlink_to("toneferry_desktop")
+    return binary
+
+
+def stage(build, prefix):
+    binary = stage_binaries(build, prefix)
     shutil.copytree(build / "src/ui/desktop/provider-stage/Release",
                     prefix / "share/toneferry/plugins/local-file", symlinks=True)
     return binary

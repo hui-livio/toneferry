@@ -7,6 +7,7 @@ module;
 module ToneFerry.Core.Data:LocalLibraryRows;
 
 import std;
+import :Api;
 
 namespace tone_ferry::core::data
 {
@@ -80,14 +81,32 @@ struct LibraryQuery
 };
 } /* namespace */
 
-std::expected<std::vector<LibraryRow>, int> read_local_library_rows(sqlite3* db, bool favorites)
+std::expected<std::vector<LibraryRow>, int> read_favorites(sqlite3* db)
 {
     ormpp::dbng<LibraryQuery> reader{db};
-    return reader.query_s<LibraryRow>(
-        favorites ? "SELECT t.track_id,t.title FROM favorites f JOIN tracks t USING(track_id) "
-                    "ORDER BY f.created_at DESC,f.rowid DESC"
-                  : "SELECT t.track_id,t.title FROM play_history h JOIN tracks t USING(track_id) "
-                    "ORDER BY h.started_at DESC,h.rowid DESC LIMIT 50");
+    return reader.query_s<LibraryRow>("SELECT t.track_id,t.title FROM favorites f JOIN tracks t USING(track_id) "
+                                      "ORDER BY f.created_at DESC,f.rowid DESC");
+}
+
+std::expected<std::vector<LibraryRow>, int> read_recent_plays(sqlite3* db, RecentPlayView view)
+{
+    ormpp::dbng<LibraryQuery> reader{db};
+    if (view == RecentPlayView::Events)
+        return reader.query_s<LibraryRow>("SELECT t.track_id,t.title FROM play_history h JOIN tracks t USING(track_id) "
+                                          "ORDER BY h.started_at DESC,h.rowid DESC LIMIT 50");
+
+    /* en: Eliminate older events before limiting the page. Separate index lookups for later timestamps
+       and equal-time ties match the retention order without scanning every play of a repeated track.
+       zh_CN: 先排除旧事件再限制条数。按更晚时间和同一时间下更大行号分别查索引，
+       与历史保留顺序一致，避免为每条候选遍历同一曲目的所有播放。 */
+    return reader.query_s<LibraryRow>(R"sql(
+        SELECT t.track_id,t.title FROM play_history h JOIN tracks t USING(track_id)
+        WHERE NOT EXISTS (SELECT 1 FROM play_history p
+                          WHERE p.track_id=h.track_id AND p.started_at>h.started_at)
+          AND NOT EXISTS (SELECT 1 FROM play_history p
+                          WHERE p.track_id=h.track_id AND p.started_at=h.started_at AND p.rowid>h.rowid)
+        ORDER BY h.started_at DESC,h.rowid DESC LIMIT 50
+    )sql");
 }
 
 std::expected<std::vector<LocalSearchRow>, int> read_local_search_rows(sqlite3* db, const std::string& owner,

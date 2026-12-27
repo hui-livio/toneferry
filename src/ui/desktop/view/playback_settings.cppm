@@ -19,11 +19,9 @@ struct SettingsHost
     platform::arch::LocalPlaybackSession&                    session_;
     QWidget&                                                 window_;
     QPushButton&                                             open_;
-    QPushButton&                                             toggle_;
+    QAction&                                                 toggle_;
     QPushButton&                                             openDevices_;
     QPushButton&                                             skin_;
-    QComboBox&                                               fontScale_;
-    QLabel&                                                  fontScaleStatus_;
     QLabel&                                                  status_;
     QPushButton&                                             reduceStageMotion_;
     std::array<QAction*, 4>&                                 themeActions_;

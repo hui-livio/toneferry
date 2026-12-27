@@ -1376,6 +1376,62 @@ TEST_CASE("DB-04 persisted local grants recheck the selected file and retain rev
     CHECK(fresh->asset_ != *id);
 }
 
+TEST_CASE("DB-12 recent tracks use the latest event per ID before the fifty-row limit", "[database][local-library]")
+{
+    const DatabaseDirectory directory;
+    const auto              opened{data::DatabaseService::open(directory.data_directory())};
+    REQUIRE(opened);
+    auto& db{**opened};
+    Probe sql{directory.database_path()};
+    /* en: Tracks 1 and 52 share a title and a timestamp. Replaying 52 breaks the tie, while a late
+       insert with an older timestamp must not promote track 2.
+       zh_CN: 曲目 1 和 52 同名且最后播放时间相同。再次播放 52 决定并列顺序，
+       而最后写入的较早事件不能把曲目 2 提到前面。 */
+    sql.execute(R"sql(
+        WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<52)
+        INSERT INTO tracks(track_id,title,version_json,created_at,updated_at)
+        SELECT printf('00000000-0000-4000-8000-%012d',n),
+               CASE WHEN n IN (1,52) THEN 'Same' ELSE 'Track '||n END,'{}',n,n FROM seq;
+        INSERT INTO play_history(history_id,track_id,started_at,listened_ms,completion,result)
+        SELECT 'event-'||created_at,track_id,created_at,0,0,'started' FROM tracks ORDER BY created_at;
+        INSERT INTO play_history(history_id,track_id,started_at,listened_ms,completion,result) VALUES
+          ('repeat-1','00000000-0000-4000-8000-000000000001',52,0,0,'started'),
+          ('repeat-52','00000000-0000-4000-8000-000000000052',52,0,0,'started'),
+          ('older-2','00000000-0000-4000-8000-000000000002',0,0,0,'started');
+    )sql");
+    const auto events{db.load_local_library()};
+    REQUIRE(events);
+    REQUIRE(events->recentPlays_.size() == 50);
+    CHECK(events->recentPlays_[0].track_ == events->recentPlays_[2].track_);
+    CHECK(events->recentPlays_[0].track_ != events->recentPlays_[1].track_);
+
+    constexpr auto kTracks{data::RecentPlayView::DistinctTracks};
+    const auto     checkTracks{[](const auto& result) {
+        REQUIRE(result);
+        const auto& tracks{result->recentPlays_};
+        REQUIRE(tracks.size() == 50);
+        CHECK(tracks.front().track_.value().to_string() == "00000000-0000-4000-8000-000000000052");
+        CHECK(tracks[1].track_.value().to_string() == "00000000-0000-4000-8000-000000000001");
+        CHECK(tracks.front().title_ == tracks[1].title_);
+        for (std::size_t i{2}; i < tracks.size(); ++i)
+            CHECK(tracks[i].title_ == "Track " + std::to_string(53 - i));
+    }};
+    const auto     tracks{db.load_local_library(kTracks)};
+    checkTracks(tracks);
+    const auto favorite{db.set_local_favorite(tracks->recentPlays_.front().track_, true, kTracks)};
+    checkTracks(favorite);
+    REQUIRE(favorite->favorites_.size() == 1);
+    const auto disabled{db.set_play_history_enabled(false, favorite->settingsRevision_, kTracks)};
+    checkTracks(disabled);
+    CHECK_FALSE(disabled->recordPlayHistory_);
+    CHECK(sql.scalar("SELECT count(*) FROM play_history") == "55");
+    const auto cleared{db.clear_play_history()};
+    REQUIRE(cleared);
+    CHECK(cleared->recentPlays_.empty());
+    CHECK(cleared->favorites_.size() == 1);
+    CHECK(sql.scalar("SELECT count(*) FROM play_history") == "0");
+}
+
 TEST_CASE("DB-12 local playback history respects privacy and clears independently", "[database][local-library]")
 {
     const DatabaseDirectory directory;
@@ -1475,6 +1531,10 @@ TEST_CASE("DB-12 local playback history respects privacy and clears independentl
         const auto latest{(*reopened)->load_local_library()};
         REQUIRE(latest);
         CHECK(latest->recentPlays_.size() == 50);
+        const auto tracks{(*reopened)->load_local_library(data::RecentPlayView::DistinctTracks)};
+        REQUIRE(tracks);
+        REQUIRE(tracks->recentPlays_.size() == 1);
+        CHECK(tracks->recentPlays_.front().track_ == item.track_);
     }
 }
 

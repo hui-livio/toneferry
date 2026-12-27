@@ -1,14 +1,12 @@
 module;
 
 #include <QApplication>
-#include <QComboBox>
 #include <QEvent>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
 #include <QScrollArea>
-#include <QStringListModel>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <FluentQt/components/basicinput/Button.h>
@@ -76,12 +74,11 @@ public:
         }
         auto* heroActions{new QHBoxLayout{}};
         heroActions->addWidget(&homeAction_);
-        heroActions->addWidget(&playSample_);
         heroActions->addWidget(&open_);
         heroActions->addStretch(1);
         intro->addLayout(heroActions);
         accent_button(homeAction_);
-        accent_button(playSample_);
+        accent_button(open_);
 
         heroArtwork_ = new QLabel{hero};
         heroArtwork_->setPixmap(
@@ -96,13 +93,7 @@ public:
         homeAction_.hide();
         connect(&homeAction_, &QPushButton::clicked, this, [this] { activate_(homeMode_); });
         homeRecentLabel_.setProperty("toneferryHeadingScale", 1.3);
-        homeRecent_.setModel(&homeRows_);
-        homeRecent_.setEditTriggers(QAbstractItemView::NoEditTriggers);
-        /* en: Recent plays are read-only. Keep Fluent hover and press feedback without a persistent selection.
-           zh_CN: 最近播放只供浏览。保留 Fluent 悬停与按压反馈，不留下持久选中状态。 */
-        homeRecent_.setSelectionMode(fluent::collections::SelectionMode::None);
         homeRecent_.setObjectName(QStringLiteral("homeRecentPlays"));
-        homeRecent_.setAccessibleName(text("Recent plays"));
         homeRecent_.setMaximumHeight(160);
         auto* recentHeader{new QHBoxLayout{}};
         recentHeader->addWidget(&homeRecentLabel_, 1);
@@ -116,44 +107,12 @@ public:
         homeRecentLabel_.hide();
         viewQueue_.hide();
         homeRecent_.hide();
-        home->addWidget(section_title(text("Sources"), homeContent));
-        auto* sourceCard{card(homeContent)};
-        auto* sourceRow{new QHBoxLayout{sourceCard}};
-        sourceRow->setContentsMargins(16, 12, 16, 12);
-        auto* sourceCopy{new QVBoxLayout{}};
-        auto* sourceTitle{
-            new fluent::textfields::Label{text("Local files"), sourceCard}
-        };
-        sourceTitle->setFluentTypography(Typography::FontRole::BodyStrong);
-        sourceTitle->setTextColorRole(fluent::textfields::Label::TextColorRole::Primary);
-        sourceCopy->addWidget(sourceTitle);
+        auto* footer{new QHBoxLayout{}};
         sourceState_.setProperty("toneferryMuted", true);
         sourceState_.setWordWrap(true);
-        sourceCopy->addWidget(&sourceState_);
-        sourceRow->addLayout(sourceCopy, 1);
-        sourceRow->addWidget(&toggle_);
-        home->addWidget(sourceCard);
-        toggle_.setObjectName(QStringLiteral("toggleLocalProvider"));
-        toggle_.setEnabled(false);
-        fontScaleLabel_.setBuddy(&fontScale_);
-        fontScale_.setObjectName(QStringLiteral("fontScale"));
-        fontScale_.setAccessibleName(text("Font size"));
-        fontScale_.setFocusPolicy(Qt::StrongFocus);
-        for (int percent{100}; percent <= 200; percent += 25)
-        {
-            fontScale_.addItem(text("%1%").arg(percent), percent);
-        }
-        auto* appearance{new QHBoxLayout{}};
-        appearance->addWidget(&fontScaleLabel_);
-        appearance->addWidget(&fontScale_);
-        appearance->addStretch(1);
-        appearance->addWidget(&libraryButton_);
-        home->addLayout(appearance);
-        home->addWidget(&fontScaleStatus_);
-        fontScaleStatus_.setObjectName(QStringLiteral("fontScaleStatus"));
-        fontScaleStatus_.setWordWrap(true);
-        fontScaleStatus_.setFocusPolicy(Qt::ClickFocus);
-        fontScaleStatus_.hide();
+        footer->addWidget(&sourceState_, 1);
+        footer->addWidget(&libraryButton_);
+        home->addLayout(footer);
         home->addStretch();
         scroll_ = scroll;
         scroll->viewport()->installEventFilter(this);
@@ -161,18 +120,19 @@ public:
 
     void show_recent(const HomeViewModel& model) override
     {
-        QStringList titles;
-        for (const auto& row : model.recent_)
-            titles.append(QString::fromStdString(row.title_));
-        homeRows_.setStringList(titles);
-        homeRecentLabel_.setVisible(!titles.isEmpty());
-        viewQueue_.setVisible(!titles.isEmpty());
-        homeRecent_.setVisible(!titles.isEmpty());
+        const bool visible{!model.recent_.empty()};
+        if (!visible && page_.isHidden())
+            homeRows_.leave_page();
+        else
+            homeRows_.update(model.recent_);
+        homeRecentLabel_.setVisible(visible);
+        viewQueue_.setVisible(visible);
+        homeRecent_.setVisible(visible);
     }
 
     void set_source(const QString& summary) override
     {
-        sourceState_.setText(summary);
+        sourceState_.setText(text("Local files") + QStringLiteral(" · ") + summary);
     }
 
     void render(HomeAction mode, const QString& title, std::uint32_t positionMs, bool pending) override
@@ -199,24 +159,20 @@ public:
                 ? text("The signed local source is unavailable. Check the installed provider package.")
             : mode == HomeAction::ViewDevices     ? text("Could not open the default output")
             : mode == HomeAction::ViewDiagnostics ? text("Check the local startup status in Diagnostics.")
-            : mode == HomeAction::EnableSource
-                ? text("Enable the local source to play files you choose.")
-                : text("Open a FLAC file or try the bundled sample. No internet required."));
+            : mode == HomeAction::EnableSource    ? text("Enable the local source to play files you choose.")
+                                                  : text("Open a FLAC file. No internet required."));
 
         homeAction_.setEnabled(!pending);
-        /* en: Keep one accent when a queue or source action takes precedence.
-           Restyle the existing sample button to preserve keyboard focus and tab order.
-           zh_CN: 队列或音源操作优先时只保留一个强调按钮。沿用样例按钮以保留键盘焦点和 Tab 顺序。 */
-        const bool samplePrimary{mode == HomeAction::OpenFile};
+        const bool openPrimary{mode == HomeAction::OpenFile};
         if (mode != homeMode_)
             homeAction_.setIconGlyph(startupError                        ? Typography::Icons::Settings
                                      : mode == HomeAction::ContinueSaved ? Typography::Icons::Play
                                      : mode == HomeAction::OpenQueue     ? Typography::Icons::List
                                                                          : QString{});
-        if (samplePrimary != (homeMode_ == HomeAction::OpenFile))
-            accent_button(playSample_, samplePrimary);
+        if (openPrimary != (homeMode_ == HomeAction::OpenFile))
+            accent_button(open_, openPrimary);
         homeMode_ = mode;
-        homeAction_.setVisible(!samplePrimary);
+        homeAction_.setVisible(!openPrimary);
         switch (mode)
         {
         case HomeAction::ViewSources:
@@ -238,7 +194,7 @@ public:
             homeAction_.setText(text("Enable local source"));
             break;
         case HomeAction::RetryDisable:
-            homeAction_.setText(text("Retry disable"));
+            homeAction_.setText(text("View source settings"));
             break;
         case HomeAction::RepairSource:
             homeAction_.setText(text("Repair local source"));
@@ -290,8 +246,8 @@ private:
     QLabel                        sourceState_{&page_};
     QLabel                        homeRecentLabel_{text("Recent plays"), &page_};
     fluent::basicinput::Button    viewQueue_{text("View queue"), &page_};
-    QStringListModel              homeRows_;
     fluent::collections::ListView homeRecent_{&page_};
+    RecentPlayRows                homeRows_{homeRecent_};
 };
 } /* namespace */
 

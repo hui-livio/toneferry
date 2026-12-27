@@ -15,14 +15,16 @@ def digest(path):
 
 
 def prepare(build, inputs):
+    target = str((build / "toneferry_desktop").resolve(strict=True).relative_to(build.resolve()))
     commands = subprocess.check_output(
-        ["ninja", "-C", build, "-t", "commands", "toneferry_desktop"], text=True)
+        ["ninja", "-C", build, "-t", "commands", target], text=True)
     words = shlex.split(commands.splitlines()[-1])
     if words[:2] != [":", "&&"] or words[-2:] != ["&&", ":"]:
         raise ValueError("Expected a single CMake Ninja link without post-build steps")
     args = words[2:-2]
-    if Path(args[0]).name != "clang++" or args[args.index("-o") + 1] != "toneferry_desktop":
+    if Path(args[0]).name != "clang++" or args[args.index("-o") + 1] != target:
         raise ValueError("Expected the Clang desktop link")
+    args[args.index("-o") + 1] = "toneferry_desktop"
     # Preserve archive order and repeated references. Equal basenames need distinct paths.
     copies = {}
     for i, arg in enumerate(args):

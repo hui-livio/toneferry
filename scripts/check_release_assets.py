@@ -16,8 +16,8 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = "assets/release_assets.json"
 APP_ID = "io.github.hui_livio.ToneFerry"
+SAMPLE = "assets/audio/sample.flac"
 EMBEDDED = {
-    "sample.flac": "assets/audio/sample.flac",
     "assets/branding/toneferry-icon-preview.png": "assets/branding/toneferry-icon-preview.png",
     "design/tokens/toneferry-tokens.json": "design/tokens/toneferry-tokens.json",
 }
@@ -39,7 +39,7 @@ NOTICES = (
 
 def check_sources(root):
     """Only the reviewed first-party inventory inherits the project's license."""
-    expected = {"LICENSE", "tools/make_sample.py", "plugins/local_file/index.js",
+    expected = {"LICENSE", SAMPLE, "tools/make_sample.py", "plugins/local_file/index.js",
                 *EMBEDDED.values(), *ICONS.values()}
     for item in json.loads((root / MANIFEST).read_text(encoding="utf-8")):
         name = item["path"]
@@ -58,7 +58,9 @@ def check_sources(root):
 
 def check_qrc(root, build):
     """Review actual Qt input aliases; an Alpha embedded ZIP cannot satisfy independent delivery."""
-    remaining = EMBEDDED.copy()
+    # Older build trees can retain the sample QRC after the launcher stopped linking it.
+    # Validate its bytes if present, but never use its presence as proof of installation.
+    remaining = {**EMBEDDED, "sample.flac": SAMPLE}
     for qrc in sorted((build / "src/ui/desktop/.qt/rcc").glob("*.qrc")):
         for group in ET.parse(qrc).findall("qresource"):
             for entry in group.findall("file"):
@@ -70,6 +72,7 @@ def check_qrc(root, build):
                     source = qrc.parent / source
                 if source.read_bytes() != (root / remaining.pop(alias)).read_bytes():
                     raise ValueError(f"Qt input mismatch: {alias}")
+    remaining.pop("sample.flac", None)
     if remaining:
         raise ValueError(f"Missing desktop resources: {sorted(remaining)}")
 

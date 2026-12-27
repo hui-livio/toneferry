@@ -1570,6 +1570,7 @@ TEST_CASE("signed storage reads are scoped to the current media call", "[plugin]
     const fixture::FixtureKey key{1};
     bool                      grant{true};
     bool                      hostEnabled{true};
+    runtime::StorageWriter    writer;
     SECTION("signed read and missing key")
     {
     }
@@ -1580,6 +1581,14 @@ TEST_CASE("signed storage reads are scoped to the current media call", "[plugin]
     SECTION("no reader cannot expose storage")
     {
         hostEnabled = false;
+    }
+    SECTION("a writer alone cannot expose storage")
+    {
+        hostEnabled = false;
+        writer      = [](const auto&, auto, const auto&) -> domain::Result<void> {
+            FAIL("storage dispatched without a reader");
+            return {};
+        };
     }
     std::string manifest{fixture::kManifest};
     if (grant)
@@ -1634,13 +1643,94 @@ TEST_CASE("signed storage reads are scoped to the current media call", "[plugin]
          ))
     };
     auto session{runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive, key.publicKey_,
-                                                      operation(), {}, std::move(storage))};
+                                                      operation(), {}, std::move(storage), std::move(writer))};
     REQUIRE(session);
     SessionMediaHost host;
     const auto       asset{host.authorize({.path_ = "test.flac", .displayName_ = "Local.flac"}, ctx)};
     REQUIRE(asset);
     REQUIRE((*session)->import_local(host, asset->assetRef_, ctx));
     CHECK(calls == (grant && hostEnabled ? 3 : 0));
+    REQUIRE((*session)->shutdown(operation()));
+}
+
+TEST_CASE("a signed provider round trips a multi-chunk storage value before its media request",
+          "[plugin][quickjs][storage]")
+{
+    const fixture::FixtureKey key{1};
+    std::string               manifest{fixture::kSearchManifest};
+    manifest.insert(manifest.find("\"localMedia\""), "\"storage\":{\"quotaBytes\":262144,\"maxKeys\":1},");
+    const auto canonical{fixture::plugin::canonical_manifest_json(manifest)};
+    REQUIRE(canonical);
+    /* en: Cross two 64 KiB boundaries in both directions, then verify the next frame on the same channel.
+       zh_CN: 双向传输均跨过两个 64 KiB 边界，再验证同一通道的下一帧。 */
+    constexpr auto script{R"(export default { initialize(){}, resolvePlayback(){}, async importLocal(ctx, {assetRef}) {
+        const payload = 'ab'.repeat(65536) + 'z';
+        const write = await ctx.storage.set('setting', payload);
+        if (!write.ok) throw Error('write');
+        const read = await ctx.storage.get('setting');
+        if (!read.ok || read.value !== payload) throw Error('read');
+        const r = await ctx.localMedia.describe(assetRef);
+        return {ok:true, value:{stableId:r.value.asset, title:r.value.displayName}};
+    },
+    async getLyrics(ctx, {assetRef}) {
+        if ('storage' in ctx) throw Error('lyrics storage');
+        return ctx.localMedia.getLyrics(assetRef);
+    },
+    async search(ctx, {queryRef}) {
+        if ('storage' in ctx) throw Error('search storage');
+        return ctx.localMedia.query(queryRef);
+    } };)"};
+    const auto archive{
+        fixture::archive_bytes(fixture::sign_files(key, {{"index.js", script}},
+         {manifest, *canonical}
+         ))
+    };
+    std::optional<std::vector<std::byte>> stored;
+    unsigned                              writes{};
+    unsigned                              reads{};
+    runtime::StorageWriter                writer{[&](const auto&, auto changes, const auto&) -> domain::Result<void> {
+        ++writes;
+        REQUIRE(changes.size() == 1);
+        CHECK(changes.front().key_ == "setting");
+        stored = std::move(changes.front().value_);
+        return {};
+    }};
+    runtime::StorageHost                  reader{
+        [&](const auto&, auto name, const auto&) -> domain::Result<std::optional<std::vector<std::byte>>> {
+            ++reads;
+            CHECK(name == "setting");
+            return stored;
+        }};
+    auto session{runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, archive, key.publicKey_,
+                                                      operation(), {}, std::move(reader), std::move(writer))};
+    REQUIRE(session);
+    auto ctx{operation()};
+    ctx.provider_ = domain::ProviderId{std::string{fixture::plugin::kOfficialLocalPluginId}};
+    SessionMediaHost host;
+    const auto       asset{host.authorize({.path_ = "test.flac", .displayName_ = "Local.flac"}, ctx)};
+    REQUIRE(asset);
+    REQUIRE((*session)->import_local(host, asset->assetRef_, ctx));
+    /* en: A confirmed write must not grant storage to page requests or mask their cancellation.
+       zh_CN: 已确认的写入不能向页面请求授予存储权限，也不能掩盖后续请求的取消。 */
+    const auto load{[](const auto&) -> domain::Result<void> { return {}; }};
+    REQUIRE((*session)->get_lyrics(ctx, load));
+    REQUIRE((*session)->search(ctx, load));
+    SECTION("shutdown after a confirmed write")
+    {
+        CHECK((*session)->channel_open());
+    }
+    SECTION("cancellation belongs to the next command")
+    {
+        const auto cancelled{(*session)->search(ctx, [](const auto& operation) -> domain::Result<void> {
+            operation.cancellation_.cancel();
+            return {};
+        })};
+        REQUIRE_FALSE(cancelled);
+        CHECK(cancelled.error().code_ == domain::ErrorCode::Cancelled);
+        CHECK_FALSE((*session)->channel_open());
+    }
+    CHECK(writes == 1);
+    CHECK(reads == 1);
     REQUIRE((*session)->shutdown(operation()));
 }
 
@@ -2367,6 +2457,31 @@ TEST_CASE("B3 official search dispatch requires a signed capability and an exact
         return runtime::LocalProviderSession::start(TONE_FERRY_QUICKJS_STARTUP_WORKER, fixture::archive_bytes(files),
                                                     key.publicKey_, operation());
     }};
+    SECTION("only the signed API profile admits search through the registry")
+    {
+        const bool legacy{GENERATE(true, false)};
+        auto       session{start(legacy)};
+        REQUIRE(session);
+        fixture::plugin::ProviderRegistry registry;
+        REQUIRE(registry.activate(std::move(*session)));
+        const auto selected{registry.select(context, fixture::plugin::ProviderCapability::Search)};
+        if (legacy)
+        {
+            REQUIRE_FALSE(selected);
+            CHECK(selected.error().code_ == domain::ErrorCode::Unsupported);
+            CHECK(calls == 0);
+        }
+        else
+        {
+            REQUIRE(selected);
+            REQUIRE(selected->session_.search(context, loader));
+            CHECK(calls == 1);
+        }
+        REQUIRE(registry.select(context, fixture::plugin::ProviderCapability::Playback));
+        auto removed{registry.remove(*context.provider_)};
+        REQUIRE(removed);
+        REQUIRE(removed->shutdown(operation()));
+    }
     SECTION("legacy package keeps its session but cannot query")
     {
         auto session{start(true)};
@@ -2397,6 +2512,40 @@ TEST_CASE("B3 official search dispatch requires a signed capability and an exact
         REQUIRE_FALSE(status);
         CHECK(status.error().messageKey_ == "plugin.runtime_provider_result_invalid");
         CHECK(calls == 1);
+    }
+    SECTION("nested calls and shutdown leave the active search intact")
+    {
+        auto session{start(false)};
+        REQUIRE(session);
+        const auto outer{(*session)->search(context, [&](const auto&) -> domain::Result<void> {
+            const auto nested{(*session)->get_lyrics(context, loader)};
+            REQUIRE_FALSE(nested);
+            CHECK(nested.error().code_ == domain::ErrorCode::Busy);
+            const auto shutdown{(*session)->shutdown(operation())};
+            REQUIRE_FALSE(shutdown);
+            CHECK(shutdown.error().code_ == domain::ErrorCode::Busy);
+            return {};
+        })};
+        REQUIRE(outer);
+        CHECK(calls == 0);
+        REQUIRE((*session)->search(context, loader));
+        CHECK(calls == 1);
+        REQUIRE((*session)->shutdown(operation()));
+        CHECK_FALSE((*session)->channel_open());
+    }
+    SECTION("a throwing loader closes the channel before the exception escapes")
+    {
+        auto session{start(false)};
+        REQUIRE(session);
+        const auto fail{[](const auto&) -> domain::Result<void> { throw std::runtime_error{"loader failed"}; }};
+        REQUIRE_THROWS_AS((*session)->search(context, fail), std::runtime_error);
+        CHECK_FALSE((*session)->channel_open());
+        const auto retry{(*session)->search(context, loader)};
+        REQUIRE_FALSE(retry);
+        CHECK(retry.error().code_ == domain::ErrorCode::InvalidState);
+        CHECK(calls == 0);
+        REQUIRE((*session)->shutdown(operation()));
+        REQUIRE((*session)->shutdown(operation()));
     }
     SECTION("only a completed authorized page is publishable")
     {

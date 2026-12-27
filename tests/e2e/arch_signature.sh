@@ -19,22 +19,13 @@ cleanup() {
     rm -rf -- "$work"
 }
 trap cleanup EXIT
-packages=("$bundle"/toneferry-candidate-*.pkg.tar.zst)
-[[ ${#packages[@]} == 1 && -f ${packages[0]} ]] || exit 1
+scripts/prepare_arch_download.sh "$build" "$bundle" "$source" "$out"
+packages=("$out"/toneferry-candidate-*.pkg.tar.zst)
 pkg=${packages[0]##*/}
-(cd "$bundle" && sha256sum "$pkg" install-inventory.json | cmp SHA256SUMS -)
-grep -qx 'TONEFERRY_OFFICIAL_PROVIDER:BOOL=ON' "$build/CMakeCache.txt"
-mkdir "$work/stage"
-bsdtar -xf "$bundle/$pkg" -C "$work/stage"
-python3 scripts/check_release_assets.py --build "$build" --stage "$work/stage" \
-    --local-codec --provider-pin "$(cat keys/official-plugin.pub)" --inventory "$work/inventory.json"
-cmp "$bundle/install-inventory.json" "$work/inventory.json"
-python3 -B tests/e2e/arch_sbom.py "$build" "$bundle"
-python3 -B scripts/check_ffmpeg_relink.py --build "$build" --stage "$work/stage" \
-    --source "$source" --export "$work/relink" > "$work/relink-report.json"
-mkdir -m 700 -- "$out"
-tar -C "$work" -cf "$out/relink.tar" relink
-cp "$bundle/$pkg" "$bundle"/{install-inventory.json,runtime.txt,sbom.cdx.json,dependencies.txt,SHA256SUMS} "$out/"
+python3 -B tests/e2e/arch_sbom.py "$build" "$out"
+# Preserve the rehearsal verifier's two original manifest names and formats.
+mv "$out/SHA256SUMS" "$out/EVIDENCE.sha256"
+cp "$bundle/SHA256SUMS" "$out/"
 gpg --batch --pinentry-mode loopback --passphrase '' --quick-generate-key \
     'ToneFerry temporary rehearsal (DO NOT TRUST)' ed25519 sign 1d
 fingerprint=$(gpg --batch --with-colons --list-keys | awk -F: '$1=="fpr" {print $10}')
@@ -42,7 +33,6 @@ fingerprint=$(gpg --batch --with-colons --list-keys | awk -F: '$1=="fpr" {print 
 gpg --batch --export "$fingerprint" > "$out/rehearsal.gpg"
 (
     cd "$out"
-    sha256sum "$pkg" install-inventory.json runtime.txt sbom.cdx.json dependencies.txt relink.tar > EVIDENCE.sha256
     gpg --batch --local-user "$fingerprint" --detach-sign "$pkg"
     gpg --batch --local-user "$fingerprint" --detach-sign EVIDENCE.sha256
 )

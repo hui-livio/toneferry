@@ -35,7 +35,22 @@ if(TARGET toneferry_desktop_local_playback_tests)
                 TIMEOUT 60 RESOURCE_LOCK desktop_install)
         endif()
         set(official_archive)
-        if(TONEFERRY_OFFICIAL_PROVIDER)
+        if(TARGET toneferry_deploy_provider AND TARGET toneferry_arch_wslg_audio_output
+           AND EXISTS "/mnt/wslg/PulseServer" AND "$ENV{PULSE_SERVER}" MATCHES "^(unix:)?/mnt/wslg/PulseServer$")
+            find_program(TONEFERRY_WSLG_BWRAP bwrap)
+            find_program(TONEFERRY_WSLG_FFMPEG ffmpeg)
+            if(TONEFERRY_WSLG_BWRAP AND TONEFERRY_WSLG_FFMPEG AND TONEFERRY_DBUS_RUN_SESSION)
+                add_test(NAME toneferry.desktop.wslg_audio COMMAND "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/wslg_audio.py" "$<TARGET_FILE:toneferry_desktop>")
+                set_tests_properties(toneferry.desktop.wslg_audio PROPERTIES TIMEOUT 60)
+            endif()
+        endif()
+        if(TARGET toneferry_deploy_provider)
+            add_test(NAME toneferry.desktop.build_tree_provider COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/build_tree_provider.py" "${PROJECT_BINARY_DIR}"
+                "${TONEFERRY_LOCAL_PROVIDER_ARCHIVE}" "${TONEFERRY_LOCAL_PROVIDER_PUBLIC_KEY}")
+        endif()
+        if(TONEFERRY_OFFICIAL_PROVIDER OR TONEFERRY_LOCAL_PROVIDER_ARCHIVE STREQUAL "${PROJECT_SOURCE_DIR}/plugins/local_file/local-provider.toneplugin")
             set(official_archive "${TONEFERRY_LOCAL_PROVIDER_ARCHIVE}")
         endif()
         add_test(NAME toneferry.local_media.distribution COMMAND "${Python3_EXECUTABLE}"
@@ -43,6 +58,10 @@ if(TARGET toneferry_desktop_local_playback_tests)
             ${official_archive})
     endif()
     if(Python3_Interpreter_FOUND AND TARGET toneferry_arch_instance_bus)
+        add_test(NAME toneferry.desktop.arch_stability COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/test_arch_stability.py")
+        add_test(NAME toneferry.desktop.first_pcm_probe COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/test_arch_first_pcm.py")
         set(open_test "${CMAKE_CURRENT_SOURCE_DIR}/desktop_open.py" "${PROJECT_SOURCE_DIR}/assets/audio/sample.flac")
         add_test(NAME toneferry.desktop.installed_open COMMAND ${stage_desktop}
             "${Python3_EXECUTABLE}" "${signed_desktop}" --open-files ${open_test})

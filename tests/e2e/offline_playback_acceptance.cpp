@@ -362,7 +362,7 @@ TEST_CASE("LOCAL-01 provider isolation", "[.][offline-acceptance]")
 
 TEST_CASE("FIRST-01", "[.][offline-acceptance][offline][first-launch]")
 {
-    SECTION("A clean offline profile with no account can play the bundled sample and then pick and play a local file")
+    SECTION("A clean offline profile with no account can pick and play two different local files")
     {
         check_installed_desktop("FIRST-01 installed sample and local file playback");
     }

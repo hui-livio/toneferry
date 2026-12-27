@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 4.5)
-project(ToneFerry VERSION 0.1.0 LANGUAGES CXX)
+project(ToneFerry VERSION 0.1.1 LANGUAGES CXX)
 
 if(PROJECT_IS_TOP_LEVEL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git" AND NOT TONEFERRY_GIT_HOOKS_CHECKED)
     find_program(TONEFERRY_SH sh)
@@ -60,6 +60,13 @@ endif()
 include(tone_ferry_desktop_assets)
 add_subdirectory(tools/core_test_host)
 add_subdirectory(tools/database_maintenance)
+if(TARGET toneferry_desktop_local_playback AND TARGET toneferry_desktop AND TARGET toneferry_database_maintenance)
+    add_custom_target(toneferry_portable
+        COMMAND "${CMAKE_COMMAND}" --install "${PROJECT_BINARY_DIR}" --config "$<CONFIG>"
+            --prefix "${PROJECT_BINARY_DIR}/portable" --component ToneFerryDesktop
+        DEPENDS toneferry_desktop toneferry_database_maintenance
+        VERBATIM)
+endif()
 include(tone_ferry_cpack)
 
 if(TONEFERRY_BUILD_TESTS)

@@ -87,6 +87,15 @@ struct PluginStorageChange
     std::optional<std::vector<std::byte>> value_;
 };
 
+/** en: Choose the newest 50 playback events or the newest 50 distinct track IDs for a library snapshot.
+ * Both views keep the last inserted event first when timestamps tie. Neither changes stored history.
+ * zh_CN: 资料库快照可取最近 50 次播放或最近 50 首不同曲目。时间相同时均以后插入的事件优先，不改变存储的历史。 */
+enum class RecentPlayView
+{
+    Events,
+    DistinctTracks
+};
+
 /** en: Owned metadata for one active public source. Its stable ID identifies an asset but grants no access.
  * zh_CN: 一个活动公共来源的自有元数据。稳定标识仅定位资产，不授予访问权限。 */
 struct LocalSearchItem
@@ -323,21 +332,23 @@ public:
      * 曲目未知返回 NotFound；失败时不覆盖旧偏移。 */
     [[nodiscard]] domain::Result<void> set_lyrics_offset(domain::TrackId track, std::int32_t offsetMs);
 
-    /** en: On Database, reads the preference, favorites and recent plays in one snapshot. A missing
-     * preference means enabled; failures return an error rather than an empty view.
-     * zh_CN: 在 Database 执行域读取同一快照中的偏好、收藏与最近播放。缺少偏好时默认开启，失败时返回错误。 */
-    [[nodiscard]] domain::Result<domain::LocalLibrarySnapshot> load_local_library() const;
+    /** en: On Database, read preferences, favorites and the requested recent plays in one snapshot.
+     * A missing preference means enabled. Errors do not produce a partial view.
+     * zh_CN: 在 Database 域读取同一快照中的偏好、收藏及指定形式的最近播放。缺少偏好时默认开启，失败不返回部分视图。 */
+    [[nodiscard]] domain::Result<domain::LocalLibrarySnapshot>
+    load_local_library(RecentPlayView view = RecentPlayView::Events) const;
 
-    /** en: On Database, idempotently sets membership by saved track ID. Returns the committed view.
+    /** en: On Database, idempotently set membership by saved track ID and return the requested committed view.
      * Adding an unknown track fails, removing an absent favorite succeeds.
-     * zh_CN: 在 Database 执行域按已保存的曲目标识幂等设置收藏，返回已提交视图。添加未知曲目失败，移除不存在的收藏成功。 */
-    [[nodiscard]] domain::Result<domain::LocalLibrarySnapshot> set_local_favorite(domain::TrackId track, bool favorite);
+     * zh_CN: 在 Database 域按已保存曲目标识幂等设置收藏，返回指定的已提交视图。添加未知曲目失败，移除不存在的收藏成功。 */
+    [[nodiscard]] domain::Result<domain::LocalLibrarySnapshot>
+    set_local_favorite(domain::TrackId track, bool favorite, RecentPlayView view = RecentPlayView::Events);
 
-    /** en: On Database, commits the preference against the expected settings revision and preserves
-     * existing history. A stale revision returns Conflict.
-     * zh_CN: 在 Database 执行域按预期修订号提交偏好并保留已有历史。修订号过期返回 Conflict。 */
-    [[nodiscard]] domain::Result<domain::LocalLibrarySnapshot> set_play_history_enabled(bool         enabled,
-                                                                                        std::int64_t expectedRevision);
+    /** en: On Database, commit the preference and return the requested view without deleting history.
+     * A stale settings revision returns Conflict.
+     * zh_CN: 在 Database 域提交偏好并返回指定视图，保留已有历史。设置修订号过期时返回 Conflict。 */
+    [[nodiscard]] domain::Result<domain::LocalLibrarySnapshot>
+    set_play_history_enabled(bool enabled, std::int64_t expectedRevision, RecentPlayView view = RecentPlayView::Events);
 
     /** en: On Database, clears only play history and returns the committed view.
      * zh_CN: 在 Database 执行域仅清空播放历史，返回已提交视图。 */

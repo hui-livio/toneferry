@@ -4,8 +4,8 @@ module;
 #if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
 #include <QAccessibilityHints>
 #endif
+#include <QAction>
 #include <QCloseEvent>
-#include <QComboBox>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -133,14 +133,11 @@ private:
     SearchViewModel                            searchVM_;
     QueueViewModel<arch::LocalPlaybackSession> queueVM_{session_};
     std::optional<domain::TrackId>             reselectTrack_;
-    QLabel                                     status_{text("Choose a file or play the bundled sample."), this};
-    ShellButton                                playSample_{text("Play sample"), this};
+    QLabel                                     status_{text("Open a FLAC file. No internet required."), this};
+    QAction                                    playSample_{this};
     ShellButton                                open_{text("Open file…"), this};
-    ShellButton                                toggle_{text("Disable local source"), this};
+    QAction                                    toggle_{text("Disable local source"), this};
     const QFont                                originalFont_{font()};
-    QLabel                                     fontScaleLabel_{text("&Font size"), this};
-    QComboBox                                  fontScale_{this};
-    QLabel                                     fontScaleStatus_{this};
     ShellButton                                favoriteCurrent_{text("Add current track to favorites"), this};
     ShellButton                                libraryButton_{text("Favorites and recent plays…"), this};
     ShellButton                                resumeSaved_{text("Resume saved playback"), this};
@@ -209,7 +206,7 @@ LocalPlaybackView::LocalPlaybackView(arch::LocalPlaybackSession& session, LocalP
     bind_picker();
     connect(&resumeSaved_, &QPushButton::clicked, &bindings_, [this] { transport_->begin_restored(true); });
     connect(&stop_, &QPushButton::clicked, &bindings_, [this] { batches_.clear(); });
-    connect(&toggle_, &QPushButton::clicked, &bindings_, [this] {
+    connect(&toggle_, &QAction::triggered, &bindings_, [this] {
         batches_.clear();
         routes_->clear_search();
     });
@@ -244,7 +241,6 @@ LocalPlaybackView::LocalPlaybackView(arch::LocalPlaybackSession& session, LocalP
     for (auto* label : body->findChildren<QLabel*>())
         if (label->metaObject() == &QLabel::staticMetaObject)
             label->setProperty("toneferryFallback", true);
-    fontScale_.setProperty("toneferryFallback", true);
     volume_.setProperty("toneferryFallback", true);
     routes_->refresh_navigation();
     update_theme();
@@ -424,28 +420,24 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
         .showStatus_       = status,
     });
     home_     = make_home_page({
-        .page_            = homePage_,
-        .open_            = open_,
-        .playSample_      = playSample_,
-        .toggle_          = toggle_,
-        .libraryButton_   = libraryButton_,
-        .fontScaleLabel_  = fontScaleLabel_,
-        .fontScale_       = fontScale_,
-        .fontScaleStatus_ = fontScaleStatus_,
+        .page_          = homePage_,
+        .open_          = open_,
+        .libraryButton_ = libraryButton_,
         .activate_ =
             [this](HomeAction mode) {
                 if (mode == HomeAction::ContinueSaved)
                     transport_->begin_restored(playback_.state().snapshot_.positionMs_ != 0);
                 else if (mode == HomeAction::OpenQueue)
                     queue_->open_queue_page();
-                else if (mode == HomeAction::ViewSources)
+                else if (mode == HomeAction::ViewSources || mode == HomeAction::RetryDisable)
                     settings_->open_settings(1);
                 else if (mode == HomeAction::ViewDevices)
                     settings_->open_settings(2);
                 else if (mode == HomeAction::ViewDiagnostics)
                     settings_->open_settings(3);
-                else
-                    toggle_.click();
+                else if ((mode == HomeAction::EnableSource || mode == HomeAction::RepairSource) && !retryDisable_ &&
+                         session_.plugins().local_source_state() != app::PluginViewState::Enabled)
+                    toggle_.trigger();
             },
     });
     library_  = make_library_page({
@@ -481,8 +473,6 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
         .toggle_            = toggle_,
         .openDevices_       = openDevices_,
         .skin_              = routes_->skin(),
-        .fontScale_         = fontScale_,
-        .fontScaleStatus_   = fontScaleStatus_,
         .status_            = status_,
         .reduceStageMotion_ = stage_->reduce_motion(),
         .themeActions_      = routes_->actions(),
@@ -530,7 +520,6 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
         .pump_          = pump_,
         .progress_      = bar_->progress(),
         .open_          = open_,
-        .playSample_    = playSample_,
         .toggle_        = toggle_,
         .pause_         = pause_,
         .stop_          = stop_,
@@ -541,7 +530,6 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
         .returnFocus_   = returnFocus_,
         .sourceRequest_ = sourceRequest_,
         .retryDisable_  = retryDisable_,
-        .sample_        = sample_,
         .pollSnapshot_  = [this]() -> const arch::LocalPlaybackSnapshot& { return poll_snapshot(); },
         .setEnabled_    = [this](bool enabled) { set_enabled(enabled); },
         .refreshSource_ = [this] { render_home(); },
@@ -570,16 +558,14 @@ void LocalPlaybackView::mount_components(QWidget& content, QVBoxLayout& shell)
     stage_->setup_fullscreen(shell, bar_->setup(), favoriteCurrent_);
     shell.addWidget(&bar_->slot());
     shell.addWidget(&queue_->status_widget());
-    connect(&fontScale_, &QComboBox::activated, &bindings_,
-            [this](int index) { settings_->save_font_scale(fontScale_.itemData(index).toInt()); });
 }
 
 void LocalPlaybackView::bind_picker()
 {
     open_.setObjectName(QStringLiteral("openLocalFile"));
     open_.setIconGlyph(Typography::Icons::Folder);
-    playSample_.setIconGlyph(Typography::Icons::Play);
-    playSample_.setObjectName(QStringLiteral("playSample"));
+    if (!sample_.empty())
+        playSample_.setObjectName(QStringLiteral("temporarySample"));
     picker_.setWindowModality(Qt::WindowModal);
     picker_.setFileMode(QFileDialog::ExistingFiles);
     picker_.setNameFilter(text("FLAC with optional LRC lyrics (*.flac *.FLAC *.lrc)"));
@@ -636,8 +622,9 @@ void LocalPlaybackView::bind_picker()
         else
             transport_->begin(file, name, open_, std::move(lyrics));
     });
-    connect(&playSample_, &QPushButton::clicked, &bindings_,
-            [this] { transport_->begin(sample_, text("Bundled sample"), playSample_); });
+    connect(&playSample_, &QAction::triggered, &bindings_, [this] {
+        transport_->begin(sample_, text("Bundled sample"), open_, {}, {}, arch::LocalFileLifetime::TemporarySample);
+    });
 }
 
 void LocalPlaybackView::set_playback_title(const QString& title)
@@ -775,9 +762,6 @@ app::Status LocalPlaybackView::start()
     toggle_.setVisible(started.has_value());
     const auto percent{session_.font_scale()};
     const bool canEditScale{started && percent};
-    fontScaleLabel_.setVisible(canEditScale);
-    fontScale_.setVisible(canEditScale);
-    fontScale_.setEnabled(canEditScale);
     settings_->set_startup(started.has_value(), canEditScale);
     if (const auto appearance{session_.appearance()})
         settings_->apply_appearance(*appearance);
@@ -811,7 +795,7 @@ app::Status LocalPlaybackView::start()
         if (disabled)
         {
             transport_->show_primary();
-            status_.setText(text("Local source disabled. Enable it to play files or the bundled sample."));
+            status_.setText(text("Local source disabled."));
         }
         else if (snapshot.state_ == arch::LocalPlaybackState::Paused)
         {
@@ -821,8 +805,6 @@ app::Status LocalPlaybackView::start()
         else
         {
             transport_->show_primary();
-            if (sample_.empty())
-                status_.setText(text("The bundled sample is unavailable. You can still open a FLAC file."));
         }
     }
     if (started && canEditScale)
@@ -844,7 +826,6 @@ app::Status LocalPlaybackView::shutdown()
     routes_->clear_search();
     library_->shutdown();
     stage_->shutdown();
-    fontScale_.setEnabled(false);
     toggle_.setEnabled(false);
     settings_->refresh_settings_source();
     bar_->progress().setEnabled(false);

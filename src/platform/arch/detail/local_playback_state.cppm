@@ -439,6 +439,7 @@ private:
     std::optional<domain::OperationId>                       lyricsRequest_;
     std::optional<domain::OperationContext>                  searchRequest_;
     std::string                                              searchQuery_;
+    plugin::ProviderGeneration                               searchGeneration_;
     std::optional<domain::LocalAssetId>                      nextSearch_;
     std::map<std::string, domain::LocalAssetId, std::less<>> searchResults_;
     bool                                                     savingScale_{};
