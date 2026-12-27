@@ -146,12 +146,21 @@ public:
     }
 
 private:
+    /* en: Keep token allocation out of map insertion to avoid a GCC 16 -O3 false positive
+     * about an unrelated std::future state during shared_ptr destruction.
+     * zh_CN: 避免令牌分配内联到映射插入路径，防止 GCC 16 在 -O3 下对 shared_ptr 析构
+     * 误报无关的 std::future 状态未初始化。 */
+    [[gnu::noinline]] static std::shared_ptr<const ProviderGeneration::Token> make_token()
+    {
+        return std::make_shared<const ProviderGeneration::Token>();
+    }
+
     /* en: Only the entry owns the token. Extraction invalidates all receipts before shutdown starts.
        zh_CN: 只有注册项持有代次令牌。移除后、关停开始前，所有旧回执即失效。 */
     struct Entry
     {
         std::unique_ptr<IProviderSession>                session_;
-        std::shared_ptr<const ProviderGeneration::Token> token_{std::make_shared<ProviderGeneration::Token>()};
+        std::shared_ptr<const ProviderGeneration::Token> token_{make_token()};
     };
 
     std::map<std::string, Entry> sessions_;

@@ -120,7 +120,7 @@ domain::Result<void> LocalProviderSession::State::call(detail::SessionCommand co
     }
     return worker_.run(wait, [&](const WorkerChannel& io) -> detail::ExchangeResult {
         const auto            ticket{make_media_ticket()};
-        detail::ProviderEvent event{};
+        detail::ProviderEvent event{detail::ProviderEvent::HostCall};
         bool                  complete{};
         bool                  dispatched{};
         detail::StartupReply  reply{};
