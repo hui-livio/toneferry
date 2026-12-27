@@ -21,14 +21,21 @@ case ${0##*/} in
         echo "$*" >>"$trace"
         case $1 in
             -Syu|-S) exit "${install_status:-0}" ;;
-            -T) [[ -e $trace.installed ]] && exit 0; exit "${query_status:-0}" ;;
+            -T)
+                [[ -e $trace.installed ]] && exit 0
+                [[ $2 == quickjs-ng=* ]] && exit "${qjs_status:-0}"
+                exit "${query_status:-0}" ;;
             -U) [[ -s ${!#} ]] || exit 98; : > "$trace.installed" ;;
             *) exit 99 ;;
         esac ;;
     sha256sum)
         read -r digest package
         [[ $1 == --check && -s $package ]] || exit 97
-        [[ $digest == a16834c55e981c1652a35a7047b991c6e4a212a9649d7b256ee47bb503e607ba ]] || exit 97
+        if [[ $package == */quickjs-ng-* ]]; then
+            [[ $digest == d7cbafd0556058a04b644dd5977ae3a6ba21831b4060764ad4d3a0f60fa37a3e ]] || exit 97
+        else
+            [[ $digest == a16834c55e981c1652a35a7047b991c6e4a212a9649d7b256ee47bb503e607ba ]] || exit 97
+        fi
         echo "verified $package" >>"$trace" ;;
     curl) echo "curl $*" >>"$trace"; printf invalid >"${!#}" ;;
 esac
@@ -100,3 +107,12 @@ for profile in base full-desktop; do
         grep -qx -- '-T fluent-qt=1.13.5-2' "$trace"
     fi
 done
+
+# Simulate a rolling mirror with newer QuickJS and a matching Fluent SDK.
+rm -f "$trace.installed"
+: >"$trace"
+qjs_status=127 PATH="$tmp" "$setup" full-desktop
+package="$tmp/quickjs-ng-0.18.0-1-x86_64.pkg.tar.zst"
+grep -Fxq "verified $package" "$trace"
+grep -Fxq -- "-U --needed --noconfirm $package" "$trace"
+[[ $(grep -Fxc -- '-T quickjs-ng=0.18.0-1' "$trace") == 2 ]]
