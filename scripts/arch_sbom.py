@@ -1,4 +1,4 @@
-"""Emit CycloneDX for the audited Arch test package on its packaging host."""
+"""Emit CycloneDX for the audited Arch package on its packaging host."""
 import argparse
 from collections import defaultdict
 import hashlib
@@ -9,6 +9,8 @@ import shlex
 from pathlib import Path
 import subprocess
 import sys
+
+from check_arch_package import release_packager, release_properties
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -98,8 +100,15 @@ def host_component(name, roles, installed, database):
 
 def generate(build, package, stage, report):
     info = fields(stage / ".PKGINFO")
-    installed = set(fields(stage / ".BUILDINFO")["installed"])
-    app = component(info["pkgname"][0], info["pkgver"][0], info["license"], "application", sha256(package))
+    build_info = fields(stage / ".BUILDINFO")
+    installed = set(build_info["installed"])
+    name, = info["pkgname"]
+    app = component(name, info["pkgver"][0], info["license"], "application", sha256(package))
+    if name == "toneferry":
+        # Packaging declarations do not authenticate a publisher. Preserve legacy BOM bytes.
+        packager = release_packager(info, build_info)
+        if packager is not None:
+            app["properties"] = release_properties(packager)
     roles = runtime_packages(report, set(info["depend"]))
     target = (build / "toneferry_desktop").resolve(strict=True).relative_to(build.resolve())
     link = shlex.split(command("ninja", "-C", build, "-t", "commands", "-s", target))

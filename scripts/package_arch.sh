@@ -28,8 +28,10 @@ else
     signer=(--test-provider)
 fi
 description="ToneFerry offline desktop rehearsal ($name) - DO NOT DISTRIBUTE"
+project_url=''
 if [[ $mode == --release ]]; then
     description='ToneFerry offline desktop music player'
+    project_url='https://github.com/hui-livio/toneferry'
 fi
 conflicts=()
 for other in toneferry toneferry-candidate toneferry-test-only; do
@@ -54,7 +56,7 @@ audit "$work/stage" "$work/before.json"
 tar -cf "$work/recipe/desktop.tar" -C "$work/stage" usr
 digest=$(sha256sum "$work/recipe/desktop.tar")
 sed -e "s/@NAME@/$name/" -e "s/@VERSION@/$version/" -e "s/@SHA256@/${digest%% *}/" \
-    -e "s/@DESCRIPTION@/$description/" -e "s/@CONFLICTS@/${conflicts[*]}/" \
+    -e "s/@DESCRIPTION@/$description/" -e "s/@CONFLICTS@/${conflicts[*]}/" -e "s|@PROJECT_URL@|$project_url|" \
     packaging/arch/PKGBUILD.in > "$work/recipe/PKGBUILD"
 (
     cd "$work/recipe"

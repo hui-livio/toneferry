@@ -1,4 +1,4 @@
-"""Reproduce an Arch test BOM on its build host and reject inconsistent evidence."""
+"""Reproduce an Arch BOM on its build host and reject inconsistent evidence."""
 import argparse
 import hashlib
 import json
@@ -27,6 +27,40 @@ def verify_host_licenses(components):
         checked.add(name)
     if not {"fluent-qt", "libgcc", "qt6-base"} <= checked:
         raise AssertionError("Missing host license evidence")
+
+
+def verify_release(app, metadata, host, generate):
+    """Cross-check the release declarations independently of the generator."""
+    info = metadata.read_text()
+    if "pkgname = toneferry" not in info.splitlines():
+        if "properties" in app:
+            raise AssertionError("Internal package must not claim a release channel")
+        return
+
+    packager, = (line.removeprefix("packager = ") for line in info.splitlines() if line.startswith("packager = "))
+    url, = (line.removeprefix("url = ") for line in info.splitlines() if line.startswith("url = "))
+    expected = None
+    if url or packager != "Unknown Packager":
+        expected = [{"name": "toneferry:arch:packager", "value": packager},
+                    {"name": "toneferry:arch:project-url", "value": url},
+                    {"name": "toneferry:arch:planned-releases", "value": url + "/releases"}]
+    if app.get("properties") != expected or "publisher" in app:
+        raise AssertionError("Unexpected release declarations")
+
+    original = host.read_text()
+    host.write_text(original.replace("packager = ", "packager = Different "))
+    generate("Invalid release metadata")
+    if url:
+        # Matching placeholders still cannot identify the packager of a new release.
+        for path, text in ((host, original), (metadata, info)):
+            path.write_text(text.replace(f"packager = {packager}\n", "packager = Unknown Packager\n"))
+        generate("Invalid release metadata")
+    host.write_text(original)
+    metadata.write_text(info + f"packager = {packager}\n")
+    generate("Invalid release metadata")
+    metadata.write_text(info.replace(f"url = {url}\n", "url = https://wrong.example.invalid\n"))
+    generate("Invalid release metadata")
+    metadata.write_text(info)
 
 
 def verify(build, bundle, stage):
@@ -59,11 +93,12 @@ def verify(build, bundle, stage):
     generate("Incomplete runtime report")
     report.write_text(original)
     metadata = stage / ".PKGINFO"
+    host = stage / ".BUILDINFO"
+    verify_release(app, metadata, host, generate)
     info = metadata.read_text()
     metadata.write_text(info.replace("depend = sqlite\n", ""))
     generate("Undeclared direct dependencies")
     metadata.write_text(info)
-    host = stage / ".BUILDINFO"
     host.write_text(host.read_text().replace("installed = qt6-svg-", "installed = missing-"))
     generate("Host package differs from .BUILDINFO: qt6-svg")
 

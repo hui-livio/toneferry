@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests/e2e"))
 sys.dont_write_bytecode = True
 import arch_embedded_assets as embedded
+import check_arch_package as arch
 import check_release_assets as audit
 from check_ffmpeg_relink import check_export_paths
 
@@ -25,6 +26,39 @@ class AssetTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.temp = Path(temp.name)
+
+    def test_release_packager_requires_matching_public_metadata(self):
+        packager = "Test contributor <test@example.invalid>"
+        info = {"url": [arch.PROJECT_URL], "packager": [packager]}
+        host = {"packager": [packager]}
+        self.assertEqual(arch.release_packager(info, host), packager)
+        for invalid in ([], [packager, packager], [""], ["Unknown Packager"], ["Name <no-email>"],
+                        ["<no-name@example.invalid>"], ["Name\nOther <test@example.invalid>"], [packager + " "]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                arch.release_packager(dict(info, packager=invalid), {"packager": invalid})
+        for invalid in ([], [""], [arch.PROJECT_URL] * 2, [arch.PROJECT_URL + ".invalid"]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                arch.release_packager(dict(info, url=invalid), host)
+        legacy = {"packager": ["Unknown Packager"]}
+        self.assertIsNone(arch.release_packager(dict(legacy, url=[""]), legacy))
+        with self.assertRaises(ValueError):
+            arch.release_packager(dict(legacy, url=[""]), host)
+
+    def test_download_binds_sbom_to_the_exact_package(self):
+        package = self.temp / "toneferry.pkg.tar.zst"
+        package.write_bytes(b"candidate one")
+        version = "0.1.1-1"
+        packager = "Test contributor <test@example.invalid>"
+        app = {"name": "toneferry", "version": version, "properties": arch.release_properties(packager),
+               "hashes": [{"alg": "SHA-256", "content": hashlib.sha256(package.read_bytes()).hexdigest()}]}
+        sbom = self.temp / "sbom.cdx.json"
+        sbom.write_text(json.dumps({"metadata": {"component": app}}))
+        arch.check_sbom(package, sbom, "toneferry", version, packager)
+        with self.assertRaisesRegex(ValueError, "release metadata"):
+            arch.check_sbom(package, sbom, "toneferry", version, None)
+        package.write_bytes(b"candidate two")
+        with self.assertRaisesRegex(ValueError, "differs from the package"):
+            arch.check_sbom(package, sbom, "toneferry", version, packager)
 
     def test_embedded_faces_and_first_party_bytes(self):
         sources = {path: "original" for path in audit.EMBEDDED.values()}

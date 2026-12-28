@@ -2,6 +2,8 @@
 
 import argparse
 from collections import defaultdict
+import hashlib
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -9,16 +11,58 @@ import sys
 
 
 NAMES = {"toneferry", "toneferry-candidate", "toneferry-test-only"}
+PROJECT_URL = "https://github.com/hui-livio/toneferry"
 
 
-def verify(name, package, build):
-    # Read archive metadata without running package hooks or trusting the filename.
-    metadata = subprocess.check_output(["bsdtar", "-xOf", package, ".PKGINFO"], text=True)
+def read_fields(package, member):
+    """Preserve duplicate fields so a later declaration cannot hide the first one."""
+    metadata = subprocess.check_output(["bsdtar", "-xOf", package, member], text=True)
     fields = defaultdict(list)
     for line in metadata.splitlines():
         if " = " in line:
             key, value = line.split(" = ", 1)
             fields[key].append(value)
+    return fields
+
+
+def release_packager(info, build_info):
+    """Return the declared packager, or None for the original metadata-free releases."""
+    packagers = info.get("packager", [])
+    if len(packagers) != 1 or packagers != build_info.get("packager"):
+        raise ValueError("Invalid release metadata: expected matching packager in .PKGINFO and .BUILDINFO")
+    packager, = packagers
+    if info.get("url") == [""] and packager == "Unknown Packager":
+        return None
+    if info.get("url") != [PROJECT_URL]:
+        raise ValueError("Invalid release metadata: expected the ToneFerry project URL")
+    if (not packager.isprintable() or packager != packager.strip()
+            or not re.fullmatch(r"[^<>]+ <[^<>@\s]+@[^<>@\s]+>", packager)):
+        raise ValueError("Invalid release metadata: configure PACKAGER as 'Name <email>' for public distribution")
+    return packager
+
+
+def release_properties(packager):
+    """Separate makepkg's declaration and the intended channel from verified publisher identity."""
+    return [{"name": "toneferry:arch:packager", "value": packager},
+            {"name": "toneferry:arch:project-url", "value": PROJECT_URL},
+            {"name": "toneferry:arch:planned-releases", "value": PROJECT_URL + "/releases"}]
+
+
+def check_sbom(package, sbom, name, version, packager):
+    app = json.loads(sbom.read_text())["metadata"]["component"]
+    with package.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if (app["name"] != name or app["version"] != version
+            or app["hashes"] != [{"alg": "SHA-256", "content": digest}]):
+        raise ValueError("SBOM differs from the package")
+    expected = release_properties(packager) if packager else None
+    if app.get("properties") != expected or "publisher" in app:
+        raise ValueError("SBOM differs from the release metadata")
+
+
+def verify(name, package, build, sbom=None):
+    # Read archive metadata without running package hooks or trusting the filename.
+    fields = read_fields(package, ".PKGINFO")
     version, = fields["pkgver"]
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-1", version):
         raise ValueError("Unexpected package version")
@@ -39,6 +83,15 @@ def verify(name, package, build):
     description, = fields["pkgdesc"]
     if ("DO NOT DISTRIBUTE" in description) != (name != "toneferry"):
         raise ValueError("Wrong distribution marker")
+    packager = None
+    if name == "toneferry":
+        packager = release_packager(fields, read_fields(package, ".BUILDINFO"))
+        if packager is None:
+            if build:
+                raise ValueError("Invalid release metadata: historical package is for replay only")
+            print("Historical package without release metadata: offline replay only", file=sys.stderr)
+    if sbom:
+        check_sbom(package, sbom, name, version, packager)
 
 
 if __name__ == "__main__":
@@ -46,8 +99,9 @@ if __name__ == "__main__":
     parser.add_argument("name", choices=sorted(NAMES))
     parser.add_argument("package", type=Path)
     parser.add_argument("--build", type=Path)
+    parser.add_argument("--sbom", type=Path)
     args = parser.parse_args()
     try:
-        verify(args.name, args.package, args.build)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        verify(args.name, args.package, args.build, args.sbom)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         sys.exit(f"Arch identity check failed: {error}")

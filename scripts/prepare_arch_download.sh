@@ -11,7 +11,7 @@ manifest() (
     cd "$1"
     packages=(*.pkg.tar.zst)
     [[ ${#packages[@]} == 1 && -f ${packages[0]} ]] || exit 1
-    python3 -B "$checker" "$name" "${packages[0]}"
+    python3 -B "$checker" "$name" "${packages[0]}" --sbom sbom.cdx.json
     sha256sum "${packages[0]}" install-inventory.json runtime.txt sbom.cdx.json dependencies.txt relink.tar
 )
 
