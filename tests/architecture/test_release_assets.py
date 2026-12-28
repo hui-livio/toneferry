@@ -56,9 +56,26 @@ class AssetTest(unittest.TestCase):
         arch.check_sbom(package, sbom, "toneferry", version, packager)
         with self.assertRaisesRegex(ValueError, "release metadata"):
             arch.check_sbom(package, sbom, "toneferry", version, None)
+        commit = "a" * 40
+        with self.assertRaisesRegex(ValueError, "release metadata"):
+            arch.check_sbom(package, sbom, "toneferry", version, packager, commit)
+        app["properties"] = arch.release_properties(packager, commit)
+        sbom.write_text(json.dumps({"metadata": {"component": app}}))
+        arch.check_sbom(package, sbom, "toneferry", version, packager, commit)
+        with self.assertRaisesRegex(ValueError, "release metadata"):
+            arch.check_sbom(package, sbom, "toneferry", version, packager, "b" * 40)
         package.write_bytes(b"candidate two")
         with self.assertRaisesRegex(ValueError, "differs from the package"):
-            arch.check_sbom(package, sbom, "toneferry", version, packager)
+            arch.check_sbom(package, sbom, "toneferry", version, packager, commit)
+
+    def test_packaging_commit_is_unique_and_complete(self):
+        prefix = "toneferry-commit="
+        commit = "a" * 40
+        self.assertIsNone(arch.release_commit({"xdata": ["pkgtype=pkg"]}))
+        self.assertEqual(arch.release_commit({"xdata": ["pkgtype=pkg", prefix + commit]}), commit)
+        for invalid in ([prefix], [prefix + "abcd"], [prefix + "z" * 40], [prefix + commit] * 2):
+            with self.subTest(fields=invalid), self.assertRaisesRegex(ValueError, "Invalid release metadata"):
+                arch.release_commit({"xdata": invalid})
 
     def test_embedded_faces_and_first_party_bytes(self):
         sources = {path: "original" for path in audit.EMBEDDED.values()}

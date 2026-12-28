@@ -41,21 +41,34 @@ def release_packager(info, build_info):
     return packager
 
 
-def release_properties(packager):
+def release_commit(info):
+    """Read the packaging checkout declaration. Older downloads have no commit field."""
+    values = [field for field in info.get("xdata", []) if field.partition("=")[0] == "toneferry-commit"]
+    if not values:
+        return None
+    if len(values) != 1 or not re.fullmatch(r"toneferry-commit=[0-9a-f]{40}", values[0]):
+        raise ValueError("Invalid release metadata: expected one full packaging commit")
+    return values[0].split("=", 1)[1]
+
+
+def release_properties(packager, commit=None):
     """Separate makepkg's declaration and the intended channel from verified publisher identity."""
-    return [{"name": "toneferry:arch:packager", "value": packager},
-            {"name": "toneferry:arch:project-url", "value": PROJECT_URL},
-            {"name": "toneferry:arch:planned-releases", "value": PROJECT_URL + "/releases"}]
+    properties = [{"name": "toneferry:arch:packager", "value": packager},
+                  {"name": "toneferry:arch:project-url", "value": PROJECT_URL},
+                  {"name": "toneferry:arch:planned-releases", "value": PROJECT_URL + "/releases"}]
+    if commit:
+        properties.append({"name": "toneferry:arch:commit", "value": commit})
+    return properties
 
 
-def check_sbom(package, sbom, name, version, packager):
+def check_sbom(package, sbom, name, version, packager, commit=None):
     app = json.loads(sbom.read_text())["metadata"]["component"]
     with package.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     if (app["name"] != name or app["version"] != version
             or app["hashes"] != [{"alg": "SHA-256", "content": digest}]):
         raise ValueError("SBOM differs from the package")
-    expected = release_properties(packager) if packager else None
+    expected = release_properties(packager, commit) if packager else None
     if app.get("properties") != expected or "publisher" in app:
         raise ValueError("SBOM differs from the release metadata")
 
@@ -84,14 +97,18 @@ def verify(name, package, build, sbom=None):
     if ("DO NOT DISTRIBUTE" in description) != (name != "toneferry"):
         raise ValueError("Wrong distribution marker")
     packager = None
+    commit = release_commit(fields)
+    if commit and name != "toneferry":
+        raise ValueError("Invalid release metadata: unexpected release commit on internal channel")
     if name == "toneferry":
         packager = release_packager(fields, read_fields(package, ".BUILDINFO"))
         if packager is None:
-            if build:
+            if build or commit:
                 raise ValueError("Invalid release metadata: historical package is for replay only")
             print("Historical package without release metadata: offline replay only", file=sys.stderr)
     if sbom:
-        check_sbom(package, sbom, name, version, packager)
+        check_sbom(package, sbom, name, version, packager, commit)
+    return commit
 
 
 if __name__ == "__main__":
@@ -100,8 +117,11 @@ if __name__ == "__main__":
     parser.add_argument("package", type=Path)
     parser.add_argument("--build", type=Path)
     parser.add_argument("--sbom", type=Path)
+    parser.add_argument("--commit", help="require the exact packaging checkout")
     args = parser.parse_args()
     try:
-        verify(args.name, args.package, args.build, args.sbom)
+        actual = verify(args.name, args.package, args.build, args.sbom)
+        if args.commit is not None and args.commit != actual:
+            raise ValueError("Packaging commit mismatch")
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         sys.exit(f"Arch identity check failed: {error}")

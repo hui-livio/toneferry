@@ -10,7 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from check_arch_package import release_packager, release_properties
+from check_arch_package import release_commit, release_packager, release_properties
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -104,11 +104,16 @@ def generate(build, package, stage, report):
     installed = set(build_info["installed"])
     name, = info["pkgname"]
     app = component(name, info["pkgver"][0], info["license"], "application", sha256(package))
+    commit = release_commit(info)
     if name == "toneferry":
         # Packaging declarations do not authenticate a publisher. Preserve legacy BOM bytes.
         packager = release_packager(info, build_info)
         if packager is not None:
-            app["properties"] = release_properties(packager)
+            app["properties"] = release_properties(packager, commit)
+        elif commit:
+            raise ValueError("Invalid release metadata: historical package cannot declare a commit")
+    elif commit:
+        raise ValueError("Invalid release metadata: unexpected release commit on internal channel")
     roles = runtime_packages(report, set(info["depend"]))
     target = (build / "toneferry_desktop").resolve(strict=True).relative_to(build.resolve())
     link = shlex.split(command("ninja", "-C", build, "-t", "commands", "-s", target))

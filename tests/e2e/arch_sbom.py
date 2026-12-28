@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -32,30 +33,48 @@ def verify_host_licenses(components):
 def verify_release(app, metadata, host, generate):
     """Cross-check the release declarations independently of the generator."""
     info = metadata.read_text()
+    prefix = "xdata = toneferry-commit="
     if "pkgname = toneferry" not in info.splitlines():
         if "properties" in app:
             raise AssertionError("Internal package must not claim a release channel")
+        metadata.write_text(info + prefix + "a" * 40 + "\n")
+        generate("Invalid release metadata")
+        metadata.write_text(info)
         return
 
     packager, = (line.removeprefix("packager = ") for line in info.splitlines() if line.startswith("packager = "))
     url, = (line.removeprefix("url = ") for line in info.splitlines() if line.startswith("url = "))
+    commits = [line.removeprefix(prefix) for line in info.splitlines() if line.startswith(prefix)]
     expected = None
     if url or packager != "Unknown Packager":
         expected = [{"name": "toneferry:arch:packager", "value": packager},
                     {"name": "toneferry:arch:project-url", "value": url},
                     {"name": "toneferry:arch:planned-releases", "value": url + "/releases"}]
+    if commits:
+        if expected is None or len(commits) != 1 or not re.fullmatch("[0-9a-f]{40}", commits[0]):
+            raise AssertionError("Unexpected release commit")
+        expected.append({"name": "toneferry:arch:commit", "value": commits[0]})
     if app.get("properties") != expected or "publisher" in app:
         raise AssertionError("Unexpected release declarations")
 
     original = host.read_text()
     host.write_text(original.replace("packager = ", "packager = Different "))
     generate("Invalid release metadata")
+    host.write_text(original)
     if url:
+        # Also exercise malformed and duplicate declarations on older packages without a commit.
+        baseline = "".join(line for line in info.splitlines(keepends=True) if not line.startswith(prefix))
+        for value in ("", "abc1234", "A" * 40, "a" * 40 + "\n" + prefix + "a" * 40):
+            metadata.write_text(baseline + prefix + value + "\n")
+            generate("Invalid release metadata")
         # Matching placeholders still cannot identify the packager of a new release.
         for path, text in ((host, original), (metadata, info)):
             path.write_text(text.replace(f"packager = {packager}\n", "packager = Unknown Packager\n"))
         generate("Invalid release metadata")
-    host.write_text(original)
+        host.write_text(original)
+    else:
+        metadata.write_text(info + prefix + "a" * 40 + "\n")
+        generate("Invalid release metadata")
     metadata.write_text(info + f"packager = {packager}\n")
     generate("Invalid release metadata")
     metadata.write_text(info.replace(f"url = {url}\n", "url = https://wrong.example.invalid\n"))

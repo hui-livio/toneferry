@@ -11,11 +11,14 @@ new=$(realpath -e "$3")
 out=$(realpath -m "$4")
 cd "$(dirname "$0")/../.."
 [[ $base != / && -d $base/var/lib/pacman/local && ! -e $base/usr/bin/toneferry ]]
+previous=("$old"/*.pkg.tar.zst)
+current=("$new"/*.pkg.tar.zst)
+# Pin each archive before verification. The desktop bytes can be shared by distinct packages.
+previous_digest=$(sha256sum < "$previous")
+current_digest=$(sha256sum < "$current")
 for bundle in "$old" "$new"; do
     scripts/prepare_arch_download.sh --release --check "$bundle"
 done
-previous=("$old"/*.pkg.tar.zst)
-current=("$new"/*.pkg.tar.zst)
 version() {
     bsdtar -xOf "$1" .PKGINFO | sed -n 's/^pkgver = //p'
 }
@@ -56,6 +59,10 @@ root, manifest, state = sys.argv[1:]
 data = json.loads(Path(manifest).read_text())
 if data["test_signer"] or not data["files"]:
     raise ValueError("Expected an official install inventory")
+# The same manifest controls both installation checks and the removal audit.
+for program in ("toneferry_desktop", "toneferry_quickjs_startup_worker", "toneferry-db"):
+    if f"usr/bin/{program}" not in data["files"]:
+        raise ValueError(f"Missing program in install inventory: {program}")
 for name, expected in data["files"].items():
     if not name.startswith("usr/") or ".." in Path(name).parts:
         raise ValueError(name)
@@ -97,6 +104,7 @@ install_version() {
         python3 -B /mnt/desktop_media.py /usr/bin/toneferry /mnt/seek.flac
     sandbox python3 -B /mnt/dependencies.py /usr/bin --local-only --require-phases \
         --playback "/mnt/evidence/$run.txt" > "$out/$run.runtime"
+    (cd "$out" && sha256sum "$run".{json,txt,runtime}) >> "$work/evidence.sha256"
 }
 # First launch the unmodified new package before any old desktop or recovery profile exists.
 install_version "$current" fresh
@@ -115,4 +123,23 @@ inventory "$old" removed
 inventory "$new" removed
 pm -Dk
 pm -Q | cmp "$out/base.txt" -
+[[ $(sha256sum < "$previous") == "$previous_digest" && $(sha256sum < "$current") == "$current_digest" ]] || {
+    echo 'Package changed during installation checks' >&2
+    exit 1
+}
+(cd "$out" && sha256sum --quiet --strict --check "$work/evidence.sha256")
+# Publish only after both removals and a final check of all five sets of samples.
+python3 - "$work/evidence.sha256" "${current_digest%% *}" "${previous_digest%% *}" > "$out/.acceptance.tmp" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+manifest, current, previous = sys.argv[1:]
+files = {name: digest for digest, name in (line.split() for line in Path(manifest).read_text().splitlines())}
+if len(files) != 15:
+    raise ValueError("Incomplete installation evidence")
+print(json.dumps(dict(package_sha256=current, previous_package_sha256=previous, files=files),
+                 sort_keys=True, indent=2))
+PY
+mv "$out/.acceptance.tmp" "$out/acceptance.json"
 echo "Arch upgrade, rollback, retry and removal passed"

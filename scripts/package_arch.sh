@@ -29,9 +29,15 @@ else
 fi
 description="ToneFerry offline desktop rehearsal ($name) - DO NOT DISTRIBUTE"
 project_url=''
+commit_field=''
+identity=()
 if [[ $mode == --release ]]; then
     description='ToneFerry offline desktop music player'
     project_url='https://github.com/hui-livio/toneferry'
+    commit=$(git rev-parse --verify HEAD)
+    git diff --quiet "$commit" -- || { echo 'Commit tracked changes before release packaging' >&2; exit 1; }
+    commit_field="xdata=('toneferry-commit=$commit')"
+    identity=(--commit "$commit")
 fi
 conflicts=()
 for other in toneferry toneferry-candidate toneferry-test-only; do
@@ -57,7 +63,7 @@ tar -cf "$work/recipe/desktop.tar" -C "$work/stage" usr
 digest=$(sha256sum "$work/recipe/desktop.tar")
 sed -e "s/@NAME@/$name/" -e "s/@VERSION@/$version/" -e "s/@SHA256@/${digest%% *}/" \
     -e "s/@DESCRIPTION@/$description/" -e "s/@CONFLICTS@/${conflicts[*]}/" -e "s|@PROJECT_URL@|$project_url|" \
-    packaging/arch/PKGBUILD.in > "$work/recipe/PKGBUILD"
+    -e "s/@COMMIT_FIELD@/$commit_field/" packaging/arch/PKGBUILD.in > "$work/recipe/PKGBUILD"
 (
     cd "$work/recipe"
     export PKGDEST="$PWD" SRCDEST="$PWD" BUILDDIR="$PWD" PKGEXT=.pkg.tar.zst
@@ -66,7 +72,7 @@ sed -e "s/@NAME@/$name/" -e "s/@VERSION@/$version/" -e "s/@SHA256@/${digest%% *}
 packages=("$work/recipe/$name"-*.pkg.tar.zst)
 [[ ${#packages[@]} == 1 && -f ${packages[0]} ]] || { echo 'Expected one package' >&2; exit 1; }
 pkg=${packages[0]}
-python3 -B scripts/check_arch_package.py "$name" "$pkg" --build "$build"
+python3 -B scripts/check_arch_package.py "$name" "$pkg" --build "$build" "${identity[@]}"
 bsdtar -xf "$pkg" -C "$work/unpacked"
 audit "$work/unpacked" "$work/install-inventory.json"
 cmp "$work/before.json" "$work/install-inventory.json"
@@ -77,6 +83,12 @@ mapfile -t depends < "$work/depends"
 pacman -Q -- "${depends[@]}" > "$work/dependencies.txt"
 python3 -B scripts/arch_sbom.py --build "$build" --package "$pkg" --stage "$work/unpacked" \
     --report "$work/runtime.txt" > "$work/sbom.cdx.json"
+if [[ $mode == --release ]]; then
+    [[ $(git rev-parse --verify HEAD) == "$commit" ]] && git diff --quiet "$commit" -- || {
+        echo 'Checkout changed during release packaging' >&2
+        exit 1
+    }
+fi
 mkdir -- "$out"
 cp "$work/sbom.cdx.json" "$work/runtime.txt" "$out/"
 cp "$work/package-info.txt" "$work/dependencies.txt" "$out/"
