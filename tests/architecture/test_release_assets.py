@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 
@@ -16,6 +17,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests/e2e"))
 sys.dont_write_bytecode = True
 import arch_embedded_assets as embedded
+import arch_handoff as handoff
 import check_arch_package as arch
 import check_release_assets as audit
 from check_ffmpeg_relink import check_export_paths
@@ -76,6 +78,25 @@ class AssetTest(unittest.TestCase):
         for invalid in ([prefix], [prefix + "abcd"], [prefix + "z" * 40], [prefix + commit] * 2):
             with self.subTest(fields=invalid), self.assertRaisesRegex(ValueError, "Invalid release metadata"):
                 arch.release_commit({"xdata": invalid})
+
+    def test_release_source_requires_matching_tag_and_exact_asset(self):
+        commit = "a" * 40
+        package = "toneferry-0.1.1-1-x86_64.pkg.tar.zst"
+        tag = "preview/0.1.1"
+        url = arch.PROJECT_URL + "/releases/download/preview%2F0.1.1/" + package
+        packager = "Test <name@example.org>"
+        self.assertIsNone(handoff.declared_source(commit, package, packager, None, None))
+        with patch.object(handoff, "git", return_value=commit.encode()) as git:
+            self.assertEqual(handoff.declared_source(commit, package, packager, tag, url),
+                             {"tag": tag, "declared_download_url": url})
+            git.assert_called_with("rev-parse", "--verify", "refs/tags/" + tag + "^{commit}")
+            for wrong in (None, url + ".sig", url.replace("github.com", "example.invalid"), url + "?token=abc"):
+                with self.subTest(url=wrong), self.assertRaises(ValueError):
+                    handoff.declared_source(commit, package, packager, tag, wrong)
+            with self.assertRaisesRegex(ValueError, "Rehearsal"):
+                handoff.declared_source(commit, package, "Test <name@example.invalid>", tag, url)
+            with self.assertRaisesRegex(ValueError, "different commit"):
+                handoff.declared_source("b" * 40, package, packager, tag, url)
 
     def test_embedded_faces_and_first_party_bytes(self):
         sources = {path: "original" for path in audit.EMBEDDED.values()}
