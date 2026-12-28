@@ -1,11 +1,13 @@
 """Keep source provenance, Qt inputs and desktop installation rules in sync."""
 
 import hashlib
+from io import BytesIO
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -18,6 +20,7 @@ sys.path.insert(0, str(ROOT / "tests/e2e"))
 sys.dont_write_bytecode = True
 import arch_embedded_assets as embedded
 import arch_handoff as handoff
+import arch_rebuild as rebuild
 import check_arch_package as arch
 import check_release_assets as audit
 from check_ffmpeg_relink import check_export_paths
@@ -28,6 +31,27 @@ class AssetTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.temp = Path(temp.name)
+
+    def test_clean_build_requires_exact_installed_and_archived_bytes(self):
+        archive = self.temp / "relink.tar"
+        expected = {"inputs/desktop.o": hashlib.sha256(b"original").hexdigest()}
+        for members in ([b"original"], [], [b"changed"], [b"original", b"original"]):
+            with self.subTest(members=members):
+                with tarfile.open(archive, "w") as kit:
+                    for content in members:
+                        member = tarfile.TarInfo("relink/inputs/desktop.o")
+                        member.size = len(content)
+                        kit.addfile(member, BytesIO(content))
+                if members == [b"original"]:
+                    self.assertEqual(rebuild.link_inputs(archive, {"files": expected}), expected)
+                else:
+                    with self.assertRaisesRegex(ValueError, "desktop.o"):
+                        rebuild.link_inputs(archive, {"files": expected})
+        original = {"desktop": {"mode": 0o755, "sha256": "abc"}, "launcher": {"target": "desktop"}}
+        for change in ({"desktop": {"mode": 0o644, "sha256": "abc"}}, {"launcher": {"target": "other"}},
+                       {"desktop": {"mode": 0o755, "sha256": "def"}}, {"extra": {}}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "Installed files mismatch"):
+                rebuild.compare(original, {**original, **change}, "Installed files")
 
     def test_release_packager_requires_matching_public_metadata(self):
         packager = "Test contributor <test@example.invalid>"
