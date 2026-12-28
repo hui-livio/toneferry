@@ -1,124 +1,22 @@
 """Drive the extracted desktop through AT-SPI inside arch_queue.py's private session."""
 
-from contextlib import closing, ExitStack
-import json
+from contextlib import closing
 import math
-import os
 from pathlib import Path
-import select
 import shutil
 import signal
 import sqlite3
-import subprocess
-import sys
-import threading
 import time
 from typing import NamedTuple
 
-import gi
-gi.require_version("Atspi", "2.0")
-from gi.repository import Atspi, Gio, GLib
-
-from arch_first_pcm import stop
-from desktop_media import DEST, OBJECT, PLAYER, PROPS, ROOT
-from desktop_open import check, owner_pid, wait_for
+from desktop_open import check
+from desktop_ui import Atspi, Desktop, children, run
 
 ADD = "Add current track to favorites"
 REMOVE = "Remove current track from favorites"
 
 
-class Output:
-    def __init__(self, stack):
-        fifo = Path(os.environ["TONEFERRY_TEST_PCM_FIFO"])
-        check(fifo.is_fifo() and sys.byteorder == "little", "expected a private S16LE FIFO")
-        self.fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
-        stack.callback(os.close, self.fd)
-        self.done = threading.Event()
-        self.count = self.signals = 0
-        self.thread = threading.Thread(target=self.capture)
-        self.thread.start()
-        stack.callback(self.thread.join)
-        stack.callback(self.done.set)
-
-    def capture(self):
-        partial = b""
-        while not self.done.is_set():
-            if select.select([self.fd], [], [], 0.05)[0]:
-                data = os.read(self.fd, 8192)
-                if not data:
-                    return
-                data = partial + data
-                end = len(data) - len(data) % 4
-                partial = data[end:]
-                if any(abs(value) >= 32 for value in memoryview(data)[:end].cast("h")):
-                    self.signals += 1
-                self.count += end
-
-    def silent(self, mark):
-        check(self.thread.is_alive() and self.signals == mark, "lost FIFO reader or unexpected audio")
-
-
-def children(node):
-    for index in range(node.get_child_count()):
-        child = node.get_child_at_index(index)
-        if child is not None:
-            yield child
-
-
-def find(node, name, role):
-    if node.get_name() == name and node.get_role_name() == role:
-        states = node.get_state_set()
-        if states.contains(Atspi.StateType.SHOWING) and states.contains(Atspi.StateType.ENABLED):
-            return node
-    for child in children(node):
-        match = find(child, name, role)
-        if match is not None:
-            return match
-
-
-class Desktop:
-    def __init__(self, stack, *files):
-        self.process = subprocess.Popen(["/mnt/app/usr/bin/toneferry", *files])
-        stack.callback(stop, self.process)
-        self.wait(lambda: owner_pid(os.environ) == self.process.pid, "primary instance")
-        check(Path(f"/proc/{self.process.pid}/exe").samefile("/mnt/app/usr/bin/toneferry_desktop"),
-              "unexpected desktop executable")
-        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
-        self.wait(self.connect, "AT-SPI application")
-
-    def wait(self, probe, reason):
-        return wait_for(self.process, probe, reason)
-
-    def connect(self):
-        context = GLib.MainContext.default()
-        while context.pending():
-            context.iteration(False)
-        for app in children(Atspi.get_desktop(0)):
-            if app.get_process_id() == self.process.pid:
-                self.app = app
-                app.set_cache_mask(Atspi.Cache.NONE)
-                return True
-
-    def get(self, name):
-        params = GLib.Variant("(ss)", (PLAYER, name))
-        return self.bus.call_sync(DEST, OBJECT, PROPS, "Get", params, None, Gio.DBusCallFlags.NONE, 3000).unpack()[0]
-
-    def expect(self, name, value):
-        self.wait(lambda: self.get(name) == value, f"{name} = {value}")
-
-    def control(self, name, role="button"):
-        # A leaf accessible can be falsey because it has no children.
-        def locate():
-            node = find(self.app, name, role)
-            return (node,) if node is not None else None
-        return self.wait(locate, name)[0]
-
-    def press(self, name, role="button"):
-        node = self.control(name, role)
-        # Qt exposes both Toggle and Press on a check box. Request Press by its stable action name.
-        actions = [node.get_action_name(i) for i in range(node.get_n_actions())]
-        check(node.do_action(actions.index("Press")), "cannot press " + name)
-
+class QueueDesktop(Desktop):
     def checked(self, name, value):
         node = self.control(name, "check box")
         self.wait(lambda: node.get_state_set().contains(Atspi.StateType.CHECKED) == value, name)
@@ -126,9 +24,6 @@ class Desktop:
     def queue(self, names):
         queue = self.control("Playback queue", "list")
         self.wait(lambda: [row.get_name() for row in children(queue)] == names, str(names))
-
-    def track(self, item):
-        return self.get("Metadata").get("mpris:trackid") == "/ToneFerry/QueueItem/" + item.replace("-", "")
 
     def options(self, muted):
         self.checked("Shuffle", True)
@@ -139,10 +34,6 @@ class Desktop:
         self.expect("Shuffle", True)
         self.expect("LoopStatus", "Track")
         self.wait(lambda: math.isclose(self.get("Volume"), 0 if muted else 0.38, abs_tol=1e-6), "effective volume")
-
-    def quit(self):
-        self.bus.call_sync(DEST, OBJECT, ROOT, "Quit", None, None, Gio.DBusCallFlags.NONE, 3000)
-        check(self.process.wait(timeout=8) == 0, "desktop exit failed")
 
 
 class Item(NamedTuple):
@@ -202,21 +93,13 @@ def saved_queue(database, names):
     return queue
 
 
-def exercise(stack, mode):
-    os.environ["XDG_DATA_HOME"] = str(Path.home() / "data")
-    wm = subprocess.Popen(["openbox", "--sm-disable"])
-    stack.callback(stop, wm)
-    check(Atspi.init() == 0, "AT-SPI initialization failed")
-    stack.callback(Atspi.exit)
-    output = Output(stack)
+def exercise(stack, mode, database, output):
     first, active, tail, insert = [Path.cwd() / (name + ".flac") for name in ("First", "Active", "Tail", "Insert")]
     for path in (first, active, tail, insert):
         shutil.copyfile("/mnt/tone.flac", path)
-    database = Path(os.environ["XDG_DATA_HOME"]) / "toneferry/toneferry.db"
-    check(not database.exists(), "expected an empty profile")
     titles = [first.name, active.name, insert.name, tail.name]
     names = [first.name, "Current: " + active.name, insert.name, tail.name]
-    ui = Desktop(stack, first, active, tail)
+    ui = QueueDesktop(stack, first, active, tail)
     ui.expect("PlaybackStatus", "Playing")
     ui.press("Next")
     ui.wait(lambda: ui.get("Metadata").get("xesam:title") == active.name, "active track")
@@ -257,7 +140,6 @@ def exercise(stack, mode):
           and ui.get("Position") == position, "insert changed playback")
     saved = shutdown(ui, mode, database, titles, before, position)
     muted_bytes, elapsed = resume_queue(stack, database, output, saved, names)
-    check(wm.poll() is None, "window manager exited")
     return {"queue": titles, "shuffle_order": [r.title for r in ranked], "paused_ms": position // 1000,
             "committed_before_exit_ms": before.checkpoint[1], "restored_ms": saved.checkpoint[1],
             "muted_pcm_bytes": muted_bytes, "muted_progress_ms": elapsed // 1000,
@@ -283,7 +165,7 @@ def shutdown(ui, mode, database, titles, before, position):
 def resume_queue(stack, database, output, saved, names):
     resume = saved.checkpoint[1] * 1000
     mark = output.signals
-    ui = Desktop(stack)
+    ui = QueueDesktop(stack)
     ui.expect("PlaybackStatus", "Paused")
     ui.options(True)
     ui.press("View queue")
@@ -324,6 +206,4 @@ def resume_queue(stack, database, output, saved, names):
 
 
 if __name__ == "__main__":
-    with ExitStack() as stack:
-        result = exercise(stack, sys.argv[1])
-    Path("/mnt/out/queue.json").write_text(json.dumps(result))
+    run(exercise)

@@ -20,8 +20,13 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def inventory():
-    graph = json.loads(subprocess.check_output(["pw-dump", "-N"], timeout=5))
+def read_graph():
+    return json.loads(subprocess.check_output(["pw-dump", "-N"], timeout=5))
+
+
+def inventory(graph=None):
+    if graph is None:
+        graph = read_graph()
     props = {obj["id"]: obj.get("info", {}).get("props", {}) for obj in graph}
     nodes = {obj["id"]: props[obj["id"]] for obj in graph if obj["type"].endswith(":Node")}
     defaults = [entry["value"]["name"] for obj in graph
@@ -44,6 +49,32 @@ def inventory():
     targets = [obj["info"]["input-node-id"] for obj in graph if obj["type"].endswith(":Link")
                and obj["info"]["output-node-id"] in sources]
     return sinks, targets, defaults
+
+
+def check_desktop_stream(graph, pid, device, fixed):
+    """Bind a private stereo playback graph to the process and the selected sink instance."""
+    sinks, targets, _ = inventory(graph)
+    require(device in sinks, "Missing selected sink")
+    sink = sinks[device]
+    props = {obj["id"]: obj.get("info", {}).get("props", {}) for obj in graph}
+    players = [obj for obj in graph if obj["type"].endswith(":Node")
+               and props[obj["id"]].get("node.name") == "ToneFerry"]
+    require(len(players) == 1 and players[0]["info"].get("state") == "running", "Expected one running stream")
+    source = players[0]["id"]
+    stream = props[source]
+    clients = {obj["id"] for obj in graph if obj["type"].endswith(":Client")}
+    client = stream.get("client.id")
+    require(client in clients and props[client].get("pipewire.sec.pid") == pid, "Unexpected playback process")
+    edges = [obj["info"] for obj in graph if obj["type"].endswith(":Link")
+             and obj["info"]["output-node-id"] == source]
+    require(targets == [sink["id"]] * 2 and all(edge.get("state") == "active" for edge in edges)
+            and len({edge["input-port-id"] for edge in edges}) == 2
+            and len({edge["output-port-id"] for edge in edges}) == 2, "Expected two active stereo links")
+    if fixed:
+        require(stream.get("target.object") == sink["instance"], "Stream targets a different sink instance")
+        require(all(stream.get("node.dont-" + flag) is True for flag in ("move", "fallback", "reconnect")),
+                "Fixed stream allows automatic rerouting")
+    return stream["object.serial"]
 
 
 def check_links(stream, device):

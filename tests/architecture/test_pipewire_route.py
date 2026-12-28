@@ -172,6 +172,32 @@ class PipeWireRouteTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Unexpected output link"):
             route.check_links(StringIO(log + transient), "headphones")
 
+    def test_installed_desktop_stream_identity_and_stereo_links(self):
+        def check(*, pid=31, state="running", target=109, flags=None, **edge):
+            player = {"client.id": 2, "node.name": "ToneFerry", "object.serial": 51, "target.object": target,
+                      "node.dont-fallback": True, "node.dont-reconnect": True, "node.dont-move": True}
+            player.update(flags or {})
+            sink = {"node.name": "phones", "media.class": "Audio/Sink", "object.serial": 109}
+            graph = [
+                {"id": 1, "type": "pw:Node", "info": {"props": player, "state": state}},
+                {"id": 2, "type": "pw:Client", "info": {"props": {"pipewire.sec.pid": pid}}},
+                {"id": 3, "type": "pw:Node", "info": {"props": sink}},
+            ]
+            for channel in range(2):
+                link = {"output-node-id": 1, "input-node-id": 3, "state": "active",
+                        "output-port-id": 10 + channel, "input-port-id": 20 + channel}
+                if channel:
+                    link.update(edge)
+                graph.append({"id": 4 + channel, "type": "pw:Link", "info": link})
+            return route.check_desktop_stream(graph, 31, "phones", fixed=True)
+
+        self.assertEqual(check(), 51)
+        for change in ({"pid": 32}, {"state": "idle"}, {"target": 3}, {"target": 108},
+                       {"input-node-id": 6}, {"input-port-id": 20}, {"output-port-id": 10},
+                       *({"flags": {"node.dont-" + key: False}} for key in ("fallback", "reconnect", "move"))):
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                check(**change)
+
 
 if __name__ == "__main__":
     unittest.main()
