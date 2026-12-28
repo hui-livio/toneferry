@@ -84,10 +84,10 @@ pacman -Q -- "${depends[@]}" > "$work/dependencies.txt"
 python3 -B scripts/arch_sbom.py --build "$build" --package "$pkg" --stage "$work/unpacked" \
     --report "$work/runtime.txt" > "$work/sbom.cdx.json"
 if [[ $mode == --release ]]; then
-    [[ $(git rev-parse --verify HEAD) == "$commit" ]] && git diff --quiet "$commit" -- || {
+    if [[ $(git rev-parse --verify HEAD) != "$commit" ]] || ! git diff --quiet "$commit" --; then
         echo 'Checkout changed during release packaging' >&2
         exit 1
-    }
+    fi
 fi
 mkdir -- "$out"
 cp "$work/sbom.cdx.json" "$work/runtime.txt" "$out/"
