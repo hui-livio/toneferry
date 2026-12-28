@@ -79,6 +79,46 @@ class AssetTest(unittest.TestCase):
             with self.subTest(fields=invalid), self.assertRaisesRegex(ValueError, "Invalid release metadata"):
                 arch.release_commit({"xdata": invalid})
 
+    def test_release_build_must_match_checkout_cache_and_commit(self):
+        commit = "a" * 40
+        packager = ["Release rehearsal <test@example.invalid>"]
+        info = {"pkgname": ["toneferry"], "pkgbase": ["toneferry"], "pkgver": ["0.1.1-1"],
+                "arch": ["x86_64"], "conflict": ["toneferry-candidate", "toneferry-test-only"],
+                "pkgdesc": ["ToneFerry"], "url": [arch.PROJECT_URL], "packager": packager,
+                "xdata": ["toneferry-commit=" + commit]}
+        package = self.temp / "toneferry-0.1.1-1-x86_64.pkg.tar.zst"
+        cache = self.temp / "CMakeCache.txt"
+        base = ["CMAKE_PROJECT_VERSION:STATIC=0.1.1", "CMAKE_BUILD_TYPE:STRING=Release",
+                "TONEFERRY_OFFICIAL_PROVIDER:BOOL=ON"]
+        directories = {"CMAKE_HOME_DIRECTORY": ROOT, "CMAKE_CACHEFILE_DIR": self.temp.resolve()}
+
+        def verify(paths):
+            cache.write_text("\n".join(base + paths))
+            return arch.verify("toneferry", package, self.temp)
+
+        def fields(_, member):
+            return {".PKGINFO": info, ".BUILDINFO": {"packager": packager}}[member]
+
+        with patch.object(arch, "read_fields", fields), patch.object(arch.subprocess, "check_output",
+                                                                    return_value=commit) as git:
+            paths = [f"{key}:INTERNAL={value}" for key, value in directories.items()]
+            self.assertEqual(verify(paths), commit)
+            git.assert_called_once_with(["git", "-C", ROOT, "rev-parse", "--verify", "HEAD"], text=True)
+            for index, key in enumerate(directories):
+                other = [paths[1 - index]]
+                for invalid in (other, other + [f"{key}:INTERNAL=."], other + [f"{key}:INTERNAL={self.temp.parent}"],
+                                paths + [paths[index]]):
+                    with self.subTest(cache=invalid), self.assertRaisesRegex(ValueError, key):
+                        verify(invalid)
+            for field in ([], ["toneferry-commit=" + "b" * 40]):
+                info["xdata"] = field
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, "Packaging commit"):
+                    verify(paths)
+            # Historical replay has no build directory and should work without a Git checkout.
+            git.reset_mock()
+            arch.verify("toneferry", package, None)
+            git.assert_not_called()
+
     def test_release_source_requires_matching_tag_and_exact_asset(self):
         commit = "a" * 40
         package = "toneferry-0.1.1-1-x86_64.pkg.tar.zst"

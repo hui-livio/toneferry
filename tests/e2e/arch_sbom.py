@@ -8,7 +8,37 @@ import subprocess
 import sys
 import tempfile
 
-GENERATOR = Path(__file__).resolve().parents[2] / "scripts/arch_sbom.py"
+ROOT = Path(__file__).resolve().parents[2]
+GENERATOR = ROOT / "scripts/arch_sbom.py"
+sys.path.insert(0, str(GENERATOR.parent))
+from arch_sbom import check_gitlink, include_directories
+
+
+def verify_headers(app, components, stage):
+    """A path prefix must not count as a bundled include, even if present in a macro."""
+    commit = next((p["value"] for p in app.get("properties", []) if p["name"] == "toneferry:arch:commit"), None)
+    for name in ("iguana", "ormpp"):
+        relative = Path("third_party") / name
+        folder = ROOT / relative
+        for flag in ("-I", "-isystem"):
+            for space in ("", " "):
+                entry = {"directory": str(ROOT), "command": f'clang++ {flag}{space}"{relative}"'}
+                if list(include_directories(entry)) != [folder]:
+                    raise AssertionError(entry)
+            entry = {"directory": str(stage), "arguments": ["clang++", flag, str(folder) + "-other",
+                                                            "-DROOT=" + str(folder)]}
+            if list(include_directories(entry)) != [folder.with_name(name + "-other")]:
+                raise AssertionError(entry)
+        if commit:
+            version, = (row["version"] for row in components if row["name"] == name)
+            check_gitlink(commit, relative, version)
+            try:
+                check_gitlink(commit, relative, "0" * 40)
+            except ValueError as error:
+                if "Header checkout differs" not in str(error):
+                    raise
+            else:
+                raise AssertionError(f"Accepted mismatched submodule HEAD: {name}")
 
 
 def verify_host_licenses(components):
@@ -102,6 +132,7 @@ def verify(build, bundle, stage):
     bom = json.loads((bundle / "sbom.cdx.json").read_text())
     verify_host_licenses(bom["components"])
     app = bom["metadata"]["component"]
+    verify_headers(app, bom["components"], stage)
     if app["hashes"] != [{"alg": "SHA-256", "content": hashlib.sha256(package.read_bytes()).hexdigest()}]:
         raise AssertionError("Wrong package digest")
     components = {entry["bom-ref"] for entry in bom["components"]}

@@ -10,6 +10,7 @@ import subprocess
 import sys
 
 
+ROOT = Path(__file__).resolve().parents[1]
 NAMES = {"toneferry", "toneferry-candidate", "toneferry-test-only"}
 PROJECT_URL = "https://github.com/hui-livio/toneferry"
 
@@ -73,6 +74,18 @@ def check_sbom(package, sbom, name, version, packager, commit=None):
         raise ValueError("SBOM differs from the release metadata")
 
 
+def check_release_build(cache, build, commit):
+    """Reject stale checkout and cache declarations when producing new release artifacts."""
+    for key, expected in (("CMAKE_HOME_DIRECTORY", ROOT), ("CMAKE_CACHEFILE_DIR", build.resolve())):
+        prefix = key + ":INTERNAL="
+        values = [Path(line.removeprefix(prefix)) for line in cache if line.startswith(prefix)]
+        if len(values) != 1 or not values[0].is_absolute() or values[0].resolve() != expected:
+            raise ValueError(f"Release build mismatch: {key}")
+    head = subprocess.check_output(["git", "-C", ROOT, "rev-parse", "--verify", "HEAD"], text=True).strip()
+    if not commit or commit != head:
+        raise ValueError("Packaging commit missing or different from checkout HEAD")
+
+
 def verify(name, package, build, sbom=None):
     # Read archive metadata without running package hooks or trusting the filename.
     fields = read_fields(package, ".PKGINFO")
@@ -106,6 +119,8 @@ def verify(name, package, build, sbom=None):
             if build or commit:
                 raise ValueError("Invalid release metadata: historical package is for replay only")
             print("Historical package without release metadata: offline replay only", file=sys.stderr)
+        if build:
+            check_release_build(cache, build, commit)
     if sbom:
         check_sbom(package, sbom, name, version, packager, commit)
     return commit
