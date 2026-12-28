@@ -5,6 +5,7 @@ from collections import Counter
 from html import escape
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -21,12 +22,20 @@ FULL_DESKTOP = {
     *CORE, "architecture.dependency_reconfigure", "desktop.local_playback",
     "desktop.mpris", "desktop.installed_runtime",
 }
+INSTALLED = {
+    "desktop.installed_runtime", "local_media.installed_revocation",
+    "local_media.installed_provider_isolation", "local_media.installed_file_replacement",
+}
+ARCH_PACKAGE_CASES = {
+    *ACCEPTANCE, *INSTALLED, "desktop.installed_provider_invalid_signature",
+    "desktop.installed_open", "desktop.installed_open_playback", "desktop.installed_media_control",
+    "desktop.installed_provider_missing", "desktop.installed_local_source_toggle",
+    "desktop.installed_sample_playback", "desktop.installed_local_file_playback",
+    "local_media.installed_playback", "local_media.installed_missing_file",
+}
 REQUIRED = {
     "base": CORE,
-    "installed": {
-        "desktop.installed_runtime", "local_media.installed_revocation",
-        "local_media.installed_provider_isolation", "local_media.installed_file_replacement",
-    },
+    "installed": INSTALLED,
     "full-desktop": FULL_DESKTOP,
     "custom-uuid": {"uuid.custom"},
     "sample-preview": {
@@ -46,10 +55,18 @@ REQUIRED = {
         "desktop.installed_local_file_playback", "local_media.installed_playback",
         "local_media.installed_missing_file",
     },
+    # The slot fixture in the offline CI profile is registered only for the test key.
+    "arch-release": {
+        *FULL_DESKTOP, *ARCH_PACKAGE_CASES, "offline-acceptance", "local_media.distribution",
+        "local_media.authorized_sources", "desktop.build_tree_provider", "desktop.instance_bus",
+        "desktop.local_playback.queue_restart", "desktop.local_playback.queue_navigation",
+        "desktop.local_playback.signed_provider", "desktop.local_playback.settings",
+        "pipewire.fixed_route", "pipewire.session_route", "pipewire.route_evidence", "pipewire.follow_evidence",
+    },
 }
 
 
-def verify(suite, profile):
+def verify(suite, profile, *, package_sha=None):
     cases = list(suite.iter("testcase"))
     required = {"toneferry." + name for name in REQUIRED[profile]}
     counts = Counter(case.get("name") or "(unnamed)" for case in cases)
@@ -75,6 +92,22 @@ def verify(suite, profile):
             problems.append(f"{issue or status}: {name}")
     if problems:
         raise ValueError("\n".join(problems))
+    if profile == "arch-release":
+        verify_arch_package(cases, package_sha)
+
+
+def verify_arch_package(cases, package_sha):
+    """Require the selected archive in every installation fixture, before any negative mutation."""
+    prefix = "ToneFerry Arch package SHA-256: "
+    for case in cases:
+        name = case.get("name")
+        if name.removeprefix("toneferry.") in ARCH_PACKAGE_CASES:
+            markers = [line.removeprefix(prefix) for node in case.findall("system-out")
+                       for line in (node.text or "").splitlines() if line.startswith(prefix)]
+            if package_sha is None and markers:
+                package_sha = markers[0]
+            if markers != [package_sha] or not re.fullmatch("[0-9a-f]{64}", package_sha):
+                raise ValueError(f"Missing or mismatched Arch package evidence: {name}")
 
 
 def summarize(profile, report, status):

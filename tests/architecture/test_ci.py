@@ -16,7 +16,7 @@ import xml.etree.ElementTree as ET
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-from check_ci_report import ACCEPTANCE, REQUIRED, summarize, verify
+from check_ci_report import ACCEPTANCE, ARCH_PACKAGE_CASES, REQUIRED, summarize, verify
 from check_runtime_dependencies import audit, check_phases
 from check_docs import broken_links
 from ci_scope import changes, plan, select_changes
@@ -183,7 +183,9 @@ class ReportTests(unittest.TestCase):
     def suite(self, profile):
         suite = ET.Element("testsuite")
         for name in sorted(REQUIRED[profile]):
-            ET.SubElement(suite, "testcase", name=f"toneferry.{name}", status="run")
+            case = ET.SubElement(suite, "testcase", name=f"toneferry.{name}", status="run")
+            if profile == "arch-release" and name in ARCH_PACKAGE_CASES:
+                ET.SubElement(case, "system-out").text = "ToneFerry Arch package SHA-256: " + "a" * 64
         verify(suite, profile)
         return suite
 
@@ -215,6 +217,26 @@ class ReportTests(unittest.TestCase):
         ET.SubElement(suite, "testcase", name="toneferry.other", status="disabled")
         with self.assertRaises(ValueError):
             verify(suite, "full-desktop")
+
+    def test_arch_acceptance_requires_one_matching_package_per_install_case(self):
+        suite = self.suite("arch-release")
+        digest = "a" * 64
+        marker = "ToneFerry Arch package SHA-256: " + digest
+        verify(suite, "arch-release", package_sha=digest)
+        with self.assertRaisesRegex(ValueError, "package evidence"):
+            verify(suite, "arch-release", package_sha="c" * 64)
+        for name in ARCH_PACKAGE_CASES:
+            output = suite.find(f"testcase[@name='toneferry.{name}']/system-out")
+            for invalid in ("", marker + "x", marker + "\n" + marker, marker.replace(digest, "b" * 64)):
+                with self.subTest(case=name, output=invalid), self.assertRaisesRegex(ValueError, "package evidence"):
+                    output.text = invalid
+                    verify(suite, "arch-release", package_sha=digest)
+            output.text = marker
+        for name in ("desktop.local_playback.queue_restart", "pipewire.fixed_route", "offline-acceptance"):
+            with self.subTest(missing=name), self.assertRaisesRegex(ValueError, "missing:"):
+                partial = self.suite("arch-release")
+                partial.remove(partial.find(f"testcase[@name='toneferry.{name}']"))
+                verify(partial, "arch-release", package_sha=digest)
 
     def test_installed_report_rejects_extra_case(self):
         suite = self.suite("installed")

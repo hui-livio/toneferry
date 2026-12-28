@@ -16,7 +16,22 @@ fi
 root=$(mktemp -d)
 [[ $root == /* ]] || root=$PWD/$root
 trap 'rm -rf -- "$root"' EXIT
-DESTDIR="$root/stage" "$cmake" --install "$desktop_build" --config "$config" --prefix /usr --component ToneFerryDesktop
+if [[ -v TONEFERRY_TEST_ARCH_PACKAGE || -v TONEFERRY_TEST_ARCH_SHA256 ]]; then
+    # Each case gets its own copy, including the missing-provider and invalid-signature cases.
+    [[ $signed == 1 && $bindir == bin && ${TONEFERRY_TEST_ARCH_PACKAGE:-} == /* &&
+       ${TONEFERRY_TEST_ARCH_SHA256:-} =~ ^[0-9a-f]{64}$ ]] || {
+        echo "Expected a signed desktop configuration, absolute package path and frozen SHA-256" >&2
+        exit 1
+    }
+    mkdir "$root/stage"
+    cp -- "$TONEFERRY_TEST_ARCH_PACKAGE" "$root/desktop.pkg.tar.zst"
+    digest=$(sha256sum <"$root/desktop.pkg.tar.zst")
+    [[ ${digest%% *} == "$TONEFERRY_TEST_ARCH_SHA256" ]] || { echo 'Arch package changed' >&2; exit 1; }
+    bsdtar -xf "$root/desktop.pkg.tar.zst" -C "$root/stage" usr
+    echo "ToneFerry Arch package SHA-256: ${digest%% *}"
+else
+    DESTDIR="$root/stage" "$cmake" --install "$desktop_build" --config "$config" --prefix /usr --component ToneFerryDesktop
+fi
 [[ $bindir == /* ]] || bindir=/usr/$bindir
 bin="$root/stage$bindir"
 for exe in toneferry toneferry_desktop toneferry_quickjs_startup_worker; do
