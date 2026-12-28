@@ -30,7 +30,9 @@ def trial(base, stage, tone, scenario, mode, result):
     driver = f"desktop_{scenario}.py"
     for module in ("desktop_open.py", "desktop_media.py", "arch_first_pcm.py", "desktop_ui.py", driver):
         command.extend(["--ro-bind", ROOT / "tests/e2e" / module, "/mnt/" + module])
-    if scenario == "output":
+    if scenario == "keyboard":
+        command.extend(["--ro-bind", ROOT / "tests/e2e/desktop_output.py", "/mnt/desktop_output.py"])
+    if scenario in ("output", "keyboard"):
         command.extend(["--ro-bind", ROOT / "scripts/check_pipewire_route.py", "/mnt/check_pipewire_route.py"])
     command.extend(["--chdir", "/tmp", "--", "xvfb-run", "-a", "-s", "-screen 0 1440x960x24 -nolisten tcp",
                     "dbus-run-session", "--", "/mnt/audio", "--pcm-fifo", "python3", "-B",
@@ -84,3 +86,4 @@ def main(description, scenario, modes):
         report = run(args, Path(directory), scenario, modes)
     with args.output.open("x") as stream:
         print(json.dumps(report, indent=2, sort_keys=True), file=stream)
+    return report
