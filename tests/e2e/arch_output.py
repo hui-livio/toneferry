@@ -4,4 +4,5 @@ from arch_ui import main
 
 
 if __name__ == "__main__":
-    main(__doc__, "output", ("fixed", "retry"))
+    main(__doc__, "output", ("fixed", "retry", "missing_device", "missing_device_with_file",
+                            "duplicate_mode", "duplicate_mode_with_file"))

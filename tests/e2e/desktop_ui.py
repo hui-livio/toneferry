@@ -68,8 +68,8 @@ def find(node, name, role):
 
 
 class Desktop:
-    def __init__(self, stack, *files):
-        self.process = subprocess.Popen(["/mnt/app/usr/bin/toneferry", *files])
+    def __init__(self, stack, *files, stderr=None):
+        self.process = subprocess.Popen(["/mnt/app/usr/bin/toneferry", *files], stderr=stderr)
         stack.callback(stop, self.process)
         self.wait(lambda: owner_pid(os.environ) == self.process.pid, "primary instance")
         check(Path(f"/proc/{self.process.pid}/exe").samefile("/mnt/app/usr/bin/toneferry_desktop"),
@@ -113,9 +113,10 @@ class Desktop:
     def track(self, item):
         return self.get("Metadata").get("mpris:trackid") == "/ToneFerry/QueueItem/" + item.replace("-", "")
 
-    def quit(self):
+    def quit(self, expected_exit=0):
         self.bus.call_sync(DEST, OBJECT, ROOT, "Quit", None, None, Gio.DBusCallFlags.NONE, 3000)
-        check(self.process.wait(timeout=8) == 0, "desktop exit failed")
+        code = self.process.wait(timeout=8)
+        check(code == expected_exit, f"desktop exit {code}, expected {expected_exit}")
 
 
 def run(exercise):

@@ -1,12 +1,14 @@
 """Exercise LINUX-01 using only the installed settings page and two isolated PipeWire sinks."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager, ExitStack
+from io import StringIO
 import json
 import os
 from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
+import sys
 from tempfile import TemporaryFile
 import time
 
@@ -44,7 +46,7 @@ def key(symbol):
     check(Atspi.generate_keyboard_event(symbol, None, Atspi.KeySynthType.SYM), "key event failed")
 
 
-def select(ui, previous, choice=None, feedback=None):
+def select(ui, previous, choice=None, feedback=None, *, choices=(FOLLOW, DEFAULT, FIXED)):
     combo = ui.control("Output on next start", "combo box")
     check(combo.grab_focus(), "cannot focus output picker")
 
@@ -55,7 +57,7 @@ def select(ui, previous, choice=None, feedback=None):
     key(0x20)  # Space
     options = ui.control("Options", "list")
     names = [item.get_name() for item in children(options)]
-    check(sorted(names) == sorted([FOLLOW, DEFAULT, FIXED]), "unexpected output choices")
+    check(sorted(names) == sorted(choices), "unexpected output choices")
 
     def focused():
         return [item.get_name() for item in children(options)
@@ -76,6 +78,18 @@ def select(ui, previous, choice=None, feedback=None):
     ui.wait(picker_focus, "focus returned to picker")
 
 
+@contextmanager
+def reject_output_write(database):
+    # Only the throwaway profile is writable. Exercise a rejected write without changing any setting.
+    with closing(sqlite3.connect(database)) as db:
+        db.execute("""CREATE TRIGGER reject_output BEFORE INSERT ON settings
+                      WHEN NEW.key='device.output' BEGIN SELECT RAISE(ABORT,'test rejection'); END""")
+        try:
+            yield
+        finally:
+            db.execute("DROP TRIGGER reject_output")
+
+
 def save(ui, database, previous, choice, retry):
     before = setting(database)
     select(ui, previous, choice)
@@ -83,16 +97,10 @@ def save(ui, database, previous, choice, retry):
     target = DEFAULT if previous == FOLLOW else HEADPHONES
     ui.control("Current output: " + (DEFAULT if previous == FOLLOW else FIXED), "label")
     if retry:
-        # Only the throwaway profile is writable. Exercise a rejected write without changing any setting.
-        with closing(sqlite3.connect(database)) as db:
-            db.execute("""CREATE TRIGGER reject_output BEFORE INSERT ON settings
-                          WHEN NEW.key='device.output' BEGIN SELECT RAISE(ABORT,'test rejection'); END""")
-            try:
-                select(ui, previous, choice, FAILED)
-                check(setting(database) == before, "failed save changed output")
-                check_desktop_stream(read_graph(), ui.process.pid, target, previous == FIXED)
-            finally:
-                db.execute("DROP TRIGGER reject_output")
+        with reject_output_write(database):
+            select(ui, previous, choice, FAILED)
+            check(setting(database) == before, "failed save changed output")
+            check_desktop_stream(read_graph(), ui.process.pid, target, previous == FIXED)
     select(ui, previous, choice, SAVED)
     select(ui, choice)
     expected = ({"mode": "fixed", "deviceId": HEADPHONES, "displayName": FIXED}
@@ -115,7 +123,7 @@ def playing(ui, track, speaker, headphones, fixed, start):
     return check_desktop_stream(graph, ui.process.pid, target, fixed)
 
 
-def restart(stack, database, output, track, saved, choice):
+def restart(stack, database, output, track, saved, choice, *, preserved=None):
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
         checkpoint = db.execute("""
             SELECT item_id, position_ms FROM queue_resume_checkpoint WHERE queue_id='local'
@@ -130,6 +138,9 @@ def restart(stack, database, output, track, saved, choice):
     check(ui.track(checkpoint[0]) and ui.get("Position") == position and ui.get("PlaybackStatus") == "Paused"
           and ui.get("Metadata")["mpris:trackid"] == track, "restart lost paused playback")
     check(setting(database) == saved, "restart changed saved output")
+    if preserved is not None:
+        check(profile(database)[1] == preserved, "restart changed playback data before explicit resume")
+        ui.control("Remove current track from favorites", "check box")
     output.silent(mark)
     ui.press("Resume saved playback")
     return ui, position
@@ -147,6 +158,145 @@ def paused(ui, output, mark, track, position, sinks, duration):
         time.sleep(0.05)
 
 
+def profile(database):
+    # A dict would discard duplicate JSON keys. Keep the exact stored text and all playback
+    # records in one read transaction so a rejected file open cannot silently alter the library.
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("BEGIN")
+        check(not db.execute("PRAGMA foreign_key_check").fetchall(), "broken profile references")
+        device = db.execute("SELECT value_json, revision, updated_at FROM settings WHERE key='device.output'").fetchone()
+        tables = ("queue_state", "queue_items", "queue_resume_checkpoint", "favorites",
+                  "tracks", "track_sources", "play_history")
+        playback = {table: db.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall() for table in tables}
+        return device, playback
+
+
+def link_count(log):
+    # Reading through the shared file offset would redirect the running monitor's next write.
+    fd = log.fileno()
+    return check_links(StringIO(os.pread(fd, os.fstat(fd).st_size, 0).decode()), DEFAULT)
+
+
+def reset_failed_output(stack, files, database, output, sinks, *, invalid):
+    # Both sinks are live. A missing ID shares a display name with a valid sink. The corrupt
+    # record references the live headphones, so accepting either mode would open a real route.
+    if invalid:
+        record = ('{"mode":"fixed","mode":"followSystemDefault",'
+                  '"deviceId":"toneferry_headphones","displayName":"Headphones"}')
+        error = "StorageFailure"
+        selected = "Invalid output setting"
+        choices = [FOLLOW, selected]
+        guidance = "Select Follow system default to reset the invalid output setting."
+    else:
+        record = '{"mode":"fixed","deviceId":"missing","displayName":"Headphones"}'
+        error = "AudioDeviceUnavailable"
+        selected = "Fixed device unavailable"
+        choices = [FOLLOW, DEFAULT, FIXED, selected]
+        guidance = "Fixed device unavailable. Reconnect or select another output and restart ToneFerry."
+    with closing(sqlite3.connect(database)) as db:
+        db.execute("INSERT INTO settings(key,value_json,revision,updated_at) VALUES('device.output',?,42,1)", (record,))
+        db.commit()
+    device, preserved = profile(database)
+    check(device == (record, 42, 1) and len(preserved["queue_items"]) == 2 and len(preserved["favorites"]) == 1
+          and len(preserved["queue_resume_checkpoint"]) == 1, "incomplete initial profile")
+
+    mark = output.signals
+    diagnostics = stack.enter_context(TemporaryFile(mode="w+t"))
+
+    # Replay the failing process's log even if a UI assertion stops the test before normal exit.
+    def replay():
+        diagnostics.seek(0)
+        shutil.copyfileobj(diagnostics, sys.stderr)
+
+    stack.callback(replay)
+    ui = Desktop(stack, *files, stderr=diagnostics)
+    ui.press("Open audio device settings")
+    ui.control(guidance, "label")
+
+    def stopped(duration=0):
+        deadline = time.monotonic() + duration
+        while True:
+            check(ui.get("PlaybackStatus") == "Stopped" and ui.get("Position") == 0, "unexpected playback")
+            check(inventory() == (sinks, [], [DEFAULT]), "unexpected fallback")
+            output.silent(mark)
+            if time.monotonic() >= deadline:
+                return
+            time.sleep(0.05)
+
+    stopped(0.6)
+    check(profile(database) == (device, preserved), "startup changed profile")
+    select(ui, selected, FOLLOW, choices=choices)
+    check(profile(database) == (device, preserved), "cancel changed profile")
+    with reject_output_write(database):
+        select(ui, selected, FOLLOW, FAILED, choices=choices)
+        check(profile(database) == (device, preserved), "failed reset changed profile")
+        stopped()
+    select(ui, selected, FOLLOW, SAVED, choices=choices)
+    select(ui, FOLLOW)
+    stopped(1.2)
+    reset, current = profile(database)
+    check(current == preserved, "reset changed playback data")
+    check(reset and reset[1] == 43, "reset did not increment revision once")
+    check(json.loads(reset[0], object_pairs_hook=list) == [("mode", "followSystemDefault")],
+          "reset did not commit exactly one unambiguous mode")
+    saved = json.loads(reset[0]), reset[1]
+    ui.quit(expected_exit=1)
+    diagnostics.seek(0)
+    events = [json.loads(line) for line in diagnostics if line.startswith("{")]
+    codes = [(event["operation"], event["resultCode"]) for event in events]
+    check(codes == [("host.start", error), ("host.shutdown", "Ok")], f"unexpected host results {codes}")
+    check(profile(database) == (reset, preserved), "shutdown changed recovered profile")
+    output.silent(mark)
+    return codes[0][1], saved, preserved
+
+
+def recovery(stack, mode, database, output, speaker, file):
+    problem = mode.removesuffix("_with_file")
+    check(problem in ("missing_device", "duplicate_mode"), "unknown recovery case")
+    tail = file.with_name("Tail.flac")
+    shutil.copyfile(file, tail)
+    files = []
+    if mode != problem:
+        other = file.with_name("Other.flac")
+        shutil.copyfile(file, other)
+        files.append(other)
+
+    # Capture known stereo playback before and after the failure to detect a dead link monitor.
+    log = stack.enter_context(TemporaryFile(mode="w+t"))
+    monitor = subprocess.Popen(["stdbuf", "-oL", "pw-link", "-lm"], stdout=log)
+    stack.callback(stop, monitor)
+    ui = Desktop(stack, file, tail)
+    ui.expect("PlaybackStatus", "Playing")
+    ui.press("Add current track to favorites", "check box")
+    ui.control("Remove current track from favorites", "check box")
+    ui.press("Open audio device settings")
+    track = ui.get("Metadata")["mpris:trackid"]
+    phones = ui.wait(lambda: inventory()[0].get(HEADPHONES), "headphones")
+    playing(ui, track, speaker, phones, False, 0)
+    check(output.signals > 0, "no initial signal")
+    ui.quit()
+    check(link_count(log) == 2, "missing initial stereo links")
+    mark = output.signals
+    sinks = {DEFAULT: speaker, HEADPHONES: phones}
+    with ExitStack() as failed_session:
+        error, saved, preserved = reset_failed_output(
+            failed_session, files, database, output, sinks, invalid=problem == "duplicate_mode")
+    check(link_count(log) == 2, "unexpected link during startup failure or reset")
+    output.silent(mark)
+
+    ui, position = restart(stack, database, output, track, saved, FOLLOW, preserved=preserved)
+    playing(ui, track, speaker, phones, False, position)
+    check(output.signals > mark, "no signal after explicit resume")
+    ui.quit()
+    check(monitor.poll() is None, "link monitor exited")
+    stop(monitor)
+    additions = check_links(log, DEFAULT)
+    check(additions == 4, "expected only initial and recovered stereo streams")
+    return {"startup_error": error, "reset_revision": saved[1], "resume_ms": position // 1000,
+            "queue_items": len(preserved["queue_items"]), "favorites": len(preserved["favorites"]),
+            "default_link_additions": additions, "default_pcm_restored": True, "listening_confirmed": None}
+
+
 def exercise(stack, mode, database, output):
     socket = Path(os.environ["TONEFERRY_TEST_PIPEWIRE_SOCKET"])
     check(socket.is_socket() and socket == Path(os.environ["PIPEWIRE_RUNTIME_DIR"]) / os.environ["PIPEWIRE_REMOTE"],
@@ -158,6 +308,8 @@ def exercise(stack, mode, database, output):
     create_sink()
     file = Path.cwd() / "Output.flac"
     shutil.copyfile("/mnt/tone.flac", file)
+    if mode not in ("fixed", "retry"):
+        return recovery(stack, mode, database, output, speaker, file)
     ui = Desktop(stack, file)
     ui.expect("PlaybackStatus", "Playing")
     ui.press("Open audio device settings")
