@@ -478,19 +478,24 @@ class RuntimeTests(unittest.TestCase):
         with patch("check_runtime_dependencies.inspect", inventory), redirect_stdout(StringIO()):
             return audit(Path("bin"), playback, allow, local_only)
 
-    def test_phase_inventory_requires_the_same_binary_and_all_samples(self):
+    @patch("check_runtime_dependencies.subprocess.check_output")
+    def test_phase_inventory_requires_the_same_binary_and_all_samples(self, readelf):
+        readelf.return_value = ("(NEEDED) Shared library: [libQt6Core.so.6]\n"
+                                 "(NEEDED) Shared library: [libQt6Gui.so.6]\n")
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "toneferry_desktop"
             binary.write_bytes(b"desktop")
             inventory = Path(tmp) / "playback-libs.txt"
-            inventory.write_text("libQt6Core.so.6\nlibcurl.so.4\n")
-            phases = {name: ["libQt6Core.so.6"] for name in
+            inventory.write_text("libQt6Core.so.6\nlibQt6Gui.so.6\nlibcurl.so.4\n")
+            phases = {name: ["libQt6Core.so.6", "libQt6Gui.so.6"] for name in
                       ("startup", "playing", "paused_seek", "track_change", "stopped", "restart")}
             phases["restart"].append("libcurl.so.4")
             evidence = {"desktop_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(), "phases": phases}
             report = inventory.with_suffix(".json")
             report.write_text(json.dumps(evidence))
             check_phases(binary, inventory)
+            readelf.assert_called_once()
+            self.assertEqual(readelf.call_args.args[0], ["readelf", "-d", binary])
             self.assertEqual(self.check(set(), set(), playback=inventory, local_only=True), 1)
             inventory.write_text("libQt6Core.so.6\n")
             with self.assertRaisesRegex(ValueError, "inventory differs"):
@@ -502,6 +507,43 @@ class RuntimeTests(unittest.TestCase):
             binary.write_bytes(b"different")
             with self.assertRaisesRegex(ValueError, "different desktop"):
                 check_phases(binary, inventory)
+
+    def test_each_phase_requires_direct_libraries_even_with_the_same_union(self):
+        direct = {"libQt6Core.so.6", "libQt6Widgets.so.6", "libpipewire-0.3.so.0", "libsqlite3.so.0",
+                  "libstdc++.so.6"}
+        mapped = ["libQt6Core.so.6.12.1", "libQt6Widgets.so.6", "libpipewire-0.3.so.0.1612.0",
+                  "libsqlite3.so.3.55.0", "libstdc++.so.6.0.36"]
+        with tempfile.TemporaryDirectory() as tmp, patch("check_runtime_dependencies.direct_dependencies",
+                                                        return_value=direct):
+            binary = Path(tmp) / "toneferry_desktop"
+            binary.write_bytes(b"desktop")
+            playback = Path(tmp) / "playback.txt"
+            phases = {phase: mapped.copy() for phase in
+                      ("startup", "playing", "paused_seek", "track_change", "stopped", "restart")}
+            phases["playing"].append("libspa-journal.so")
+
+            def verify():
+                playback.write_text("\n".join(sorted(set().union(*phases.values()))) + "\n")
+                playback.with_suffix(".json").write_text(json.dumps(
+                    {"desktop_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(), "phases": phases}))
+                check_phases(binary, playback)
+
+            verify()
+            for phase, names in phases.items():
+                for lib in mapped:
+                    with self.subTest(phase=phase, missing=lib):
+                        phases[phase] = [name for name in names if name != lib]
+                        with self.assertRaisesRegex(ValueError, f"Invalid library inventory for {phase}"):
+                            verify()
+                        phases[phase] = names
+            for fake in ("libQt6Core.so.60", "libQt6Core.so.6.bad", "libQt6Core.so.6.", "/usr/lib/libQt6Core.so.6"):
+                with self.subTest(fake=fake), self.assertRaisesRegex(ValueError, "inventory for startup"):
+                    phases["startup"] = [fake, *mapped[1:]]
+                    verify()
+            for extra in ("", mapped[0], "/tmp/libextra.so"):
+                with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, "inventory for startup"):
+                    phases["startup"] = [*mapped, extra]
+                    verify()
 
     def test_local_only_rejects_network_dependencies_and_playback_modules(self):
         self.assertEqual(self.check({"libpipewire-0.3.so.0"}, {"libcrypto.so.4"}, local_only=True), 0)

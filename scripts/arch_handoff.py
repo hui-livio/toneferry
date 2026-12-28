@@ -15,7 +15,7 @@ from check_release_assets import install_inventory
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-from check_runtime_dependencies import check_phases
+from check_runtime_dependencies import check_phases, check_samples
 
 RUNS = ("fresh", "baseline", "upgrade", "rollback", "retry")
 
@@ -50,7 +50,38 @@ def declared_source(commit, package_name, packager, tag, url):
     return {"tag": tag, "declared_download_url": url}
 
 
-def check_installation(directory, package_sha, desktop):
+def check_previous_runs(directory, previous_sha, previous_bundle, stage):
+    """Replay both older samples, distinguishing independent package checks from report-only replay."""
+    if previous_bundle:
+        subprocess.run([ROOT / "scripts/prepare_arch_download.sh", "--release", "--check", previous_bundle],
+                       check=True)
+        package, = previous_bundle.glob("*.pkg.tar.zst")
+        require(digest(package) == previous_sha, "Previous package digest mismatch")
+        stage.mkdir()
+        subprocess.run(["bsdtar", "-xf", package, "-C", stage, "usr/bin/toneferry_desktop"], check=True)
+        for run in ("baseline", "rollback"):
+            check_phases(stage / "usr/bin/toneferry_desktop", directory / f"{run}.txt")
+        return
+
+    # Earlier handoffs kept the old ELF inventory, but did not require the old archive on replay.
+    print("Previous package not supplied: checking recorded dependencies only", file=sys.stderr)
+    baseline = None
+    for run in ("baseline", "rollback"):
+        playback = directory / f"{run}.txt"
+        row = json.loads(playback.with_suffix(".json").read_text())
+        prefix = "toneferry_desktop direct: "
+        direct, = (line.removeprefix(prefix) for line in playback.with_suffix(".runtime").read_text().splitlines()
+                   if line.startswith(prefix))
+        libraries = set(direct.split())
+        require(re.fullmatch("[0-9a-f]{64}", row["desktop_sha256"]) and "libQt6Widgets.so.6" in libraries,
+                "Invalid previous desktop inventory")
+        check_samples(row["phases"], playback, libraries)
+        identity = (row["desktop_sha256"], libraries)
+        require(baseline is None or identity == baseline, "Previous desktop changed after rollback")
+        baseline = identity
+
+
+def check_installation(directory, package_sha, desktop, previous_bundle, stage):
     """Check the exact five-run record, including the original per-phase JSON and library lists."""
     report = directory / "acceptance.json"
     raw = report.read_bytes()
@@ -63,6 +94,7 @@ def check_installation(directory, package_sha, desktop):
             "Installation evidence missing or changed")
     for run in ("fresh", "upgrade", "retry"):
         check_phases(desktop, directory / f"{run}.txt")
+    check_previous_runs(directory, data["previous_package_sha256"], previous_bundle, stage)
     return {"acceptance_sha256": hashlib.sha256(raw).hexdigest(),
             "previous_package_sha256": data["previous_package_sha256"]}
 
@@ -97,7 +129,7 @@ def collect(args, stage):
     assets = json.loads(raw_assets)
     require(assets["package_sha256"] == package_sha and assets["desktop_sha256"] == desktop_sha
             and assets["resources"] and assets["section_sha256"], "Embedded asset evidence mismatch")
-    evidence = check_installation(args.installation, package_sha, desktop)
+    evidence = check_installation(args.installation, package_sha, desktop, args.previous_download, stage / "previous")
     require(digest(sums) == args.sums_sha256, "Download checksum list changed during handoff")
     return {"packaging_commit": commit, "package": package.name, "package_sha256": package_sha,
             "sha256sums_sha256": args.sums_sha256, "desktop_sha256": desktop_sha,
@@ -109,6 +141,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("download", type=Path)
     parser.add_argument("installation", type=Path, help="directory containing arch_upgrade.sh acceptance.json")
+    parser.add_argument("--previous-download", type=Path, help="verify the previous package and its actual desktop")
     parser.add_argument("--assets", required=True, type=Path, help="arch_embedded_assets.py report")
     parser.add_argument("--commit", required=True)
     parser.add_argument("--sums-sha256", required=True, help="independently retained digest of SHA256SUMS")
@@ -118,6 +151,8 @@ def main():
     action.add_argument("--write", type=Path, help="create a new local record")
     action.add_argument("--check", type=Path, help="compare against a previously retained record")
     args = parser.parse_args()
+    if args.write and not args.previous_download:
+        parser.error("--write requires --previous-download to verify the previous package digest")
     with TemporaryDirectory() as work:
         record = json.dumps(collect(args, Path(work)), sort_keys=True, indent=2) + "\n"
     if args.write:
