@@ -13,7 +13,9 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests/e2e"))
 sys.dont_write_bytecode = True
+import arch_embedded_assets as embedded
 import check_release_assets as audit
 from check_ffmpeg_relink import check_export_paths
 
@@ -23,6 +25,39 @@ class AssetTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.temp = Path(temp.name)
+
+    def test_embedded_faces_and_first_party_bytes(self):
+        sources = {path: "original" for path in audit.EMBEDDED.values()}
+        resources = {":/toneferry/" + path: {"sha256": "original"} for path in audit.EMBEDDED}
+        resources.update({name: {"family": family, "style": style}
+                          for name, (family, style) in embedded.FACES.items()})
+        resources.update({name: {} for name in embedded.CATALOGS})
+        embedded.check_resources(resources, sources)
+        for name, invalid in ((":/toneferry/assets/playback/play.svg", {"sha256": "changed"}),
+                              (":/res/icons/FluentQtIcons.ttf", {"family": "Other", "style": "Regular"}),
+                              (":/res/fonts/extra.otf", {})):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                embedded.check_resources({**resources, name: invalid}, sources)
+        del resources[":/res/icons/FluentQtIconAliases.json"]
+        with self.assertRaisesRegex(ValueError, "inventory changed"):
+            embedded.check_resources(resources, sources)
+
+    def test_embedded_sbom_requires_exact_attribution(self):
+        notices = self.temp / "FluentQt/THIRD_PARTY_NOTICES.md"
+        notices.parent.mkdir()
+        notices.write_text("Inter 4.1 TrueType fonts and Fluent UI System Icons 1.1.328.")
+        components = [{"bom-ref": name, "name": name, "version": version, "licenses": [{"license": {"name": license}}]}
+                      for name, version, license in (("Inter", "4.1", "OFL-1.1"),
+                                                     ("Fluent UI System Icons", "1.1.328", "MIT"))]
+        dependencies = {"ref": "fluent-qt", "dependsOn": ["Inter", "Fluent UI System Icons"]}
+        bom = {"components": components, "dependencies": [dependencies]}
+        embedded.check_attribution(bom, self.temp)
+        for change in ({"version": "1.1.32"}, {"licenses": []}, {"name": "Other"}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "SBOM attribution"):
+                embedded.check_attribution(dict(bom, components=[components[0], {**components[1], **change}]), self.temp)
+        dependencies["dependsOn"].remove("Inter")
+        with self.assertRaisesRegex(ValueError, "SBOM attribution"):
+            embedded.check_attribution(bom, self.temp)
 
     def test_relink_kit_rejects_local_paths_in_binary_members(self):
         kit = self.temp / "kit"
