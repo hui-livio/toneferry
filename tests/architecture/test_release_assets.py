@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
@@ -20,7 +21,8 @@ sys.path.insert(0, str(ROOT / "tests/e2e"))
 sys.dont_write_bytecode = True
 import arch_embedded_assets as embedded
 import arch_handoff as handoff
-import arch_rebuild as rebuild
+import arch_rebuild
+import arch_rebuild_evidence as rebuild
 import check_arch_package as arch
 import check_release_assets as audit
 from check_ffmpeg_relink import check_export_paths
@@ -52,6 +54,69 @@ class AssetTest(unittest.TestCase):
                        {"desktop": {"mode": 0o755, "sha256": "def"}}, {"extra": {}}):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "Installed files mismatch"):
                 rebuild.compare(original, {**original, **change}, "Installed files")
+
+    def test_rebuild_handoff_checks_raw_report_and_independent_pins(self):
+        commit = "a" * 40
+        pins = {"iguana": "b" * 40, "ormpp": "c" * 40}
+        inputs = {"inputs/desktop.o": "d" * 64}
+        installed = {"usr/bin/toneferry-db": {"mode": 493, "sha256": "e" * 64}}
+        data = dict(commit=commit, source_date_epoch=123, submodules=pins, package_sha256="1" * 64,
+                    sha256sums_sha256="2" * 64, installed=installed, link_inputs=inputs)
+        report = self.temp / "rebuilt.json"
+        bom = self.temp / "sbom.cdx.json"
+        components = [{"name": name, "version": pin} for name, pin in pins.items()]
+        bom.write_text(json.dumps({"components": components}))
+
+        def check(raw):
+            report.write_bytes(raw)
+            return rebuild.check_rebuild(report, commit, "1" * 64, "2" * 64, installed, self.temp, {})
+
+        with (patch.object(rebuild, "commit_inputs", return_value=("123", pins)),
+              patch.object(rebuild, "link_inputs", return_value=inputs)):
+            raw = json.dumps(data).encode()
+            self.assertEqual(check(raw), hashlib.sha256(raw).hexdigest())
+            self.assertNotEqual(check(raw), check(raw + b"\n"))
+            for invalid in (raw.replace(b"123", b"123.0"), raw.replace(b"493", b"493.0"),
+                            raw.replace(b"493", b'493, "mode": 493'), raw.replace(b"123", b"NaN"),
+                            raw.replace(b"493", b"420"), raw.replace(b'"commit"', b'"other"')):
+                with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "Rebuild evidence mismatch"):
+                    check(invalid)
+            components[0]["version"] = "0" * 40
+            bom.write_text(json.dumps({"components": components}))
+            with self.assertRaisesRegex(ValueError, "SBOM iguana"):
+                check(raw)
+
+    def test_rebuild_rechecks_sidecars_before_returning_a_report(self):
+        bundle = self.temp / "download"
+        bundle.mkdir()
+        (bundle / "toneferry.pkg.tar.zst").write_bytes(b"package")
+        (bundle / "install-inventory.json").write_text('{"files": {}}')
+        sbom = bundle / "sbom.cdx.json"
+        sbom.write_bytes(b"original")
+        keys = self.temp / "source/keys"
+        keys.mkdir(parents=True)
+        (keys / "official-plugin.pub").write_text("00" * 32)
+        args = SimpleNamespace(download=bundle, commit="a" * 40, sums_sha256="f" * 64, codec=self.temp, jobs=1)
+        kit = {"build_sha256": "build", "installed_sha256": "installed"}
+
+        def verify(folder, frozen):
+            if (folder / "sbom.cdx.json").read_bytes() != b"original":
+                raise ValueError("SBOM changed during build")
+
+        def compile_targets(*args):
+            sbom.write_bytes(b"changed")
+            return dict(kit, inputs={"desktop.o": "object"})
+
+        with (patch.object(arch_rebuild, "verify_download", verify),
+              patch.object(arch_rebuild, "verify", return_value=args.commit),
+              patch.object(arch_rebuild, "checkout", return_value=("123", {})),
+              patch.object(arch_rebuild.subprocess, "run"),
+              patch.object(arch_rebuild.subprocess, "check_output", return_value=json.dumps(kit)),
+              patch.object(arch_rebuild, "install_inventory", return_value={"files": {}}),
+              patch.object(arch_rebuild, "link_inputs", return_value={"inputs/desktop.o": "object"}),
+              patch.object(arch_rebuild, "rebuild", compile_targets),
+              self.assertRaisesRegex(ValueError, "SBOM changed during build")):
+            arch_rebuild.exercise(args, self.temp)
 
     def test_release_packager_requires_matching_public_metadata(self):
         packager = "Test contributor <test@example.invalid>"

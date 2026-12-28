@@ -7,9 +7,11 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tarfile
 from tempfile import TemporaryDirectory
 from urllib.parse import quote
 
+from arch_rebuild_evidence import check_rebuild, verify_download
 from check_arch_package import PROJECT_URL, read_fields, release_commit
 from check_release_assets import install_inventory
 
@@ -101,10 +103,8 @@ def check_installation(directory, package_sha, desktop, previous_bundle, stage):
 
 def collect(args, stage):
     bundle = args.download.resolve()
-    sums = bundle / "SHA256SUMS"
     # The expected digest is supplied separately, never read from the bundle or the record under test.
-    require(digest(sums) == args.sums_sha256, "Download checksum list differs from the frozen one")
-    subprocess.run([ROOT / "scripts/prepare_arch_download.sh", "--release", "--check", bundle], check=True)
+    verify_download(bundle, args.sums_sha256)
     package, = bundle.glob("*.pkg.tar.zst")
     package_sha = digest(package)
     info = read_fields(package, ".PKGINFO")
@@ -130,7 +130,10 @@ def collect(args, stage):
     require(assets["package_sha256"] == package_sha and assets["desktop_sha256"] == desktop_sha
             and assets["resources"] and assets["section_sha256"], "Embedded asset evidence mismatch")
     evidence = check_installation(args.installation, package_sha, desktop, args.previous_download, stage / "previous")
-    require(digest(sums) == args.sums_sha256, "Download checksum list changed during handoff")
+    if args.rebuild:
+        evidence["rebuild_sha256"] = check_rebuild(args.rebuild, commit, package_sha, args.sums_sha256,
+                                                   inventory["files"], bundle, kit)
+    verify_download(bundle, args.sums_sha256)
     return {"packaging_commit": commit, "package": package.name, "package_sha256": package_sha,
             "sha256sums_sha256": args.sums_sha256, "desktop_sha256": desktop_sha,
             "provider_sha256": digest(provider), "declared_packager": packager,
@@ -143,6 +146,7 @@ def main():
     parser.add_argument("installation", type=Path, help="directory containing arch_upgrade.sh acceptance.json")
     parser.add_argument("--previous-download", type=Path, help="verify the previous package and its actual desktop")
     parser.add_argument("--assets", required=True, type=Path, help="arch_embedded_assets.py report")
+    parser.add_argument("--rebuild", type=Path, help="bind an independent arch_rebuild.py report")
     parser.add_argument("--commit", required=True)
     parser.add_argument("--sums-sha256", required=True, help="independently retained digest of SHA256SUMS")
     parser.add_argument("--tag")
@@ -166,5 +170,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, subprocess.SubprocessError) as error:
         sys.exit(f"Arch handoff failed: {error}")

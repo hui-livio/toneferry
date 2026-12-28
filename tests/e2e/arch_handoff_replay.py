@@ -13,6 +13,35 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def reject_rebuild_changes(command, rebuild, output):
+    """A modified rebuild must fail initial validation, before any handoff exists."""
+    original = rebuild.read_bytes()
+    data = json.loads(original)
+    installed = data["installed"]
+    inputs = data["link_inputs"]
+    desktop = "usr/bin/toneferry_desktop"
+    changes = (
+        ("commit", "0" * 40),
+        ("source_date_epoch", data["source_date_epoch"] + 1),
+        ("submodules", {**data["submodules"], "iguana": "0" * 40}),
+        ("package_sha256", "0" * 64),
+        ("sha256sums_sha256", "0" * 64),
+        ("installed", {**installed, desktop: {**installed[desktop], "sha256": "0" * 64}}),
+        ("link_inputs", {**inputs, "inputs/libFluentQt.a": "0" * 64}),
+        ("installed", {name: item for name, item in installed.items() if name != "usr/bin/toneferry-db"}),
+        ("link_inputs", {**inputs, "inputs/extra.o": "0" * 64}),
+    )
+    for field, value in changes:
+        if value == data[field]:
+            raise AssertionError(f"Expected a different rebuild field: {field}")
+        rebuild.write_text(json.dumps({**data, field: value}))
+        result = subprocess.run([*command, "--write", output], capture_output=True, text=True, timeout=30)
+        if not result.returncode or "Rebuild evidence mismatch" not in result.stderr or output.exists():
+            raise AssertionError((field, result.returncode, result.stderr))
+        print("Rejected rebuild", field)
+    rebuild.write_bytes(original)
+
+
 def reject_incomplete_phases(command, samples, output):
     """D-032: reject a truncated snapshot before the first handoff record is written."""
     acceptance = samples / "acceptance.json"
@@ -53,14 +82,19 @@ def exercise(args, work):
     for path in args.installation.iterdir():
         if path.suffix in (".txt", ".json", ".runtime") and path.is_file():
             shutil.copyfile(path, samples / path.name)
-    command = [sys.executable, "-B", ROOT / "scripts/arch_handoff.py", args.download, samples,
-               "--assets", assets, "--commit", args.commit, "--sums-sha256", args.sums_sha256]
+    base = [sys.executable, "-B", ROOT / "scripts/arch_handoff.py", args.download, samples,
+            "--assets", assets, "--commit", args.commit, "--sums-sha256", args.sums_sha256]
+    previous = ["--previous-download", args.previous_download]
+    replay_only = base.copy()
+    if args.rebuild:
+        rebuild = work / "rebuild.json"
+        shutil.copyfile(args.rebuild, rebuild)
+        replay_only.extend(["--rebuild", rebuild])
     incomplete = work / "incomplete.json"
-    result = subprocess.run([*command, "--write", incomplete], capture_output=True, text=True, timeout=30)
+    result = subprocess.run([*replay_only, "--write", incomplete], capture_output=True, text=True, timeout=30)
     if not result.returncode or "--write requires --previous-download" not in result.stderr or incomplete.exists():
         raise AssertionError("Accepted a new handoff without verifying the old package")
-    replay_only = command.copy()
-    command.extend(["--previous-download", args.previous_download])
+    command = [*replay_only, *previous]
 
     def reject(reason, *extra):
         result = subprocess.run([*command, "--check", report, *extra], capture_output=True, text=True, timeout=30)
@@ -70,6 +104,20 @@ def exercise(args, work):
 
     subprocess.run([*command, "--write", report], check=True, timeout=30)
     original = report.read_bytes()
+    if args.rebuild:
+        if json.loads(original).get("rebuild_sha256") != hashlib.sha256(args.rebuild.read_bytes()).hexdigest():
+            raise AssertionError("Handoff does not bind the original rebuild report")
+        reject_rebuild_changes(command, rebuild, incomplete)
+        result = subprocess.run([*base, *previous, "--check", report], capture_output=True, text=True, timeout=30)
+        if not result.returncode or "Handoff record mismatch" not in result.stderr:
+            raise AssertionError("Accepted a missing rebuild report")
+        print("Rejected missing rebuild report")
+        saved = rebuild.read_bytes()
+        rebuild.write_bytes(saved + b" ")
+        reject("Handoff record mismatch")
+        rebuild.write_bytes(saved)
+    elif "rebuild_sha256" in json.loads(original):
+        raise AssertionError("Unexpected rebuild digest on a legacy handoff")
     reject("packaging commit", "--commit", "0" * 40)
     reject("frozen one", "--sums-sha256", "0" * 64)
     reject("both the release tag", "--tag", "v0.1.1")
@@ -109,6 +157,7 @@ if __name__ == "__main__":
     parser.add_argument("download", type=Path)
     parser.add_argument("installation", type=Path)
     parser.add_argument("--previous-download", type=Path, required=True)
+    parser.add_argument("--rebuild", type=Path)
     parser.add_argument("--assets", required=True, type=Path)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--sums-sha256", required=True)

@@ -1,10 +1,8 @@
 """Rebuild a trusted Arch release from Git objects in an empty, offline workspace."""
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tarfile
@@ -12,6 +10,7 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
+from arch_rebuild_evidence import commit_inputs, compare, link_inputs, verify_download
 from check_arch_package import verify
 from check_ffmpeg_relink import digest
 from check_release_assets import install_inventory
@@ -27,19 +26,11 @@ def export_tree(repo, commit, target):
 
 
 def checkout(commit, source):
-    if not re.fullmatch("[0-9a-f]{40}", commit):
-        raise ValueError("Expected the full packaging commit")
-    epoch = subprocess.check_output(["git", "-C", ROOT, "show", "-s", "--format=%ct", commit], text=True).strip()
+    epoch, pins = commit_inputs(commit)
     export_tree(ROOT, commit, source)
-    pins = {}
-    for name in ("iguana", "ormpp"):
+    for name, pin in pins.items():
         relative = Path("third_party") / name
-        entry = subprocess.check_output(["git", "-C", ROOT, "ls-tree", commit, "--", relative], text=True)
-        match = re.fullmatch(r"160000 commit ([0-9a-f]{40})\t" + re.escape(str(relative)) + "\n", entry)
-        if not match:
-            raise ValueError(f"Missing gitlink: {relative}")
-        pins[name] = match[1]
-        export_tree(ROOT / relative, pins[name], source / relative)
+        export_tree(ROOT / relative, pin, source / relative)
     return epoch, pins
 
 
@@ -68,34 +59,9 @@ def rebuild(source, build, codec, epoch, jobs):
                                                "--build", "/out", "--stage", "/out/stage"]))
 
 
-def compare(expected, actual, label):
-    changed = sorted(key for key in expected.keys() | actual.keys()
-                     if key not in expected or key not in actual or expected[key] != actual[key])
-    if changed:
-        raise ValueError(f"{label} mismatch: {', '.join(changed)}")
-
-
-def link_inputs(archive, manifest):
-    expected = {name: value for name, value in manifest["files"].items() if name.startswith("inputs/")}
-    files = {}
-    with tarfile.open(archive) as kit:
-        for member in kit:
-            if not member.name.startswith("relink/inputs/"):
-                continue
-            name = member.name.removeprefix("relink/")
-            if not member.isfile() or name in files:
-                raise ValueError(f"Invalid relink input: {name}")
-            with kit.extractfile(member) as stream:
-                files[name] = hashlib.file_digest(stream, "sha256").hexdigest()
-    compare(expected, files, "Archived link inputs")
-    return files
-
-
 def exercise(args, work):
     bundle = args.download.resolve()
-    if digest(bundle / "SHA256SUMS") != args.sums_sha256:
-        raise ValueError("Unexpected download checksum list")
-    subprocess.run([ROOT / "scripts/prepare_arch_download.sh", "--release", "--check", bundle], check=True)
+    verify_download(bundle, args.sums_sha256)
     package, = bundle.glob("*.pkg.tar.zst")
     if verify("toneferry", package, None) != args.commit:
         raise ValueError("Packaging commit mismatch")
@@ -109,6 +75,7 @@ def exercise(args, work):
         raise ValueError("Package differs from installation inventory")
     kit = json.loads(subprocess.check_output(["tar", "-xOf", bundle / "relink.tar", "relink/relink.json"]))
     expected = link_inputs(bundle / "relink.tar", kit)
+    package_sha = digest(package)
     result = rebuild(source, build, args.codec.resolve(strict=True), epoch, args.jobs)
     inputs = {"inputs/" + Path(name).name: value for name, value in result["inputs"].items()}
     if not expected or len(inputs) != len(result["inputs"]):
@@ -119,8 +86,9 @@ def exercise(args, work):
     for key in ("build_sha256", "installed_sha256"):
         if result[key] != kit[key]:
             raise ValueError(f"Desktop mismatch: {key}")
+    verify_download(bundle, args.sums_sha256)
     return {"commit": args.commit, "source_date_epoch": int(epoch), "submodules": pins,
-            "package_sha256": digest(package), "sha256sums_sha256": args.sums_sha256,
+            "package_sha256": package_sha, "sha256sums_sha256": args.sums_sha256,
             "installed": actual["files"], "link_inputs": inputs}
 
 
