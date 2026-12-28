@@ -3,7 +3,6 @@
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -25,36 +24,58 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def emit(event, **fields):
-    print(json.dumps(dict(event=event, utc_ns=time.time_ns(), **fields)), flush=True)
+def check_sample(row, first, previous):
+    """Apply the same continuity rules during recording and replay."""
+    check(row["event"] != "failed", "worker failed")
+    for key in ("sequence", "pid", "start_ticks", "switches", "monotonic_ns", "boot_ns", "utc_ns"):
+        value = row.get(key)
+        check(type(value) is int and value >= 0, f"invalid {key}")
+    check(row["pid"] > 0, "invalid pid")
+    if previous is None:
+        check(row["event"] == "start" and row["sequence"] == row["switches"] == 0, "expected one start")
+        return
+    check(row["event"] in ("progress", "end"), "interrupted run")
+    check(row["sequence"] == previous["sequence"] + 1, "missing or repeated observation")
+    check((row["pid"], row["start_ticks"]) == (first["pid"], first["start_ticks"]), "player changed")
+    elapsed = row["monotonic_ns"] - previous["monotonic_ns"]
+    check(0 < elapsed <= MAX_GAP * 10**9, "observation gap")
+    check(abs(row["boot_ns"] - first["boot_ns"] -
+              (row["monotonic_ns"] - first["monotonic_ns"])) < 10**9, "host suspended")
+    check(row["utc_ns"] >= previous["utc_ns"], "wall clock reversed")
+    check(row["switches"] > previous["switches"] or
+          (row["event"] == "end" and row["switches"] == previous["switches"]), "no switch progress")
 
 
 def worker():
     launcher = Path("/mnt/app/usr/bin/toneferry")
-    last = 0
-    sequence = 0
+    first = previous = None
 
     def observe(event, process, switches):
-        nonlocal last, sequence
+        nonlocal first, previous
         now = time.monotonic_ns()
-        if event == "progress" and now - last < INTERVAL * 10**9:
+        if previous and event == "progress" and now - previous["monotonic_ns"] < INTERVAL * 10**9:
             return
         check(process.poll() is None, "player exited")
         proc = Path("/proc") / str(process.pid)
         check((proc / "exe").samefile(launcher), "player executable changed")
         # Field 22 is the process start tick. The comm field may itself contain spaces.
         ticks = int((proc / "stat").read_text().rsplit(")", 1)[1].split()[19])
-        emit(event, sequence=sequence, pid=process.pid, start_ticks=ticks, switches=switches,
-             monotonic_ns=now, boot_ns=time.clock_gettime_ns(time.CLOCK_BOOTTIME))
-        sequence += 1
-        last = now
+        row = dict(event=event, sequence=previous["sequence"] + 1 if previous else 0,
+                   pid=process.pid, start_ticks=ticks, switches=switches, utc_ns=time.time_ns(),
+                   monotonic_ns=now, boot_ns=time.clock_gettime_ns(time.CLOCK_BOOTTIME))
+        # Keep the offending sample as evidence even when the run stops early.
+        print(json.dumps(row), flush=True)
+        check_sample(row, first, previous)
+        if first is None:
+            first = row
+        previous = row
 
     with TemporaryDirectory() as home:
         exercise(launcher, Path("/mnt/seek.flac"), Path(home), observe)
 
 
-def validate(rows, package_sha, desktop_sha, fixture_sha):
-    """Reject partial runs and stitched timelines. Window length alone never approves a release."""
+def validate(rows, package_sha, desktop_sha, fixture_sha, *, status=False):
+    """Only a clean, complete run may reach the window, including in read-only status mode."""
     rows = iter(rows)
     header = next(rows, {})
     check(header.get("event") == "package" and header["package_sha256"] == package_sha
@@ -63,33 +84,38 @@ def validate(rows, package_sha, desktop_sha, fixture_sha):
     seconds = header["seconds"]
     check(type(seconds) is int and seconds > 0, "invalid observation duration")
     first = previous = None
-    for index, row in enumerate(rows):
-        event = row["event"]
-        check(event != "failed", "worker failed")
-        check(row["sequence"] == index, "missing or repeated observation")
+    for row in rows:
+        check_sample(row, first, previous)
         if first is None:
-            check(event == "start" and row["switches"] == 0, "expected one start")
             first = row
-        else:
-            check(event in ("progress", "end"), "interrupted run")
-            check((row["pid"], row["start_ticks"]) == (first["pid"], first["start_ticks"]), "player changed")
-            elapsed = row["monotonic_ns"] - previous["monotonic_ns"]
-            check(0 < elapsed <= MAX_GAP * 10**9, "observation gap")
-            check(abs(row["boot_ns"] - first["boot_ns"] -
-                      (row["monotonic_ns"] - first["monotonic_ns"])) < 10**9, "host suspended")
-            check(row["utc_ns"] >= previous["utc_ns"], "wall clock reversed")
-            check(row["switches"] > previous["switches"] or
-                  (event == "end" and row["switches"] == previous["switches"]), "no switch progress")
         previous = row
-        if event == "end":
+        if row["event"] == "end":
             break
-    check(previous and previous["event"] == "end", "observation incomplete")
-    duration = (previous["monotonic_ns"] - first["monotonic_ns"]) / 10**9
-    check(duration >= seconds and previous["switches"] > 0, "short observation")
-    # The regular media test stops the primary and checks a planned restart after the window.
-    check(next(rows, {}).get("event") == "clean_exit" and not any(True for _ in rows), "unclean or extra session")
-    return {"package_sha256": package_sha, "observed_seconds": duration, "switches": previous["switches"],
-            "window_reached": duration >= WINDOW}
+
+    duration = (previous["monotonic_ns"] - first["monotonic_ns"]) / 10**9 if first else 0
+    switches = previous["switches"] if previous else 0
+    phase = "observing" if first else "starting"
+    if previous and previous["event"] == "end":
+        check(duration >= seconds and switches > 0, "short observation")
+        # The regular media test checks a planned restart after the observation.
+        phase = "finishing"
+        for exit_row in rows:
+            check(phase == "finishing" and isinstance(exit_row, dict) and exit_row.get("event") == "clean_exit",
+                  "unclean or extra session")
+            phase = "complete"
+
+    result = {"package_sha256": package_sha, "observed_seconds": duration, "switches": switches,
+              "window_reached": phase == "complete" and duration >= WINDOW}
+    if status:
+        result.update(status=phase, requested_seconds=seconds)
+        if phase != "complete":
+            # Freshness is a diagnostic only. UTC must never contribute to the measured duration.
+            age = time.time_ns() - (previous or header)["utc_ns"]
+            check(0 <= age <= MAX_GAP * 10**9, "stale observation or clock mismatch")
+            result["age_seconds"] = age / 10**9
+    else:
+        check(phase == "complete", "observation incomplete")
+    return result
 
 
 def record(base, package, desktop_sha, seconds, report):
@@ -127,7 +153,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("download", type=Path)
     parser.add_argument("report", type=Path)
-    parser.add_argument("--arch-root", type=Path, help="start a new run instead of checking an existing report")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--status", action="store_true", help="inspect a recent partial or completed report")
+    mode.add_argument("--arch-root", type=Path, help="start a new run instead of checking an existing report")
     parser.add_argument("--seconds", type=int)
     args = parser.parse_args()
     if bool(args.arch_root) != (args.seconds is not None) or (args.seconds is not None and args.seconds < 1):
@@ -141,7 +169,7 @@ def main():
         record(args.arch_root.resolve(), package, desktop_sha, args.seconds, args.report)
     with args.report.open() as stream:
         print(json.dumps(validate(map(json.loads, stream), digest(package), desktop_sha,
-                                  digest(ROOT / "tests/fixtures/keyboard_seek.flac"))))
+                                  digest(ROOT / "tests/fixtures/keyboard_seek.flac"), status=args.status)))
 
 
 if __name__ == "__main__":
