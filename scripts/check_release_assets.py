@@ -37,6 +37,17 @@ NOTICES = (
 )
 
 
+PROJECT_NOTICES = {"LICENSE": "LICENSE", "release_assets.json": MANIFEST, "NOTICE": "assets/NOTICE"}
+HEADER_NOTICES = ("iguana", "ormpp", "frozen")
+CODEC_NOTICES = ("COPYING.LGPLv2.1", "LICENSE.md", "local-build.txt")
+RELINK_NOTICES = (
+    *PROJECT_NOTICES,
+    *(f"{name}/LICENSE" for name in HEADER_NOTICES),
+    *(f"ffmpeg/{name}" for name in CODEC_NOTICES),
+    *(f"FluentQt/{name}" for name in NOTICES),
+)
+
+
 def check_sources(root):
     """Only the reviewed first-party inventory inherits the project's license."""
     expected = {"LICENSE", SAMPLE, "tools/make_sample.py", "plugins/local_file/index.js",
@@ -138,7 +149,7 @@ def check_local_codec(build, stage):
     """Check the archives resolved by CMake, including stale or mixed pkg-config prefixes."""
     prefix = Path(cache_entry(build, "TONEFERRY_FFMPEG_libavformat_PREFIX", "INTERNAL"))
     installed = stage / "usr/share/licenses/toneferry/ffmpeg"
-    for name in ("COPYING.LGPLv2.1", "LICENSE.md", "local-build.txt"):
+    for name in CODEC_NOTICES:
         target = installed / name
         original = prefix / "share/licenses/ffmpeg" / name
         if (target.is_symlink() or not target.resolve().is_relative_to(stage.resolve())
@@ -185,14 +196,10 @@ def vcpkg_prefix(build):
 def check_stage(root, stage, fluent, prefix, iguana=None):
     share = stage / "usr/share"
     licenses = share / "licenses/toneferry"
-    files = {
-        licenses / "LICENSE": root / "LICENSE",
-        licenses / "release_assets.json": root / MANIFEST,
-        licenses / "NOTICE": root / "assets/NOTICE",
-        licenses / "frozen/LICENSE": prefix / "share/frozen/copyright",
-        licenses / "ormpp/LICENSE": prefix / "share/ormpp/copyright",
-        licenses / "iguana/LICENSE": iguana or prefix / "share/iguana/copyright",
-    }
+    files = {licenses / name: root / source for name, source in PROJECT_NOTICES.items()}
+    files.update({licenses / name / "LICENSE": prefix / "share" / name / "copyright" for name in HEADER_NOTICES})
+    if iguana is not None:
+        files[licenses / "iguana/LICENSE"] = iguana
     files.update({licenses / "FluentQt" / name: fluent / name for name in NOTICES})
     files.update({share / "icons/hicolor" / name: root / source for name, source in ICONS.items()})
     # There are no approved external cover, lyric or audio files in this inventory.

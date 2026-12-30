@@ -26,6 +26,7 @@ import arch_rebuild
 import arch_rebuild_evidence as rebuild
 import arch_sbom as sbom
 import check_arch_package as arch
+import check_ffmpeg_relink as relink
 import check_release_assets as audit
 from check_ffmpeg_relink import check_export_paths
 
@@ -346,6 +347,38 @@ class AssetTest(unittest.TestCase):
         dependencies["dependsOn"].remove("Inter")
         with self.assertRaisesRegex(ValueError, "SBOM attribution"):
             embedded.check_attribution(bom, self.temp)
+
+    def test_relink_export_binds_frozen_license_to_stage_and_manifest(self):
+        stage = self.temp / "stage"
+        notices = stage / "usr/share/licenses/toneferry"
+        for name in audit.RELINK_NOTICES:
+            path = notices / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(name.encode())
+        source = self.temp / "codec.tar"
+        source.write_bytes(b"codec")
+        (notices / "ffmpeg/local-build.txt").write_text(f"codec\n{relink.digest(source)}  codec.tar\n")
+        kit = self.temp / "kit"
+        result = {"build_sha256": "a" * 64, "installed_sha256": "b" * 64, "inputs": {}}
+        with (patch.object(relink, "link_command", return_value=["clang++", "-Wl,-rpath,::::"]),
+              patch.object(relink.subprocess, "run")):
+            relink.export_kit(self.temp.resolve(), stage.resolve(), source, kit, result)
+        manifest = json.loads((kit / "relink.json").read_text())
+        frozen = kit / "licenses/frozen/LICENSE"
+        self.assertEqual(frozen.read_bytes(), b"frozen/LICENSE")
+        self.assertEqual(manifest["files"]["licenses/frozen/LICENSE"], relink.digest(frozen))
+        embedded.check_relink_notices(notices, kit, manifest)
+        for change in ("modified", "unlisted", "missing"):
+            if change == "modified":
+                frozen.write_bytes(b"changed")
+            elif change == "unlisted":
+                frozen.write_bytes(b"frozen/LICENSE")
+                del manifest["files"]["licenses/frozen/LICENSE"]
+            else:
+                manifest["files"]["licenses/frozen/LICENSE"] = relink.digest(frozen)
+                frozen.unlink()
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "Relink notice mismatch: frozen"):
+                embedded.check_relink_notices(notices, kit, manifest)
 
     def test_relink_kit_rejects_local_paths_in_binary_members(self):
         kit = self.temp / "kit"
