@@ -151,6 +151,11 @@ try
         std::cout << "ToneFerry " TONE_FERRY_VERSION "\n";
         return EXIT_SUCCESS;
     }
+    if (!domain::Uuid::initialize_generation())
+    {
+        std::cerr << "ToneFerry: UUID generator initialization failed\n";
+        return EXIT_FAILURE;
+    }
     using enum desktop::ProviderMaintenance;
     auto action{Startup};
     if (argc == 2 && std::string_view{argv[1]} == "--upgrade-local-provider")

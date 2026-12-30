@@ -37,12 +37,11 @@ const unsigned kHostFailureCall{host_failure_call()};
 
 Uuid::Bytes generate_v4()
 {
-    /* en: In the host fail exactly one call. The player fixture rejects an operation ID,
-     * then a session ID, allows a retry, and rejects all subsequent requests.
-     * zh_CN: 宿主仅失败一次。播放器用例先拒绝操作标识，再拒绝会话标识，允许重试后拒绝后续标识请求。 */
+    /* en: Fail the operation, session and successor IDs. Allow both retries, then fail restart and logging.
+     * zh_CN: 操作、会话和后继项标识分别失败，允许两次重试，随后模拟重启与日志标识失败。 */
     static unsigned calls{};
     ++calls;
-    if (kHostFailureCall ? calls == kHostFailureCall : (calls == 4 || calls == 6 || calls > 8))
+    if (kHostFailureCall ? calls == kHostFailureCall : (calls == 4 || calls == 6 || calls == 9 || calls > 11))
         throw std::runtime_error{"private seed failure"};
     return kV4Bytes;
 }

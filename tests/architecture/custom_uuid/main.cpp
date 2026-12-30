@@ -46,9 +46,9 @@ int main()
     if (!retry || !retry->operation_ || !retry->session_ || retry->state_ != application::PlaybackState::Resolving)
         return 1;
 
-    const auto context = player.event_context();
-    auto       next    = item;
-    next.queueItem_    = domain::QueueItemId{*Uuid::parse("00000000-0000-7000-8000-000000000002")};
+    const auto oldContext = player.event_context();
+    auto       next       = item;
+    next.queueItem_       = domain::QueueItemId{*Uuid::parse("00000000-0000-7000-8000-000000000002")};
     const std::vector<application::PlaybackQueueEntry> queue{{item}, {next}};
     player.set_queue(queue);
     const auto revision = player.snapshot().revision_;
@@ -60,6 +60,22 @@ int main()
         std::cerr << "Failed successor selection changed the queue\n";
         return 1;
     }
+    /* en: A committed removal cannot be rolled back. Select its successor without requesting more IDs.
+     * zh_CN: 已提交的删除不能回滚，选择后继项时不得再请求标识。 */
+    if (!player.handle(application::LoadCommand{next, false}))
+        return 1;
+    player.set_queue({{next}});
+    const auto recovered = player.snapshot();
+    if (!oldContext.cancellation_.is_cancelled() || recovered.currentItem_ != next.queueItem_ ||
+        recovered.state_ != application::PlaybackState::Stopped || recovered.session_ || recovered.operation_)
+    {
+        std::cerr << "Committed selection did not replace the removed item\n";
+        return 1;
+    }
+    const auto restarted = player.handle(application::PlayCommand{});
+    if (!restarted || !restarted->session_ || restarted->currentItem_ != next.queueItem_)
+        return 1;
+    const auto context = player.event_context();
     if (!player.handle(application::OutputControlReady{context}))
         return 1;
     const auto pause = player.handle(application::PauseCommand{});

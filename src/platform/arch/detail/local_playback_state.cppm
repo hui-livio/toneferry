@@ -359,6 +359,8 @@ private:
 
     app::Status apply_queued_selection(const data::LocalQueueItem& item, bool play);
 
+    void recover_selection(const data::LocalQueueSnapshot& committed, domain::ServiceError error);
+
     void handoff_queued(const data::LocalQueueItem* committedItem = nullptr);
 
     void launch_pending_queued();
