@@ -52,13 +52,7 @@ runs:
     - name: Install pinned header dependencies
       shell: bash
       run: |
-        pacman -S --needed --noconfirm curl zip unzip tar base-devel
-        root="$RUNNER_TEMP/vcpkg"
-        git init -q "$root"
-        git -C "$root" fetch --depth=1 https://github.com/microsoft/vcpkg.git "$(python3 -c 'import json; print(json.load(open("vcpkg.json"))["builtin-baseline"])')"
-        git -C "$root" checkout --detach FETCH_HEAD
-        "$root/bootstrap-vcpkg.sh" -disableMetrics
-        "$root/vcpkg" install --triplet x64-linux
+        bash scripts/ci_vcpkg.sh "$RUNNER_TEMP/vcpkg"
     - name: Save toolchain downloads
       if: >-
         inputs.populate == 'true' && github.event_name != 'pull_request' &&

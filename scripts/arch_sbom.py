@@ -115,8 +115,29 @@ def include_directories(entry):
 
 
 def check_header_pin(commit, name, version):
-    if commit_inputs(commit)[1][name] != version:
+    if commit_inputs(commit)[1].get(name) != version:
         raise ValueError(f"Header checkout differs from packaging commit: {name}")
+
+
+def header_components(build, commit):
+    commands = json.loads((build / "compile_commands.json").read_text())
+    prefix = vcpkg_prefix(build)
+    for name, owner, repo in (("iguana", "plugin", "qicosmos/iguana"),
+                              ("frozen", "plugin", "serge-sans-paille/frozen"),
+                              ("ormpp", "data", "qicosmos/ormpp")):
+        sources = ROOT / "src/core" / owner
+        consumers = [row for row in commands
+                     if (Path(row["directory"]) / row["file"]).resolve().is_relative_to(sources)]
+        if not consumers or any(prefix / "include" not in include_directories(row) for row in consumers):
+            raise ValueError(f"Expected vcpkg headers for {name}")
+        metadata = json.loads((prefix / "share" / name / "vcpkg.spdx.json").read_text())
+        verify_headers(prefix, name, metadata)
+        origin = f"git+https://github.com/{repo}@"
+        version, = (item["downloadLocation"].removeprefix(origin) for item in metadata["packages"]
+                    if item["downloadLocation"].startswith(origin))
+        if commit:
+            check_header_pin(commit, name, version)
+        yield component(name, version, ["Apache-2.0"])
 
 
 def generate(build, package, stage, report):
@@ -152,22 +173,7 @@ def generate(build, package, stage, report):
             raise ValueError(f"Missing bundled font version: {name}")
         entries.append(component(name, match[1], [license_name], "file"))
 
-    commands = json.loads((build / "compile_commands.json").read_text())
-    prefix = vcpkg_prefix(build)
-    for name, owner in (("iguana", "plugin"), ("ormpp", "data")):
-        sources = ROOT / "src/core" / owner
-        consumers = [row for row in commands
-                     if (Path(row["directory"]) / row["file"]).resolve().is_relative_to(sources)]
-        if not consumers or any(prefix / "include" not in include_directories(row) for row in consumers):
-            raise ValueError(f"Expected vcpkg headers for {name}")
-        metadata = json.loads((prefix / "share" / name / "vcpkg.spdx.json").read_text())
-        verify_headers(prefix, name, metadata)
-        origin = f"git+https://github.com/qicosmos/{name}@"
-        version, = (item["downloadLocation"].removeprefix(origin) for item in metadata["packages"]
-                    if item["downloadLocation"].startswith(origin))
-        if commit:
-            check_header_pin(commit, name, version)
-        entries.append(component(name, version, ["Apache-2.0"]))
+    entries.extend(header_components(build, commit))
 
     codec = (notices / "ffmpeg/local-build.txt").read_text().splitlines()
     ffmpeg = component("FFmpeg", codec[0].split()[1], ["LGPL-2.1-or-later"])
@@ -178,10 +184,11 @@ def generate(build, package, stage, report):
     entries.append(component("toneferry.local-file", os.readlink(provider), ["Apache-2.0"],
                              digest=sha256(provider / "local-provider.zip")))
     fonts = ["Inter", "Fluent UI System Icons"]
-    refs = [item["bom-ref"] for item in entries if item["name"] not in fonts]
+    refs = [item["bom-ref"] for item in entries if item["name"] not in [*fonts, "frozen"]]
     return {"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
             "metadata": {"component": app}, "components": entries,
             "dependencies": [{"ref": app["bom-ref"], "dependsOn": refs},
+                             {"ref": "iguana", "dependsOn": ["frozen"]},
                              {"ref": "fluent-qt", "dependsOn": fonts}]}
 
 

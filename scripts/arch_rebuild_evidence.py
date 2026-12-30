@@ -42,7 +42,12 @@ def commit_inputs(commit):
     overrides = json.loads(committed("vcpkg.json"))["overrides"]
     iguana, = (item["version"] for item in overrides if item["name"] == "iguana")
     ref, = re.findall(r"^    REF ([0-9a-f]{40})$", committed("cmake/ports/ormpp/portfile.cmake"), re.M)
-    return epoch, {"iguana": iguana, "ormpp": ref}, "vcpkg_headers"
+    pins = {"iguana": iguana, "ormpp": ref}
+    # Earlier manifest builds predate the explicit Frozen pin and its evidence field.
+    frozen = [item["version"] for item in overrides if item["name"] == "frozen"]
+    if frozen:
+        pins["frozen"], = frozen
+    return epoch, pins, "vcpkg_headers"
 
 
 def verify_headers(prefix, name, metadata):

@@ -20,8 +20,10 @@ block()
         DESTINATION "${licenses}" COMPONENT ToneFerryDesktop)
     install(FILES "${assets}/NOTICE"
         DESTINATION "${licenses}" COMPONENT ToneFerryDesktop)
-    install(FILES "${TONEFERRY_VCPKG_PREFIX}/share/ormpp/copyright" RENAME LICENSE
-        DESTINATION "${licenses}/ormpp" COMPONENT ToneFerryDesktop)
+    foreach(header IN ITEMS ormpp frozen)
+        install(FILES "${TONEFERRY_VCPKG_PREFIX}/share/${header}/copyright" RENAME LICENSE
+            DESTINATION "${licenses}/${header}" COMPONENT ToneFerryDesktop)
+    endforeach()
 
     # The local codec build installs its notices alongside the exact static libraries it compiled.
     set(codec_notices "${TONEFERRY_FFMPEG_libavformat_PREFIX}/share/licenses/ffmpeg")

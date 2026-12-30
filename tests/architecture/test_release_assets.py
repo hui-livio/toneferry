@@ -17,13 +17,14 @@ import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests/e2e"))
+sys.path.insert(0, str(ROOT / "scripts"))
 sys.dont_write_bytecode = True
 import arch_embedded_assets as embedded
 import arch_handoff as handoff
 import arch_rebuild
 import arch_rebuild_evidence as rebuild
+import arch_sbom as sbom
 import check_arch_package as arch
 import check_release_assets as audit
 from check_ffmpeg_relink import check_export_paths
@@ -55,6 +56,30 @@ class AssetTest(unittest.TestCase):
                        {"desktop": {"mode": 0o755, "sha256": "def"}}, {"extra": {}}):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "Installed files mismatch"):
                 rebuild.compare(original, {**original, **change}, "Installed files")
+
+    def test_frozen_is_checked_as_an_iguana_dependency(self):
+        prefix = self.temp / "installed"
+        commands = [{"directory": str(ROOT), "file": f"src/core/{owner}/probe.cpp",
+                     "arguments": ["clang++", "-isystem", str(prefix / "include")]} for owner in ("plugin", "data")]
+        (self.temp / "compile_commands.json").write_text(json.dumps(commands))
+        (self.temp / "CMakeCache.txt").write_text(f"TONEFERRY_RELEASE_VCPKG_PREFIX:INTERNAL={prefix.as_posix()}\n",
+                                                  encoding="utf-8")
+        for repo in ("qicosmos/iguana", "qicosmos/ormpp", "serge-sans-paille/frozen"):
+            name = repo.split("/")[1]
+            header = prefix / "include" / name / "fixture.h"
+            header.parent.mkdir(parents=True)
+            header.write_bytes(b"original")
+            metadata = {"files": [{"fileName": f"./include/{name}/fixture.h", "checksums": [
+                {"algorithm": "SHA256", "checksumValue": hashlib.sha256(b"original").hexdigest()}]}],
+                "packages": [{"downloadLocation": f"git+https://github.com/{repo}@1.2.0"}]}
+            path = prefix / "share" / name / "vcpkg.spdx.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(metadata))
+        self.assertEqual({c["name"]: c["version"] for c in sbom.header_components(self.temp, None)},
+                         {"iguana": "1.2.0", "ormpp": "1.2.0", "frozen": "1.2.0"})
+        (prefix / "include/frozen/fixture.h").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "modified header: include/frozen"):
+            list(sbom.header_components(self.temp, None))
 
     def test_vcpkg_headers_must_match_spdx(self):
         header = self.temp / "include/ormpp/query.hpp"
@@ -99,6 +124,11 @@ class AssetTest(unittest.TestCase):
         with patch.object(subprocess, "check_output",
                           side_effect=["123", "manifest", manifest, "    REF " + pins["ormpp"]]):
             self.assertEqual(rebuild.commit_inputs(commit), ("123", {**pins, "iguana": "1.2.0"}, "vcpkg_headers"))
+        manifest = json.dumps({"overrides": [{"name": "iguana", "version": "1.2.0"},
+                                             {"name": "frozen", "version": "1.2.0"}]})
+        with patch.object(subprocess, "check_output",
+                          side_effect=["123", "manifest", manifest, "    REF " + pins["ormpp"]]):
+            self.assertEqual(rebuild.commit_inputs(commit)[1]["frozen"], "1.2.0")
         with patch.object(subprocess, "check_output", side_effect=["123", "manifest", "{"]):
             with self.assertRaises(json.JSONDecodeError):
                 rebuild.commit_inputs(commit)
@@ -531,6 +561,9 @@ class AssetTest(unittest.TestCase):
         ormpp = prefix / "share/ormpp/copyright"
         ormpp.parent.mkdir(parents=True)
         ormpp.write_text("fixture license", encoding="utf-8")
+        frozen = prefix / "share/frozen/copyright"
+        frozen.parent.mkdir(parents=True)
+        frozen.write_text("Frozen license", encoding="utf-8")
         sdk = self.temp / "sdk"
         for notice in audit.NOTICES:
             source = sdk / notice
@@ -559,6 +592,10 @@ class AssetTest(unittest.TestCase):
         install(stage, "/custom/usr")
         audit.check_stage(source_root, stage / "custom", sdk, audit.vcpkg_prefix(build), iguana)
         self.assertEqual(audit.vcpkg_prefix(build), prefix.resolve())
+        frozen.write_text("modified", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Staged file mismatch.*frozen"):
+            audit.check_stage(source_root, stage / "custom", sdk, audit.vcpkg_prefix(build), iguana)
+        frozen.write_text("Frozen license", encoding="utf-8")
         default_license = prefix / "share/iguana/copyright"
         default_license.parent.mkdir(parents=True)
         shutil.copyfile(iguana, default_license)

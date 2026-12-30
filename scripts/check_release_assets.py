@@ -189,6 +189,7 @@ def check_stage(root, stage, fluent, prefix, iguana=None):
         licenses / "LICENSE": root / "LICENSE",
         licenses / "release_assets.json": root / MANIFEST,
         licenses / "NOTICE": root / "assets/NOTICE",
+        licenses / "frozen/LICENSE": prefix / "share/frozen/copyright",
         licenses / "ormpp/LICENSE": prefix / "share/ormpp/copyright",
         licenses / "iguana/LICENSE": iguana or prefix / "share/iguana/copyright",
     }

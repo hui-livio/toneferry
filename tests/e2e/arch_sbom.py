@@ -17,7 +17,7 @@ from arch_sbom import check_header_pin, include_directories
 def verify_headers(app, components, stage):
     """A path prefix must not count as a bundled include, even if present in a macro."""
     commit = next((p["value"] for p in app.get("properties", []) if p["name"] == "toneferry:arch:commit"), None)
-    for name in ("iguana", "ormpp"):
+    for name in ("iguana", "frozen", "ormpp"):
         relative = Path("test sdk/include") / name
         folder = ROOT / relative
         for flag in ("-I", "-isystem"):
@@ -133,6 +133,8 @@ def verify(build, bundle, stage):
     verify_host_licenses(bom["components"])
     app = bom["metadata"]["component"]
     verify_headers(app, bom["components"], stage)
+    if {"ref": "iguana", "dependsOn": ["frozen"]} not in bom["dependencies"]:
+        raise AssertionError("Missing Iguana dependency on Frozen")
     if app["hashes"] != [{"alg": "SHA-256", "content": hashlib.sha256(package.read_bytes()).hexdigest()}]:
         raise AssertionError("Wrong package digest")
     components = {entry["bom-ref"] for entry in bom["components"]}
