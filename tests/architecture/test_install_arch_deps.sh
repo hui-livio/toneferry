@@ -14,6 +14,7 @@ cat >"$tmp/mock" <<'MOCK'
 #!/bin/bash
 case ${0##*/} in
     sudo) exec "$@" ;;
+    vcpkg) echo "vcpkg $*" >>"$trace" ;;
     git) echo "git $*" >>"$trace" ;;
     python3) [[ $* == "-m venv $RUNNER_TEMP/cmake-tools" ]] ;;
     pip) echo "pip $*" >>"$trace" ;;
@@ -41,7 +42,7 @@ case ${0##*/} in
 esac
 MOCK
 chmod +x "$tmp/mock"
-for cmd in sudo git pacman curl; do ln -s mock "$tmp/$cmd"; done
+for cmd in sudo git pacman curl vcpkg; do ln -s mock "$tmp/$cmd"; done
 
 run() {
     local expected=$1 status=0
@@ -59,7 +60,7 @@ grep -q '^-Syu --needed base-devel .* quickjs-ng ' "$trace"
 for package in dbus noto-fonts noto-fonts-cjk; do
     grep -Eq "^-Syu .* $package( |$)" "$trace"
 done
-grep -qx 'git submodule update --init third_party/iguana third_party/ormpp' "$trace"
+grep -qx 'vcpkg install --triplet x64-linux' "$trace"
 install_status=42 run 42
 [[ $(wc -l <"$trace") == 1 ]]
 run 0 --noconfirm --fluent

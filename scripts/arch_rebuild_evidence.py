@@ -22,15 +22,14 @@ def commit_inputs(commit):
     if not re.fullmatch("[0-9a-f]{40}", commit):
         raise ValueError("Expected the full packaging commit")
     epoch = subprocess.check_output(["git", "-C", ROOT, "show", "-s", "--format=%ct", commit], text=True).strip()
-    pins = {}
-    for name in ("iguana", "ormpp"):
-        relative = Path("third_party") / name
-        entry = subprocess.check_output(["git", "-C", ROOT, "ls-tree", commit, "--", relative], text=True)
-        match = re.fullmatch(r"160000 commit ([0-9a-f]{40})\t" + re.escape(str(relative)) + "\n", entry)
-        if not match:
-            raise ValueError(f"Missing gitlink: {relative}")
-        pins[name] = match[1]
-    return epoch, pins
+
+    def committed(path):
+        return subprocess.check_output(["git", "-C", ROOT, "show", f"{commit}:{path}"], text=True)
+
+    overrides = json.loads(committed("vcpkg.json"))["overrides"]
+    iguana, = (item["version"] for item in overrides if item["name"] == "iguana")
+    ref, = re.findall(r"^    REF ([0-9a-f]{40})$", committed("cmake/ports/ormpp/portfile.cmake"), re.M)
+    return epoch, {"iguana": iguana, "ormpp": ref}
 
 
 def compare(expected, actual, label):
@@ -79,7 +78,7 @@ def check_rebuild(path, commit, package_sha, sums_sha, installed, bundle, kit):
         versions = [item["version"] for item in components if item["name"] == name]
         if versions != [pin]:
             raise ValueError(f"Rebuild evidence mismatch: SBOM {name}")
-    expected = {"commit": commit, "source_date_epoch": int(epoch), "submodules": pins,
+    expected = {"commit": commit, "source_date_epoch": int(epoch), "vcpkg_headers": pins,
                 "package_sha256": package_sha, "sha256sums_sha256": sums_sha,
                 "installed": installed, "link_inputs": link_inputs(bundle / "relink.tar", kit)}
     if not isinstance(data, dict) or not expected["link_inputs"]:

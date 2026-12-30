@@ -112,10 +112,10 @@ def include_directories(entry):
                 break
 
 
-def check_gitlink(commit, relative, version):
-    entry = command("git", "-C", ROOT, "ls-tree", commit + "^{commit}", "--", relative)
-    if entry != f"160000 commit {version}\t{relative}":
-        raise ValueError(f"Header checkout differs from packaging commit: {relative}")
+def check_header_pin(commit, name, version):
+    from arch_rebuild_evidence import commit_inputs
+    if commit_inputs(commit)[1][name] != version:
+        raise ValueError(f"Header checkout differs from packaging commit: {name}")
 
 
 def generate(build, package, stage, report):
@@ -153,17 +153,18 @@ def generate(build, package, stage, report):
 
     commands = json.loads((build / "compile_commands.json").read_text())
     for name, owner in (("iguana", "plugin"), ("ormpp", "data")):
-        relative = Path("third_party") / name
-        folder = ROOT / relative
+        prefix = ROOT / "vcpkg_installed/x64-linux"
         sources = ROOT / "src/core" / owner
         consumers = [row for row in commands
                      if (Path(row["directory"]) / row["file"]).resolve().is_relative_to(sources)]
-        if (not consumers or any(folder not in include_directories(row) for row in consumers)
-                or command("git", "-C", folder, "status", "--porcelain")):
-            raise ValueError(f"Expected clean bundled headers for {name}")
-        version = command("git", "-C", folder, "rev-parse", "HEAD")
+        if not consumers or any(prefix / "include" not in include_directories(row) for row in consumers):
+            raise ValueError(f"Expected vcpkg headers for {name}")
+        metadata = json.loads((prefix / "share" / name / "vcpkg.spdx.json").read_text())
+        origin = f"git+https://github.com/qicosmos/{name}@"
+        version, = (item["downloadLocation"].removeprefix(origin) for item in metadata["packages"]
+                    if item["downloadLocation"].startswith(origin))
         if commit:
-            check_gitlink(commit, relative, version)
+            check_header_pin(commit, name, version)
         entries.append(component(name, version, ["Apache-2.0"]))
 
     codec = (notices / "ffmpeg/local-build.txt").read_text().splitlines()

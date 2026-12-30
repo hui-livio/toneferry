@@ -183,7 +183,7 @@ def check_stage(root, stage, fluent, iguana):
         licenses / "LICENSE": root / "LICENSE",
         licenses / "release_assets.json": root / MANIFEST,
         licenses / "NOTICE": root / "assets/NOTICE",
-        licenses / "ormpp/LICENSE": root / "third_party/ormpp/LICENSE",
+        licenses / "ormpp/LICENSE": root / "vcpkg_installed/x64-linux/share/ormpp/copyright",
         licenses / "iguana/LICENSE": iguana,
     }
     files.update({licenses / "FluentQt" / name: fluent / name for name in NOTICES})
@@ -246,7 +246,7 @@ def main():
     parser.add_argument("--config", help="configuration used for a multi-configuration build")
     parser.add_argument("--stage", type=Path, help="staged Arch DESTDIR with prefix /usr")
     parser.add_argument("--fluent-licenses", type=Path, default=Path("/usr/share/licenses/FluentQt"))
-    parser.add_argument("--iguana-license", type=Path, default=ROOT / "third_party/iguana/LICENSE")
+    parser.add_argument("--iguana-license", type=Path, default=ROOT / "vcpkg_installed/x64-linux/share/iguana/copyright")
     parser.add_argument("--local-codec", action="store_true", help="require offline FFmpeg archives and notices")
     parser.add_argument("--inventory", type=Path, help="write verified /usr inventory outside the stage")
     keys = parser.add_mutually_exclusive_group()

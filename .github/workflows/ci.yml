@@ -28,8 +28,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
-          # docs/03 links to the license inside the pinned ormpp checkout.
-          submodules: true
           persist-credentials: false
       - name: Check CI routing and local Markdown links
         run: |
@@ -84,7 +82,6 @@ jobs:
       matrix: ${{ fromJSON(needs.checks.outputs.matrix) }}
 
     steps:
-      # Checkout needs Git in the container to fetch the Iguana submodule.
       - &bootstrap
         name: Upgrade Arch and install checkout prerequisites
         run: |
@@ -97,7 +94,6 @@ jobs:
         name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          submodules: true
           persist-credentials: false
 
       - name: Install build dependencies and pinned CMake

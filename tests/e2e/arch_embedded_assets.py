@@ -107,7 +107,7 @@ def exercise(bundle, work):
     if sha256(work / "relink/inputs/libFluentQt.a") != sha256(Path("/usr/lib/libFluentQt.a")):
         raise ValueError("FluentQt SDK differs from the relink input")
     assets.check_sources(ROOT)
-    assets.check_stage(ROOT, work, Path("/usr/share/licenses/FluentQt"), ROOT / "third_party/iguana/LICENSE")
+    assets.check_stage(ROOT, work, Path("/usr/share/licenses/FluentQt"), ROOT / "vcpkg_installed/x64-linux/share/iguana/copyright")
     notices = work / "usr/share/licenses/toneferry"
     for relative in assets.NOTICES:
         name = "FluentQt/" + relative

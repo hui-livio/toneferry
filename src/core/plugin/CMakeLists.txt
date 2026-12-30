@@ -1,7 +1,8 @@
-# The package fixtures in tests also link these two imported targets.
-toneferry_require_modules(TONEFERRY_SODIUM libsodium GLOBAL "libsodium>=1.0.14")
-toneferry_require_modules(TONEFERRY_ZIP libzip GLOBAL "libzip>=1.0")
-
+if(NOT WIN32)
+    # The package fixtures in tests also link these two imported targets.
+    toneferry_require_modules(TONEFERRY_SODIUM libsodium GLOBAL "libsodium>=1.0.14")
+    toneferry_require_modules(TONEFERRY_ZIP libzip GLOBAL "libzip>=1.0")
+endif()
 include(tone_ferry_iguana)
 toneferry_find_iguana(toneferry_iguana_include)
 

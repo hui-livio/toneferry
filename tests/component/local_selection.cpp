@@ -265,8 +265,8 @@ TEST_CASE("queued local selection delivers one result across the headless playba
         REQUIRE_FALSE(duringClose->result_);
         CHECK(duringClose->result_.error().error_.code_ == domain::ErrorCode::InvalidState);
         CHECK(duringClose->result_.error().snapshot_.currentItem_ == before);
-        REQUIRE(stagedDuringClose);
-        REQUIRE_FALSE(*stagedDuringClose);
+        REQUIRE(stagedDuringClose.has_value());
+        REQUIRE_FALSE(stagedDuringClose->has_value());
         CHECK(stagedDuringClose->error().code_ == domain::ErrorCode::InvalidState);
     }
     else

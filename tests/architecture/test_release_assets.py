@@ -5,6 +5,7 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -60,7 +61,7 @@ class AssetTest(unittest.TestCase):
         pins = {"iguana": "b" * 40, "ormpp": "c" * 40}
         inputs = {"inputs/desktop.o": "d" * 64}
         installed = {"usr/bin/toneferry-db": {"mode": 493, "sha256": "e" * 64}}
-        data = dict(commit=commit, source_date_epoch=123, submodules=pins, package_sha256="1" * 64,
+        data = dict(commit=commit, source_date_epoch=123, vcpkg_headers=pins, package_sha256="1" * 64,
                     sha256sums_sha256="2" * 64, installed=installed, link_inputs=inputs)
         report = self.temp / "rebuilt.json"
         bom = self.temp / "sbom.cdx.json"
@@ -276,9 +277,10 @@ class AssetTest(unittest.TestCase):
         for root in (b"/home/other", os.fsencode(build), os.fsencode(ROOT)):
             with self.subTest(root=root):
                 (inputs / "desktop.o").write_bytes(b"\x7fELF\0" + root + b"/file.cpp\0")
-                with self.assertRaisesRegex(ValueError, "Local path in relink material: inputs/desktop.o"):
+                with self.assertRaisesRegex(ValueError, r"Local path in relink material: inputs[\\/]desktop\.o"):
                     check_export_paths(kit, build)
 
+    @unittest.skipUnless(os.name == "posix", "Arch inventory requires POSIX executable bits")
     def test_install_inventory_binds_binaries_links_and_signer(self):
         binary = self.temp / "usr/bin"
         binary.mkdir(parents=True)
@@ -464,6 +466,14 @@ class AssetTest(unittest.TestCase):
 
     def test_install_with_custom_sdk_and_prefix(self):
         # A tiny CMake project exercises the real rules without requiring Qt or a C++ build.
+        source_root = self.temp / "source"
+        for relative in ("LICENSE", audit.MANIFEST, "assets/NOTICE", *audit.ICONS.values()):
+            target = source_root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / relative, target)
+        ormpp = source_root / "vcpkg_installed/x64-linux/share/ormpp/copyright"
+        ormpp.parent.mkdir(parents=True)
+        ormpp.write_text("fixture license", encoding="utf-8")
         sdk = self.temp / "sdk"
         for notice in audit.NOTICES:
             source = sdk / notice
@@ -473,13 +483,15 @@ class AssetTest(unittest.TestCase):
             'cmake_minimum_required(VERSION 4.5)\nproject(Verify LANGUAGES NONE)\n'
             'set(CMAKE_INSTALL_LIBDIR lib)\n'
             'add_custom_target(toneferry_desktop)\nadd_custom_target(toneferry_desktop_local_playback)\n'
-            'set(PROJECT_SOURCE_DIR "${SOURCE}")\ninclude("${SOURCE}/cmake/tone_ferry_desktop_assets.cmake")\n',
+            'set(PROJECT_SOURCE_DIR "${FIXTURE}")\ninclude("${SOURCE}/cmake/tone_ferry_desktop_assets.cmake")\n',
             encoding="utf-8",
         )
         build = self.temp / "build"
         iguana = sdk / "LICENSE"
-        configure = ["cmake", "-S", self.temp, "-B", build, f"-DSOURCE={ROOT}",
-                     f"-DTONEFERRY_FLUENT_LICENSE_DIR={sdk}", f"-DTONEFERRY_IGUANA_LICENSE={iguana}"]
+        configure = ["cmake", "-S", self.temp, "-B", build, f"-DSOURCE={ROOT.as_posix()}",
+                     f"-DFIXTURE={source_root.as_posix()}",
+                     f"-DTONEFERRY_VCPKG_PREFIX={source_root.as_posix()}/vcpkg_installed/x64-linux",
+                     f"-DTONEFERRY_FLUENT_LICENSE_DIR={sdk.as_posix()}", f"-DTONEFERRY_IGUANA_LICENSE={iguana.as_posix()}"]
         subprocess.run(configure, check=True, stdout=subprocess.PIPE)
 
         def install(stage, prefix):
@@ -488,22 +500,22 @@ class AssetTest(unittest.TestCase):
 
         stage = self.temp / "stage"
         install(stage, "/custom/usr")
-        audit.check_stage(ROOT, stage / "custom", sdk, iguana)
+        audit.check_stage(source_root, stage / "custom", sdk, iguana)
         lyrics = stage / "custom/usr/share/toneferry/sample.lrc"
         lyrics.parent.mkdir()
         lyrics.write_text("new lyrics", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "Unreviewed external media"):
-            audit.check_stage(ROOT, stage / "custom", sdk, iguana)
+            audit.check_stage(source_root, stage / "custom", sdk, iguana)
         lyrics.unlink()
         (stage / "custom/usr/share/licenses/toneferry/LICENSE").write_text("changed", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "Staged file mismatch"):
-            audit.check_stage(ROOT, stage / "custom", sdk, iguana)
+            audit.check_stage(source_root, stage / "custom", sdk, iguana)
         (sdk / "THIRD_PARTY_NOTICES.md").unlink()
         result = subprocess.run(configure, check=True, capture_output=True, text=True)
         self.assertIn("THIRD_PARTY_NOTICES.md", result.stderr)
         install(stage, "/usr")
         with self.assertRaisesRegex(ValueError, "THIRD_PARTY_NOTICES.md"):
-            audit.check_stage(ROOT, stage, sdk, iguana)
+            audit.check_stage(source_root, stage, sdk, iguana)
 
 
 if __name__ == "__main__":

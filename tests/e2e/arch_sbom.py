@@ -11,14 +11,14 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 GENERATOR = ROOT / "scripts/arch_sbom.py"
 sys.path.insert(0, str(GENERATOR.parent))
-from arch_sbom import check_gitlink, include_directories
+from arch_sbom import check_header_pin, include_directories
 
 
 def verify_headers(app, components, stage):
     """A path prefix must not count as a bundled include, even if present in a macro."""
     commit = next((p["value"] for p in app.get("properties", []) if p["name"] == "toneferry:arch:commit"), None)
     for name in ("iguana", "ormpp"):
-        relative = Path("third_party") / name
+        relative = Path("vcpkg_installed/x64-linux/include") / name
         folder = ROOT / relative
         for flag in ("-I", "-isystem"):
             for space in ("", " "):
@@ -31,14 +31,14 @@ def verify_headers(app, components, stage):
                 raise AssertionError(entry)
         if commit:
             version, = (row["version"] for row in components if row["name"] == name)
-            check_gitlink(commit, relative, version)
+            check_header_pin(commit, name, version)
             try:
-                check_gitlink(commit, relative, "0" * 40)
+                check_header_pin(commit, name, "0" * 40)
             except ValueError as error:
                 if "Header checkout differs" not in str(error):
                     raise
             else:
-                raise AssertionError(f"Accepted mismatched submodule HEAD: {name}")
+                raise AssertionError(f"Accepted mismatched vcpkg header version: {name}")
 
 
 def verify_host_licenses(components):

@@ -49,6 +49,16 @@ runs:
         echo "TONEFERRY_TOOLCHAIN_CACHE=$cache" >> "$GITHUB_ENV"
         echo "**LLVM package cache** · $cache" >> "$GITHUB_STEP_SUMMARY"
         ./scripts/ci_arch.sh "$PROFILE"
+    - name: Install pinned header dependencies
+      shell: bash
+      run: |
+        pacman -S --needed --noconfirm curl zip unzip tar base-devel
+        root="$RUNNER_TEMP/vcpkg"
+        git init -q "$root"
+        git -C "$root" fetch --depth=1 https://github.com/microsoft/vcpkg.git "$(python3 -c 'import json; print(json.load(open("vcpkg.json"))["builtin-baseline"])')"
+        git -C "$root" checkout --detach FETCH_HEAD
+        "$root/bootstrap-vcpkg.sh" -disableMetrics
+        "$root/vcpkg" install --triplet x64-linux
     - name: Save toolchain downloads
       if: >-
         inputs.populate == 'true' && github.event_name != 'pull_request' &&

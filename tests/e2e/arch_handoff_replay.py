@@ -23,7 +23,7 @@ def reject_rebuild_changes(command, rebuild, output):
     changes = (
         ("commit", "0" * 40),
         ("source_date_epoch", data["source_date_epoch"] + 1),
-        ("submodules", {**data["submodules"], "iguana": "0" * 40}),
+        ("vcpkg_headers", {**data["vcpkg_headers"], "iguana": "0" * 40}),
         ("package_sha256", "0" * 64),
         ("sha256sums_sha256", "0" * 64),
         ("installed", {**installed, desktop: {**installed[desktop], "sha256": "0" * 64}}),

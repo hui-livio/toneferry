@@ -28,9 +28,8 @@ def export_tree(repo, commit, target):
 def checkout(commit, source):
     epoch, pins = commit_inputs(commit)
     export_tree(ROOT, commit, source)
-    for name, pin in pins.items():
-        relative = Path("third_party") / name
-        export_tree(ROOT / relative, pin, source / relative)
+    subprocess.run(["vcpkg", "install", "--triplet", "x64-linux", "--no-downloads"], cwd=source, check=True,
+                   stdout=sys.stderr)
     return epoch, pins
 
 
@@ -47,7 +46,6 @@ def rebuild(source, build, codec, epoch, jobs):
     for command in (
         # GNUInstallDirs otherwise selects lib64 without the host's /etc/arch-release.
         ["cmake", "--preset", "official-release", "-B", "/out", "-DCMAKE_INSTALL_LIBDIR=lib",
-         "-DTONEFERRY_IGUANA_INCLUDE_DIR=/src/third_party/iguana",
          "-DTONEFERRY_LOCAL_PROVIDER_ARCHIVE=/src/plugins/local_file/local-provider.toneplugin"],
         ["cmake", "--build", "/out", "--parallel", str(jobs), "--target", "toneferry_desktop",
          "toneferry_quickjs_startup_worker", "toneferry_database_maintenance"],
@@ -87,7 +85,7 @@ def exercise(args, work):
         if result[key] != kit[key]:
             raise ValueError(f"Desktop mismatch: {key}")
     verify_download(bundle, args.sums_sha256)
-    return {"commit": args.commit, "source_date_epoch": int(epoch), "submodules": pins,
+    return {"commit": args.commit, "source_date_epoch": int(epoch), "vcpkg_headers": pins,
             "package_sha256": package_sha, "sha256sums_sha256": args.sums_sha256,
             "installed": actual["files"], "link_inputs": inputs}
 

@@ -19,7 +19,7 @@ block()
         DESTINATION "${licenses}" COMPONENT ToneFerryDesktop)
     install(FILES "${assets}/NOTICE"
         DESTINATION "${licenses}" COMPONENT ToneFerryDesktop)
-    install(FILES "${PROJECT_SOURCE_DIR}/third_party/ormpp/LICENSE"
+    install(FILES "${TONEFERRY_VCPKG_PREFIX}/share/ormpp/copyright" RENAME LICENSE
         DESTINATION "${licenses}/ormpp" COMPONENT ToneFerryDesktop)
 
     # The local codec build installs its notices alongside the exact static libraries it compiled.
@@ -34,8 +34,7 @@ block()
     set(TONEFERRY_FLUENT_LICENSE_DIR "" CACHE PATH "Fluent-Qt SDK notices")
 
     if(NOT TONEFERRY_IGUANA_LICENSE)
-        get_directory_property(iguana DIRECTORY "${PROJECT_SOURCE_DIR}/src/core/plugin" DEFINITION toneferry_iguana_include)
-        set(TONEFERRY_IGUANA_LICENSE "${iguana}/LICENSE")
+        set(TONEFERRY_IGUANA_LICENSE "${TONEFERRY_VCPKG_PREFIX}/share/iguana/copyright")
     endif()
     if(NOT TONEFERRY_FLUENT_LICENSE_DIR)
         get_filename_component(sdk_prefix "${FluentQt_DIR}/../../.." ABSOLUTE)
