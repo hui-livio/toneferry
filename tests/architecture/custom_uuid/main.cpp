@@ -4,6 +4,11 @@ import ToneFerry.Core.Domain;
 int main()
 {
     using tone_ferry::core::domain::Uuid;
+    if (Uuid::initialize_generation() || !Uuid::initialize_generation())
+    {
+        std::cerr << "UUID initialization failure or retry was not handled\n";
+        return 1;
+    }
     const auto matches = [](const Uuid& generated, std::string_view marker) {
         return generated.to_string() == marker && Uuid::parse(marker) == generated;
     };

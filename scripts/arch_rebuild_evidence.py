@@ -32,6 +32,34 @@ def commit_inputs(commit):
     return epoch, {"iguana": iguana, "ormpp": ref}
 
 
+def verify_headers(prefix, name, metadata):
+    """Check the complete installed header tree against vcpkg's per-file SPDX hashes."""
+    base = prefix / "include" / name
+    if not base.is_dir() or base.is_symlink() or base.parent.is_symlink():
+        raise ValueError(f"Missing or redirected include tree: {name}")
+    marker = f"include/{name}/"
+    expected = {}
+    for item in metadata["files"]:
+        path = item["fileName"].removeprefix("./")
+        if path.startswith(marker):
+            digest, = (c["checksumValue"] for c in item["checksums"] if c["algorithm"] == "SHA256")
+            if path in expected:
+                raise ValueError(f"Duplicate header: {path}")
+            expected[path] = digest
+    if not expected:
+        raise ValueError(f"Missing header checksums: {name}")
+    for path in base.rglob("*"):
+        key = path.relative_to(prefix).as_posix()
+        if path.is_symlink():
+            raise ValueError(f"Redirected header: {key}")
+        if path.is_dir():
+            continue
+        if not path.is_file() or expected.pop(key, None) != hashlib.sha256(path.read_bytes()).hexdigest():
+            raise ValueError(f"Unexpected or modified header: {key}")
+    if expected:
+        raise ValueError(f"Missing header: {min(expected)}")
+
+
 def compare(expected, actual, label):
     changed = sorted(key for key in expected.keys() | actual.keys()
                      if key not in expected or key not in actual or expected[key] != actual[key])

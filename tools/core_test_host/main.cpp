@@ -11,6 +11,11 @@ using domain::SteadyTimePoint;
 
 int main()
 {
+    if (!tone_ferry::core::domain::Uuid::initialize_generation())
+    {
+        std::cerr << "UUID generator initialization failed\n";
+        return EXIT_FAILURE;
+    }
     using domain::Uuid;
     const auto roundTrips{[](const Uuid& uuid) { return Uuid::parse(uuid.to_string()) == uuid; }};
     if (!roundTrips(Uuid::random_v4()) || !roundTrips(Uuid::time_v7()))

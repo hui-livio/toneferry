@@ -145,7 +145,7 @@ if(TONEFERRY_BUILD_DESKTOP)
             # en: Stage only bytes authenticated by Core, keeping previous build inputs out of the next install.
             # zh_CN: 仅暂存 Core 验签成功的字节，避免上次构建的包混入本次安装。
             add_executable(toneferry_stage_local_provider "${PROJECT_SOURCE_DIR}/tools/stage_local_provider.cpp")
-            target_link_libraries(toneferry_stage_local_provider PRIVATE toneferry_desktop_provider PkgConfig::TONEFERRY_SODIUM)
+            target_link_libraries(toneferry_stage_local_provider PRIVATE toneferry_desktop_provider ToneFerry::Sodium)
             toneferry_enable_warnings(toneferry_stage_local_provider)
             set_target_properties(toneferry_stage_local_provider PROPERTIES AUTOMOC OFF AUTOUIC OFF)
             set(provider_stage "${CMAKE_CURRENT_BINARY_DIR}/provider-stage/$<CONFIG>")

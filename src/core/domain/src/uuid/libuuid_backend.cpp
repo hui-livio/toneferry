@@ -15,14 +15,14 @@ namespace tone_ferry::core::domain::detail::uuid_backend
 static_assert(sizeof(uuid_t) == Uuid::kByteCount);
 static_assert(UUID_STR_LEN == kTextSize + 1);
 
-Uuid::Bytes generate_v4() noexcept
+Uuid::Bytes generate_v4()
 {
     Uuid::Bytes bytes{};
     uuid_generate_random(bytes.data());
     return bytes;
 }
 
-Uuid::Bytes generate_v7() noexcept
+Uuid::Bytes generate_v7()
 {
     Uuid::Bytes bytes{};
     uuid_generate_time_v7(bytes.data());

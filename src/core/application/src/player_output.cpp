@@ -489,12 +489,12 @@ void PlayerService::refresh_capabilities() noexcept
     snapshot_.canSeek_       = seek_available();
 }
 
-PlaybackEventContext PlayerService::event_context() const noexcept
+PlaybackEventContext PlayerService::event_context() const
 {
     return PlaybackEventContext{
-        .operation_    = snapshot_.operation_,
-        .session_      = snapshot_.session_.value_or(domain::PlaybackSessionId{domain::Uuid::random_v4()}),
-        .generation_   = snapshot_.generation_,
+        .operation_  = snapshot_.operation_,
+        .session_    = snapshot_.session_ ? *snapshot_.session_ : domain::PlaybackSessionId{domain::Uuid::random_v4()},
+        .generation_ = snapshot_.generation_,
         .cancellation_ = operationCancellation_.observe(),
         .deadline_     = operationDeadline_,
     };

@@ -29,15 +29,21 @@ public:
      */
     [[nodiscard]] static std::optional<Uuid> parse(std::string_view text) noexcept;
     /**
-     * @brief Generates a random UUID v4 through the selected backend.
-     * zh_CN: 由选定后端生成随机 UUID v4。
+     * en: Probe both generators before starting workers. False means startup must stop. A retry is safe.
+     * zh_CN: 启动工作线程前探测两种生成器。返回 false 时应停止启动，可安全重试。
      */
-    [[nodiscard]] static Uuid random_v4() noexcept;
+    [[nodiscard]] static bool initialize_generation() noexcept;
     /**
-     * @brief Generates a UUID v7 with a Unix millisecond timestamp; no strict order within a millisecond.
-     * zh_CN: 生成含 Unix 毫秒时间戳的 UUID v7；不保证同一毫秒内严格递增。
+     * en: Generate a random v4 on any thread. Backend initialization errors propagate.
+     * zh_CN: 任意线程可生成随机 v4，后端初始化失败时传播异常。
      */
-    [[nodiscard]] static Uuid time_v7() noexcept;
+    [[nodiscard]] static Uuid random_v4();
+    /**
+     * en: Generate v7 with Unix milliseconds on any thread. Same-millisecond order is unspecified.
+     *     Initialization errors propagate.
+     * zh_CN: 任意线程可生成含 Unix 毫秒时间戳的 UUID v7；不保证同一毫秒内严格递增。初始化失败时传播异常。
+     */
+    [[nodiscard]] static Uuid time_v7();
     /**
      * @brief Returns canonical lowercase, hyphenated text for storage and transport.
      * zh_CN: 输出小写、带连字符的标准文本，用于持久化和协议传输。

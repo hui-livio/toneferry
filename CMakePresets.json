@@ -30,8 +30,9 @@
         "rhs": "Windows"
       },
       "cacheVariables": {
-        "CMAKE_C_COMPILER": "clang-cl",
-        "CMAKE_CXX_COMPILER": "clang-cl",
+        "CMAKE_C_COMPILER": "$env{VCINSTALLDIR}Tools/Llvm/x64/bin/clang-cl.exe",
+        "CMAKE_CXX_COMPILER": "$env{VCINSTALLDIR}Tools/Llvm/x64/bin/clang-cl.exe",
+        "CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS": "$env{VCINSTALLDIR}Tools/Llvm/x64/bin/clang-scan-deps.exe",
         "VCPKG_TARGET_TRIPLET": "x64-windows",
         "TONEFERRY_BUILD_FFMPEG_ADAPTER": "ON",
         "TONEFERRY_BUILD_SAMPLE_PREVIEW": "ON",

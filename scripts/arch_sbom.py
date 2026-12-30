@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+from arch_rebuild_evidence import commit_inputs, verify_headers
 from check_arch_package import release_commit, release_packager, release_properties
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -113,7 +114,6 @@ def include_directories(entry):
 
 
 def check_header_pin(commit, name, version):
-    from arch_rebuild_evidence import commit_inputs
     if commit_inputs(commit)[1][name] != version:
         raise ValueError(f"Header checkout differs from packaging commit: {name}")
 
@@ -160,6 +160,7 @@ def generate(build, package, stage, report):
         if not consumers or any(prefix / "include" not in include_directories(row) for row in consumers):
             raise ValueError(f"Expected vcpkg headers for {name}")
         metadata = json.loads((prefix / "share" / name / "vcpkg.spdx.json").read_text())
+        verify_headers(prefix, name, metadata)
         origin = f"git+https://github.com/qicosmos/{name}@"
         version, = (item["downloadLocation"].removeprefix(origin) for item in metadata["packages"]
                     if item["downloadLocation"].startswith(origin))

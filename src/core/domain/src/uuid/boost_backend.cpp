@@ -24,17 +24,23 @@ Uuid::Bytes bytes_of(const boost::uuids::uuid& value) noexcept
 }
 }  // namespace
 
-Uuid::Bytes generate_v4() noexcept
+Uuid::Bytes generate_v4()
 {
-    thread_local boost::uuids::random_generator generator{};
+    /* en: Seed once during startup. Worker threads share the state under the same lock.
+     * zh_CN: 启动时仅初始化一次随机源，工作线程在同一把锁下共享生成器状态。 */
+    static boost::uuids::random_generator generator{};
+    static std::mutex                     mutex;
+    const std::scoped_lock                lock{mutex};
     return bytes_of(generator());
 }
 
-Uuid::Bytes generate_v7() noexcept
+Uuid::Bytes generate_v7()
 {
-    /* en: Keep the per-thread sequence across calls in the same millisecond.
-     * zh_CN: 保留每个线程在同一毫秒内多次调用时的序列状态。 */
-    thread_local boost::uuids::time_generator_v7 generator{};
+    /* en: Serialize updates to the sequence that disambiguates calls within one millisecond.
+     * zh_CN: 串行更新序列状态，用于区分同一毫秒内的多次调用。 */
+    static boost::uuids::time_generator_v7 generator{};
+    static std::mutex                      mutex;
+    const std::scoped_lock                 lock{mutex};
     return bytes_of(generator());
 }
 

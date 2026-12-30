@@ -56,6 +56,25 @@ class AssetTest(unittest.TestCase):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "Installed files mismatch"):
                 rebuild.compare(original, {**original, **change}, "Installed files")
 
+    def test_vcpkg_headers_must_match_spdx(self):
+        header = self.temp / "include/ormpp/query.hpp"
+        header.parent.mkdir(parents=True)
+        header.write_bytes(b"original")
+        metadata = {"files": [{"fileName": "./include/ormpp/query.hpp", "checksums": [
+            {"algorithm": "SHA256", "checksumValue": hashlib.sha256(b"original").hexdigest()}]}]}
+        rebuild.verify_headers(self.temp, "ormpp", metadata)
+        extra = header.with_name("extra.hpp")
+        extra.write_bytes(b"extra")
+        with self.assertRaisesRegex(ValueError, "extra.hpp"):
+            rebuild.verify_headers(self.temp, "ormpp", metadata)
+        extra.unlink()
+        header.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "modified header"):
+            rebuild.verify_headers(self.temp, "ormpp", metadata)
+        header.unlink()
+        with self.assertRaisesRegex(ValueError, "Missing header"):
+            rebuild.verify_headers(self.temp, "ormpp", metadata)
+
     def test_rebuild_handoff_checks_raw_report_and_independent_pins(self):
         commit = "a" * 40
         pins = {"iguana": "b" * 40, "ormpp": "c" * 40}

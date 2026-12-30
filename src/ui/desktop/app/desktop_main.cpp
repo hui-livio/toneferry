@@ -2,12 +2,18 @@
 #include <cstdlib>
 
 import std;
+import ToneFerry.Core.Domain;
 import ToneFerry.Core.Application;
 import ToneFerry.Tools.SmokeSession;
 import ToneFerry.UI.Desktop;
 
 int main(int argc, char* argv[])
 {
+    if (!tone_ferry::core::domain::Uuid::initialize_generation())
+    {
+        std::cerr << "UUID generator initialization failed\n";
+        return EXIT_FAILURE;
+    }
     const QApplication app{argc, argv};
     QApplication::setApplicationName(QStringLiteral("ToneFerry"));
     using tone_ferry::core::application::HostOperation;

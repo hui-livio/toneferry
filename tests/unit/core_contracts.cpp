@@ -93,6 +93,34 @@ TEST_CASE("core.contracts.identity", "[core][uuid]")
     REQUIRE(ExternalTrackKey{ProviderId{"one"}, "42"} != ExternalTrackKey{ProviderId{"two"}, "42"});
 }
 
+TEST_CASE("UUID generation is safe across worker threads after startup", "[core][uuid]")
+{
+    REQUIRE(Uuid::initialize_generation());
+    std::array<std::future<std::vector<std::string>>, 4> workers;
+    for (auto& worker : workers)
+    {
+        worker = std::async(std::launch::async, [] {
+            std::vector<std::string> ids;
+            for (int i{}; i < 64; ++i)
+            {
+                ids.push_back(Uuid::random_v4().to_string());
+                ids.push_back(Uuid::time_v7().to_string());
+            }
+            return ids;
+        });
+    }
+    std::set<std::string> unique;
+    for (auto& worker : workers)
+    {
+        for (const auto& id : worker.get())
+        {
+            REQUIRE(Uuid::parse(id).has_value());
+            REQUIRE(unique.insert(id).second);
+        }
+    }
+    CHECK(unique.size() == 512);
+}
+
 TEST_CASE("core.contracts.result", "[core][result]")
 {
     constexpr int kExpectedValue = 42;

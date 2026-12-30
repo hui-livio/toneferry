@@ -14,13 +14,20 @@ constexpr auto        kV4Text = std::to_array("00000000-0000-4000-8000-000000000
 constexpr auto        kV7Text = std::to_array("00000000-0000-7000-8000-000000000002");
 } /* namespace */
 
-Uuid::Bytes generate_v4() noexcept
+Uuid::Bytes generate_v4()
 {
     return kV4Bytes;
 }
 
-Uuid::Bytes generate_v7() noexcept
+Uuid::Bytes generate_v7()
 {
+    /* en: Fail the second generator once to exercise partial initialization and retry.
+     * zh_CN: 让第二种生成器首次失败，验证部分初始化后的重试。 */
+    static bool failed{};
+    if (!std::exchange(failed, true))
+    {
+        throw std::runtime_error{"test UUID seed unavailable"};
+    }
     return kV7Bytes;
 }
 

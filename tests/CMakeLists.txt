@@ -29,6 +29,12 @@ add_subdirectory(e2e)
 add_test(NAME toneferry.core.host COMMAND toneferry_core_test_host)
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+    if(WIN32)
+        add_test(NAME toneferry.architecture.iguana_probe
+            COMMAND "${CMAKE_COMMAND}" -E env "TONEFERRY_VCPKG_PREFIX=${TONEFERRY_VCPKG_PREFIX}"
+                "CXX=${CMAKE_CXX_COMPILER}" "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_iguana_probe.py")
+    endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
         add_test(NAME toneferry.architecture.t10_reports COMMAND "${Python3_EXECUTABLE}" -B
                  "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_t10_reports.py")

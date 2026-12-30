@@ -19,7 +19,7 @@ target_sources(toneferry_test_support PUBLIC FILE_SET CXX_MODULES
     domain_probe.cppm mock_audio_output.cppm official_plugin_fixture.cppm
     player_clock_sample.cppm virtual_clock.cppm)
 target_link_libraries(toneferry_test_support PUBLIC toneferry_memory_stream_fixture toneferry::core_application toneferry::core_plugin
-    Catch2::Catch2 PkgConfig::TONEFERRY_SODIUM PkgConfig::TONEFERRY_ZIP)
+    Catch2::Catch2 ToneFerry::Sodium ToneFerry::Zip)
 toneferry_enable_warnings(toneferry_test_support)
 
 if(TONEFERRY_BUILD_QUICKJS_ADAPTER)

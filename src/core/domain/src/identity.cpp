@@ -23,12 +23,28 @@ std::optional<Uuid> Uuid::parse(std::string_view text) noexcept
     return Uuid{*bytes};
 }
 
-Uuid Uuid::random_v4() noexcept
+bool Uuid::initialize_generation() noexcept
+{
+    try
+    {
+        static_cast<void>(random_v4());
+        static_cast<void>(time_v7());
+        return true;
+    }
+    catch (...)
+    {
+        /* en: Never substitute a shared or predictable identifier after a seeding failure.
+         * zh_CN: 随机源初始化失败时，禁止用固定或可预测的标识符代替。 */
+        return false;
+    }
+}
+
+Uuid Uuid::random_v4()
 {
     return Uuid{backend::generate_v4()};
 }
 
-Uuid Uuid::time_v7() noexcept
+Uuid Uuid::time_v7()
 {
     return Uuid{backend::generate_v7()};
 }

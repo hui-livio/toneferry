@@ -570,7 +570,11 @@ public:
     [[nodiscard]] std::optional<SavedPlaybackPosition> saved_position() const noexcept;
     /** Query on the player owner before dispatching to audio. A displayed restore position is not a request. */
     [[nodiscard]] std::optional<RestoreSeekTarget> restore_seek_target(const PlaybackEventContext& context) const;
-    [[nodiscard]] PlaybackEventContext event_context() const noexcept;
+    /**
+     * en: Call on the player owner. Without a session, UUID initialization failures propagate.
+     * zh_CN: 在播放器所属线程调用。没有会话时，生成 UUID 的初始化异常向外传播。
+     */
+    [[nodiscard]] PlaybackEventContext event_context() const;
     [[nodiscard]] PlayerResult handle(const PlayerCommand& command);
     [[nodiscard]] PlayerResult handle(const PlayerEvent& event);
 
