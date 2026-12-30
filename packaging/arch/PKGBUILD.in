@@ -2,6 +2,8 @@ pkgname=@NAME@
 pkgver=@VERSION@
 pkgrel=1
 pkgdesc='@DESCRIPTION@'
+url='@PROJECT_URL@'
+@COMMIT_FIELD@
 arch=('x86_64')
 license=('Apache-2.0' 'MIT' 'OFL-1.1' 'LGPL-2.1-or-later')
 depends=(glibc libgcc libstdc++ libpipewire libsodium libzip qt6-base qt6-svg quickjs-ng sqlite util-linux-libs)

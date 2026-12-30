@@ -1,19 +1,29 @@
 """Keep source provenance, Qt inputs and desktop installation rules in sync."""
 
 import hashlib
+from io import BytesIO
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests/e2e"))
 sys.dont_write_bytecode = True
+import arch_embedded_assets as embedded
+import arch_handoff as handoff
+import arch_rebuild
+import arch_rebuild_evidence as rebuild
+import check_arch_package as arch
 import check_release_assets as audit
 from check_ffmpeg_relink import check_export_paths
 
@@ -23,6 +33,232 @@ class AssetTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.temp = Path(temp.name)
+
+    def test_clean_build_requires_exact_installed_and_archived_bytes(self):
+        archive = self.temp / "relink.tar"
+        expected = {"inputs/desktop.o": hashlib.sha256(b"original").hexdigest()}
+        for members in ([b"original"], [], [b"changed"], [b"original", b"original"]):
+            with self.subTest(members=members):
+                with tarfile.open(archive, "w") as kit:
+                    for content in members:
+                        member = tarfile.TarInfo("relink/inputs/desktop.o")
+                        member.size = len(content)
+                        kit.addfile(member, BytesIO(content))
+                if members == [b"original"]:
+                    self.assertEqual(rebuild.link_inputs(archive, {"files": expected}), expected)
+                else:
+                    with self.assertRaisesRegex(ValueError, "desktop.o"):
+                        rebuild.link_inputs(archive, {"files": expected})
+        original = {"desktop": {"mode": 0o755, "sha256": "abc"}, "launcher": {"target": "desktop"}}
+        for change in ({"desktop": {"mode": 0o644, "sha256": "abc"}}, {"launcher": {"target": "other"}},
+                       {"desktop": {"mode": 0o755, "sha256": "def"}}, {"extra": {}}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "Installed files mismatch"):
+                rebuild.compare(original, {**original, **change}, "Installed files")
+
+    def test_rebuild_handoff_checks_raw_report_and_independent_pins(self):
+        commit = "a" * 40
+        pins = {"iguana": "b" * 40, "ormpp": "c" * 40}
+        inputs = {"inputs/desktop.o": "d" * 64}
+        installed = {"usr/bin/toneferry-db": {"mode": 493, "sha256": "e" * 64}}
+        data = dict(commit=commit, source_date_epoch=123, submodules=pins, package_sha256="1" * 64,
+                    sha256sums_sha256="2" * 64, installed=installed, link_inputs=inputs)
+        report = self.temp / "rebuilt.json"
+        bom = self.temp / "sbom.cdx.json"
+        components = [{"name": name, "version": pin} for name, pin in pins.items()]
+        bom.write_text(json.dumps({"components": components}))
+
+        def check(raw):
+            report.write_bytes(raw)
+            return rebuild.check_rebuild(report, commit, "1" * 64, "2" * 64, installed, self.temp, {})
+
+        with (patch.object(rebuild, "commit_inputs", return_value=("123", pins)),
+              patch.object(rebuild, "link_inputs", return_value=inputs)):
+            raw = json.dumps(data).encode()
+            self.assertEqual(check(raw), hashlib.sha256(raw).hexdigest())
+            self.assertNotEqual(check(raw), check(raw + b"\n"))
+            for invalid in (raw.replace(b"123", b"123.0"), raw.replace(b"493", b"493.0"),
+                            raw.replace(b"493", b'493, "mode": 493'), raw.replace(b"123", b"NaN"),
+                            raw.replace(b"493", b"420"), raw.replace(b'"commit"', b'"other"')):
+                with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "Rebuild evidence mismatch"):
+                    check(invalid)
+            components[0]["version"] = "0" * 40
+            bom.write_text(json.dumps({"components": components}))
+            with self.assertRaisesRegex(ValueError, "SBOM iguana"):
+                check(raw)
+
+    def test_rebuild_rechecks_sidecars_before_returning_a_report(self):
+        bundle = self.temp / "download"
+        bundle.mkdir()
+        (bundle / "toneferry.pkg.tar.zst").write_bytes(b"package")
+        (bundle / "install-inventory.json").write_text('{"files": {}}')
+        sbom = bundle / "sbom.cdx.json"
+        sbom.write_bytes(b"original")
+        keys = self.temp / "source/keys"
+        keys.mkdir(parents=True)
+        (keys / "official-plugin.pub").write_text("00" * 32)
+        args = SimpleNamespace(download=bundle, commit="a" * 40, sums_sha256="f" * 64, codec=self.temp, jobs=1)
+        kit = {"build_sha256": "build", "installed_sha256": "installed"}
+
+        def verify(folder, frozen):
+            if (folder / "sbom.cdx.json").read_bytes() != b"original":
+                raise ValueError("SBOM changed during build")
+
+        def compile_targets(*args):
+            sbom.write_bytes(b"changed")
+            return dict(kit, inputs={"desktop.o": "object"})
+
+        with (patch.object(arch_rebuild, "verify_download", verify),
+              patch.object(arch_rebuild, "verify", return_value=args.commit),
+              patch.object(arch_rebuild, "checkout", return_value=("123", {})),
+              patch.object(arch_rebuild.subprocess, "run"),
+              patch.object(arch_rebuild.subprocess, "check_output", return_value=json.dumps(kit)),
+              patch.object(arch_rebuild, "install_inventory", return_value={"files": {}}),
+              patch.object(arch_rebuild, "link_inputs", return_value={"inputs/desktop.o": "object"}),
+              patch.object(arch_rebuild, "rebuild", compile_targets),
+              self.assertRaisesRegex(ValueError, "SBOM changed during build")):
+            arch_rebuild.exercise(args, self.temp)
+
+    def test_release_packager_requires_matching_public_metadata(self):
+        packager = "Test contributor <test@example.invalid>"
+        info = {"url": [arch.PROJECT_URL], "packager": [packager]}
+        host = {"packager": [packager]}
+        self.assertEqual(arch.release_packager(info, host), packager)
+        for invalid in ([], [packager, packager], [""], ["Unknown Packager"], ["Name <no-email>"],
+                        ["<no-name@example.invalid>"], ["Name\nOther <test@example.invalid>"], [packager + " "]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                arch.release_packager(dict(info, packager=invalid), {"packager": invalid})
+        for invalid in ([], [""], [arch.PROJECT_URL] * 2, [arch.PROJECT_URL + ".invalid"]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                arch.release_packager(dict(info, url=invalid), host)
+        legacy = {"packager": ["Unknown Packager"]}
+        self.assertIsNone(arch.release_packager(dict(legacy, url=[""]), legacy))
+        with self.assertRaises(ValueError):
+            arch.release_packager(dict(legacy, url=[""]), host)
+
+    def test_download_binds_sbom_to_the_exact_package(self):
+        package = self.temp / "toneferry.pkg.tar.zst"
+        package.write_bytes(b"candidate one")
+        version = "0.1.1-1"
+        packager = "Test contributor <test@example.invalid>"
+        app = {"name": "toneferry", "version": version, "properties": arch.release_properties(packager),
+               "hashes": [{"alg": "SHA-256", "content": hashlib.sha256(package.read_bytes()).hexdigest()}]}
+        sbom = self.temp / "sbom.cdx.json"
+        sbom.write_text(json.dumps({"metadata": {"component": app}}))
+        arch.check_sbom(package, sbom, "toneferry", version, packager)
+        with self.assertRaisesRegex(ValueError, "release metadata"):
+            arch.check_sbom(package, sbom, "toneferry", version, None)
+        commit = "a" * 40
+        with self.assertRaisesRegex(ValueError, "release metadata"):
+            arch.check_sbom(package, sbom, "toneferry", version, packager, commit)
+        app["properties"] = arch.release_properties(packager, commit)
+        sbom.write_text(json.dumps({"metadata": {"component": app}}))
+        arch.check_sbom(package, sbom, "toneferry", version, packager, commit)
+        with self.assertRaisesRegex(ValueError, "release metadata"):
+            arch.check_sbom(package, sbom, "toneferry", version, packager, "b" * 40)
+        package.write_bytes(b"candidate two")
+        with self.assertRaisesRegex(ValueError, "differs from the package"):
+            arch.check_sbom(package, sbom, "toneferry", version, packager, commit)
+
+    def test_packaging_commit_is_unique_and_complete(self):
+        prefix = "toneferry-commit="
+        commit = "a" * 40
+        self.assertIsNone(arch.release_commit({"xdata": ["pkgtype=pkg"]}))
+        self.assertEqual(arch.release_commit({"xdata": ["pkgtype=pkg", prefix + commit]}), commit)
+        for invalid in ([prefix], [prefix + "abcd"], [prefix + "z" * 40], [prefix + commit] * 2):
+            with self.subTest(fields=invalid), self.assertRaisesRegex(ValueError, "Invalid release metadata"):
+                arch.release_commit({"xdata": invalid})
+
+    def test_release_build_must_match_checkout_cache_and_commit(self):
+        commit = "a" * 40
+        packager = ["Release rehearsal <test@example.invalid>"]
+        info = {"pkgname": ["toneferry"], "pkgbase": ["toneferry"], "pkgver": ["0.1.1-1"],
+                "arch": ["x86_64"], "conflict": ["toneferry-candidate", "toneferry-test-only"],
+                "pkgdesc": ["ToneFerry"], "url": [arch.PROJECT_URL], "packager": packager,
+                "xdata": ["toneferry-commit=" + commit]}
+        package = self.temp / "toneferry-0.1.1-1-x86_64.pkg.tar.zst"
+        cache = self.temp / "CMakeCache.txt"
+        base = ["CMAKE_PROJECT_VERSION:STATIC=0.1.1", "CMAKE_BUILD_TYPE:STRING=Release",
+                "TONEFERRY_OFFICIAL_PROVIDER:BOOL=ON"]
+        directories = {"CMAKE_HOME_DIRECTORY": ROOT, "CMAKE_CACHEFILE_DIR": self.temp.resolve()}
+
+        def verify(paths):
+            cache.write_text("\n".join(base + paths))
+            return arch.verify("toneferry", package, self.temp)
+
+        def fields(_, member):
+            return {".PKGINFO": info, ".BUILDINFO": {"packager": packager}}[member]
+
+        with patch.object(arch, "read_fields", fields), patch.object(arch.subprocess, "check_output",
+                                                                    return_value=commit) as git:
+            paths = [f"{key}:INTERNAL={value}" for key, value in directories.items()]
+            self.assertEqual(verify(paths), commit)
+            git.assert_called_once_with(["git", "-C", ROOT, "rev-parse", "--verify", "HEAD"], text=True)
+            for index, key in enumerate(directories):
+                other = [paths[1 - index]]
+                for invalid in (other, other + [f"{key}:INTERNAL=."], other + [f"{key}:INTERNAL={self.temp.parent}"],
+                                paths + [paths[index]]):
+                    with self.subTest(cache=invalid), self.assertRaisesRegex(ValueError, key):
+                        verify(invalid)
+            for field in ([], ["toneferry-commit=" + "b" * 40]):
+                info["xdata"] = field
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, "Packaging commit"):
+                    verify(paths)
+            # Historical replay has no build directory and should work without a Git checkout.
+            git.reset_mock()
+            arch.verify("toneferry", package, None)
+            git.assert_not_called()
+
+    def test_release_source_requires_matching_tag_and_exact_asset(self):
+        commit = "a" * 40
+        package = "toneferry-0.1.1-1-x86_64.pkg.tar.zst"
+        tag = "preview/0.1.1"
+        url = arch.PROJECT_URL + "/releases/download/preview%2F0.1.1/" + package
+        packager = "Test <name@example.org>"
+        self.assertIsNone(handoff.declared_source(commit, package, packager, None, None))
+        with patch.object(handoff, "git", return_value=commit.encode()) as git:
+            self.assertEqual(handoff.declared_source(commit, package, packager, tag, url),
+                             {"tag": tag, "declared_download_url": url})
+            git.assert_called_with("rev-parse", "--verify", "refs/tags/" + tag + "^{commit}")
+            for wrong in (None, url + ".sig", url.replace("github.com", "example.invalid"), url + "?token=abc"):
+                with self.subTest(url=wrong), self.assertRaises(ValueError):
+                    handoff.declared_source(commit, package, packager, tag, wrong)
+            with self.assertRaisesRegex(ValueError, "Rehearsal"):
+                handoff.declared_source(commit, package, "Test <name@example.invalid>", tag, url)
+            with self.assertRaisesRegex(ValueError, "different commit"):
+                handoff.declared_source("b" * 40, package, packager, tag, url)
+
+    def test_embedded_faces_and_first_party_bytes(self):
+        sources = {path: "original" for path in audit.EMBEDDED.values()}
+        resources = {":/toneferry/" + path: {"sha256": "original"} for path in audit.EMBEDDED}
+        resources.update({name: {"family": family, "style": style}
+                          for name, (family, style) in embedded.FACES.items()})
+        resources.update({name: {} for name in embedded.CATALOGS})
+        embedded.check_resources(resources, sources)
+        for name, invalid in ((":/toneferry/assets/playback/play.svg", {"sha256": "changed"}),
+                              (":/res/icons/FluentQtIcons.ttf", {"family": "Other", "style": "Regular"}),
+                              (":/res/fonts/extra.otf", {})):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                embedded.check_resources({**resources, name: invalid}, sources)
+        del resources[":/res/icons/FluentQtIconAliases.json"]
+        with self.assertRaisesRegex(ValueError, "inventory changed"):
+            embedded.check_resources(resources, sources)
+
+    def test_embedded_sbom_requires_exact_attribution(self):
+        notices = self.temp / "FluentQt/THIRD_PARTY_NOTICES.md"
+        notices.parent.mkdir()
+        notices.write_text("Inter 4.1 TrueType fonts and Fluent UI System Icons 1.1.328.")
+        components = [{"bom-ref": name, "name": name, "version": version, "licenses": [{"license": {"name": license}}]}
+                      for name, version, license in (("Inter", "4.1", "OFL-1.1"),
+                                                     ("Fluent UI System Icons", "1.1.328", "MIT"))]
+        dependencies = {"ref": "fluent-qt", "dependsOn": ["Inter", "Fluent UI System Icons"]}
+        bom = {"components": components, "dependencies": [dependencies]}
+        embedded.check_attribution(bom, self.temp)
+        for change in ({"version": "1.1.32"}, {"licenses": []}, {"name": "Other"}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "SBOM attribution"):
+                embedded.check_attribution(dict(bom, components=[components[0], {**components[1], **change}]), self.temp)
+        dependencies["dependsOn"].remove("Inter")
+        with self.assertRaisesRegex(ValueError, "SBOM attribution"):
+            embedded.check_attribution(bom, self.temp)
 
     def test_relink_kit_rejects_local_paths_in_binary_members(self):
         kit = self.temp / "kit"

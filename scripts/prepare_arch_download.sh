@@ -11,7 +11,7 @@ manifest() (
     cd "$1"
     packages=(*.pkg.tar.zst)
     [[ ${#packages[@]} == 1 && -f ${packages[0]} ]] || exit 1
-    python3 -B "$checker" "$name" "${packages[0]}"
+    python3 -B "$checker" "$name" "${packages[0]}" --sbom sbom.cdx.json
     sha256sum "${packages[0]}" install-inventory.json runtime.txt sbom.cdx.json dependencies.txt relink.tar
 )
 
@@ -53,6 +53,10 @@ python3 -B scripts/check_ffmpeg_relink.py --build "$build" --stage "$work/stage"
     --source "$source" --export "$work/relink" > "$work/relink-report.json"
 tar -C "$work" -cf "$work/files/relink.tar" relink
 manifest "$work/files" > "$work/files/SHA256SUMS"
+# Recheck the checkout and cache after the potentially lengthy relink, before exposing any output.
+if [[ $name == toneferry ]]; then
+    python3 -B "$checker" "$name" "${packages[0]}" --build "$build"
+fi
 mkdir -m 700 -- "$out"
 cp "$work/files/"* "$out/"
 manifest "$out" | cmp "$out/SHA256SUMS" -

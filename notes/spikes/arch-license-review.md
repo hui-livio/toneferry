@@ -62,9 +62,44 @@ bwrap --unshare-net --ro-bind /usr /usr --symlink /usr/bin /bin --symlink /usr/l
 
 六份摘要、下载集检查、许可目录比对、SBOM、资产和插件验签通过，安装清单及运行报告与交付文件逐字节一致。`relink/relink.json` 列出 48 个文件，其中 30 个输入含项目对象、静态库和 FFmpeg 的 avcodec、avformat、avutil、swresample。另有 14 个许可文件、源码压缩包、`build_local_ffmpeg.sh`、`relink_desktop.py` 和 `install-rpath.cmake`。断网使用原输入重链接返回 `original_verified=true`，安装态桌面程序 SHA-256 为 `759660a4e033a67a6fca55dc295b6b45c0111fa67e096938d51744fe8a7593a4`。本次未重新编译或替换 FFmpeg。
 
+## 第二十四轮替换库复验（2026-12-28）
+
+基线 `ec67c4c`，沿用上表下载集。复验入口见 [T13 替换库实测](../../docs/07-测试与验收文档.md#arch-下载制品与双版本回滚)。本机使用 `build/r21-arch/root` 和 `build/r22-download`，输出见 `build/r24/relink.log`、`relink-build.log`。六份摘要、安装清单、正式音源验签、SBOM 和 14 个许可文件比对通过。
+
+按随附配方断网构建时，四个静态库均复现原摘要。为验证替换确实生效，在临时配方中关闭汇编优化，保留原源码、禁网和协议检查。下表为 SHA-256 前 16 位，完整值见日志。
+
+| 静态库 | 原件 | 关闭汇编优化 |
+| --- | --- | --- |
+| libavformat.a | `3a3300d7f8fdf84e` | `b21f84e742a50eb4` |
+| libavcodec.a | `54f48660a7ebd2a7` | `3fad9ac74d8a04d9` |
+| libavutil.a | `74b3c89e9522e509` | `3c2d4bdea33390b2` |
+| libswresample.a | `8f1a737d47f047de` | `3d4954a857bd5f72` |
+
+逐一移走替换库，四次均拒绝并指出缺失库，未生成输出。原始重链接与安装态桌面程序逐字节一致。补齐替换库后，安装态桌面程序 SHA-256 为 `26da8d30cb1220e79452a5e6895ed99cc4b0aaa42251606c70858c6ed4313ffc`。临时替换版在私有 PipeWire 上通过两种入口的非静音输出、MPRIS 控制、正常退出和重启。原下载集保持不变。
+
+## 第二十六轮嵌入资源复验（2026-12-28）
+
+基线 `fdba9ab`，沿用本页列出的 0.1.1-1 下载集。在 WSL 的 Arch 制包环境按[嵌入资源步骤](../../docs/07-测试与验收文档.md#arch-下载制品与双版本回滚)执行。两次输出逐字节一致。本机 `build/r26/audited.json` 的 SHA-256 为 `b16837aac1701239bf28c16c2854176c3ceef0a882340fcd5a2696b01ff97e60`。报告含包、桌面程序、两段资源数据及 33 项资源的完整摘要。下表摘要取解压后文件 SHA-256 的前 16 位。
+
+| 资源 | 字型或内容 | 摘要前缀 |
+| --- | --- | --- |
+| FluentQt UI Text | Regular | `96c3bc6af088bfd3` |
+| FluentQt UI Text | Semibold | `684502ad4eae3584` |
+| FluentQt UI Heading | Semibold | `aa544c986598c1b4` |
+| FluentQt UI Display | Semibold | `e97cc147c8333bdd` |
+| FluentQt Icons | Regular | `0cea828a8dc5a582` |
+| FluentQtIcons.json | 9,558 个目录条目 | `f6177e82cbff025b` |
+| FluentQtIconAliases.json | 136 个别名 | `7112166665d76b84` |
+
+四个文字字体的家族名均使用 FluentQt 名称。SDK 声明来源为 Inter 4.1，许可文件署名 The Inter Project Authors。图标字体和目录对应 Fluent UI System Icons 1.1.328，MIT 文本署名 Microsoft Corporation，另附上游通知。每个目录码点都在该图标字体中找到字形，每个别名均指向已有目录项。版本取自 SDK 声明并与 SBOM 对照。安装树与重链接归档的六份 FluentQt 声明和许可文件均与本机同版 SDK 一致。
+
+自有资源共 26 项，含 24 个播放 SVG、一个品牌预览 PNG 和一份设计令牌文件，均与 `release_assets.json` 一致。另核对安装树的一个 SVG 和六个 PNG 应用图标。两个资源根下未见简体中文回退字体或样例 FLAC。桌面程序中出现的字体路径字符串无法单独证明嵌入。本次仅核对这两个资源对象及指定安装路径，不推断系统字体回退、其他构建或界面中的实际展示。
+
+负例见 `build/r26/negative.log`。在临时副本分别改动两段资源各一字节、移走 Inter 许可或图标通知，检查均拒绝。包元数据的打包者仍为 `Unknown Packager`，项目网址为空，未据此确认发布者。
+
 ## 待审查者和发布负责人确认
 
-- D-005 逐项确认实际嵌入的字体、图标及其派生资源的命名、署名和通知展示范围。若增加音频、封面或歌词，逐件补齐来源、许可和署名，再对新包复验。
-- 核对 FFmpeg 构建选项、许可选择、源码与重链接交付是否充分。替换验证可用所附脚本从源码另建兼容静态库，再向 `relink_desktop.py` 传入 `--codec-dir` 和新输出路径，单独记录运行结果。
+- D-005 依据上述资源清单确认派生字体和图标的命名、署名及通知展示范围。若增加音频、封面或歌词，逐件补齐来源、许可和署名，再对新包复验。
+- 结合上述替换库复验，核对 FFmpeg 构建选项、许可选择、源码与重链接交付是否充分。
 - D-032 按最终下载件复验系统包版本、传递依赖和动态加载路径，逐项审查多许可选择和例外。环境变更后重采播放记录。
 - D-042 发布负责人核实发布者身份和最终下载来源，说明系统包签名状态及本地策略限制，保留同批校验清单、SBOM、许可和重链接材料。正式下载件变化时重新绑定证据。

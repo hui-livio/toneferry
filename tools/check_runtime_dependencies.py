@@ -18,16 +18,50 @@ NETWORK = re.compile(r"lib(?:curl|ssh2?|ssl|gnutls|srt|zmq|nghttp[23]|ngtcp2(?:_
                      r"rist|rtmp|smbclient|soup-[0-9.]+|quiche|Qt[56]WebSockets)\.so(?:\.|$)")
 
 
+def direct_dependencies(binary):
+    """Read the sampled ELF without resolving it against the replay host's libraries."""
+    header = subprocess.check_output(["readelf", "-d", binary], env={"PATH": os.defpath, "LC_ALL": "C"}, text=True)
+    direct = set(re.findall(r"\(NEEDED\).*?\[(.*?)\]", header))
+    if not direct:
+        raise ValueError(f"Missing direct dependencies for {binary.name}")
+    return direct
+
+
 def inspect(binary):
     env = {"PATH": os.defpath, "LC_ALL": "C"}
-    header = subprocess.check_output(["readelf", "-d", binary], env=env, text=True)
-    direct = set(re.findall(r"\(NEEDED\).*?\[(.*?)\]", header))
+    direct = direct_dependencies(binary)
     # Query the system loader, not an interpreter chosen by the executable.
     listing = subprocess.check_output(["/usr/lib/ld-linux-x86-64.so.2", "--list", binary], env=env, text=True)
     resolved = set(re.findall(r"^\s*(\S+) => /", listing, re.M))
-    if not direct or not direct <= resolved:
+    if not direct <= resolved:
         raise ValueError(f"Incomplete runtime inventory for {binary.name}: {direct - resolved}")
     return direct, resolved - direct
+
+
+def mapped_library(soname):
+    # /proc maps the real filename. Arch SQLite uses the product version instead of the ABI suffix.
+    if soname == "libsqlite3.so.0":
+        return re.compile(r"libsqlite3\.so\.(?:0(?:\.[0-9]+)*|3\.[0-9]+\.[0-9]+)")
+    return re.compile(re.escape(soname) + r"(?:\.[0-9]+)*")
+
+
+def check_samples(phases, playback, direct):
+    """Require the persistent dependencies in each sample, allowing optional plugins to vary."""
+    if not isinstance(phases, dict) or set(phases) != {
+            "startup", "playing", "paused_seek", "track_change", "stopped", "restart"}:
+        raise ValueError("Incomplete playback phases")
+    required = {lib: mapped_library(lib) for lib in direct | {"libQt6Core.so.6"}}
+    combined = set()
+    for phase, names in phases.items():
+        if (not isinstance(names, list) or not all(isinstance(name, str) and name and Path(name).name == name
+                                                   for name in names) or len(names) != len(set(names))):
+            raise ValueError(f"Invalid library inventory for {phase}")
+        missing = sorted(lib for lib, pattern in required.items() if not any(map(pattern.fullmatch, names)))
+        if missing:
+            raise ValueError(f"Invalid library inventory for {phase}: missing {', '.join(missing)}")
+        combined.update(names)
+    if combined != set(playback.read_text().splitlines()):
+        raise ValueError("Playback library inventory differs from phase evidence")
 
 
 def check_phases(binary, playback):
@@ -36,17 +70,7 @@ def check_phases(binary, playback):
         checksum = hashlib.file_digest(stream, "sha256").hexdigest()
     if evidence["desktop_sha256"] != checksum:
         raise ValueError("Playback evidence belongs to a different desktop")
-    phases = evidence["phases"]
-    if set(phases) != {"startup", "playing", "paused_seek", "track_change", "stopped", "restart"}:
-        raise ValueError("Incomplete playback phases")
-    combined = set()
-    for phase, names in phases.items():
-        if (not isinstance(names, list) or not all(isinstance(name, str) and Path(name).name == name for name in names)
-                or not any(name.startswith("libQt6Core.so") for name in names)):
-            raise ValueError(f"Invalid library inventory for {phase}")
-        combined.update(names)
-    if combined != set(playback.read_text().splitlines()):
-        raise ValueError("Playback library inventory differs from phase evidence")
+    check_samples(evidence["phases"], playback, direct_dependencies(binary))
 
 
 def audit(bindir, playback, report_only, local_only=False):

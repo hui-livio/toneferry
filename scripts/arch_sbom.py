@@ -1,4 +1,4 @@
-"""Emit CycloneDX for the audited Arch test package on its packaging host."""
+"""Emit CycloneDX for the audited Arch package on its packaging host."""
 import argparse
 from collections import defaultdict
 import hashlib
@@ -9,6 +9,8 @@ import shlex
 from pathlib import Path
 import subprocess
 import sys
+
+from check_arch_package import release_commit, release_packager, release_properties
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -96,10 +98,42 @@ def host_component(name, roles, installed, database):
     return entry
 
 
+def include_directories(entry):
+    """Read complete compiler arguments, not substrings of another path or a macro value."""
+    args = entry["arguments"] if "arguments" in entry else shlex.split(entry["command"])
+    tokens = iter(args)
+    for token in tokens:
+        for flag in ("-isystem", "-I"):
+            if token.startswith(flag):
+                path = token[len(flag):] or next(tokens, "")
+                if not path:
+                    raise ValueError(f"Missing include directory after {flag}")
+                yield (Path(entry["directory"]) / path).resolve()
+                break
+
+
+def check_gitlink(commit, relative, version):
+    entry = command("git", "-C", ROOT, "ls-tree", commit + "^{commit}", "--", relative)
+    if entry != f"160000 commit {version}\t{relative}":
+        raise ValueError(f"Header checkout differs from packaging commit: {relative}")
+
+
 def generate(build, package, stage, report):
     info = fields(stage / ".PKGINFO")
-    installed = set(fields(stage / ".BUILDINFO")["installed"])
-    app = component(info["pkgname"][0], info["pkgver"][0], info["license"], "application", sha256(package))
+    build_info = fields(stage / ".BUILDINFO")
+    installed = set(build_info["installed"])
+    name, = info["pkgname"]
+    app = component(name, info["pkgver"][0], info["license"], "application", sha256(package))
+    commit = release_commit(info)
+    if name == "toneferry":
+        # Packaging declarations do not authenticate a publisher. Preserve legacy BOM bytes.
+        packager = release_packager(info, build_info)
+        if packager is not None:
+            app["properties"] = release_properties(packager, commit)
+        elif commit:
+            raise ValueError("Invalid release metadata: historical package cannot declare a commit")
+    elif commit:
+        raise ValueError("Invalid release metadata: unexpected release commit on internal channel")
     roles = runtime_packages(report, set(info["depend"]))
     target = (build / "toneferry_desktop").resolve(strict=True).relative_to(build.resolve())
     link = shlex.split(command("ninja", "-C", build, "-t", "commands", "-s", target))
@@ -117,12 +151,20 @@ def generate(build, package, stage, report):
             raise ValueError(f"Missing bundled font version: {name}")
         entries.append(component(name, match[1], [license_name], "file"))
 
-    commands = (build / "compile_commands.json").read_text()
-    for name in ("iguana", "ormpp"):
-        folder = ROOT / "third_party" / name
-        if str(folder) not in commands or command("git", "-C", folder, "status", "--porcelain"):
+    commands = json.loads((build / "compile_commands.json").read_text())
+    for name, owner in (("iguana", "plugin"), ("ormpp", "data")):
+        relative = Path("third_party") / name
+        folder = ROOT / relative
+        sources = ROOT / "src/core" / owner
+        consumers = [row for row in commands
+                     if (Path(row["directory"]) / row["file"]).resolve().is_relative_to(sources)]
+        if (not consumers or any(folder not in include_directories(row) for row in consumers)
+                or command("git", "-C", folder, "status", "--porcelain")):
             raise ValueError(f"Expected clean bundled headers for {name}")
-        entries.append(component(name, command("git", "-C", folder, "rev-parse", "HEAD"), ["Apache-2.0"]))
+        version = command("git", "-C", folder, "rev-parse", "HEAD")
+        if commit:
+            check_gitlink(commit, relative, version)
+        entries.append(component(name, version, ["Apache-2.0"]))
 
     codec = (notices / "ffmpeg/local-build.txt").read_text().splitlines()
     ffmpeg = component("FFmpeg", codec[0].split()[1], ["LGPL-2.1-or-later"])

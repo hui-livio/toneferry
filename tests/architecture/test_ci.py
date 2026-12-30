@@ -16,7 +16,7 @@ import xml.etree.ElementTree as ET
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-from check_ci_report import ACCEPTANCE, REQUIRED, summarize, verify
+from check_ci_report import ACCEPTANCE, ARCH_PACKAGE_CASES, REQUIRED, summarize, verify
 from check_runtime_dependencies import audit, check_phases
 from check_docs import broken_links
 from ci_scope import changes, plan, select_changes
@@ -183,7 +183,9 @@ class ReportTests(unittest.TestCase):
     def suite(self, profile):
         suite = ET.Element("testsuite")
         for name in sorted(REQUIRED[profile]):
-            ET.SubElement(suite, "testcase", name=f"toneferry.{name}", status="run")
+            case = ET.SubElement(suite, "testcase", name=f"toneferry.{name}", status="run")
+            if profile == "arch-release" and name in ARCH_PACKAGE_CASES:
+                ET.SubElement(case, "system-out").text = "ToneFerry Arch package SHA-256: " + "a" * 64
         verify(suite, profile)
         return suite
 
@@ -215,6 +217,26 @@ class ReportTests(unittest.TestCase):
         ET.SubElement(suite, "testcase", name="toneferry.other", status="disabled")
         with self.assertRaises(ValueError):
             verify(suite, "full-desktop")
+
+    def test_arch_acceptance_requires_one_matching_package_per_install_case(self):
+        suite = self.suite("arch-release")
+        digest = "a" * 64
+        marker = "ToneFerry Arch package SHA-256: " + digest
+        verify(suite, "arch-release", package_sha=digest)
+        with self.assertRaisesRegex(ValueError, "package evidence"):
+            verify(suite, "arch-release", package_sha="c" * 64)
+        for name in ARCH_PACKAGE_CASES:
+            output = suite.find(f"testcase[@name='toneferry.{name}']/system-out")
+            for invalid in ("", marker + "x", marker + "\n" + marker, marker.replace(digest, "b" * 64)):
+                with self.subTest(case=name, output=invalid), self.assertRaisesRegex(ValueError, "package evidence"):
+                    output.text = invalid
+                    verify(suite, "arch-release", package_sha=digest)
+            output.text = marker
+        for name in ("desktop.local_playback.queue_restart", "pipewire.fixed_route", "offline-acceptance"):
+            with self.subTest(missing=name), self.assertRaisesRegex(ValueError, "missing:"):
+                partial = self.suite("arch-release")
+                partial.remove(partial.find(f"testcase[@name='toneferry.{name}']"))
+                verify(partial, "arch-release", package_sha=digest)
 
     def test_installed_report_rejects_extra_case(self):
         suite = self.suite("installed")
@@ -478,19 +500,24 @@ class RuntimeTests(unittest.TestCase):
         with patch("check_runtime_dependencies.inspect", inventory), redirect_stdout(StringIO()):
             return audit(Path("bin"), playback, allow, local_only)
 
-    def test_phase_inventory_requires_the_same_binary_and_all_samples(self):
+    @patch("check_runtime_dependencies.subprocess.check_output")
+    def test_phase_inventory_requires_the_same_binary_and_all_samples(self, readelf):
+        readelf.return_value = ("(NEEDED) Shared library: [libQt6Core.so.6]\n"
+                                 "(NEEDED) Shared library: [libQt6Gui.so.6]\n")
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "toneferry_desktop"
             binary.write_bytes(b"desktop")
             inventory = Path(tmp) / "playback-libs.txt"
-            inventory.write_text("libQt6Core.so.6\nlibcurl.so.4\n")
-            phases = {name: ["libQt6Core.so.6"] for name in
+            inventory.write_text("libQt6Core.so.6\nlibQt6Gui.so.6\nlibcurl.so.4\n")
+            phases = {name: ["libQt6Core.so.6", "libQt6Gui.so.6"] for name in
                       ("startup", "playing", "paused_seek", "track_change", "stopped", "restart")}
             phases["restart"].append("libcurl.so.4")
             evidence = {"desktop_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(), "phases": phases}
             report = inventory.with_suffix(".json")
             report.write_text(json.dumps(evidence))
             check_phases(binary, inventory)
+            readelf.assert_called_once()
+            self.assertEqual(readelf.call_args.args[0], ["readelf", "-d", binary])
             self.assertEqual(self.check(set(), set(), playback=inventory, local_only=True), 1)
             inventory.write_text("libQt6Core.so.6\n")
             with self.assertRaisesRegex(ValueError, "inventory differs"):
@@ -502,6 +529,43 @@ class RuntimeTests(unittest.TestCase):
             binary.write_bytes(b"different")
             with self.assertRaisesRegex(ValueError, "different desktop"):
                 check_phases(binary, inventory)
+
+    def test_each_phase_requires_direct_libraries_even_with_the_same_union(self):
+        direct = {"libQt6Core.so.6", "libQt6Widgets.so.6", "libpipewire-0.3.so.0", "libsqlite3.so.0",
+                  "libstdc++.so.6"}
+        mapped = ["libQt6Core.so.6.12.1", "libQt6Widgets.so.6", "libpipewire-0.3.so.0.1612.0",
+                  "libsqlite3.so.3.55.0", "libstdc++.so.6.0.36"]
+        with tempfile.TemporaryDirectory() as tmp, patch("check_runtime_dependencies.direct_dependencies",
+                                                        return_value=direct):
+            binary = Path(tmp) / "toneferry_desktop"
+            binary.write_bytes(b"desktop")
+            playback = Path(tmp) / "playback.txt"
+            phases = {phase: mapped.copy() for phase in
+                      ("startup", "playing", "paused_seek", "track_change", "stopped", "restart")}
+            phases["playing"].append("libspa-journal.so")
+
+            def verify():
+                playback.write_text("\n".join(sorted(set().union(*phases.values()))) + "\n")
+                playback.with_suffix(".json").write_text(json.dumps(
+                    {"desktop_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(), "phases": phases}))
+                check_phases(binary, playback)
+
+            verify()
+            for phase, names in phases.items():
+                for lib in mapped:
+                    with self.subTest(phase=phase, missing=lib):
+                        phases[phase] = [name for name in names if name != lib]
+                        with self.assertRaisesRegex(ValueError, f"Invalid library inventory for {phase}"):
+                            verify()
+                        phases[phase] = names
+            for fake in ("libQt6Core.so.60", "libQt6Core.so.6.bad", "libQt6Core.so.6.", "/usr/lib/libQt6Core.so.6"):
+                with self.subTest(fake=fake), self.assertRaisesRegex(ValueError, "inventory for startup"):
+                    phases["startup"] = [fake, *mapped[1:]]
+                    verify()
+            for extra in ("", mapped[0], "/tmp/libextra.so"):
+                with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, "inventory for startup"):
+                    phases["startup"] = [*mapped, extra]
+                    verify()
 
     def test_local_only_rejects_network_dependencies_and_playback_modules(self):
         self.assertEqual(self.check({"libpipewire-0.3.so.0"}, {"libcrypto.so.4"}, local_only=True), 0)
