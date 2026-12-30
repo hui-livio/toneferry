@@ -37,7 +37,7 @@ REQUIRED = {
     "base": CORE,
     "installed": INSTALLED,
     "full-desktop": FULL_DESKTOP,
-    "custom-uuid": {"uuid.custom"},
+    "custom-uuid": {"uuid.custom", "uuid.host_failure"},
     "sample-preview": {
         "sample.decode_bundled_flac", "sample.reject_other_input",
         "sample.embedded_resource", "sample.lifecycle",

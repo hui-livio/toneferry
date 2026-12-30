@@ -110,6 +110,18 @@ std::string format_record(HostOperation operation, std::optional<domain::Operati
                        operation_name(operation), result ? "Ok" : error_name(result.error().code_), duration);
 }
 
+std::optional<domain::OperationId> request_id() noexcept
+{
+    try
+    {
+        return domain::OperationId{domain::Uuid::random_v4()};
+    }
+    catch (...)
+    {
+        return std::nullopt;
+    }
+}
+
 bool run_operation(std::ostream& sink, HostOperation operation, std::optional<domain::OperationId> requestId,
                    const std::function<domain::Result<void>()>& action)
 {
@@ -149,16 +161,14 @@ std::string format_host_operation_log(HostOperation operation, domain::Operation
 bool run_logged_host_operation(std::ostream& sink, HostOperation operation,
                                const std::function<domain::Result<void>()>& action)
 {
-    std::optional<domain::OperationId> id;
-    try
-    {
-        id.emplace(domain::Uuid::random_v4());
-    }
-    catch (...)
-    {
-        return run_operation(sink, operation, std::nullopt, action);
-    }
-    return run_operation(sink, operation, id, action);
+    return run_operation(sink, operation, request_id(), action);
+}
+
+bool run_logged_host_dispatch(std::ostream&                                                   sink,
+                              const std::function<domain::Result<void>(domain::OperationId)>& action)
+{
+    const auto id = request_id();
+    return run_operation(sink, HostOperation::Dispatch, id, [&] { return action(*id); });
 }
 
 bool run_logged_host_operation(std::ostream& sink, HostOperation operation, domain::OperationId requestId,

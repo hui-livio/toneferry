@@ -655,7 +655,16 @@ private:
     void bind_source(PlaybackSource source) noexcept;
     void discard_short_duration_hint(std::uint32_t positionMs) noexcept;
     [[nodiscard]] std::uint32_t observed_position(std::uint32_t positionMs) noexcept;
-    void begin_attempt();
+
+    struct AttemptIds
+    {
+        domain::OperationId       operation_;
+        domain::PlaybackSessionId session_;
+    };
+
+    [[nodiscard]] static std::optional<AttemptIds>
+    prepare_attempt(std::optional<domain::PlaybackSessionId> session = std::nullopt) noexcept;
+    void begin_attempt(AttemptIds ids);
     void discard_pending_navigation() noexcept;
     void request_output_pause() noexcept;
     void release_pipeline() noexcept;

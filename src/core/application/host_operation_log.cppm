@@ -34,6 +34,13 @@ enum class HostOperation : std::uint8_t
 [[nodiscard]] bool run_logged_host_operation(std::ostream& sink, HostOperation operation,
                                              const std::function<domain::Result<void>()>& action);
 
+/**
+ * en: Run the dispatch synchronously with the log ID. ID failure skips dispatch, logs Internal and returns false.
+ * zh_CN: 使用日志标识同步分发。生成失败时跳过分发，记录 Internal 并返回 false。
+ */
+[[nodiscard]] bool run_logged_host_dispatch(std::ostream&                                                   sink,
+                                            const std::function<domain::Result<void>(domain::OperationId)>& action);
+
 /** Reuses the caller's operation ID when logging an application command. */
 [[nodiscard]] bool run_logged_host_operation(std::ostream& sink, HostOperation operation, domain::OperationId requestId,
                                              const std::function<domain::Result<void>()>& action);

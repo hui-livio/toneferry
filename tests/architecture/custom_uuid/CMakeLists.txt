@@ -10,5 +10,8 @@ add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../.." toneferry EXCLUDE_FROM_A
 
 add_executable(custom_uuid_check main.cpp)
 target_link_libraries(custom_uuid_check PRIVATE toneferry::core_application)
+add_dependencies(custom_uuid_check toneferry_core_test_host)
 enable_testing()
+add_test(NAME toneferry.uuid.host_failure COMMAND "${CMAKE_COMMAND}"
+    "-DHOST=$<TARGET_FILE:toneferry_core_test_host>" -P "${CMAKE_CURRENT_SOURCE_DIR}/host_failure.cmake")
 add_test(NAME toneferry.uuid.custom COMMAND custom_uuid_check)

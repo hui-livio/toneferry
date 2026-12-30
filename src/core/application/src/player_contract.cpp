@@ -75,6 +75,9 @@ PlayerResult PlayerService::handle(const PlayerCommand& command)
                 }
                 else
                 {
+                    const auto ids = prepare_attempt(snapshot_.session_);
+                    if (!ids)
+                        return id_failure(snapshot_);
                     const bool freshSelection =
                         (snapshot_.state_ == PlaybackState::Stopped || snapshot_.state_ == PlaybackState::Failed) &&
                         recovery_.positionMs_ == 0;
@@ -83,7 +86,7 @@ PlayerResult PlayerService::handle(const PlayerCommand& command)
                         recovery_ = {};
                         restore_uncommitted_duration();
                     }
-                    begin_attempt();
+                    begin_attempt(*ids);
                     snapshot_.intent_ = PlaybackIntent::Play;
                 }
                 snapshot_.userInitiated_ = true;
@@ -106,13 +109,14 @@ PlayerResult PlayerService::handle(const PlayerCommand& command)
             {
                 if (snapshot_.state_ != PlaybackState::Paused || snapshot_.session_ || snapshot_.atConfirmedEnd_)
                     return invalid_state(snapshot_, "player.reopen_paused_seek_unavailable");
+                if (!pendingSeek_ && !recovery_.timeline_)
+                    return invalid_state(snapshot_, "player.reopen_paused_seek_unavailable");
+                const auto ids = prepare_attempt();
+                if (!ids)
+                    return id_failure(snapshot_);
                 if (!pendingSeek_)
-                {
-                    if (!recovery_.timeline_)
-                        return invalid_state(snapshot_, "player.reopen_paused_seek_unavailable");
                     pendingSeek_ = recovery_;
-                }
-                begin_attempt();
+                begin_attempt(*ids);
                 snapshot_.intent_        = PlaybackIntent::Pause;
                 snapshot_.userInitiated_ = true;
                 commit_change();
@@ -137,6 +141,17 @@ PlayerResult PlayerService::handle(const PlayerCommand& command)
                 const bool removesCurrent{snapshot_.currentItem_ == value.item_};
                 const auto successor{navigation_target()};
                 const bool hasSuccessor{removesCurrent && successor && successor != value.item_};
+                /* en: A successor may require fresh IDs. Do not erase the current row until selection succeeds.
+                 * zh_CN: 选中后继可能需要新标识，成功前保留当前队列项。 */
+                if (hasSuccessor && target)
+                {
+                    auto selected = select_queued_item(*target);
+                    if (!selected)
+                        return selected;
+                    queue_.erase(found);
+                    refresh_capabilities();
+                    return snapshot_;
+                }
                 queue_.erase(found);
                 if (!removesCurrent)
                 {
@@ -147,8 +162,7 @@ PlayerResult PlayerService::handle(const PlayerCommand& command)
                 {
                     /* en: Without a successor the last remaining row is selected for display, not replayed.
                      * zh_CN: 无后继时只选中最后一项供显示，不重播它。 */
-                    if (!hasSuccessor)
-                        stop_playback();
+                    stop_playback();
                     return select_queued_item(*target);
                 }
                 clear_queue();
@@ -243,6 +257,9 @@ PlayerResult PlayerService::load_item(const PlaybackItem& item, PlaybackState in
         return invalid_argument(snapshot_, "player.invalid_restore_checkpoint");
 
     const bool playImmediately = initialState == PlaybackState::Resolving;
+    const auto ids             = playImmediately ? prepare_attempt() : std::nullopt;
+    if (playImmediately && !ids)
+        return id_failure(snapshot_);
     operationCancellation_.cancel();
     item_ = item;
     snapshot_.activeBinding_.reset();
@@ -270,10 +287,10 @@ PlayerResult PlayerService::load_item(const PlaybackItem& item, PlaybackState in
     snapshot_.intent_        = playImmediately ? PlaybackIntent::Play : PlaybackIntent::Pause;
     snapshot_.state_         = initialState;
     snapshot_.userInitiated_ = playImmediately;
-    if (playImmediately)
+    if (ids)
     {
-        snapshot_.operation_ = domain::OperationId{domain::Uuid::random_v4()};
-        snapshot_.session_   = domain::PlaybackSessionId{domain::Uuid::random_v4()};
+        snapshot_.operation_ = ids->operation_;
+        snapshot_.session_   = ids->session_;
         if (snapshot_.generation_ == 0)
             snapshot_.generation_ = 1;
     }
@@ -431,8 +448,24 @@ bool PlayerService::awaiting_restore_resolution() const noexcept
     return restoreCheckpoint_ && !snapshot_.pendingSourceSwitch_ && !restoreRequest_;
 }
 
-/* A release discards the physical attempt, not the user's uncompleted navigation. */
-void PlayerService::begin_attempt()
+std::optional<PlayerService::AttemptIds>
+PlayerService::prepare_attempt(std::optional<domain::PlaybackSessionId> session) noexcept
+{
+    /* en: Acquire both IDs before cancelling the live attempt or changing any navigation state.
+     * zh_CN: 必须先备齐两个标识，再取消原尝试或修改导航状态。 */
+    const auto operation = try_player_id<domain::OperationId>();
+    if (!operation)
+        return std::nullopt;
+    if (!session)
+        session = try_player_id<domain::PlaybackSessionId>();
+    if (!session)
+        return std::nullopt;
+    return AttemptIds{*operation, *session};
+}
+
+/* en: A release discards the physical attempt but preserves pending navigation.
+ * zh_CN: 释放管线会丢弃本次物理尝试，但保留尚未完成的导航。 */
+void PlayerService::begin_attempt(AttemptIds ids)
 {
     domain::CancellationToken nextCancellation;
     operationCancellation_.cancel();
@@ -447,11 +480,8 @@ void PlayerService::begin_attempt()
     }
     operationCancellation_ = std::move(nextCancellation);
     operationDeadline_     = domain::SteadyTimePoint::max();
-    snapshot_.operation_   = domain::OperationId{domain::Uuid::random_v4()};
-    if (!snapshot_.session_)
-    {
-        snapshot_.session_ = domain::PlaybackSessionId{domain::Uuid::random_v4()};
-    }
+    snapshot_.operation_   = ids.operation_;
+    snapshot_.session_     = ids.session_;
     ++snapshot_.generation_;
     snapshot_.state_            = snapshot_.pendingSourceSwitch_                   ? PlaybackState::Switching
                                   : pendingSeek_ && !awaiting_restore_resolution() ? PlaybackState::Seeking
@@ -500,6 +530,9 @@ PlayerResult PlayerService::seek_to(std::uint32_t targetMs)
     }
     targetMs            = clamp_to_duration(targetMs, seek_duration());
     const bool released = snapshot_.state_ == PlaybackState::Paused && !snapshot_.session_;
+    const auto ids      = released ? std::nullopt : prepare_attempt(snapshot_.session_);
+    if (!released && !ids)
+        return id_failure(snapshot_);
     if (released)
     {
         const bool sameEnd = snapshot_.durationMeasured_ && snapshot_.durationMs_ == targetMs;
@@ -524,7 +557,7 @@ PlayerResult PlayerService::seek_to(std::uint32_t targetMs)
     else
     {
         pendingSeek_ = MediaPosition{targetMs, origin};
-        begin_attempt();
+        begin_attempt(*ids);
     }
     snapshot_.atConfirmedEnd_ = false;
     snapshot_.positionMs_     = targetMs;
@@ -558,13 +591,16 @@ PlayerResult PlayerService::switch_source(const SwitchSourceCommand& command)
     {
         return snapshot_;
     }
+    const auto ids = prepare_attempt(snapshot_.session_);
+    if (!ids)
+        return id_failure(snapshot_);
     const bool retry = snapshot_.state_ == PlaybackState::Failed;
     install_pending_start();
     discard_pending_navigation();
     snapshot_.pendingSourceSwitch_ = PendingSourceSwitch{
         command.target_, command.mode_, command.mode_ == SwitchStartMode::FromStart ? 0U : recovery_.positionMs_,
         std::nullopt, command.exactVariant_};
-    begin_attempt();
+    begin_attempt(*ids);
     if (retry)
     {
         snapshot_.intent_ = PlaybackIntent::Play;
