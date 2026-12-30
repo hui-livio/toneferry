@@ -75,6 +75,34 @@ class AssetTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing header"):
             rebuild.verify_headers(self.temp, "ormpp", metadata)
 
+    def test_export_legacy_cache_without_its_original_worktree(self):
+        repo = self.temp / "legacy"
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        (repo / "marker").write_bytes(b"pinned")
+        subprocess.run(["git", "-C", repo, "add", "marker"], check=True)
+        tree = subprocess.check_output(["git", "-C", repo, "write-tree"], text=True).strip()
+        subprocess.run(["git", "-C", repo, "config", "core.worktree", "../missing"], check=True)
+        target = self.temp / "export"
+        arch_rebuild.export_tree(repo / ".git", tree, target)
+        self.assertEqual((target / "marker").read_bytes(), b"pinned")
+
+    def test_evidence_schema_comes_from_committed_tree(self):
+        commit = "a" * 40
+        pins = {"iguana": "b" * 40, "ormpp": "c" * 40}
+        links = [f"160000 commit {pin}\tthird_party/{name}\n" for name, pin in pins.items()]
+        with patch.object(subprocess, "check_output", side_effect=["123", "", *links]):
+            self.assertEqual(rebuild.commit_inputs(commit), ("123", pins, "submodules"))
+        with patch.object(subprocess, "check_output", side_effect=["123", "", links[0], ""]):
+            with self.assertRaisesRegex(ValueError, "Missing gitlink"):
+                rebuild.commit_inputs(commit)
+        manifest = json.dumps({"overrides": [{"name": "iguana", "version": "1.2.0"}]})
+        with patch.object(subprocess, "check_output",
+                          side_effect=["123", "manifest", manifest, "    REF " + pins["ormpp"]]):
+            self.assertEqual(rebuild.commit_inputs(commit), ("123", {**pins, "iguana": "1.2.0"}, "vcpkg_headers"))
+        with patch.object(subprocess, "check_output", side_effect=["123", "manifest", "{"]):
+            with self.assertRaises(json.JSONDecodeError):
+                rebuild.commit_inputs(commit)
+
     def test_rebuild_handoff_checks_raw_report_and_independent_pins(self):
         commit = "a" * 40
         pins = {"iguana": "b" * 40, "ormpp": "c" * 40}
@@ -91,8 +119,17 @@ class AssetTest(unittest.TestCase):
             report.write_bytes(raw)
             return rebuild.check_rebuild(report, commit, "1" * 64, "2" * 64, installed, self.temp, {})
 
-        with (patch.object(rebuild, "commit_inputs", return_value=("123", pins)),
+        legacy = json.dumps(data).replace("vcpkg_headers", "submodules").encode()
+        with (patch.object(rebuild, "commit_inputs", return_value=("123", pins, "submodules")),
               patch.object(rebuild, "link_inputs", return_value=inputs)):
+            self.assertEqual(check(legacy), hashlib.sha256(legacy).hexdigest())
+            with self.assertRaisesRegex(ValueError, "Rebuild evidence mismatch"):
+                check(json.dumps(data).encode())
+
+        with (patch.object(rebuild, "commit_inputs", return_value=("123", pins, "vcpkg_headers")),
+              patch.object(rebuild, "link_inputs", return_value=inputs)):
+            with self.assertRaisesRegex(ValueError, "Rebuild evidence mismatch"):
+                check(legacy)
             raw = json.dumps(data).encode()
             self.assertEqual(check(raw), hashlib.sha256(raw).hexdigest())
             self.assertNotEqual(check(raw), check(raw + b"\n"))
@@ -129,7 +166,7 @@ class AssetTest(unittest.TestCase):
 
         with (patch.object(arch_rebuild, "verify_download", verify),
               patch.object(arch_rebuild, "verify", return_value=args.commit),
-              patch.object(arch_rebuild, "checkout", return_value=("123", {})),
+              patch.object(arch_rebuild, "checkout", return_value=("123", {}, "vcpkg_headers")),
               patch.object(arch_rebuild.subprocess, "run"),
               patch.object(arch_rebuild.subprocess, "check_output", return_value=json.dumps(kit)),
               patch.object(arch_rebuild, "install_inventory", return_value={"files": {}}),
@@ -490,7 +527,8 @@ class AssetTest(unittest.TestCase):
             target = source_root / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / relative, target)
-        ormpp = source_root / "vcpkg_installed/x64-linux/share/ormpp/copyright"
+        prefix = self.temp / "external-triplet"
+        ormpp = prefix / "share/ormpp/copyright"
         ormpp.parent.mkdir(parents=True)
         ormpp.write_text("fixture license", encoding="utf-8")
         sdk = self.temp / "sdk"
@@ -509,7 +547,7 @@ class AssetTest(unittest.TestCase):
         iguana = sdk / "LICENSE"
         configure = ["cmake", "-S", self.temp, "-B", build, f"-DSOURCE={ROOT.as_posix()}",
                      f"-DFIXTURE={source_root.as_posix()}",
-                     f"-DTONEFERRY_VCPKG_PREFIX={source_root.as_posix()}/vcpkg_installed/x64-linux",
+                     f"-DTONEFERRY_VCPKG_PREFIX={prefix.as_posix()}",
                      f"-DTONEFERRY_FLUENT_LICENSE_DIR={sdk.as_posix()}", f"-DTONEFERRY_IGUANA_LICENSE={iguana.as_posix()}"]
         subprocess.run(configure, check=True, stdout=subprocess.PIPE)
 
@@ -519,22 +557,30 @@ class AssetTest(unittest.TestCase):
 
         stage = self.temp / "stage"
         install(stage, "/custom/usr")
-        audit.check_stage(source_root, stage / "custom", sdk, iguana)
+        audit.check_stage(source_root, stage / "custom", sdk, audit.vcpkg_prefix(build), iguana)
+        self.assertEqual(audit.vcpkg_prefix(build), prefix.resolve())
+        default_license = prefix / "share/iguana/copyright"
+        default_license.parent.mkdir(parents=True)
+        shutil.copyfile(iguana, default_license)
+        audit.check_stage(source_root, stage / "custom", sdk, audit.vcpkg_prefix(build))
+        default_license.write_text("wrong license", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Staged file mismatch"):
+            audit.check_stage(source_root, stage / "custom", sdk, audit.vcpkg_prefix(build))
         lyrics = stage / "custom/usr/share/toneferry/sample.lrc"
         lyrics.parent.mkdir()
         lyrics.write_text("new lyrics", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "Unreviewed external media"):
-            audit.check_stage(source_root, stage / "custom", sdk, iguana)
+            audit.check_stage(source_root, stage / "custom", sdk, audit.vcpkg_prefix(build), iguana)
         lyrics.unlink()
         (stage / "custom/usr/share/licenses/toneferry/LICENSE").write_text("changed", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "Staged file mismatch"):
-            audit.check_stage(source_root, stage / "custom", sdk, iguana)
+            audit.check_stage(source_root, stage / "custom", sdk, audit.vcpkg_prefix(build), iguana)
         (sdk / "THIRD_PARTY_NOTICES.md").unlink()
         result = subprocess.run(configure, check=True, capture_output=True, text=True)
         self.assertIn("THIRD_PARTY_NOTICES.md", result.stderr)
         install(stage, "/usr")
         with self.assertRaisesRegex(ValueError, "THIRD_PARTY_NOTICES.md"):
-            audit.check_stage(source_root, stage, sdk, iguana)
+            audit.check_stage(source_root, stage, sdk, audit.vcpkg_prefix(build), iguana)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,6 @@ set(TONEFERRY_UUID_BACKEND_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/backend.cpp")
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../.." toneferry EXCLUDE_FROM_ALL)
 
 add_executable(custom_uuid_check main.cpp)
-target_link_libraries(custom_uuid_check PRIVATE toneferry::core_domain)
+target_link_libraries(custom_uuid_check PRIVATE toneferry::core_application)
 enable_testing()
 add_test(NAME toneferry.uuid.custom COMMAND custom_uuid_check)

@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+from check_release_assets import vcpkg_prefix
 from arch_rebuild_evidence import commit_inputs, verify_headers
 from check_arch_package import release_commit, release_packager, release_properties
 
@@ -152,8 +153,8 @@ def generate(build, package, stage, report):
         entries.append(component(name, match[1], [license_name], "file"))
 
     commands = json.loads((build / "compile_commands.json").read_text())
+    prefix = vcpkg_prefix(build)
     for name, owner in (("iguana", "plugin"), ("ormpp", "data")):
-        prefix = ROOT / "vcpkg_installed/x64-linux"
         sources = ROOT / "src/core" / owner
         consumers = [row for row in commands
                      if (Path(row["directory"]) / row["file"]).resolve().is_relative_to(sources)]

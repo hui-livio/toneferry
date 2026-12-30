@@ -18,7 +18,7 @@ def verify_headers(app, components, stage):
     """A path prefix must not count as a bundled include, even if present in a macro."""
     commit = next((p["value"] for p in app.get("properties", []) if p["name"] == "toneferry:arch:commit"), None)
     for name in ("iguana", "ormpp"):
-        relative = Path("vcpkg_installed/x64-linux/include") / name
+        relative = Path("test sdk/include") / name
         folder = ROOT / relative
         for flag in ("-I", "-isystem"):
             for space in ("", " "):

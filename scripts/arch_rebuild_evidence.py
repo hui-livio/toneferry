@@ -26,10 +26,23 @@ def commit_inputs(commit):
     def committed(path):
         return subprocess.check_output(["git", "-C", ROOT, "show", f"{commit}:{path}"], text=True)
 
+    def tree(path):
+        return subprocess.check_output(["git", "-C", ROOT, "ls-tree", commit, "--", path], text=True)
+
+    if not tree("vcpkg.json"):
+        pins = {}
+        for name in ("iguana", "ormpp"):
+            path = f"third_party/{name}"
+            match = re.fullmatch(r"160000 commit ([0-9a-f]{40})\t" + re.escape(path) + "\n", tree(path))
+            if not match:
+                raise ValueError(f"Missing gitlink: {path}")
+            pins[name] = match[1]
+        return epoch, pins, "submodules"
+
     overrides = json.loads(committed("vcpkg.json"))["overrides"]
     iguana, = (item["version"] for item in overrides if item["name"] == "iguana")
     ref, = re.findall(r"^    REF ([0-9a-f]{40})$", committed("cmake/ports/ormpp/portfile.cmake"), re.M)
-    return epoch, {"iguana": iguana, "ormpp": ref}
+    return epoch, {"iguana": iguana, "ormpp": ref}, "vcpkg_headers"
 
 
 def verify_headers(prefix, name, metadata):
@@ -100,13 +113,13 @@ def check_rebuild(path, commit, package_sha, sums_sha, installed, bundle, kit):
     raw = path.read_bytes()
     data = json.loads(raw, object_pairs_hook=unique_object, parse_float=reject_noninteger,
                       parse_constant=reject_noninteger)
-    epoch, pins = commit_inputs(commit)
+    epoch, pins, field = commit_inputs(commit)
     components = json.loads((bundle / "sbom.cdx.json").read_text())["components"]
     for name, pin in pins.items():
         versions = [item["version"] for item in components if item["name"] == name]
         if versions != [pin]:
             raise ValueError(f"Rebuild evidence mismatch: SBOM {name}")
-    expected = {"commit": commit, "source_date_epoch": int(epoch), "vcpkg_headers": pins,
+    expected = {"commit": commit, "source_date_epoch": int(epoch), field: pins,
                 "package_sha256": package_sha, "sha256sums_sha256": sums_sha,
                 "installed": installed, "link_inputs": link_inputs(bundle / "relink.tar", kit)}
     if not isinstance(data, dict) or not expected["link_inputs"]:

@@ -81,7 +81,7 @@ cpack -G RPM
 
 ### 持续集成
 
-[CI](.github/workflows/ci.yml) 在 PR、推送至 `main` 或 `master`、每周日 17:41 UTC 和手动触发时运行。同一 PR 的新提交会取消旧运行。所有运行都检查仓库已跟踪 Markdown 文件的本地行内链接、简单标题锚点和 [DB-15 文档 SQL](tests/architecture/test_queue_resume_schema.py)。本地先准备 vcpkg 依赖，再运行：
+[CI](.github/workflows/ci.yml) 在 PR、推送至 `main`、`master` 或 `dev-win`、每周日 17:41 UTC 和手动触发时运行。同一 PR 的新提交会取消旧运行。非纯文档改动还会在 `windows-2025` 上用 clang-cl、Qt 6.12.1 和 vcpkg 构建并测试 `win26`。所有运行都检查仓库已跟踪 Markdown 文件的本地行内链接、简单标题锚点和 [DB-15 文档 SQL](tests/architecture/test_queue_resume_schema.py)。本地先准备 vcpkg 依赖，再运行：
 
 ```sh
 python3 tests/architecture/test_ci.py

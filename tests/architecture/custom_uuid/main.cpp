@@ -1,4 +1,5 @@
 import std;
+import ToneFerry.Core.Application;
 import ToneFerry.Core.Domain;
 
 int main()
@@ -21,6 +22,22 @@ int main()
     {
         std::cerr << "Custom v7 marker did not round-trip\n";
         return 1;
+    }
+    using namespace tone_ferry::core;
+    using application::HostOperation;
+    for (auto op : {HostOperation::Start, HostOperation::Dispatch, HostOperation::Shutdown})
+    {
+        int                calls{};
+        std::ostringstream sink;
+        if (application::run_logged_host_operation(sink, op,
+                                                   [&]() -> domain::Result<void> {
+                                                       ++calls;
+                                                       return {};
+                                                   }) ||
+            calls != (op == HostOperation::Shutdown) || std::ranges::count(sink.view(), '\n') != 1 ||
+            !sink.view().contains("\"requestId\":null") || !sink.view().contains("\"resultCode\":\"Internal\"") ||
+            sink.view().contains("private"))
+            return 1;
     }
     return 0;
 }

@@ -16,6 +16,11 @@ constexpr auto        kV7Text = std::to_array("00000000-0000-7000-8000-000000000
 
 Uuid::Bytes generate_v4()
 {
+    /* en: Allow two initialization attempts and one round trip before failing during host operations.
+     * zh_CN: 两次初始化和一次往返验证之后，在宿主操作期间触发失败。 */
+    static unsigned calls{};
+    if (++calls > 3)
+        throw std::runtime_error{"private seed failure"};
     return kV4Bytes;
 }
 

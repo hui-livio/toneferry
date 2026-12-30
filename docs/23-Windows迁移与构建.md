@@ -24,7 +24,7 @@ cmake-build-win26\toneferry_desktop.exe
 
 ## Linux 与 macOS
 
-系统包管理器提供 CMake、Ninja、支持 C++23 模块与 import std 的 LLVM 和标准库、pkg-config、Qt、Catch2 v3、libsodium、libzip。Linux 另需 SQLite。按上文准备 Fluent-Qt 源码，导出 VCPKG_ROOT，必要时通过 CMAKE_PREFIX_PATH 指向系统 Qt。使用 `cmake --preset linux`、`cmake --build --preset linux`、`ctest --preset linux`；macOS 将 linux 换为 macos。两者均通过 vcpkg 获取 Boost.UUID、Iguana 和 ormpp。旧 Arch 专用预设沿用系统 libuuid、音频和插件库，先在仓库根执行 `vcpkg install --triplet x64-linux`。
+系统包管理器提供 CMake、Ninja、支持 C++23 模块与 import std 的 LLVM 和标准库、pkg-config、Qt、Catch2 v3、libsodium、libzip。Linux 另需 SQLite。按上文准备 Fluent-Qt 源码，导出 VCPKG_ROOT，必要时通过 CMAKE_PREFIX_PATH 指向系统 Qt。使用 `cmake --preset linux`、`cmake --build --preset linux`、`ctest --preset linux`；macOS 先执行 `export LLVM_ROOT="$(brew --prefix llvm)"`（或指定上游 LLVM 18.1.2 及以上的绝对安装路径），再将 linux 换为 macos。预设从同一目录选择 clang++ 和 clang-scan-deps，避免误用 AppleClang。两者均通过 vcpkg 获取 Boost.UUID、Iguana 和 ormpp。旧 Arch 专用预设沿用系统 libuuid、音频和插件库，先在仓库根执行 `vcpkg install --triplet x64-linux`。
 
 ## Windows 剩余工作
 

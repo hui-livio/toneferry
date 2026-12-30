@@ -176,15 +176,21 @@ def check_provider_pin(build, stage, pin):
           f"signer=sha256:{hashlib.sha256(bytes.fromhex(pin)).hexdigest()}")
 
 
-def check_stage(root, stage, fluent, iguana):
+def vcpkg_prefix(build):
+    if build is None:
+        return ROOT / "vcpkg_installed/x64-linux"
+    return Path(cache_entry(build, "TONEFERRY_RELEASE_VCPKG_PREFIX", "INTERNAL")).resolve()
+
+
+def check_stage(root, stage, fluent, prefix, iguana=None):
     share = stage / "usr/share"
     licenses = share / "licenses/toneferry"
     files = {
         licenses / "LICENSE": root / "LICENSE",
         licenses / "release_assets.json": root / MANIFEST,
         licenses / "NOTICE": root / "assets/NOTICE",
-        licenses / "ormpp/LICENSE": root / "vcpkg_installed/x64-linux/share/ormpp/copyright",
-        licenses / "iguana/LICENSE": iguana,
+        licenses / "ormpp/LICENSE": prefix / "share/ormpp/copyright",
+        licenses / "iguana/LICENSE": iguana or prefix / "share/iguana/copyright",
     }
     files.update({licenses / "FluentQt" / name: fluent / name for name in NOTICES})
     files.update({share / "icons/hicolor" / name: root / source for name, source in ICONS.items()})
@@ -246,13 +252,16 @@ def main():
     parser.add_argument("--config", help="configuration used for a multi-configuration build")
     parser.add_argument("--stage", type=Path, help="staged Arch DESTDIR with prefix /usr")
     parser.add_argument("--fluent-licenses", type=Path, default=Path("/usr/share/licenses/FluentQt"))
-    parser.add_argument("--iguana-license", type=Path, default=ROOT / "vcpkg_installed/x64-linux/share/iguana/copyright")
+    parser.add_argument("--iguana-license", type=Path)
+    parser.add_argument("--vcpkg-prefix", type=Path)
     parser.add_argument("--local-codec", action="store_true", help="require offline FFmpeg archives and notices")
     parser.add_argument("--inventory", type=Path, help="write verified /usr inventory outside the stage")
     keys = parser.add_mutually_exclusive_group()
     keys.add_argument("--provider-pin", help="independently approved signer public key, never the test pin")
     keys.add_argument("--test-provider", action="store_true", help="require the test signer for isolated CI")
     args = parser.parse_args()
+    if args.build and args.vcpkg_prefix:
+        parser.error("--build determines the vcpkg prefix; use --vcpkg-prefix only for standalone stage checks")
     if args.inventory and not (args.local_codec and (args.test_provider or args.provider_pin)):
         parser.error("--inventory requires --local-codec and a provider signer")
     if (args.local_codec or args.test_provider or args.provider_pin is not None) and not (args.stage and args.build):
@@ -262,7 +271,8 @@ def main():
         if args.build:
             check_qrc(ROOT, args.build)
         if args.stage:
-            check_stage(ROOT, args.stage, args.fluent_licenses, args.iguana_license)
+            check_stage(ROOT, args.stage, args.fluent_licenses,
+                        args.vcpkg_prefix or vcpkg_prefix(args.build), args.iguana_license)
             if args.build:
                 check_provider_stage(args.build, args.stage, args.config)
                 if args.local_codec:

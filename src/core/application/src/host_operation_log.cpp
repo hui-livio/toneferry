@@ -97,45 +97,74 @@ std::string_view error_name(domain::ErrorCode code) noexcept
     return "UnknownError";
 }
 
-}  // namespace
+std::string format_record(HostOperation operation, std::optional<domain::OperationId> requestId,
+                          domain::UtcTimePoint finishedAt, domain::SteadyDuration elapsed,
+                          const domain::Result<void>& result)
+{
+    using namespace std::chrono;
+    const auto timestamp = floor<milliseconds>(finishedAt.time_since_epoch()).count();
+    const auto duration  = duration_cast<milliseconds>(std::max(elapsed, domain::SteadyDuration::zero())).count();
+    return std::format(R"({{"timestamp":{},"requestId":{},"providerId":null,"accountRef":null,)"
+                       R"("operation":"{}","resultCode":"{}","durationMs":{}}})",
+                       timestamp, requestId ? std::format("\"{}\"", requestId->value().to_string()) : "null",
+                       operation_name(operation), result ? "Ok" : error_name(result.error().code_), duration);
+}
+
+bool run_operation(std::ostream& sink, HostOperation operation, std::optional<domain::OperationId> requestId,
+                   const std::function<domain::Result<void>()>& action)
+{
+    const auto start  = domain::SteadyTimePoint::clock::now();
+    const auto result = [&]() -> domain::Result<void> {
+        try
+        {
+            /* en: An unavailable ID must never prevent teardown.
+             * zh_CN: 标识生成失败也必须执行清理。 */
+            if (requestId)
+                return action();
+            if (operation == HostOperation::Shutdown)
+                static_cast<void>(action());
+        }
+        catch (...)
+        {
+            /* en: Keep exception details out of the log.
+             * zh_CN: 日志中不保留异常详情。 */
+        }
+        return std::unexpected(
+            domain::ServiceError{.code_ = domain::ErrorCode::Internal, .messageKey_ = {}, .safeDetails_ = {}});
+    }();
+    const auto elapsed = domain::SteadyTimePoint::clock::now() - start;
+    sink << format_record(operation, requestId, domain::UtcTimePoint::clock::now(), elapsed, result) << '\n';
+    return result.has_value();
+}
+
+} /* namespace */
 
 std::string format_host_operation_log(HostOperation operation, domain::OperationId requestId,
                                       domain::UtcTimePoint finishedAt, domain::SteadyDuration elapsed,
                                       const domain::Result<void>& result)
 {
-    using namespace std::chrono;
-    const auto timestamp = floor<milliseconds>(finishedAt.time_since_epoch()).count();
-    const auto duration  = duration_cast<milliseconds>(std::max(elapsed, domain::SteadyDuration::zero())).count();
-    return std::format(R"({{"timestamp":{},"requestId":"{}","providerId":null,"accountRef":null,)"
-                       R"("operation":"{}","resultCode":"{}","durationMs":{}}})",
-                       timestamp, requestId.value().to_string(), operation_name(operation),
-                       result ? "Ok" : error_name(result.error().code_), duration);
+    return format_record(operation, requestId, finishedAt, elapsed, result);
 }
 
 bool run_logged_host_operation(std::ostream& sink, HostOperation operation,
                                const std::function<domain::Result<void>()>& action)
 {
-    return run_logged_host_operation(sink, operation, domain::OperationId{domain::Uuid::random_v4()}, action);
+    std::optional<domain::OperationId> id;
+    try
+    {
+        id.emplace(domain::Uuid::random_v4());
+    }
+    catch (...)
+    {
+        return run_operation(sink, operation, std::nullopt, action);
+    }
+    return run_operation(sink, operation, id, action);
 }
 
 bool run_logged_host_operation(std::ostream& sink, HostOperation operation, domain::OperationId requestId,
                                const std::function<domain::Result<void>()>& action)
 {
-    const auto           start = domain::SteadyTimePoint::clock::now();
-    domain::Result<void> result;
-    try
-    {
-        result = action();
-    }
-    catch (...)
-    {
-        result = std::unexpected(
-            domain::ServiceError{.code_ = domain::ErrorCode::Internal, .messageKey_ = {}, .safeDetails_ = {}});
-    }
-    const auto elapsed = domain::SteadyTimePoint::clock::now() - start;
-    sink << format_host_operation_log(operation, requestId, domain::UtcTimePoint::clock::now(), elapsed, result)
-         << '\n';
-    return result.has_value();
+    return run_operation(sink, operation, requestId, action);
 }
 
 }  // namespace tone_ferry::core::application

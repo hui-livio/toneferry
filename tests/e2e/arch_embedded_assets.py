@@ -91,7 +91,7 @@ def check_attribution(bom, notices):
             raise ValueError(f"Inconsistent SBOM attribution: {name}")
 
 
-def exercise(bundle, work):
+def exercise(bundle, work, prefix):
     subprocess.run([ROOT / "scripts/prepare_arch_download.sh", "--release", "--check", bundle], check=True)
     package, = bundle.glob("*.pkg.tar.zst")
     subprocess.run(["bsdtar", "-xf", package, "-C", work], check=True)
@@ -107,7 +107,7 @@ def exercise(bundle, work):
     if sha256(work / "relink/inputs/libFluentQt.a") != sha256(Path("/usr/lib/libFluentQt.a")):
         raise ValueError("FluentQt SDK differs from the relink input")
     assets.check_sources(ROOT)
-    assets.check_stage(ROOT, work, Path("/usr/share/licenses/FluentQt"), ROOT / "vcpkg_installed/x64-linux/share/iguana/copyright")
+    assets.check_stage(ROOT, work, Path("/usr/share/licenses/FluentQt"), prefix)
     notices = work / "usr/share/licenses/toneferry"
     for relative in assets.NOTICES:
         name = "FluentQt/" + relative
@@ -129,6 +129,7 @@ def exercise(bundle, work):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("download", type=Path)
+    parser.add_argument("--vcpkg-prefix", type=Path, default=assets.vcpkg_prefix(None))
     args = parser.parse_args()
     with TemporaryDirectory() as directory:
-        print(json.dumps(exercise(args.download.resolve(), Path(directory)), sort_keys=True, indent=2))
+        print(json.dumps(exercise(args.download.resolve(), Path(directory), args.vcpkg_prefix), sort_keys=True, indent=2))
