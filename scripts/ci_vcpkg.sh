@@ -5,7 +5,8 @@ cd "$(dirname "$0")/.."
 pacman -S --needed --noconfirm curl zip unzip tar base-devel
 root=${1:?Expected a temporary vcpkg checkout path}
 git init -q "$root"
-git -C "$root" fetch --depth=1 https://github.com/microsoft/vcpkg.git "$(python3 -c 'import json; print(json.load(open("vcpkg.json"))["builtin-baseline"])')"
+# Version resolution can read historical port trees, including older boost-cmake revisions.
+git -C "$root" fetch --no-tags https://github.com/microsoft/vcpkg.git "$(python3 -c 'import json; print(json.load(open("vcpkg.json"))["builtin-baseline"])')"
 git -C "$root" checkout --detach FETCH_HEAD
 "$root/bootstrap-vcpkg.sh" -disableMetrics
 "$root/vcpkg" install --triplet x64-linux
