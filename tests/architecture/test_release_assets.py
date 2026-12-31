@@ -60,14 +60,15 @@ class AssetTest(unittest.TestCase):
 
     @patch.object(sbom, "command")
     def test_frozen_is_checked_as_an_iguana_dependency(self, ninja):
-        prefix = self.temp / "installed"
+        prefix = self.temp / "frozen/installed"
         commands = [{"directory": str(self.temp), "file": str(ROOT / f"src/core/{owner}/probe.cpp"),
                      "output": f"{owner}.o", "arguments": ["clang++", "-Iother", "-isystem", str(prefix / "include")]}
                     for owner in ("plugin", "data")]
-        reports = {"plugin.o": "plugin.o: #deps 2, deps mtime 1 (VALID)\n"
-                               "    installed/include/iguana/fixture.h\n    installed/include/frozen/fixture.h",
-                   "data.o": "data.o: #deps 1, deps mtime 1 (VALID)\n    installed/include/ormpp/fixture.h"}
-        ninja.side_effect = lambda *args: reports[str(args[-1])]
+        reports = {"plugin.o": "plugin.o: #deps 3, deps mtime 1 (VALID)\n"
+                               "    frozen/installed/include/iguana/fixture.h\n"
+                               "    frozen/installed/include/frozen/fixture.h\n    other/ormpp-tools/util.h",
+                   "data.o": "data.o: #deps 1, deps mtime 1 (VALID)\n    frozen/installed/include/ormpp/fixture.h"}
+        ninja.side_effect = lambda *args: "ninja: no work to do." if "-n" in args else reports[str(args[-1])]
         (self.temp / "compile_commands.json").write_text(json.dumps(commands))
         (self.temp / "CMakeCache.txt").write_text(f"TONEFERRY_RELEASE_VCPKG_PREFIX:INTERNAL={prefix.as_posix()}\n",
                                                   encoding="utf-8")
@@ -86,18 +87,49 @@ class AssetTest(unittest.TestCase):
                          {"iguana": "1.2.0", "ormpp": "1.2.0", "frozen": "1.2.0"})
         for name, obj in (("iguana", "plugin.o"), ("frozen", "plugin.o"), ("ormpp", "data.o")):
             with self.subTest(name=name):
-                shadow = reports[obj].replace(f"installed/include/{name}", f"other/{name}")
+                shadow = reports[obj].replace(f"frozen/installed/include/{name}", f"other/{name}")
                 with patch.dict(reports, {obj: shadow}), self.assertRaisesRegex(ValueError, f"Unexpected {name}"):
                     list(sbom.header_components(self.temp, None))
+        for extra in ("other/iguana/extra.h", "implicit/iguana/fixture.h",
+                      "frozen/installed/include/other/iguana/fixture.h"):
+            mixed = reports["plugin.o"].replace("other/ormpp-tools/util.h", extra)
+            with patch.dict(reports, {"plugin.o": mixed}), self.assertRaisesRegex(ValueError, "Unexpected iguana"):
+                list(sbom.header_components(self.temp, None))
         for invalid in ("plugin.o: deps not found", reports["plugin.o"].replace("(VALID)", "(STALE)")):
             with patch.dict(reports, {"plugin.o": invalid}), self.assertRaisesRegex(ValueError, "Ninja dependencies"):
                 list(sbom.header_components(self.temp, None))
-        missing = reports["plugin.o"].replace("installed/include/frozen/fixture.h", "other.h")
+        missing = reports["plugin.o"].replace("frozen/installed/include/frozen/fixture.h", "other.h")
         with patch.dict(reports, {"plugin.o": missing}), self.assertRaisesRegex(ValueError, "Missing compiled.*frozen"):
             list(sbom.header_components(self.temp, None))
         (prefix / "include/frozen/fixture.h").write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "modified header: include/frozen"):
             list(sbom.header_components(self.temp, None))
+
+    @unittest.skipUnless(shutil.which("ninja") and shutil.which("clang++"), "requires Ninja and Clang")
+    def test_valid_ninja_record_does_not_prove_object_is_current(self):
+        build = self.temp.resolve()
+        (build / "build.ninja").write_text(
+            "rule cc\n  command = clang++ -MD -MF $out.d -c $in -o $out\n"
+            "  depfile = $out.d\n  deps = gcc\n"
+            "build probe.o: cc probe.cpp\nbuild unrelated.o: cc probe.cpp\n")
+        (build / "probe.cpp").write_text('#include "version.h"\nint version = VERSION;\n')
+        header = build / "version.h"
+        header.write_text("#define VERSION 1\n")
+        consumers = [{"directory": str(build), "output": "probe.o"}]
+
+        def rebuild_probe():
+            subprocess.run(["ninja", "-C", build, "probe.o"], check=True, capture_output=True)
+            self.assertIn(header, list(sbom.compiled_headers(build, consumers)))
+
+        rebuild_probe()
+        before = (build / "probe.o").read_bytes()
+        header.write_text("#define VERSION 2\n")
+        self.assertIn("(VALID)", sbom.command("ninja", "-C", build, "-t", "deps", "probe.o"))
+        with self.assertRaisesRegex(ValueError, "rebuild"):
+            list(sbom.compiled_headers(build, consumers))
+        self.assertEqual((build / "probe.o").read_bytes(), before)
+        rebuild_probe()
+        self.assertFalse((build / "unrelated.o").exists())
 
     def test_vcpkg_headers_must_match_spdx(self):
         header = self.temp / "include/ormpp/query.hpp"

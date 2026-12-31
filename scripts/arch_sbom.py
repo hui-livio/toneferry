@@ -123,6 +123,10 @@ def compiled_headers(build, consumers):
     """Read the compiler depfiles retained by Ninja, including transitive system headers."""
     build = build.resolve()
     outputs = [(Path(row["directory"]) / row["output"]).resolve().relative_to(build) for row in consumers]
+    # VALID only ties a depfile to its object. Ask Ninja whether any of these objects needs rebuilding.
+    plan = command("ninja", "-C", build, "-n", *outputs)
+    if not plan.endswith("ninja: no work to do."):
+        raise ValueError(f"Stale build inputs; rebuild before generating the SBOM:\n{plan}")
     report = command("ninja", "-C", build, "-t", "deps", *outputs)
     records = report.split("\n\n")
     if len(records) != len(outputs):
@@ -138,21 +142,30 @@ def compiled_headers(build, consumers):
 def header_components(build, commit):
     commands = json.loads((build / "compile_commands.json").read_text())
     prefix = vcpkg_prefix(build)
+    include = prefix / "include"
     repos = {"iguana": "qicosmos/iguana", "frozen": "serge-sans-paille/frozen", "ormpp": "qicosmos/ormpp"}
     for owner, required in (("plugin", {"iguana", "frozen"}), ("data", {"ormpp"})):
         sources = ROOT / "src/core" / owner
         consumers = [row for row in commands
                      if (Path(row["directory"]) / row["file"]).resolve().is_relative_to(sources)]
-        if not consumers or any(prefix / "include" not in include_directories(row) for row in consumers):
+        roots = [set(include_directories(row)) for row in consumers]
+        if not roots or any(include not in dirs for dirs in roots):
             raise ValueError(f"Expected vcpkg headers for {owner}")
+        search = set().union(*roots)
         seen = set()
         for path in set(compiled_headers(build, consumers)):
-            # An earlier -I can shadow -isystem even when the pinned include directory is present.
-            relative = path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
-            for name in repos.keys() & set(relative.parent.parts):
-                if not path.resolve().is_relative_to(prefix / "include" / name):
-                    raise ValueError(f"Unexpected {name} header: {path}")
-                seen.add(name)
+            # Only the first component below the include root identifies the package.
+            if path.is_relative_to(include):
+                name = path.relative_to(include).parts[0]
+                if name in repos:
+                    seen.add(name)
+                    continue
+            # Also catch implicit search paths when the full header name matches a pinned file.
+            for parent in path.parents:
+                if parent.name not in repos:
+                    continue
+                if parent.parent in search or (include / path.relative_to(parent.parent)).is_file():
+                    raise ValueError(f"Unexpected {parent.name} header: {path}")
         if missing := required - seen:
             raise ValueError(f"Missing compiled headers for {owner}: {sorted(missing)}")
     for name, repo in repos.items():
