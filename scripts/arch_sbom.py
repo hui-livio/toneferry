@@ -100,10 +100,13 @@ def host_component(name, roles, installed, database):
     return entry
 
 
+def compiler_arguments(entry):
+    return entry["arguments"] if "arguments" in entry else shlex.split(entry["command"])
+
+
 def include_directories(entry):
     """Read complete compiler arguments, not substrings of another path or a macro value."""
-    args = entry["arguments"] if "arguments" in entry else shlex.split(entry["command"])
-    tokens = iter(args)
+    tokens = iter(compiler_arguments(entry))
     for token in tokens:
         for flag in ("-isystem", "-I"):
             if token.startswith(flag):
@@ -154,7 +157,38 @@ def compiled_headers(build, consumers):
         yield row, {build / path.strip() for path in paths}
 
 
-def header_packages(paths, roots, include, repos):
+def include_trace(row):
+    """Pair preprocessed include spellings with file-entry markers, including skipped directives."""
+    args = iter(compiler_arguments(row))
+    command_line = [next(args), "-E", "-dI", "-o", "-"]
+    # Replay the translation unit's flags without rewriting its object or dependency files.
+    for arg in args:
+        if arg in ("-o", "-MF", "-MT", "-MQ", "-MJ"):
+            next(args, None)
+        elif arg != "-c" and not arg.startswith(("-M", "-o")):
+            command_line.append(arg)
+    directory = Path(row["directory"])
+    output = subprocess.check_output(command_line, cwd=directory, text=True, errors="replace")
+    spelling = None
+    for line in output.splitlines():
+        if not line.startswith("#"):
+            continue
+        if directive := re.match(r'^#(?:include|include_next|import) [<"](.+)[>"]', line):
+            if spelling is not None:
+                yield spelling, None
+            spelling = Path(directive[1])
+        elif spelling is not None and (marker := re.match(r'^# \d+ ("(?:\\.|[^"\\])*") 1(?: |$)', line)):
+            yield spelling, directory / json.loads(marker[1])
+            spelling = None
+    if spelling is not None:
+        yield spelling, None
+
+
+def header_packages(row, paths, include, repos):
+    roots = set(include_directories(row))
+    if include not in roots:
+        raise ValueError(f"Expected vcpkg headers for {row['file']}")
+    ambiguous = {}
     for path in paths:
         if path.is_relative_to(include):
             name = path.relative_to(include).parts[0]
@@ -167,8 +201,28 @@ def header_packages(paths, roots, include, repos):
         for parent in path.parents:
             if parent.name not in repos:
                 continue
-            if parent.parent == closest or (include / path.relative_to(parent.parent)).is_file():
+            qualified = path.relative_to(parent.parent)
+            if parent.parent != closest and not (include / qualified).is_file():
+                continue
+            if closest is None or not closest.is_relative_to(parent):
                 raise ValueError(f"Unexpected {parent.name} header: {path}")
+            ambiguous[path] = qualified
+
+    if not ambiguous:
+        return
+    # Ninja records the same files for <charconv.h> and <iguana/detail/charconv.h>.
+    # Accept only a confirmed local spelling. Pragma-once can suppress a second file entry.
+    confirmed = set()
+    for spelling, path in include_trace(row):
+        if path in ambiguous:
+            qualified = ambiguous[path]
+            if spelling == qualified or spelling.is_absolute() or not any(root / spelling == path for root in roots):
+                raise ValueError(f"Unexpected {qualified.parts[0]} header: {path}")
+            confirmed.add(path)
+        elif path is None and spelling in ambiguous.values():
+            raise ValueError(f"Unexpected {spelling.parts[0]} header: {spelling}")
+    if missing := ambiguous.keys() - confirmed:
+        raise ValueError(f"Unconfirmed SDK header: {min(missing)}")
 
 
 def header_components(build, commit):
@@ -184,10 +238,7 @@ def header_components(build, commit):
             raise ValueError(f"Expected vcpkg headers for {owner}")
         seen = set()
         for row, paths in compiled_headers(build, consumers):
-            roots = set(include_directories(row))
-            if include not in roots:
-                raise ValueError(f"Expected vcpkg headers for {owner}")
-            seen.update(header_packages(paths, roots, include, repos))
+            seen.update(header_packages(row, paths, include, repos))
         if missing := required - seen:
             raise ValueError(f"Missing compiled headers for {owner}: {sorted(missing)}")
     for name, repo in repos.items():

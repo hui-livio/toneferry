@@ -121,6 +121,47 @@ class AssetTest(unittest.TestCase):
             list(sbom.header_components(self.temp, None))
 
     @unittest.skipUnless(shutil.which("ninja") and shutil.which("clang++"), "requires Ninja and Clang")
+    def test_nested_sdk_and_pinned_header_have_identical_ninja_dependencies(self):
+        build = self.temp.resolve()
+        include = build / "installed"
+        sdk = build / "external/iguana/detail"
+        sdk.mkdir(parents=True)
+        (sdk / "charconv.h").write_text("#pragma once\n#define LOCAL_HEADER 1\n")
+        (include / "iguana/detail").mkdir(parents=True)
+        (include / "iguana/detail/charconv.h").write_text("#pragma once\n#define PINNED_HEADER 1\n")
+        (include / "iguana/reader.hpp").write_text('#include "detail/charconv.h"\n')
+        flags = "clang++ -Iexternal -Iexternal/iguana/detail -isystem installed -MD -MF probe.d -c probe.cpp -o probe.o"
+        (build / "build.ninja").write_text(f"rule cc\n  command = {flags}\n  deps = gcc\n"
+                                           "  depfile = probe.d\nbuild probe.o: cc probe.cpp\n")
+        row = {"directory": str(build), "command": flags, "output": "probe.o", "file": "probe.cpp"}
+
+        def compile_probe(spelling):
+            (build / "probe.cpp").write_text('#include <iguana/reader.hpp>\n' + spelling +
+                                             '\n#if !LOCAL_HEADER || !PINNED_HEADER\n#error missing header\n#endif\n')
+            subprocess.run(["ninja", "-C", build], check=True, capture_output=True)
+            (_, headers), = sbom.compiled_headers(build, [row])
+            return headers
+
+        local = compile_probe('#include <charconv.h>')
+        before = (build / "probe.o").stat().st_mtime_ns
+        self.assertEqual(set(sbom.header_packages(row, local, include, {"iguana"})), {"iguana"})
+        self.assertEqual((build / "probe.o").stat().st_mtime_ns, before)
+        self.assertFalse((build / "probe.d").exists())
+        with patch.object(sbom, "include_trace", return_value=[]) as trace:
+            pinned = {path for path in local if path.is_relative_to(include)}
+            self.assertEqual(set(sbom.header_packages(row, pinned, include, {"iguana"})), {"iguana"})
+            trace.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "Unconfirmed SDK header"):
+                list(sbom.header_packages(row, local, include, {"iguana"}))
+        for spelling in ('#include <iguana/detail/charconv.h>',
+                         '#include <charconv.h>\n#include "iguana/detail/charconv.h"'):
+            with self.subTest(spelling=spelling):
+                shadow = compile_probe(spelling)
+                self.assertEqual(shadow, local)
+                with self.assertRaisesRegex(ValueError, "Unexpected iguana"):
+                    list(sbom.header_packages(row, shadow, include, {"iguana"}))
+
+    @unittest.skipUnless(shutil.which("ninja") and shutil.which("clang++"), "requires Ninja and Clang")
     def test_valid_ninja_record_does_not_prove_object_is_current(self):
         build = self.temp.resolve()
         (build / "build.ninja").write_text(
