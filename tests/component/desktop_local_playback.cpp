@@ -30,6 +30,7 @@
 #include <QProcess>
 #include <QProxyStyle>
 #include <QPushButton>
+#include <QScopedValueRollback>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSignalBlocker>
@@ -78,6 +79,20 @@ import ToneFerry.Platform.Arch.InstanceLock;
 import ToneFerry.Test.MockAudioOutput;
 import ToneFerry.Test.OfficialPluginFixture;
 import ToneFerry.UI.Desktop.LocalPlayback;
+
+#ifdef TONEFERRY_TEST_WRAP_UUID
+/* en: Only the C++ test executable redirects the backend call. Worker threads keep using libuuid.
+ * zh_CN: 仅在 C++ 测试程序中重定向后端调用，工作线程仍使用 libuuid。 */
+static thread_local bool failNextUuid{};
+extern "C" void __real_uuid_generate_random(unsigned char* bytes);
+
+extern "C" void __wrap_uuid_generate_random(unsigned char* bytes)
+{
+    if (std::exchange(failNextUuid, false))
+        throw std::runtime_error{"test UUID unavailable"};
+    __real_uuid_generate_random(bytes);
+}
+#endif
 
 namespace
 {
@@ -4311,6 +4326,70 @@ TEST_CASE("RAL-QUEUE-05 clear requires confirmation and resets playback", "[desk
     CHECK_FALSE(has_queue_row(probe.get(), "SELECT 1 FROM queue_items"));
     CHECK_FALSE(has_queue_row(probe.get(), "SELECT 1 FROM queue_resume_checkpoint"));
 }
+
+#ifdef TONEFERRY_TEST_WRAP_UUID
+TEST_CASE("RAL-QUEUE-03 a committed removal survives a successor UUID failure", "[desktop-queue-navigation]")
+{
+    using enum arch::LocalPlaybackState;
+    const QTemporaryDir profile;
+    REQUIRE(profile.isValid());
+    const std::filesystem::path directory{profile.path().toStdString()};
+    const auto                  lock{arch::InstanceLock::acquire(directory)};
+    REQUIRE(lock);
+    const auto nextPath{directory / "queued.flac"};
+    REQUIRE(std::filesystem::copy_file(TONE_FERRY_SAMPLE, nextPath));
+    const fixture::FixtureKey key{1};
+    auto                      output{std::make_unique<RecordingOutput>()};
+    auto&                     device{*output};
+    device.manualDrain_ = true;
+    arch::LocalPlaybackSession session{TONE_FERRY_WORKER, signed_provider(key), key.publicKey_, std::move(output),
+                                       directory};
+    REQUIRE(session.start());
+    REQUIRE(session.open_file(TONE_FERRY_SAMPLE, "First"));
+    REQUIRE(wait_for([&] { return session.poll().state_ == Playing; }));
+    REQUIRE(session.queue_file(nextPath, "Next", tone_ferry::core::application::QueueInsertion::Append));
+    REQUIRE(wait_for([&] { return session.poll().queue_.canNext_; }));
+    const auto rows{session.queue()};
+    REQUIRE(rows.size() == 2);
+    auto       state{session.poll()};
+    const auto revision{state.queue_.revision_};
+    REQUIRE(revision);
+    REQUIRE(session.remove_queued(rows.front().id_));
+    {
+        /* en: The write already has its request ID. Fail the successor in the commit callback and retain
+         * the first completed poll because it consumes the queue error.
+         * zh_CN: 写入已有请求标识。在提交回调中让后继项标识生成失败，保留首次完成的轮询结果，
+         * 因为轮询会取走队列错误。 */
+        const QScopedValueRollback<bool> inject{failNextUuid, true};
+        state = session.poll();
+        REQUIRE(wait_for([&] {
+            if (state.queue_.pending_)
+                state = session.poll();
+            return !state.queue_.pending_;
+        }));
+        REQUIRE_FALSE(failNextUuid);
+    }
+    REQUIRE(state.queue_.error_);
+    CHECK(state.queue_.error_->code_ == domain::ErrorCode::Internal);
+    CHECK(state.queue_.error_->messageKey_ == "player.id_unavailable");
+    CHECK(state.queue_.revision_ == *revision + 1);
+    CHECK(state.queue_.playbackItem_ == rows.back().id_);
+    REQUIRE(session.queue().size() == 1);
+    CHECK(session.queue().front().current_);
+    CHECK(session.queue().front().id_ == rows.back().id_);
+    const auto db{open_queue_probe(directory)};
+    const auto query{"SELECT 1 FROM queue_state WHERE queue_id='local' AND current_item_id='" +
+                     rows.back().id_.value().to_string() +
+                     "' AND (SELECT count(*) FROM queue_items WHERE queue_id='local')=1"};
+    CHECK(has_queue_row(db.get(), query.c_str()));
+    REQUIRE(wait_for([&] { return session.poll().state_ == Stopped && device.stops_ == 1; }));
+    CHECK(device.starts_ == 1);
+    REQUIRE(session.resume());
+    REQUIRE(wait_for([&] { return session.poll().state_ == Playing && device.starts_ == 2; }));
+    CHECK(session.poll().queue_.playbackItem_ == rows.back().id_);
+    REQUIRE(session.shutdown());
+}
+#endif
 
 TEST_CASE("RAL-RACE-06 failed queue commits leave the active playback and committed view unchanged",
           "[desktop-queue-navigation]")
