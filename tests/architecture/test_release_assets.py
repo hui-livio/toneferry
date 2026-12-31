@@ -58,10 +58,16 @@ class AssetTest(unittest.TestCase):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "Installed files mismatch"):
                 rebuild.compare(original, {**original, **change}, "Installed files")
 
-    def test_frozen_is_checked_as_an_iguana_dependency(self):
+    @patch.object(sbom, "command")
+    def test_frozen_is_checked_as_an_iguana_dependency(self, ninja):
         prefix = self.temp / "installed"
-        commands = [{"directory": str(ROOT), "file": f"src/core/{owner}/probe.cpp",
-                     "arguments": ["clang++", "-isystem", str(prefix / "include")]} for owner in ("plugin", "data")]
+        commands = [{"directory": str(self.temp), "file": str(ROOT / f"src/core/{owner}/probe.cpp"),
+                     "output": f"{owner}.o", "arguments": ["clang++", "-Iother", "-isystem", str(prefix / "include")]}
+                    for owner in ("plugin", "data")]
+        reports = {"plugin.o": "plugin.o: #deps 2, deps mtime 1 (VALID)\n"
+                               "    installed/include/iguana/fixture.h\n    installed/include/frozen/fixture.h",
+                   "data.o": "data.o: #deps 1, deps mtime 1 (VALID)\n    installed/include/ormpp/fixture.h"}
+        ninja.side_effect = lambda *args: reports[str(args[-1])]
         (self.temp / "compile_commands.json").write_text(json.dumps(commands))
         (self.temp / "CMakeCache.txt").write_text(f"TONEFERRY_RELEASE_VCPKG_PREFIX:INTERNAL={prefix.as_posix()}\n",
                                                   encoding="utf-8")
@@ -78,6 +84,17 @@ class AssetTest(unittest.TestCase):
             path.write_text(json.dumps(metadata))
         self.assertEqual({c["name"]: c["version"] for c in sbom.header_components(self.temp, None)},
                          {"iguana": "1.2.0", "ormpp": "1.2.0", "frozen": "1.2.0"})
+        for name, obj in (("iguana", "plugin.o"), ("frozen", "plugin.o"), ("ormpp", "data.o")):
+            with self.subTest(name=name):
+                shadow = reports[obj].replace(f"installed/include/{name}", f"other/{name}")
+                with patch.dict(reports, {obj: shadow}), self.assertRaisesRegex(ValueError, f"Unexpected {name}"):
+                    list(sbom.header_components(self.temp, None))
+        for invalid in ("plugin.o: deps not found", reports["plugin.o"].replace("(VALID)", "(STALE)")):
+            with patch.dict(reports, {"plugin.o": invalid}), self.assertRaisesRegex(ValueError, "Ninja dependencies"):
+                list(sbom.header_components(self.temp, None))
+        missing = reports["plugin.o"].replace("installed/include/frozen/fixture.h", "other.h")
+        with patch.dict(reports, {"plugin.o": missing}), self.assertRaisesRegex(ValueError, "Missing compiled.*frozen"):
+            list(sbom.header_components(self.temp, None))
         (prefix / "include/frozen/fixture.h").write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "modified header: include/frozen"):
             list(sbom.header_components(self.temp, None))

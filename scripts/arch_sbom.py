@@ -119,17 +119,43 @@ def check_header_pin(commit, name, version):
         raise ValueError(f"Header checkout differs from packaging commit: {name}")
 
 
+def compiled_headers(build, consumers):
+    """Read the compiler depfiles retained by Ninja, including transitive system headers."""
+    build = build.resolve()
+    outputs = [(Path(row["directory"]) / row["output"]).resolve().relative_to(build) for row in consumers]
+    report = command("ninja", "-C", build, "-t", "deps", *outputs)
+    records = report.split("\n\n")
+    if len(records) != len(outputs):
+        raise ValueError("Incomplete Ninja dependency records")
+    for output, record in zip(outputs, records):
+        status, *paths = record.splitlines()
+        if not status.endswith(" (VALID)") or not paths:
+            raise ValueError(f"Missing or stale Ninja dependencies for {output}")
+        for path in paths:
+            yield build / path.strip()
+
+
 def header_components(build, commit):
     commands = json.loads((build / "compile_commands.json").read_text())
     prefix = vcpkg_prefix(build)
-    for name, owner, repo in (("iguana", "plugin", "qicosmos/iguana"),
-                              ("frozen", "plugin", "serge-sans-paille/frozen"),
-                              ("ormpp", "data", "qicosmos/ormpp")):
+    repos = {"iguana": "qicosmos/iguana", "frozen": "serge-sans-paille/frozen", "ormpp": "qicosmos/ormpp"}
+    for owner, required in (("plugin", {"iguana", "frozen"}), ("data", {"ormpp"})):
         sources = ROOT / "src/core" / owner
         consumers = [row for row in commands
                      if (Path(row["directory"]) / row["file"]).resolve().is_relative_to(sources)]
         if not consumers or any(prefix / "include" not in include_directories(row) for row in consumers):
-            raise ValueError(f"Expected vcpkg headers for {name}")
+            raise ValueError(f"Expected vcpkg headers for {owner}")
+        seen = set()
+        for path in set(compiled_headers(build, consumers)):
+            # An earlier -I can shadow -isystem even when the pinned include directory is present.
+            relative = path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
+            for name in repos.keys() & set(relative.parent.parts):
+                if not path.resolve().is_relative_to(prefix / "include" / name):
+                    raise ValueError(f"Unexpected {name} header: {path}")
+                seen.add(name)
+        if missing := required - seen:
+            raise ValueError(f"Missing compiled headers for {owner}: {sorted(missing)}")
+    for name, repo in repos.items():
         metadata = json.loads((prefix / "share" / name / "vcpkg.spdx.json").read_text())
         verify_headers(prefix, name, metadata)
         origin = f"git+https://github.com/{repo}@"
