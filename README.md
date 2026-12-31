@@ -81,7 +81,7 @@ cpack -G RPM
 
 ### 持续集成
 
-[CI](.github/workflows/ci.yml) 在 PR、推送至 `main`、`master` 或 `dev-win`、每周日 17:41 UTC 和手动触发时运行。同一 PR 的新提交会取消旧运行。非纯文档改动还会在 `windows-2025` 上用 clang-cl、Qt 6.12.1 和 vcpkg 构建并测试 `win26`。所有运行都检查仓库已跟踪 Markdown 文件的本地行内链接、简单标题锚点和 [DB-15 文档 SQL](tests/architecture/test_queue_resume_schema.py)。本地先准备 vcpkg 依赖，再运行：
+[CI](.github/workflows/ci.yml) 在 PR、推送至 `main` 或 `master`、每周日 17:41 UTC 和手动触发时运行。同一 PR 的新提交会取消旧运行。所有运行都检查仓库已跟踪 Markdown 文件的本地行内链接、简单标题锚点和 [DB-15 文档 SQL](tests/architecture/test_queue_resume_schema.py)。本地先准备 vcpkg 依赖，再运行：
 
 ```sh
 python3 tests/architecture/test_ci.py
@@ -91,7 +91,10 @@ python3 tests/architecture/test_queue_resume_schema.py
 
 纯文档变更可以跳过编译。范围包括根目录的 `README.md` 和 `AGENTS.md`、`docs/` 与 `notes/` 下的 Markdown、`design/` 直属 Markdown 和 `.agents/skills/*/SKILL.md`。PR 核对合并提交的两个父提交。推送必须能确认旧分支顶端是新提交的第一父提交。强制推送、无法确认完整范围、符号链接和混合变更均执行完整检查。
 
-代码变更先在 Ubuntu runner 上运行 actionlint、ShellCheck 和 clang-format，再启动 Arch 构建容器。每个预设独立构建、审计 Core 依赖并以 `ctest --parallel 2` 运行测试。常规 CI 不执行严格离线首播和原生设备验收。
+代码变更先在 Ubuntu runner 上运行 actionlint、ShellCheck 和 clang-format。通过后，Windows 和 Arch 同时开始验证。
+
+- **Windows x64** 使用 `windows-2025`、clang-cl、Qt 6.12.1 和 `win26` 预设。准备好 vcpkg 二进制包后，Debug 和 Release 在独立的 runner 上并行构建和测试。两项都须通过。缓存、报告和本地复验见 [Windows 构建文档](docs/23-Windows迁移与构建.md#windows-ci)。
+- **Arch Linux** 按下表选择预设。每个预设独立构建、审计 Core 依赖并以 `ctest --parallel 2` 运行测试。常规 CI 不执行严格离线首播和原生设备验收。
 
 | 变更范围 | 构建预设 | clang-tidy |
 |---|---|---|
