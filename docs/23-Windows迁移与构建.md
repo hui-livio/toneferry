@@ -9,16 +9,17 @@
 ```bat
 git submodule update --init third_party/fluent_qt
 set "VCPKG_ROOT=%VCINSTALLDIR%vcpkg"
-set "PATH=%VCINSTALLDIR%Tools\Llvm\x64\bin;C:\Qt\6.12.1\msvc2022_64\bin;C:\Qt\Tools\Ninja;%PATH%"
+set "TONEFERRY_QT_ROOT=C:\Qt\6.12.1\msvc2022_64"
+set "PATH=%VCINSTALLDIR%Tools\Llvm\x64\bin;%TONEFERRY_QT_ROOT%\bin;C:\Qt\Tools\Ninja;%PATH%"
 clang-cl --version
 clang-scan-deps --version
-cmake --preset win26
+cmake --preset win26 "-DTONEFERRY_QT_ROOT:PATH=%TONEFERRY_QT_ROOT%"
 cmake --build --preset win26
 ctest --preset win26 --output-on-failure
 cmake-build-win26\toneferry_desktop.exe
 ```
 
-确认两者版本一致，编译目标为 x86_64-pc-windows-msvc。预设直接使用 VS 安装目录下的工具。CI 使用托管 Windows 镜像，缺少 VS 附带的 Clang 时使用镜像中的 LLVM。Qt 位于其他目录时，给配置命令追加 `-DTONEFERRY_QT_ROOT=...`。切换工具链时使用干净构建目录。
+确认两者版本一致，编译目标为 x86_64-pc-windows-msvc。预设直接使用 VS 安装目录下的工具。CI 使用托管 Windows 镜像，缺少 VS 附带的 Clang 时使用镜像中的 LLVM。Qt 位于其他目录时，修改上面的 `TONEFERRY_QT_ROOT`，让 CMake、测试和桌面程序使用同一套 Qt。新开命令行时需重新设置该变量和 `PATH`。切换 Qt 或工具链时使用干净构建目录。
 
 [根清单](../vcpkg.json) 统一安装依赖。Windows 使用 x64-windows 的 MSVC ABI，项目由 clang-cl 编译，vcpkg 按端口规则构建第三方包。Qt 从本地查找，Fluent-Qt 是唯一的 Git 子模块，当前锁定上游 1.14.3。升级时在子模块检出目标提交，在主仓库提交新的 gitlink。注册表的 ormpp 0.2.1 和 QuickJS-NG 0.16.2 低于项目契约，[两个自定义端口](../cmake/ports) 分别锁定 0.2.2 和 0.18.0。注册表提供兼容版本并通过回归后可删除对应端口。安装依赖不代表已启用对应业务功能。
 
