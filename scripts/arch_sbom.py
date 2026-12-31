@@ -15,6 +15,7 @@ from arch_rebuild_evidence import commit_inputs, verify_headers
 from check_arch_package import release_commit, release_packager, release_properties
 
 ROOT = Path(__file__).resolve().parents[1]
+PROGRAMS = ("toneferry_desktop", "toneferry_quickjs_startup_worker", "toneferry-db")
 
 
 def command(*args):
@@ -71,8 +72,7 @@ def runtime_packages(report, declared):
         if paths:
             for owner in command("pacman", "-Qqo", *paths).splitlines():
                 roles[owner].add(role)
-    required = {f"{program} {role}" for program in ("toneferry_desktop", "toneferry_quickjs_startup_worker",
-                                                  "toneferry-db") for role in ("direct", "transitive")}
+    required = {f"{program} {role}" for program in PROGRAMS for role in ("direct", "transitive")}
     if observed != required | {"toneferry_desktop playback"}:
         raise ValueError("Incomplete runtime report")
     missing = {name for name, uses in roles.items() if "direct" in uses and name not in declared}
@@ -119,8 +119,24 @@ def check_header_pin(commit, name, version):
         raise ValueError(f"Header checkout differs from packaging commit: {name}")
 
 
+def checked_links(build, programs):
+    """Check the link edges of the installed programs without running order-only deployment steps."""
+    build = build.resolve()
+    targets = {name: (build / name).resolve(strict=True).relative_to(build) for name in programs}
+    # A stale archive also schedules its consumers for relinking. Provider staging always runs,
+    # so a nonempty plan alone does not mean the installed binaries are stale.
+    plan = command("ninja", "-C", build, "-n", "-v", *targets.values())
+    links = {}
+    for name, target in targets.items():
+        link = command("ninja", "-C", build, "-t", "commands", "-s", target)
+        if not link or link in plan:
+            raise ValueError(f"Missing or stale link for {name}; rebuild before generating the SBOM")
+        links[name] = link
+    return links
+
+
 def compiled_headers(build, consumers):
-    """Read the compiler depfiles retained by Ninja, including transitive system headers."""
+    """Keep each Ninja dependency record with the translation unit that produced it."""
     build = build.resolve()
     outputs = [(Path(row["directory"]) / row["output"]).resolve().relative_to(build) for row in consumers]
     # VALID only ties a depfile to its object. Ask Ninja whether any of these objects needs rebuilding.
@@ -131,12 +147,28 @@ def compiled_headers(build, consumers):
     records = report.split("\n\n")
     if len(records) != len(outputs):
         raise ValueError("Incomplete Ninja dependency records")
-    for output, record in zip(outputs, records):
+    for row, output, record in zip(consumers, outputs, records):
         status, *paths = record.splitlines()
-        if not status.endswith(" (VALID)") or not paths:
+        if not status.startswith(f"{output.as_posix()}: ") or not status.endswith(" (VALID)") or not paths:
             raise ValueError(f"Missing or stale Ninja dependencies for {output}")
-        for path in paths:
-            yield build / path.strip()
+        yield row, {build / path.strip() for path in paths}
+
+
+def header_packages(paths, roots, include, repos):
+    for path in paths:
+        if path.is_relative_to(include):
+            name = path.relative_to(include).parts[0]
+            if name in repos:
+                yield name
+                continue
+        # Attribute an SDK header to the closest root in this translation unit. Also
+        # check full pinned include names to catch shadows from implicit search paths.
+        closest = next((parent for parent in path.parents if parent in roots), None)
+        for parent in path.parents:
+            if parent.name not in repos:
+                continue
+            if parent.parent == closest or (include / path.relative_to(parent.parent)).is_file():
+                raise ValueError(f"Unexpected {parent.name} header: {path}")
 
 
 def header_components(build, commit):
@@ -148,24 +180,14 @@ def header_components(build, commit):
         sources = ROOT / "src/core" / owner
         consumers = [row for row in commands
                      if (Path(row["directory"]) / row["file"]).resolve().is_relative_to(sources)]
-        roots = [set(include_directories(row)) for row in consumers]
-        if not roots or any(include not in dirs for dirs in roots):
+        if not consumers:
             raise ValueError(f"Expected vcpkg headers for {owner}")
-        search = set().union(*roots)
         seen = set()
-        for path in set(compiled_headers(build, consumers)):
-            # Only the first component below the include root identifies the package.
-            if path.is_relative_to(include):
-                name = path.relative_to(include).parts[0]
-                if name in repos:
-                    seen.add(name)
-                    continue
-            # Also catch implicit search paths when the full header name matches a pinned file.
-            for parent in path.parents:
-                if parent.name not in repos:
-                    continue
-                if parent.parent in search or (include / path.relative_to(parent.parent)).is_file():
-                    raise ValueError(f"Unexpected {parent.name} header: {path}")
+        for row, paths in compiled_headers(build, consumers):
+            roots = set(include_directories(row))
+            if include not in roots:
+                raise ValueError(f"Expected vcpkg headers for {owner}")
+            seen.update(header_packages(paths, roots, include, repos))
         if missing := required - seen:
             raise ValueError(f"Missing compiled headers for {owner}: {sorted(missing)}")
     for name, repo in repos.items():
@@ -196,8 +218,7 @@ def generate(build, package, stage, report):
     elif commit:
         raise ValueError("Invalid release metadata: unexpected release commit on internal channel")
     roles = runtime_packages(report, set(info["depend"]))
-    target = (build / "toneferry_desktop").resolve(strict=True).relative_to(build.resolve())
-    link = shlex.split(command("ninja", "-C", build, "-t", "commands", "-s", target))
+    link = shlex.split(checked_links(build, PROGRAMS)["toneferry_desktop"])
     if "/usr/lib/libFluentQt.a" not in link:
         raise ValueError("Expected the static FluentQt SDK")
     roles[command("pacman", "-Qqo", "/usr/lib/libFluentQt.a")].add("static")

@@ -68,7 +68,13 @@ class AssetTest(unittest.TestCase):
                                "    frozen/installed/include/iguana/fixture.h\n"
                                "    frozen/installed/include/frozen/fixture.h\n    other/ormpp-tools/util.h",
                    "data.o": "data.o: #deps 1, deps mtime 1 (VALID)\n    frozen/installed/include/ormpp/fixture.h"}
-        ninja.side_effect = lambda *args: "ninja: no work to do." if "-n" in args else reports[str(args[-1])]
+
+        def run_ninja(*args):
+            if "-n" in args:
+                return "ninja: no work to do."
+            return "\n\n".join(reports[str(obj)] for obj in args[args.index("deps") + 1:])
+
+        ninja.side_effect = run_ninja
         (self.temp / "compile_commands.json").write_text(json.dumps(commands))
         (self.temp / "CMakeCache.txt").write_text(f"TONEFERRY_RELEASE_VCPKG_PREFIX:INTERNAL={prefix.as_posix()}\n",
                                                   encoding="utf-8")
@@ -101,6 +107,15 @@ class AssetTest(unittest.TestCase):
         missing = reports["plugin.o"].replace("frozen/installed/include/frozen/fixture.h", "other.h")
         with patch.dict(reports, {"plugin.o": missing}), self.assertRaisesRegex(ValueError, "Missing compiled.*frozen"):
             list(sbom.header_components(self.temp, None))
+        # Only the second translation unit includes <local_util.h> from the nested SDK root.
+        sdk = "other/iguana/sdk"
+        second = dict(commands[0], output="sdk.o", arguments=[*commands[0]["arguments"], "-I", sdk])
+        reports["sdk.o"] = f"sdk.o: #deps 1, deps mtime 1 (VALID)\n    {sdk}/local_util.h"
+        (self.temp / "compile_commands.json").write_text(json.dumps([*commands, second]))
+        self.assertEqual(len(list(sbom.header_components(self.temp, None))), 3)
+        with patch.dict(reports, {"plugin.o": reports["plugin.o"] + f"\n    {sdk}/local_util.h"}):
+            with self.assertRaisesRegex(ValueError, "Unexpected iguana"):
+                list(sbom.header_components(self.temp, None))
         (prefix / "include/frozen/fixture.h").write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "modified header: include/frozen"):
             list(sbom.header_components(self.temp, None))
@@ -119,7 +134,8 @@ class AssetTest(unittest.TestCase):
 
         def rebuild_probe():
             subprocess.run(["ninja", "-C", build, "probe.o"], check=True, capture_output=True)
-            self.assertIn(header, list(sbom.compiled_headers(build, consumers)))
+            (_, headers), = sbom.compiled_headers(build, consumers)
+            self.assertIn(header, headers)
 
         rebuild_probe()
         before = (build / "probe.o").read_bytes()
@@ -130,6 +146,42 @@ class AssetTest(unittest.TestCase):
         self.assertEqual((build / "probe.o").read_bytes(), before)
         rebuild_probe()
         self.assertFalse((build / "unrelated.o").exists())
+
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ("ninja", "clang++", "llvm-ar")),
+                         "requires Ninja and LLVM")
+    def test_sbom_requires_current_archives_and_links_but_allows_provider_deployment(self):
+        build = self.temp.resolve()
+        programs = ["desktop.exe", "worker.exe", "database.exe"]
+        (build / "build.ninja").write_text(
+            "rule cc\n  command = clang++ -c $in -o $out\n"
+            "rule archive\n  command = llvm-ar rcs $out $in\n"
+            "rule link\n  command = clang++ $in -o $out\n"
+            "rule deploy\n  command = ninja --version\n"
+            "build provider: deploy\nbuild main.o: cc main.cpp\nbuild core.a: archive main.o\n"
+            "build desktop.exe: link core.a || provider\n"
+            "build worker.exe: link core.a\nbuild database.exe: link core.a\n")
+
+        def make(*targets):
+            subprocess.run(["ninja", "-C", build, *targets], check=True, capture_output=True)
+
+        source = build / "main.cpp"
+        source.write_text("int main() { return 1; }\n")
+        make(*programs)
+        sbom.checked_links(build, programs)
+        before = (build / "desktop.exe").read_bytes()
+        source.write_text("int main() { return 2; }\n")
+        for target in ("main.o", "core.a"):
+            make(target)
+            with self.subTest(target=target), self.assertRaisesRegex(ValueError, "rebuild"):
+                sbom.checked_links(build, programs)
+        self.assertEqual((build / "desktop.exe").read_bytes(), before)
+        for version, stale in enumerate(programs, start=3):
+            source.write_text(f"int main() {{ return {version}; }}\n")
+            make(*(name for name in programs if name != stale))
+            with self.subTest(stale=stale), self.assertRaisesRegex(ValueError, stale):
+                sbom.checked_links(build, programs)
+            make(stale)
+            sbom.checked_links(build, programs)
 
     def test_vcpkg_headers_must_match_spdx(self):
         header = self.temp / "include/ormpp/query.hpp"
