@@ -9,10 +9,8 @@ root=$(mktemp -d)
 trap 'rm -rf -- "$root"' EXIT
 git rev-parse HEAD
 git archive HEAD | tar -x -C "$root"
-for dep in third_party/iguana third_party/ormpp; do
-    git -C "$dep" archive "$(git rev-parse "HEAD:$dep")" | tar -x -C "$root/$dep"
-done
 cd "$root"
+vcpkg install --triplet x64-linux
 main=src/ui/desktop/app/local_playback_main.cpp
 sed -i 's/import ToneFerry.Platform.Arch.QtAudioOutput;/import ToneFerry.Core.Audio;/;s/tone_ferry::platform::arch::make_qt_audio_output()/tone_ferry::core::audio::make_null_audio_output()/' "$main"
 sed -i 's/PRIVATE toneferry_arch_qt_audio_output)/PRIVATE toneferry::core_audio)/' src/ui/desktop/CMakeLists.txt

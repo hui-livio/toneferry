@@ -1,7 +1,3 @@
-# The package fixtures in tests also link these two imported targets.
-toneferry_require_modules(TONEFERRY_SODIUM libsodium GLOBAL "libsodium>=1.0.14")
-toneferry_require_modules(TONEFERRY_ZIP libzip GLOBAL "libzip>=1.0")
-
 include(tone_ferry_iguana)
 toneferry_find_iguana(toneferry_iguana_include)
 
@@ -22,5 +18,5 @@ target_sources(toneferry_core_plugin
 add_library(toneferry::core_plugin ALIAS toneferry_core_plugin)
 target_include_directories(toneferry_core_plugin SYSTEM PRIVATE "${toneferry_iguana_include}")
 target_link_libraries(toneferry_core_plugin PUBLIC toneferry::core_audio
-    PRIVATE PkgConfig::TONEFERRY_SODIUM PkgConfig::TONEFERRY_ZIP)
+    PRIVATE ToneFerry::Sodium ToneFerry::Zip)
 toneferry_enable_warnings(toneferry_core_plugin)

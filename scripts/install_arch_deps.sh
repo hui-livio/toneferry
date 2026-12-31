@@ -31,7 +31,9 @@ fi
     dbus qt6-base qt6-svg qt6-multimedia qt6-multimedia-ffmpeg ffmpeg libpipewire quickjs-ng curl \
     noto-fonts noto-fonts-cjk
 
-git submodule update --init third_party/iguana third_party/ormpp
+if [[ ${GITHUB_ACTIONS:-} != true ]]; then
+    vcpkg install --triplet x64-linux
+fi
 
 if [[ ${1:-} == --fluent ]]; then
     sdk_version=1.13.5-2

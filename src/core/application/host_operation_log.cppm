@@ -26,11 +26,20 @@ enum class HostOperation : std::uint8_t
                                                     const domain::Result<void>& result);
 
 /**
- * @brief Runs a host action and writes one completion record; action exceptions are reported as Internal.
- * zh_CN: 在宿主边界执行操作并记录一次终态；操作抛异常时不读取异常文本，返回失败。
+ * en: Log one completion. Action exceptions or ID failures return false and log Internal.
+ * On ID failure requestId is null and only Shutdown runs.
+ * zh_CN: 记录一次终态。操作异常或标识生成失败时返回 false 并记录 Internal。
+ * 标识生成失败时 requestId 为 null，仅执行 Shutdown。
  */
 [[nodiscard]] bool run_logged_host_operation(std::ostream& sink, HostOperation operation,
                                              const std::function<domain::Result<void>()>& action);
+
+/**
+ * en: Run the dispatch synchronously with the log ID. ID failure skips dispatch, logs Internal and returns false.
+ * zh_CN: 使用日志标识同步分发。生成失败时跳过分发，记录 Internal 并返回 false。
+ */
+[[nodiscard]] bool run_logged_host_dispatch(std::ostream&                                                   sink,
+                                            const std::function<domain::Result<void>(domain::OperationId)>& action);
 
 /** Reuses the caller's operation ID when logging an application command. */
 [[nodiscard]] bool run_logged_host_operation(std::ostream& sink, HostOperation operation, domain::OperationId requestId,

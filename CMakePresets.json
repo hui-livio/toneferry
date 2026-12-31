@@ -7,6 +7,64 @@
   },
   "configurePresets": [
     {
+      "name": "portable-base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/cmake-build-${presetName}",
+      "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "TONEFERRY_BUILD_TESTS": "ON",
+        "TONEFERRY_BUILD_DESKTOP": "ON",
+        "TONEFERRY_ENABLE_WARNINGS_AS_ERRORS": "OFF",
+        "TONEFERRY_UUID_BACKEND": "boost",
+        "TONEFERRY_FLUENT_SOURCE": "${sourceDir}/third_party/fluent_qt"
+      }
+    },
+    {
+      "name": "win26",
+      "inherits": "portable-base",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "$env{VCINSTALLDIR}Tools/Llvm/x64/bin/clang-cl.exe",
+        "CMAKE_CXX_COMPILER": "$env{VCINSTALLDIR}Tools/Llvm/x64/bin/clang-cl.exe",
+        "CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS": "$env{VCINSTALLDIR}Tools/Llvm/x64/bin/clang-scan-deps.exe",
+        "VCPKG_TARGET_TRIPLET": "x64-windows",
+        "TONEFERRY_BUILD_FFMPEG_ADAPTER": "ON",
+        "TONEFERRY_BUILD_SAMPLE_PREVIEW": "ON",
+        "TONEFERRY_QT_ROOT": "C:/Qt/6.12.1/msvc2022_64"
+      }
+    },
+    {
+      "name": "linux",
+      "inherits": "portable-base",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "clang++"
+      }
+    },
+    {
+      "name": "macos",
+      "inherits": "portable-base",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "$env{LLVM_ROOT}/bin/clang++",
+        "CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS": "$env{LLVM_ROOT}/bin/clang-scan-deps"
+      }
+    },
+    {
       "name": "debug-base",
       "hidden": true,
       "generator": "Ninja",
@@ -127,6 +185,18 @@
   ],
   "buildPresets": [
     {
+      "name": "win26",
+      "configurePreset": "win26"
+    },
+    {
+      "name": "linux",
+      "configurePreset": "linux"
+    },
+    {
+      "name": "macos",
+      "configurePreset": "macos"
+    },
+    {
       "name": "clangd",
       "configurePreset": "clangd"
     },
@@ -176,6 +246,18 @@
     }
   ],
   "testPresets": [
+    {
+      "name": "win26",
+      "configurePreset": "win26"
+    },
+    {
+      "name": "linux",
+      "configurePreset": "linux"
+    },
+    {
+      "name": "macos",
+      "configurePreset": "macos"
+    },
     {
       "name": "fluent-desktop",
       "configurePreset": "fluent-desktop",

@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 
-from check_release_assets import NOTICES, cache_entry, check_local_codec
+from check_release_assets import RELINK_NOTICES, cache_entry, check_local_codec
 
 
 DESKTOP = "toneferry_desktop"
@@ -144,9 +144,7 @@ def export_kit(build, stage, source, destination, result):
         for name, path in inputs.items():
             shutil.copyfile(path, kit / name)
         notices = stage / "usr/share/licenses/toneferry"
-        for name in ("LICENSE", "NOTICE", "release_assets.json", "iguana/LICENSE", "ormpp/LICENSE",
-                     "ffmpeg/local-build.txt", "ffmpeg/COPYING.LGPLv2.1", "ffmpeg/LICENSE.md",
-                     *(f"FluentQt/{name}" for name in NOTICES)):
+        for name in RELINK_NOTICES:
             path = notices / name
             if not path.resolve().is_relative_to(notices) or path.is_symlink():
                 raise ValueError("Unexpected link in licenses")
@@ -161,7 +159,7 @@ def export_kit(build, stage, source, destination, result):
         (kit / "install-rpath.cmake").write_text(
             f'file(RPATH_CHANGE FILE "toneferry_desktop" OLD_RPATH "{padding[0]}" '
             'NEW_RPATH [[$ORIGIN:$ORIGIN/../lib]])\n')
-        files = {str(path.relative_to(kit)): digest(path) for path in sorted(kit.rglob("*")) if path.is_file()}
+        files = {path.relative_to(kit).as_posix(): digest(path) for path in sorted(kit.rglob("*")) if path.is_file()}
         if any(files[name] != result["inputs"][input_name(path, build)]
                for name, path in inputs.items()):
             raise ValueError("Link inputs changed while exporting")

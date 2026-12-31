@@ -17,3 +17,11 @@ Gemfile.lock        linguist-generated=true
 vendor/**           linguist-vendored=true
 
 src/core/data/migrations/*.sql text eol=lf
+
+# Keep text assets byte-identical to the SHA-256 inventory in assets/release_assets.json.
+/LICENSE text eol=lf
+tools/make_sample.py text eol=lf
+plugins/local_file/index.js text eol=lf
+design/tokens/toneferry-tokens.json text eol=lf
+assets/branding/toneferry-icon.svg text eol=lf
+assets/playback/*.svg text eol=lf

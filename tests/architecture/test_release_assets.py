@@ -5,6 +5,7 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -16,14 +17,16 @@ import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests/e2e"))
+sys.path.insert(0, str(ROOT / "scripts"))
 sys.dont_write_bytecode = True
 import arch_embedded_assets as embedded
 import arch_handoff as handoff
 import arch_rebuild
 import arch_rebuild_evidence as rebuild
+import arch_sbom as sbom
 import check_arch_package as arch
+import check_ffmpeg_relink as relink
 import check_release_assets as audit
 from check_ffmpeg_relink import check_export_paths
 
@@ -55,12 +58,230 @@ class AssetTest(unittest.TestCase):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "Installed files mismatch"):
                 rebuild.compare(original, {**original, **change}, "Installed files")
 
+    @patch.object(sbom, "command")
+    def test_frozen_is_checked_as_an_iguana_dependency(self, ninja):
+        prefix = self.temp / "frozen/installed"
+        commands = [{"directory": str(self.temp), "file": str(ROOT / f"src/core/{owner}/probe.cpp"),
+                     "output": f"{owner}.o", "arguments": ["clang++", "-Iother", "-isystem", str(prefix / "include")]}
+                    for owner in ("plugin", "data")]
+        reports = {"plugin.o": "plugin.o: #deps 3, deps mtime 1 (VALID)\n"
+                               "    frozen/installed/include/iguana/fixture.h\n"
+                               "    frozen/installed/include/frozen/fixture.h\n    other/ormpp-tools/util.h",
+                   "data.o": "data.o: #deps 1, deps mtime 1 (VALID)\n    frozen/installed/include/ormpp/fixture.h"}
+
+        def run_ninja(*args):
+            if "-n" in args:
+                return "ninja: no work to do."
+            return "\n\n".join(reports[str(obj)] for obj in args[args.index("deps") + 1:])
+
+        ninja.side_effect = run_ninja
+        (self.temp / "compile_commands.json").write_text(json.dumps(commands))
+        (self.temp / "CMakeCache.txt").write_text(f"TONEFERRY_RELEASE_VCPKG_PREFIX:INTERNAL={prefix.as_posix()}\n",
+                                                  encoding="utf-8")
+        for repo in ("qicosmos/iguana", "qicosmos/ormpp", "serge-sans-paille/frozen"):
+            name = repo.split("/")[1]
+            header = prefix / "include" / name / "fixture.h"
+            header.parent.mkdir(parents=True)
+            header.write_bytes(b"original")
+            metadata = {"files": [{"fileName": f"./include/{name}/fixture.h", "checksums": [
+                {"algorithm": "SHA256", "checksumValue": hashlib.sha256(b"original").hexdigest()}]}],
+                "packages": [{"downloadLocation": f"git+https://github.com/{repo}@1.2.0"}]}
+            path = prefix / "share" / name / "vcpkg.spdx.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(metadata))
+        self.assertEqual({c["name"]: c["version"] for c in sbom.header_components(self.temp, None)},
+                         {"iguana": "1.2.0", "ormpp": "1.2.0", "frozen": "1.2.0"})
+        for name, obj in (("iguana", "plugin.o"), ("frozen", "plugin.o"), ("ormpp", "data.o")):
+            with self.subTest(name=name):
+                shadow = reports[obj].replace(f"frozen/installed/include/{name}", f"other/{name}")
+                with patch.dict(reports, {obj: shadow}), self.assertRaisesRegex(ValueError, f"Unexpected {name}"):
+                    list(sbom.header_components(self.temp, None))
+        for extra in ("other/iguana/extra.h", "implicit/iguana/fixture.h",
+                      "frozen/installed/include/other/iguana/fixture.h"):
+            mixed = reports["plugin.o"].replace("other/ormpp-tools/util.h", extra)
+            with patch.dict(reports, {"plugin.o": mixed}), self.assertRaisesRegex(ValueError, "Unexpected iguana"):
+                list(sbom.header_components(self.temp, None))
+        for invalid in ("plugin.o: deps not found", reports["plugin.o"].replace("(VALID)", "(STALE)")):
+            with patch.dict(reports, {"plugin.o": invalid}), self.assertRaisesRegex(ValueError, "Ninja dependencies"):
+                list(sbom.header_components(self.temp, None))
+        missing = reports["plugin.o"].replace("frozen/installed/include/frozen/fixture.h", "other.h")
+        with patch.dict(reports, {"plugin.o": missing}), self.assertRaisesRegex(ValueError, "Missing compiled.*frozen"):
+            list(sbom.header_components(self.temp, None))
+        # Only the second translation unit includes <local_util.h> from the nested SDK root.
+        sdk = "other/iguana/sdk"
+        second = dict(commands[0], output="sdk.o", arguments=[*commands[0]["arguments"], "-I", sdk])
+        reports["sdk.o"] = f"sdk.o: #deps 1, deps mtime 1 (VALID)\n    {sdk}/local_util.h"
+        (self.temp / "compile_commands.json").write_text(json.dumps([*commands, second]))
+        self.assertEqual(len(list(sbom.header_components(self.temp, None))), 3)
+        with patch.dict(reports, {"plugin.o": reports["plugin.o"] + f"\n    {sdk}/local_util.h"}):
+            with self.assertRaisesRegex(ValueError, "Unexpected iguana"):
+                list(sbom.header_components(self.temp, None))
+        (prefix / "include/frozen/fixture.h").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "modified header: include/frozen"):
+            list(sbom.header_components(self.temp, None))
+
+    @unittest.skipUnless(shutil.which("ninja") and shutil.which("clang++"), "requires Ninja and Clang")
+    def test_nested_sdk_and_pinned_header_have_identical_ninja_dependencies(self):
+        build = self.temp.resolve()
+        include = build / "installed"
+        sdk = build / "external/iguana/detail"
+        sdk.mkdir(parents=True)
+        (sdk / "charconv.h").write_text("#pragma once\n#define LOCAL_HEADER 1\n")
+        (include / "iguana/detail").mkdir(parents=True)
+        (include / "iguana/detail/charconv.h").write_text("#pragma once\n#define PINNED_HEADER 1\n")
+        (include / "iguana/reader.hpp").write_text('#include "detail/charconv.h"\n')
+        flags = "clang++ -Iexternal -Iexternal/iguana/detail -isystem installed -MD -MF probe.d -c probe.cpp -o probe.o"
+        (build / "build.ninja").write_text(f"rule cc\n  command = {flags}\n  deps = gcc\n"
+                                           "  depfile = probe.d\nbuild probe.o: cc probe.cpp\n")
+        row = {"directory": str(build), "command": flags, "output": "probe.o", "file": "probe.cpp"}
+
+        def compile_probe(spelling):
+            (build / "probe.cpp").write_text('#include <iguana/reader.hpp>\n' + spelling +
+                                             '\n#if !LOCAL_HEADER || !PINNED_HEADER\n#error missing header\n#endif\n')
+            subprocess.run(["ninja", "-C", build], check=True, capture_output=True)
+            (_, headers), = sbom.compiled_headers(build, [row])
+            return headers
+
+        local = compile_probe('#include <charconv.h>')
+        before = (build / "probe.o").stat().st_mtime_ns
+        self.assertEqual(set(sbom.header_packages(row, local, include, {"iguana"})), {"iguana"})
+        self.assertEqual((build / "probe.o").stat().st_mtime_ns, before)
+        self.assertFalse((build / "probe.d").exists())
+        with patch.object(sbom, "include_trace", return_value=[]) as trace:
+            pinned = {path for path in local if path.is_relative_to(include)}
+            self.assertEqual(set(sbom.header_packages(row, pinned, include, {"iguana"})), {"iguana"})
+            trace.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "Unconfirmed SDK header"):
+                list(sbom.header_packages(row, local, include, {"iguana"}))
+        for spelling in ('#include <iguana/detail/charconv.h>',
+                         '#include <charconv.h>\n#include "iguana/detail/charconv.h"'):
+            with self.subTest(spelling=spelling):
+                shadow = compile_probe(spelling)
+                self.assertEqual(shadow, local)
+                with self.assertRaisesRegex(ValueError, "Unexpected iguana"):
+                    list(sbom.header_packages(row, shadow, include, {"iguana"}))
+
+    @unittest.skipUnless(shutil.which("ninja") and shutil.which("clang++"), "requires Ninja and Clang")
+    def test_valid_ninja_record_does_not_prove_object_is_current(self):
+        build = self.temp.resolve()
+        (build / "build.ninja").write_text(
+            "rule cc\n  command = clang++ -MD -MF $out.d -c $in -o $out\n"
+            "  depfile = $out.d\n  deps = gcc\n"
+            "build probe.o: cc probe.cpp\nbuild unrelated.o: cc probe.cpp\n")
+        (build / "probe.cpp").write_text('#include "version.h"\nint version = VERSION;\n')
+        header = build / "version.h"
+        header.write_text("#define VERSION 1\n")
+        consumers = [{"directory": str(build), "output": "probe.o"}]
+
+        def rebuild_probe():
+            subprocess.run(["ninja", "-C", build, "probe.o"], check=True, capture_output=True)
+            (_, headers), = sbom.compiled_headers(build, consumers)
+            self.assertIn(header, headers)
+
+        rebuild_probe()
+        before = (build / "probe.o").read_bytes()
+        header.write_text("#define VERSION 2\n")
+        self.assertIn("(VALID)", sbom.command("ninja", "-C", build, "-t", "deps", "probe.o"))
+        with self.assertRaisesRegex(ValueError, "rebuild"):
+            list(sbom.compiled_headers(build, consumers))
+        self.assertEqual((build / "probe.o").read_bytes(), before)
+        rebuild_probe()
+        self.assertFalse((build / "unrelated.o").exists())
+
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ("ninja", "clang++", "llvm-ar")),
+                         "requires Ninja and LLVM")
+    def test_sbom_requires_current_archives_and_links_but_allows_provider_deployment(self):
+        build = self.temp.resolve()
+        programs = ["desktop.exe", "worker.exe", "database.exe"]
+        (build / "build.ninja").write_text(
+            "rule cc\n  command = clang++ -c $in -o $out\n"
+            "rule archive\n  command = llvm-ar rcs $out $in\n"
+            "rule link\n  command = clang++ $in -o $out\n"
+            "rule deploy\n  command = ninja --version\n"
+            "build provider: deploy\nbuild main.o: cc main.cpp\nbuild core.a: archive main.o\n"
+            "build desktop.exe: link core.a || provider\n"
+            "build worker.exe: link core.a\nbuild database.exe: link core.a\n")
+
+        def make(*targets):
+            subprocess.run(["ninja", "-C", build, *targets], check=True, capture_output=True)
+
+        source = build / "main.cpp"
+        source.write_text("int main() { return 1; }\n")
+        make(*programs)
+        sbom.checked_links(build, programs)
+        before = (build / "desktop.exe").read_bytes()
+        source.write_text("int main() { return 2; }\n")
+        for target in ("main.o", "core.a"):
+            make(target)
+            with self.subTest(target=target), self.assertRaisesRegex(ValueError, "rebuild"):
+                sbom.checked_links(build, programs)
+        self.assertEqual((build / "desktop.exe").read_bytes(), before)
+        for version, stale in enumerate(programs, start=3):
+            source.write_text(f"int main() {{ return {version}; }}\n")
+            make(*(name for name in programs if name != stale))
+            with self.subTest(stale=stale), self.assertRaisesRegex(ValueError, stale):
+                sbom.checked_links(build, programs)
+            make(stale)
+            sbom.checked_links(build, programs)
+
+    def test_vcpkg_headers_must_match_spdx(self):
+        header = self.temp / "include/ormpp/query.hpp"
+        header.parent.mkdir(parents=True)
+        header.write_bytes(b"original")
+        metadata = {"files": [{"fileName": "./include/ormpp/query.hpp", "checksums": [
+            {"algorithm": "SHA256", "checksumValue": hashlib.sha256(b"original").hexdigest()}]}]}
+        rebuild.verify_headers(self.temp, "ormpp", metadata)
+        extra = header.with_name("extra.hpp")
+        extra.write_bytes(b"extra")
+        with self.assertRaisesRegex(ValueError, "extra.hpp"):
+            rebuild.verify_headers(self.temp, "ormpp", metadata)
+        extra.unlink()
+        header.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "modified header"):
+            rebuild.verify_headers(self.temp, "ormpp", metadata)
+        header.unlink()
+        with self.assertRaisesRegex(ValueError, "Missing header"):
+            rebuild.verify_headers(self.temp, "ormpp", metadata)
+
+    def test_export_legacy_cache_without_its_original_worktree(self):
+        repo = self.temp / "legacy"
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        (repo / "marker").write_bytes(b"pinned")
+        subprocess.run(["git", "-C", repo, "add", "marker"], check=True)
+        tree = subprocess.check_output(["git", "-C", repo, "write-tree"], text=True).strip()
+        subprocess.run(["git", "-C", repo, "config", "core.worktree", "../missing"], check=True)
+        target = self.temp / "export"
+        arch_rebuild.export_tree(repo / ".git", tree, target)
+        self.assertEqual((target / "marker").read_bytes(), b"pinned")
+
+    def test_evidence_schema_comes_from_committed_tree(self):
+        commit = "a" * 40
+        pins = {"iguana": "b" * 40, "ormpp": "c" * 40}
+        links = [f"160000 commit {pin}\tthird_party/{name}\n" for name, pin in pins.items()]
+        with patch.object(subprocess, "check_output", side_effect=["123", "", *links]):
+            self.assertEqual(rebuild.commit_inputs(commit), ("123", pins, "submodules"))
+        with patch.object(subprocess, "check_output", side_effect=["123", "", links[0], ""]):
+            with self.assertRaisesRegex(ValueError, "Missing gitlink"):
+                rebuild.commit_inputs(commit)
+        manifest = json.dumps({"overrides": [{"name": "iguana", "version": "1.2.0"}]})
+        with patch.object(subprocess, "check_output",
+                          side_effect=["123", "manifest", manifest, "    REF " + pins["ormpp"]]):
+            self.assertEqual(rebuild.commit_inputs(commit), ("123", {**pins, "iguana": "1.2.0"}, "vcpkg_headers"))
+        manifest = json.dumps({"overrides": [{"name": "iguana", "version": "1.2.0"},
+                                             {"name": "frozen", "version": "1.2.0"}]})
+        with patch.object(subprocess, "check_output",
+                          side_effect=["123", "manifest", manifest, "    REF " + pins["ormpp"]]):
+            self.assertEqual(rebuild.commit_inputs(commit)[1]["frozen"], "1.2.0")
+        with patch.object(subprocess, "check_output", side_effect=["123", "manifest", "{"]):
+            with self.assertRaises(json.JSONDecodeError):
+                rebuild.commit_inputs(commit)
+
     def test_rebuild_handoff_checks_raw_report_and_independent_pins(self):
         commit = "a" * 40
         pins = {"iguana": "b" * 40, "ormpp": "c" * 40}
         inputs = {"inputs/desktop.o": "d" * 64}
         installed = {"usr/bin/toneferry-db": {"mode": 493, "sha256": "e" * 64}}
-        data = dict(commit=commit, source_date_epoch=123, submodules=pins, package_sha256="1" * 64,
+        data = dict(commit=commit, source_date_epoch=123, vcpkg_headers=pins, package_sha256="1" * 64,
                     sha256sums_sha256="2" * 64, installed=installed, link_inputs=inputs)
         report = self.temp / "rebuilt.json"
         bom = self.temp / "sbom.cdx.json"
@@ -71,8 +292,17 @@ class AssetTest(unittest.TestCase):
             report.write_bytes(raw)
             return rebuild.check_rebuild(report, commit, "1" * 64, "2" * 64, installed, self.temp, {})
 
-        with (patch.object(rebuild, "commit_inputs", return_value=("123", pins)),
+        legacy = json.dumps(data).replace("vcpkg_headers", "submodules").encode()
+        with (patch.object(rebuild, "commit_inputs", return_value=("123", pins, "submodules")),
               patch.object(rebuild, "link_inputs", return_value=inputs)):
+            self.assertEqual(check(legacy), hashlib.sha256(legacy).hexdigest())
+            with self.assertRaisesRegex(ValueError, "Rebuild evidence mismatch"):
+                check(json.dumps(data).encode())
+
+        with (patch.object(rebuild, "commit_inputs", return_value=("123", pins, "vcpkg_headers")),
+              patch.object(rebuild, "link_inputs", return_value=inputs)):
+            with self.assertRaisesRegex(ValueError, "Rebuild evidence mismatch"):
+                check(legacy)
             raw = json.dumps(data).encode()
             self.assertEqual(check(raw), hashlib.sha256(raw).hexdigest())
             self.assertNotEqual(check(raw), check(raw + b"\n"))
@@ -109,7 +339,7 @@ class AssetTest(unittest.TestCase):
 
         with (patch.object(arch_rebuild, "verify_download", verify),
               patch.object(arch_rebuild, "verify", return_value=args.commit),
-              patch.object(arch_rebuild, "checkout", return_value=("123", {})),
+              patch.object(arch_rebuild, "checkout", return_value=("123", {}, "vcpkg_headers")),
               patch.object(arch_rebuild.subprocess, "run"),
               patch.object(arch_rebuild.subprocess, "check_output", return_value=json.dumps(kit)),
               patch.object(arch_rebuild, "install_inventory", return_value={"files": {}}),
@@ -260,6 +490,38 @@ class AssetTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "SBOM attribution"):
             embedded.check_attribution(bom, self.temp)
 
+    def test_relink_export_binds_frozen_license_to_stage_and_manifest(self):
+        stage = self.temp / "stage"
+        notices = stage / "usr/share/licenses/toneferry"
+        for name in audit.RELINK_NOTICES:
+            path = notices / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(name.encode())
+        source = self.temp / "codec.tar"
+        source.write_bytes(b"codec")
+        (notices / "ffmpeg/local-build.txt").write_text(f"codec\n{relink.digest(source)}  codec.tar\n")
+        kit = self.temp / "kit"
+        result = {"build_sha256": "a" * 64, "installed_sha256": "b" * 64, "inputs": {}}
+        with (patch.object(relink, "link_command", return_value=["clang++", "-Wl,-rpath,::::"]),
+              patch.object(relink.subprocess, "run")):
+            relink.export_kit(self.temp.resolve(), stage.resolve(), source, kit, result)
+        manifest = json.loads((kit / "relink.json").read_text())
+        frozen = kit / "licenses/frozen/LICENSE"
+        self.assertEqual(frozen.read_bytes(), b"frozen/LICENSE")
+        self.assertEqual(manifest["files"]["licenses/frozen/LICENSE"], relink.digest(frozen))
+        embedded.check_relink_notices(notices, kit, manifest)
+        for change in ("modified", "unlisted", "missing"):
+            if change == "modified":
+                frozen.write_bytes(b"changed")
+            elif change == "unlisted":
+                frozen.write_bytes(b"frozen/LICENSE")
+                del manifest["files"]["licenses/frozen/LICENSE"]
+            else:
+                manifest["files"]["licenses/frozen/LICENSE"] = relink.digest(frozen)
+                frozen.unlink()
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "Relink notice mismatch: frozen"):
+                embedded.check_relink_notices(notices, kit, manifest)
+
     def test_relink_kit_rejects_local_paths_in_binary_members(self):
         kit = self.temp / "kit"
         build = self.temp / "build"
@@ -276,9 +538,10 @@ class AssetTest(unittest.TestCase):
         for root in (b"/home/other", os.fsencode(build), os.fsencode(ROOT)):
             with self.subTest(root=root):
                 (inputs / "desktop.o").write_bytes(b"\x7fELF\0" + root + b"/file.cpp\0")
-                with self.assertRaisesRegex(ValueError, "Local path in relink material: inputs/desktop.o"):
+                with self.assertRaisesRegex(ValueError, r"Local path in relink material: inputs[\\/]desktop\.o"):
                     check_export_paths(kit, build)
 
+    @unittest.skipUnless(os.name == "posix", "Arch inventory requires POSIX executable bits")
     def test_install_inventory_binds_binaries_links_and_signer(self):
         binary = self.temp / "usr/bin"
         binary.mkdir(parents=True)
@@ -464,6 +727,18 @@ class AssetTest(unittest.TestCase):
 
     def test_install_with_custom_sdk_and_prefix(self):
         # A tiny CMake project exercises the real rules without requiring Qt or a C++ build.
+        source_root = self.temp / "source"
+        for relative in ("LICENSE", audit.MANIFEST, "assets/NOTICE", *audit.ICONS.values()):
+            target = source_root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / relative, target)
+        prefix = self.temp / "external-triplet"
+        ormpp = prefix / "share/ormpp/copyright"
+        ormpp.parent.mkdir(parents=True)
+        ormpp.write_text("fixture license", encoding="utf-8")
+        frozen = prefix / "share/frozen/copyright"
+        frozen.parent.mkdir(parents=True)
+        frozen.write_text("Frozen license", encoding="utf-8")
         sdk = self.temp / "sdk"
         for notice in audit.NOTICES:
             source = sdk / notice
@@ -473,13 +748,15 @@ class AssetTest(unittest.TestCase):
             'cmake_minimum_required(VERSION 4.5)\nproject(Verify LANGUAGES NONE)\n'
             'set(CMAKE_INSTALL_LIBDIR lib)\n'
             'add_custom_target(toneferry_desktop)\nadd_custom_target(toneferry_desktop_local_playback)\n'
-            'set(PROJECT_SOURCE_DIR "${SOURCE}")\ninclude("${SOURCE}/cmake/tone_ferry_desktop_assets.cmake")\n',
+            'set(PROJECT_SOURCE_DIR "${FIXTURE}")\ninclude("${SOURCE}/cmake/tone_ferry_desktop_assets.cmake")\n',
             encoding="utf-8",
         )
         build = self.temp / "build"
         iguana = sdk / "LICENSE"
-        configure = ["cmake", "-S", self.temp, "-B", build, f"-DSOURCE={ROOT}",
-                     f"-DTONEFERRY_FLUENT_LICENSE_DIR={sdk}", f"-DTONEFERRY_IGUANA_LICENSE={iguana}"]
+        configure = ["cmake", "-S", self.temp, "-B", build, f"-DSOURCE={ROOT.as_posix()}",
+                     f"-DFIXTURE={source_root.as_posix()}",
+                     f"-DTONEFERRY_VCPKG_PREFIX={prefix.as_posix()}",
+                     f"-DTONEFERRY_FLUENT_LICENSE_DIR={sdk.as_posix()}", f"-DTONEFERRY_IGUANA_LICENSE={iguana.as_posix()}"]
         subprocess.run(configure, check=True, stdout=subprocess.PIPE)
 
         def install(stage, prefix):
@@ -488,22 +765,34 @@ class AssetTest(unittest.TestCase):
 
         stage = self.temp / "stage"
         install(stage, "/custom/usr")
-        audit.check_stage(ROOT, stage / "custom", sdk, iguana)
+        audit.check_stage(source_root, stage / "custom", sdk, audit.vcpkg_prefix(build), iguana)
+        self.assertEqual(audit.vcpkg_prefix(build), prefix.resolve())
+        frozen.write_text("modified", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Staged file mismatch.*frozen"):
+            audit.check_stage(source_root, stage / "custom", sdk, audit.vcpkg_prefix(build), iguana)
+        frozen.write_text("Frozen license", encoding="utf-8")
+        default_license = prefix / "share/iguana/copyright"
+        default_license.parent.mkdir(parents=True)
+        shutil.copyfile(iguana, default_license)
+        audit.check_stage(source_root, stage / "custom", sdk, audit.vcpkg_prefix(build))
+        default_license.write_text("wrong license", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Staged file mismatch"):
+            audit.check_stage(source_root, stage / "custom", sdk, audit.vcpkg_prefix(build))
         lyrics = stage / "custom/usr/share/toneferry/sample.lrc"
         lyrics.parent.mkdir()
         lyrics.write_text("new lyrics", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "Unreviewed external media"):
-            audit.check_stage(ROOT, stage / "custom", sdk, iguana)
+            audit.check_stage(source_root, stage / "custom", sdk, audit.vcpkg_prefix(build), iguana)
         lyrics.unlink()
         (stage / "custom/usr/share/licenses/toneferry/LICENSE").write_text("changed", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "Staged file mismatch"):
-            audit.check_stage(ROOT, stage / "custom", sdk, iguana)
+            audit.check_stage(source_root, stage / "custom", sdk, audit.vcpkg_prefix(build), iguana)
         (sdk / "THIRD_PARTY_NOTICES.md").unlink()
         result = subprocess.run(configure, check=True, capture_output=True, text=True)
         self.assertIn("THIRD_PARTY_NOTICES.md", result.stderr)
         install(stage, "/usr")
         with self.assertRaisesRegex(ValueError, "THIRD_PARTY_NOTICES.md"):
-            audit.check_stage(ROOT, stage, sdk, iguana)
+            audit.check_stage(source_root, stage, sdk, audit.vcpkg_prefix(build), iguana)
 
 
 if __name__ == "__main__":

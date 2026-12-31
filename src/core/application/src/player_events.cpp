@@ -69,8 +69,10 @@ PlayerResult PlayerService::handle(const PlayerEvent& event)
                 {
                     return snapshot_; /* Do not overwrite accepted evidence on redelivery. */
                 }
-                pending->verified_ =
-                    VerifiedSourceSwitch{value.source_, SourceSwitchPermit{domain::Uuid::random_v4()}, now};
+                const auto permit = try_player_id<SourceSwitchPermit>();
+                if (!permit)
+                    return id_failure(snapshot_);
+                pending->verified_ = VerifiedSourceSwitch{value.source_, *permit, now};
                 bufferingObserved_ = true; /* Preparation authorizes this candidate's buffering phase. */
                 if (snapshot_.state_ == PlaybackState::Switching)
                 {
@@ -197,17 +199,20 @@ PlayerResult PlayerService::accept_resolution(const PlaybackSource& source)
         return fail_source(domain::ErrorCode::Unsupported, "player.seek_unsupported", source.id_);
 
     const auto previousDuration = snapshot_.durationMs_;
-    resolvedThisAttempt_        = source;
     if (restoring)
     {
         /* This is a saved offset on the verified timeline, not a slider request bounded by catalog duration. */
-        restoreRequest_ = RestoreRequestId{domain::Uuid::random_v4()};
+        const auto request = try_player_id<RestoreRequestId>();
+        if (!request)
+            return id_failure(snapshot_);
+        restoreRequest_ = *request;
         recovery_       = {restoreCheckpoint_->positionMs_, SeekTimeline{source}};
         if (!pendingSeek_)
             pendingSeek_ = recovery_;
         if (snapshot_.state_ == PlaybackState::Resolving)
             snapshot_.state_ = PlaybackState::Seeking;
     }
+    resolvedThisAttempt_ = source;
     if (pendingSeek_)
         pendingSeek_->timeline_ = SeekTimeline{source};
     if (recovery_.timeline_ && recovery_.timeline_->legacyHint_ && recovery_.timeline_->accepts(source))

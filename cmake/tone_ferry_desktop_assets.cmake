@@ -5,6 +5,7 @@ endif()
 include(GNUInstallDirs)
 block()
     include("${CMAKE_CURRENT_LIST_DIR}/tone_ferry_identity.cmake")
+    set(TONEFERRY_RELEASE_VCPKG_PREFIX "${TONEFERRY_VCPKG_PREFIX}" CACHE INTERNAL "Header prefix for release checks")
     set(icons "${CMAKE_INSTALL_DATADIR}/icons/hicolor")
     set(licenses "${CMAKE_INSTALL_DATADIR}/licenses/toneferry")
     set(assets "${PROJECT_SOURCE_DIR}/assets")
@@ -19,8 +20,10 @@ block()
         DESTINATION "${licenses}" COMPONENT ToneFerryDesktop)
     install(FILES "${assets}/NOTICE"
         DESTINATION "${licenses}" COMPONENT ToneFerryDesktop)
-    install(FILES "${PROJECT_SOURCE_DIR}/third_party/ormpp/LICENSE"
-        DESTINATION "${licenses}/ormpp" COMPONENT ToneFerryDesktop)
+    foreach(header IN ITEMS ormpp frozen)
+        install(FILES "${TONEFERRY_VCPKG_PREFIX}/share/${header}/copyright" RENAME LICENSE
+            DESTINATION "${licenses}/${header}" COMPONENT ToneFerryDesktop)
+    endforeach()
 
     # The local codec build installs its notices alongside the exact static libraries it compiled.
     set(codec_notices "${TONEFERRY_FFMPEG_libavformat_PREFIX}/share/licenses/ffmpeg")
@@ -34,8 +37,7 @@ block()
     set(TONEFERRY_FLUENT_LICENSE_DIR "" CACHE PATH "Fluent-Qt SDK notices")
 
     if(NOT TONEFERRY_IGUANA_LICENSE)
-        get_directory_property(iguana DIRECTORY "${PROJECT_SOURCE_DIR}/src/core/plugin" DEFINITION toneferry_iguana_include)
-        set(TONEFERRY_IGUANA_LICENSE "${iguana}/LICENSE")
+        set(TONEFERRY_IGUANA_LICENSE "${TONEFERRY_VCPKG_PREFIX}/share/iguana/copyright")
     endif()
     if(NOT TONEFERRY_FLUENT_LICENSE_DIR)
         get_filename_component(sdk_prefix "${FluentQt_DIR}/../../.." ABSOLUTE)

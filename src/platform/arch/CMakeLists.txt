@@ -8,7 +8,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(toneferry_arch_local_file_host PUBLIC FILE_SET CXX_MODULES FILES local_file_host.cppm)
     target_link_libraries(toneferry_arch_local_file_host
         PUBLIC toneferry::core_plugin toneferry::core_data
-        PRIVATE Threads::Threads PkgConfig::TONEFERRY_SODIUM)
+        PRIVATE Threads::Threads ToneFerry::Sodium)
     toneferry_enable_warnings(toneferry_arch_local_file_host)
 endif()
 

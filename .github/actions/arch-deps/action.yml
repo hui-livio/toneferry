@@ -49,6 +49,10 @@ runs:
         echo "TONEFERRY_TOOLCHAIN_CACHE=$cache" >> "$GITHUB_ENV"
         echo "**LLVM package cache** · $cache" >> "$GITHUB_STEP_SUMMARY"
         ./scripts/ci_arch.sh "$PROFILE"
+    - name: Install pinned header dependencies
+      shell: bash
+      run: |
+        bash scripts/ci_vcpkg.sh "$RUNNER_TEMP/vcpkg"
     - name: Save toolchain downloads
       if: >-
         inputs.populate == 'true' && github.event_name != 'pull_request' &&

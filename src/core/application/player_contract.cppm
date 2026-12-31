@@ -570,7 +570,11 @@ public:
     [[nodiscard]] std::optional<SavedPlaybackPosition> saved_position() const noexcept;
     /** Query on the player owner before dispatching to audio. A displayed restore position is not a request. */
     [[nodiscard]] std::optional<RestoreSeekTarget> restore_seek_target(const PlaybackEventContext& context) const;
-    [[nodiscard]] PlaybackEventContext event_context() const noexcept;
+    /**
+     * en: Call on the player owner. Without a session, UUID initialization failures propagate.
+     * zh_CN: 在播放器所属线程调用。没有会话时，生成 UUID 的初始化异常向外传播。
+     */
+    [[nodiscard]] PlaybackEventContext event_context() const;
     [[nodiscard]] PlayerResult handle(const PlayerCommand& command);
     [[nodiscard]] PlayerResult handle(const PlayerEvent& event);
 
@@ -651,7 +655,16 @@ private:
     void bind_source(PlaybackSource source) noexcept;
     void discard_short_duration_hint(std::uint32_t positionMs) noexcept;
     [[nodiscard]] std::uint32_t observed_position(std::uint32_t positionMs) noexcept;
-    void begin_attempt();
+
+    struct AttemptIds
+    {
+        domain::OperationId       operation_;
+        domain::PlaybackSessionId session_;
+    };
+
+    [[nodiscard]] static std::optional<AttemptIds>
+    prepare_attempt(std::optional<domain::PlaybackSessionId> session = std::nullopt) noexcept;
+    void begin_attempt(AttemptIds ids);
     void discard_pending_navigation() noexcept;
     void request_output_pause() noexcept;
     void release_pipeline() noexcept;

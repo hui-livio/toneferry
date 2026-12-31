@@ -17,10 +17,13 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_E
 endif()
 
 if(TONEFERRY_BUILD_SAMPLE_PREVIEW)
-    toneferry_require_modules(TONEFERRY_FFMPEG ffmpeg
-        "libavformat>=59.16.100" "libavcodec>=59.24.100" "libavutil>=57.24.100")
+    if(NOT WIN32)
+        toneferry_require_modules(TONEFERRY_FFMPEG ffmpeg
+            "libavformat>=59.16.100" "libavcodec>=59.24.100" "libavutil>=57.24.100")
+        add_library(toneferry_ffmpeg ALIAS PkgConfig::TONEFERRY_FFMPEG)
+    endif()
     add_library(toneferry_sample_decoder STATIC src/sample_decoder.cpp)
     target_sources(toneferry_sample_decoder PUBLIC FILE_SET CXX_MODULES FILES sample_decoder.cppm)
-    target_link_libraries(toneferry_sample_decoder PUBLIC toneferry::core_audio PRIVATE PkgConfig::TONEFERRY_FFMPEG)
+    target_link_libraries(toneferry_sample_decoder PUBLIC toneferry::core_audio PRIVATE toneferry_ffmpeg)
     toneferry_enable_warnings(toneferry_sample_decoder)
 endif()

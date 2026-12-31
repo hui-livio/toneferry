@@ -10,9 +10,12 @@ from pathlib import Path
 import subprocess
 import sys
 
+from check_release_assets import vcpkg_prefix
+from arch_rebuild_evidence import commit_inputs, verify_headers
 from check_arch_package import release_commit, release_packager, release_properties
 
 ROOT = Path(__file__).resolve().parents[1]
+PROGRAMS = ("toneferry_desktop", "toneferry_quickjs_startup_worker", "toneferry-db")
 
 
 def command(*args):
@@ -69,8 +72,7 @@ def runtime_packages(report, declared):
         if paths:
             for owner in command("pacman", "-Qqo", *paths).splitlines():
                 roles[owner].add(role)
-    required = {f"{program} {role}" for program in ("toneferry_desktop", "toneferry_quickjs_startup_worker",
-                                                  "toneferry-db") for role in ("direct", "transitive")}
+    required = {f"{program} {role}" for program in PROGRAMS for role in ("direct", "transitive")}
     if observed != required | {"toneferry_desktop playback"}:
         raise ValueError("Incomplete runtime report")
     missing = {name for name, uses in roles.items() if "direct" in uses and name not in declared}
@@ -98,10 +100,13 @@ def host_component(name, roles, installed, database):
     return entry
 
 
+def compiler_arguments(entry):
+    return entry["arguments"] if "arguments" in entry else shlex.split(entry["command"])
+
+
 def include_directories(entry):
     """Read complete compiler arguments, not substrings of another path or a macro value."""
-    args = entry["arguments"] if "arguments" in entry else shlex.split(entry["command"])
-    tokens = iter(args)
+    tokens = iter(compiler_arguments(entry))
     for token in tokens:
         for flag in ("-isystem", "-I"):
             if token.startswith(flag):
@@ -112,10 +117,139 @@ def include_directories(entry):
                 break
 
 
-def check_gitlink(commit, relative, version):
-    entry = command("git", "-C", ROOT, "ls-tree", commit + "^{commit}", "--", relative)
-    if entry != f"160000 commit {version}\t{relative}":
-        raise ValueError(f"Header checkout differs from packaging commit: {relative}")
+def check_header_pin(commit, name, version):
+    if commit_inputs(commit)[1].get(name) != version:
+        raise ValueError(f"Header checkout differs from packaging commit: {name}")
+
+
+def checked_links(build, programs):
+    """Check the link edges of the installed programs without running order-only deployment steps."""
+    build = build.resolve()
+    targets = {name: (build / name).resolve(strict=True).relative_to(build) for name in programs}
+    # A stale archive also schedules its consumers for relinking. Provider staging always runs,
+    # so a nonempty plan alone does not mean the installed binaries are stale.
+    plan = command("ninja", "-C", build, "-n", "-v", *targets.values())
+    links = {}
+    for name, target in targets.items():
+        link = command("ninja", "-C", build, "-t", "commands", "-s", target)
+        if not link or link in plan:
+            raise ValueError(f"Missing or stale link for {name}; rebuild before generating the SBOM")
+        links[name] = link
+    return links
+
+
+def compiled_headers(build, consumers):
+    """Keep each Ninja dependency record with the translation unit that produced it."""
+    build = build.resolve()
+    outputs = [(Path(row["directory"]) / row["output"]).resolve().relative_to(build) for row in consumers]
+    # VALID only ties a depfile to its object. Ask Ninja whether any of these objects needs rebuilding.
+    plan = command("ninja", "-C", build, "-n", *outputs)
+    if not plan.endswith("ninja: no work to do."):
+        raise ValueError(f"Stale build inputs; rebuild before generating the SBOM:\n{plan}")
+    report = command("ninja", "-C", build, "-t", "deps", *outputs)
+    records = report.split("\n\n")
+    if len(records) != len(outputs):
+        raise ValueError("Incomplete Ninja dependency records")
+    for row, output, record in zip(consumers, outputs, records):
+        status, *paths = record.splitlines()
+        if not status.startswith(f"{output.as_posix()}: ") or not status.endswith(" (VALID)") or not paths:
+            raise ValueError(f"Missing or stale Ninja dependencies for {output}")
+        yield row, {build / path.strip() for path in paths}
+
+
+def include_trace(row):
+    """Pair preprocessed include spellings with file-entry markers, including skipped directives."""
+    args = iter(compiler_arguments(row))
+    command_line = [next(args), "-E", "-dI", "-o", "-"]
+    # Replay the translation unit's flags without rewriting its object or dependency files.
+    for arg in args:
+        if arg in ("-o", "-MF", "-MT", "-MQ", "-MJ"):
+            next(args, None)
+        elif arg != "-c" and not arg.startswith(("-M", "-o")):
+            command_line.append(arg)
+    directory = Path(row["directory"])
+    output = subprocess.check_output(command_line, cwd=directory, text=True, errors="replace")
+    spelling = None
+    for line in output.splitlines():
+        if not line.startswith("#"):
+            continue
+        if directive := re.match(r'^#(?:include|include_next|import) [<"](.+)[>"]', line):
+            if spelling is not None:
+                yield spelling, None
+            spelling = Path(directive[1])
+        elif spelling is not None and (marker := re.match(r'^# \d+ ("(?:\\.|[^"\\])*") 1(?: |$)', line)):
+            yield spelling, directory / json.loads(marker[1])
+            spelling = None
+    if spelling is not None:
+        yield spelling, None
+
+
+def header_packages(row, paths, include, repos):
+    roots = set(include_directories(row))
+    if include not in roots:
+        raise ValueError(f"Expected vcpkg headers for {row['file']}")
+    ambiguous = {}
+    for path in paths:
+        if path.is_relative_to(include):
+            name = path.relative_to(include).parts[0]
+            if name in repos:
+                yield name
+                continue
+        # Attribute an SDK header to the closest root in this translation unit. Also
+        # check full pinned include names to catch shadows from implicit search paths.
+        closest = next((parent for parent in path.parents if parent in roots), None)
+        for parent in path.parents:
+            if parent.name not in repos:
+                continue
+            qualified = path.relative_to(parent.parent)
+            if parent.parent != closest and not (include / qualified).is_file():
+                continue
+            if closest is None or not closest.is_relative_to(parent):
+                raise ValueError(f"Unexpected {parent.name} header: {path}")
+            ambiguous[path] = qualified
+
+    if not ambiguous:
+        return
+    # Ninja records the same files for <charconv.h> and <iguana/detail/charconv.h>.
+    # Accept only a confirmed local spelling. Pragma-once can suppress a second file entry.
+    confirmed = set()
+    for spelling, path in include_trace(row):
+        if path in ambiguous:
+            qualified = ambiguous[path]
+            if spelling == qualified or spelling.is_absolute() or not any(root / spelling == path for root in roots):
+                raise ValueError(f"Unexpected {qualified.parts[0]} header: {path}")
+            confirmed.add(path)
+        elif path is None and spelling in ambiguous.values():
+            raise ValueError(f"Unexpected {spelling.parts[0]} header: {spelling}")
+    if missing := ambiguous.keys() - confirmed:
+        raise ValueError(f"Unconfirmed SDK header: {min(missing)}")
+
+
+def header_components(build, commit):
+    commands = json.loads((build / "compile_commands.json").read_text())
+    prefix = vcpkg_prefix(build)
+    include = prefix / "include"
+    repos = {"iguana": "qicosmos/iguana", "frozen": "serge-sans-paille/frozen", "ormpp": "qicosmos/ormpp"}
+    for owner, required in (("plugin", {"iguana", "frozen"}), ("data", {"ormpp"})):
+        sources = ROOT / "src/core" / owner
+        consumers = [row for row in commands
+                     if (Path(row["directory"]) / row["file"]).resolve().is_relative_to(sources)]
+        if not consumers:
+            raise ValueError(f"Expected vcpkg headers for {owner}")
+        seen = set()
+        for row, paths in compiled_headers(build, consumers):
+            seen.update(header_packages(row, paths, include, repos))
+        if missing := required - seen:
+            raise ValueError(f"Missing compiled headers for {owner}: {sorted(missing)}")
+    for name, repo in repos.items():
+        metadata = json.loads((prefix / "share" / name / "vcpkg.spdx.json").read_text())
+        verify_headers(prefix, name, metadata)
+        origin = f"git+https://github.com/{repo}@"
+        version, = (item["downloadLocation"].removeprefix(origin) for item in metadata["packages"]
+                    if item["downloadLocation"].startswith(origin))
+        if commit:
+            check_header_pin(commit, name, version)
+        yield component(name, version, ["Apache-2.0"])
 
 
 def generate(build, package, stage, report):
@@ -135,8 +269,7 @@ def generate(build, package, stage, report):
     elif commit:
         raise ValueError("Invalid release metadata: unexpected release commit on internal channel")
     roles = runtime_packages(report, set(info["depend"]))
-    target = (build / "toneferry_desktop").resolve(strict=True).relative_to(build.resolve())
-    link = shlex.split(command("ninja", "-C", build, "-t", "commands", "-s", target))
+    link = shlex.split(checked_links(build, PROGRAMS)["toneferry_desktop"])
     if "/usr/lib/libFluentQt.a" not in link:
         raise ValueError("Expected the static FluentQt SDK")
     roles[command("pacman", "-Qqo", "/usr/lib/libFluentQt.a")].add("static")
@@ -151,20 +284,7 @@ def generate(build, package, stage, report):
             raise ValueError(f"Missing bundled font version: {name}")
         entries.append(component(name, match[1], [license_name], "file"))
 
-    commands = json.loads((build / "compile_commands.json").read_text())
-    for name, owner in (("iguana", "plugin"), ("ormpp", "data")):
-        relative = Path("third_party") / name
-        folder = ROOT / relative
-        sources = ROOT / "src/core" / owner
-        consumers = [row for row in commands
-                     if (Path(row["directory"]) / row["file"]).resolve().is_relative_to(sources)]
-        if (not consumers or any(folder not in include_directories(row) for row in consumers)
-                or command("git", "-C", folder, "status", "--porcelain")):
-            raise ValueError(f"Expected clean bundled headers for {name}")
-        version = command("git", "-C", folder, "rev-parse", "HEAD")
-        if commit:
-            check_gitlink(commit, relative, version)
-        entries.append(component(name, version, ["Apache-2.0"]))
+    entries.extend(header_components(build, commit))
 
     codec = (notices / "ffmpeg/local-build.txt").read_text().splitlines()
     ffmpeg = component("FFmpeg", codec[0].split()[1], ["LGPL-2.1-or-later"])
@@ -175,10 +295,11 @@ def generate(build, package, stage, report):
     entries.append(component("toneferry.local-file", os.readlink(provider), ["Apache-2.0"],
                              digest=sha256(provider / "local-provider.zip")))
     fonts = ["Inter", "Fluent UI System Icons"]
-    refs = [item["bom-ref"] for item in entries if item["name"] not in fonts]
+    refs = [item["bom-ref"] for item in entries if item["name"] not in [*fonts, "frozen"]]
     return {"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
             "metadata": {"component": app}, "components": entries,
             "dependencies": [{"ref": app["bom-ref"], "dependsOn": refs},
+                             {"ref": "iguana", "dependsOn": ["frozen"]},
                              {"ref": "fluent-qt", "dependsOn": fonts}]}
 
 

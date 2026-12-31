@@ -18,15 +18,15 @@ inline constexpr std::size_t kTextSize = 36;
 using Text                             = std::array<char, kTextSize + 1>;
 
 /**
- * @brief Generates a random UUID v4.
- * zh_CN: 生成随机 UUID v4。
+ * en: Generate a random UUID v4. Initialization failures propagate to the caller.
+ * zh_CN: 生成随机 UUID v4，初始化异常向调用方传播。
  */
-[[nodiscard]] Uuid::Bytes generate_v4() noexcept;
+[[nodiscard]] Uuid::Bytes generate_v4();
 /**
- * @brief Generates a UUID v7 with Unix milliseconds in the first 48 bits.
- * zh_CN: 生成首 48 位为 Unix 毫秒时间戳的 UUID v7。
+ * en: Generate v7 with Unix milliseconds in the first 48 bits. Initialization failures propagate.
+ * zh_CN: 生成首 48 位为 Unix 毫秒时间戳的 UUID v7，初始化异常向调用方传播。
  */
-[[nodiscard]] Uuid::Bytes generate_v7() noexcept;
+[[nodiscard]] Uuid::Bytes generate_v7();
 
 /**
  * @brief Parses a canonical UUID string.

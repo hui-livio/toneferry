@@ -17,13 +17,14 @@ def reject_rebuild_changes(command, rebuild, output):
     """A modified rebuild must fail initial validation, before any handoff exists."""
     original = rebuild.read_bytes()
     data = json.loads(original)
+    field = "submodules" if "submodules" in data else "vcpkg_headers"
     installed = data["installed"]
     inputs = data["link_inputs"]
     desktop = "usr/bin/toneferry_desktop"
     changes = (
         ("commit", "0" * 40),
         ("source_date_epoch", data["source_date_epoch"] + 1),
-        ("submodules", {**data["submodules"], "iguana": "0" * 40}),
+        (field, {**data[field], "iguana": "0" * 40}),
         ("package_sha256", "0" * 64),
         ("sha256sums_sha256", "0" * 64),
         ("installed", {**installed, desktop: {**installed[desktop], "sha256": "0" * 64}}),

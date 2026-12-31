@@ -391,7 +391,12 @@ PlayerResult PlayerService::accept_release(const ReleasedOutput& release, bool i
     release_pipeline();
     if (snapshot_.intent_ == PlaybackIntent::Play)
     {
-        begin_attempt();
+        /* en: The output is already released. A failed restart must settle as Failed.
+         * zh_CN: 输出已经释放，无法重新开始时必须进入失败态。 */
+        const auto ids = prepare_attempt();
+        if (!ids)
+            return fail_source(domain::ErrorCode::Internal, "player.id_unavailable", std::nullopt);
+        begin_attempt(*ids);
     }
     else
     {
@@ -489,12 +494,12 @@ void PlayerService::refresh_capabilities() noexcept
     snapshot_.canSeek_       = seek_available();
 }
 
-PlaybackEventContext PlayerService::event_context() const noexcept
+PlaybackEventContext PlayerService::event_context() const
 {
     return PlaybackEventContext{
-        .operation_    = snapshot_.operation_,
-        .session_      = snapshot_.session_.value_or(domain::PlaybackSessionId{domain::Uuid::random_v4()}),
-        .generation_   = snapshot_.generation_,
+        .operation_  = snapshot_.operation_,
+        .session_    = snapshot_.session_ ? *snapshot_.session_ : domain::PlaybackSessionId{domain::Uuid::random_v4()},
+        .generation_ = snapshot_.generation_,
         .cancellation_ = operationCancellation_.observe(),
         .deadline_     = operationDeadline_,
     };

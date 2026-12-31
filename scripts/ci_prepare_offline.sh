@@ -22,6 +22,10 @@ docker run --rm --mount "type=bind,source=$PWD,target=/checkout,readonly" \
         pacman -Syu --needed --noconfirm git python pipewire wireplumber nasm
         cp -R /checkout/. /work/
         ./scripts/ci_arch.sh full-desktop
+        export PATH="/opt/cmake-tools/bin:$PATH"
+        bash scripts/ci_vcpkg.sh /tmp/vcpkg
+        mkdir -p /opt/vcpkg_installed
+        cp -a vcpkg_installed/x64-linux /opt/vcpkg_installed/
         curl --fail --location --retry 3 https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz -o /tmp/ffmpeg.tar.xz
         ./scripts/build_local_ffmpeg.sh /tmp/ffmpeg.tar.xz /opt/local-ffmpeg
         dbus-uuidgen >/etc/machine-id

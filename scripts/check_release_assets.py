@@ -37,6 +37,17 @@ NOTICES = (
 )
 
 
+PROJECT_NOTICES = {"LICENSE": "LICENSE", "release_assets.json": MANIFEST, "NOTICE": "assets/NOTICE"}
+HEADER_NOTICES = ("iguana", "ormpp", "frozen")
+CODEC_NOTICES = ("COPYING.LGPLv2.1", "LICENSE.md", "local-build.txt")
+RELINK_NOTICES = (
+    *PROJECT_NOTICES,
+    *(f"{name}/LICENSE" for name in HEADER_NOTICES),
+    *(f"ffmpeg/{name}" for name in CODEC_NOTICES),
+    *(f"FluentQt/{name}" for name in NOTICES),
+)
+
+
 def check_sources(root):
     """Only the reviewed first-party inventory inherits the project's license."""
     expected = {"LICENSE", SAMPLE, "tools/make_sample.py", "plugins/local_file/index.js",
@@ -138,7 +149,7 @@ def check_local_codec(build, stage):
     """Check the archives resolved by CMake, including stale or mixed pkg-config prefixes."""
     prefix = Path(cache_entry(build, "TONEFERRY_FFMPEG_libavformat_PREFIX", "INTERNAL"))
     installed = stage / "usr/share/licenses/toneferry/ffmpeg"
-    for name in ("COPYING.LGPLv2.1", "LICENSE.md", "local-build.txt"):
+    for name in CODEC_NOTICES:
         target = installed / name
         original = prefix / "share/licenses/ffmpeg" / name
         if (target.is_symlink() or not target.resolve().is_relative_to(stage.resolve())
@@ -176,16 +187,19 @@ def check_provider_pin(build, stage, pin):
           f"signer=sha256:{hashlib.sha256(bytes.fromhex(pin)).hexdigest()}")
 
 
-def check_stage(root, stage, fluent, iguana):
+def vcpkg_prefix(build):
+    if build is None:
+        return ROOT / "vcpkg_installed/x64-linux"
+    return Path(cache_entry(build, "TONEFERRY_RELEASE_VCPKG_PREFIX", "INTERNAL")).resolve()
+
+
+def check_stage(root, stage, fluent, prefix, iguana=None):
     share = stage / "usr/share"
     licenses = share / "licenses/toneferry"
-    files = {
-        licenses / "LICENSE": root / "LICENSE",
-        licenses / "release_assets.json": root / MANIFEST,
-        licenses / "NOTICE": root / "assets/NOTICE",
-        licenses / "ormpp/LICENSE": root / "third_party/ormpp/LICENSE",
-        licenses / "iguana/LICENSE": iguana,
-    }
+    files = {licenses / name: root / source for name, source in PROJECT_NOTICES.items()}
+    files.update({licenses / name / "LICENSE": prefix / "share" / name / "copyright" for name in HEADER_NOTICES})
+    if iguana is not None:
+        files[licenses / "iguana/LICENSE"] = iguana
     files.update({licenses / "FluentQt" / name: fluent / name for name in NOTICES})
     files.update({share / "icons/hicolor" / name: root / source for name, source in ICONS.items()})
     # There are no approved external cover, lyric or audio files in this inventory.
@@ -246,13 +260,16 @@ def main():
     parser.add_argument("--config", help="configuration used for a multi-configuration build")
     parser.add_argument("--stage", type=Path, help="staged Arch DESTDIR with prefix /usr")
     parser.add_argument("--fluent-licenses", type=Path, default=Path("/usr/share/licenses/FluentQt"))
-    parser.add_argument("--iguana-license", type=Path, default=ROOT / "third_party/iguana/LICENSE")
+    parser.add_argument("--iguana-license", type=Path)
+    parser.add_argument("--vcpkg-prefix", type=Path)
     parser.add_argument("--local-codec", action="store_true", help="require offline FFmpeg archives and notices")
     parser.add_argument("--inventory", type=Path, help="write verified /usr inventory outside the stage")
     keys = parser.add_mutually_exclusive_group()
     keys.add_argument("--provider-pin", help="independently approved signer public key, never the test pin")
     keys.add_argument("--test-provider", action="store_true", help="require the test signer for isolated CI")
     args = parser.parse_args()
+    if args.build and args.vcpkg_prefix:
+        parser.error("--build determines the vcpkg prefix; use --vcpkg-prefix only for standalone stage checks")
     if args.inventory and not (args.local_codec and (args.test_provider or args.provider_pin)):
         parser.error("--inventory requires --local-codec and a provider signer")
     if (args.local_codec or args.test_provider or args.provider_pin is not None) and not (args.stage and args.build):
@@ -262,7 +279,8 @@ def main():
         if args.build:
             check_qrc(ROOT, args.build)
         if args.stage:
-            check_stage(ROOT, args.stage, args.fluent_licenses, args.iguana_license)
+            check_stage(ROOT, args.stage, args.fluent_licenses,
+                        args.vcpkg_prefix or vcpkg_prefix(args.build), args.iguana_license)
             if args.build:
                 check_provider_stage(args.build, args.stage, args.config)
                 if args.local_codec:

@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, dev-win]
   pull_request:
   schedule:
     - cron: '41 17 * * 0'
@@ -28,8 +28,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
-          # docs/03 links to the license inside the pinned ormpp checkout.
-          submodules: true
           persist-credentials: false
       - name: Check CI routing and local Markdown links
         run: |
@@ -68,6 +66,38 @@ jobs:
           ./scripts/format.sh --check
           python3 tests/architecture/test_format_hook.py
 
+  windows:
+    name: Windows x64 (clang-cl)
+    needs: checks
+    if: needs.checks.outputs.docs_only != 'true'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Prepare Qt and CMake
+        shell: cmd
+        # Qt 6.11+ splits Windows repositories by architecture. aqtinstall 3.3.0 predates this layout.
+        run: |
+          python -m pip install cmake==4.5.1 git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4 || exit /b 1
+          python -m aqt install-qt windows desktop 6.12.1 win64_msvc2022_64 -O C:\Qt -m qtmultimedia --timeout 60 || exit /b 1
+      - name: Build and test Windows targets
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          set "VCPKG_ROOT=%VCINSTALLDIR%vcpkg"
+          set "LLVM=%VCINSTALLDIR%Tools\Llvm\x64\bin"
+          if not exist "%LLVM%\clang-cl.exe" set "LLVM=%ProgramFiles%\LLVM\bin"
+          set "PATH=%LLVM%;C:\Qt\6.12.1\msvc2022_64\bin;%PATH%"
+          clang-cl --version || exit /b 1
+          clang-scan-deps --version || exit /b 1
+          cmake --preset win26 "-DCMAKE_C_COMPILER=%LLVM%\clang-cl.exe" "-DCMAKE_CXX_COMPILER=%LLVM%\clang-cl.exe" "-DCMAKE_CXX_COMPILER_CLANG_SCAN_DEPS=%LLVM%\clang-scan-deps.exe" || exit /b 1
+          cmake --build --preset win26 --parallel 4 || exit /b 1
+          ctest --preset win26 --no-tests=error --output-on-failure || exit /b 1
+
   build-and-test:
     needs: checks
     if: needs.checks.outputs.docs_only != 'true'
@@ -84,7 +114,6 @@ jobs:
       matrix: ${{ fromJSON(needs.checks.outputs.matrix) }}
 
     steps:
-      # Checkout needs Git in the container to fetch the Iguana submodule.
       - &bootstrap
         name: Upgrade Arch and install checkout prerequisites
         run: |
@@ -97,7 +126,6 @@ jobs:
         name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          submodules: true
           persist-credentials: false
 
       - name: Install build dependencies and pinned CMake
@@ -266,7 +294,7 @@ jobs:
   result:
     name: CI result
     if: always()
-    needs: [checks, build-and-test, consumers]
+    needs: [checks, windows, build-and-test, consumers]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -274,6 +302,7 @@ jobs:
         env:
           CHECKS: ${{ needs.checks.result }}
           DOCS_ONLY: ${{ needs.checks.outputs.docs_only }}
+          WINDOWS: ${{ needs.windows.result }}
           BUILDS: ${{ needs.build-and-test.result }}
           CONSUMERS: ${{ needs.consumers.result }}
         run: |
@@ -285,4 +314,4 @@ jobs:
             false) expected=success ;;
             *) exit 1 ;;
           esac
-          [[ "$BUILDS" == "$expected" && "$CONSUMERS" == "$expected" ]]
+          [[ "$WINDOWS" == "$expected" && "$BUILDS" == "$expected" && "$CONSUMERS" == "$expected" ]]

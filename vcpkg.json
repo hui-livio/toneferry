@@ -1,0 +1,57 @@
+{
+  "builtin-baseline": "5b8ceba742fd2e081353562aa736febf128e939e",
+  "dependencies": [
+    "boost-uuid",
+    {
+      "name": "catch2",
+      "platform": "windows"
+    },
+    {
+      "name": "libsodium",
+      "platform": "windows"
+    },
+    {
+      "name": "libzip",
+      "platform": "windows"
+    },
+    {
+      "name": "sqlite3",
+      "platform": "windows"
+    },
+    "iguana",
+    "ormpp",
+    {
+      "name": "quickjs-ng",
+      "platform": "windows"
+    },
+    {
+      "name": "ffmpeg",
+      "default-features": false,
+      "features": [
+        "avcodec",
+        "avformat",
+        "swresample"
+      ],
+      "platform": "windows"
+    },
+    {
+      "name": "libhv",
+      "platform": "windows"
+    }
+  ],
+  "vcpkg-configuration": {
+    "overlay-ports": [
+      "cmake/ports"
+    ]
+  },
+  "overrides": [
+    {
+      "name": "iguana",
+      "version": "1.2.0"
+    },
+    {
+      "name": "frozen",
+      "version": "1.2.0"
+    }
+  ]
+}

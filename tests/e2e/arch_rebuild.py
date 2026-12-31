@@ -20,18 +20,31 @@ def export_tree(repo, commit, target):
     # Export the committed tree, including neither untracked inputs nor working-tree edits.
     archive = target.parent / (target.name + ".tar")
     target.mkdir(exist_ok=True)
-    subprocess.run(["git", "-C", repo, "archive", "--format=tar", "-o", archive, commit], check=True)
+    # Cached submodule Git directories may point at a worktree removed during migration.
+    location = ["-C", repo] if (repo / ".git").exists() else ["--git-dir", repo, "--work-tree", target]
+    subprocess.run(["git", *location, "archive", "--format=tar", "-o", archive, commit], check=True)
     subprocess.run(["tar", "-xf", archive, "-C", target], check=True)
     archive.unlink()
 
 
 def checkout(commit, source):
-    epoch, pins = commit_inputs(commit)
+    epoch, pins, field = commit_inputs(commit)
     export_tree(ROOT, commit, source)
-    for name, pin in pins.items():
-        relative = Path("third_party") / name
-        export_tree(ROOT / relative, pin, source / relative)
-    return epoch, pins
+    if field == "submodules":
+        for name, pin in pins.items():
+            relative = Path("third_party") / name
+            repo = ROOT / relative
+            if not (repo / ".git").exists():
+                repo = Path(subprocess.check_output(
+                    ["git", "-C", ROOT, "rev-parse", "--path-format=absolute", "--git-path", f"modules/{relative}"],
+                    text=True).strip())
+            if not repo.is_dir():
+                raise ValueError(f"Missing offline repository for {relative} at {repo}")
+            export_tree(repo, pin, source / relative)
+        return epoch, pins, field
+    subprocess.run(["vcpkg", "install", "--triplet", "x64-linux", "--no-downloads"], cwd=source, check=True,
+                   stdout=sys.stderr)
+    return epoch, pins, field
 
 
 def rebuild(source, build, codec, epoch, jobs):
@@ -44,10 +57,10 @@ def rebuild(source, build, codec, epoch, jobs):
                "--setenv", "PATH", "/usr/bin", "--setenv", "LANG", "C.UTF-8", "--setenv", "HOME", "/tmp/home",
                "--setenv", "PKG_CONFIG_PATH", "/codec/lib/pkgconfig", "--setenv", "SOURCE_DATE_EPOCH", epoch,
                "--chdir", "/src", "--"]
+    legacy = [] if (source / "vcpkg.json").exists() else ["-DTONEFERRY_IGUANA_INCLUDE_DIR=/src/third_party/iguana"]
     for command in (
         # GNUInstallDirs otherwise selects lib64 without the host's /etc/arch-release.
-        ["cmake", "--preset", "official-release", "-B", "/out", "-DCMAKE_INSTALL_LIBDIR=lib",
-         "-DTONEFERRY_IGUANA_INCLUDE_DIR=/src/third_party/iguana",
+        ["cmake", "--preset", "official-release", "-B", "/out", "-DCMAKE_INSTALL_LIBDIR=lib", *legacy,
          "-DTONEFERRY_LOCAL_PROVIDER_ARCHIVE=/src/plugins/local_file/local-provider.toneplugin"],
         ["cmake", "--build", "/out", "--parallel", str(jobs), "--target", "toneferry_desktop",
          "toneferry_quickjs_startup_worker", "toneferry_database_maintenance"],
@@ -66,7 +79,7 @@ def exercise(args, work):
     if verify("toneferry", package, None) != args.commit:
         raise ValueError("Packaging commit mismatch")
     source, build, original = work / "source", work / "build", work / "original"
-    epoch, pins = checkout(args.commit, source)
+    epoch, pins, field = checkout(args.commit, source)
     original.mkdir()
     subprocess.run(["bsdtar", "-xf", package, "-C", original], check=True)
     pin = (source / "keys/official-plugin.pub").read_text().strip()
@@ -87,7 +100,7 @@ def exercise(args, work):
         if result[key] != kit[key]:
             raise ValueError(f"Desktop mismatch: {key}")
     verify_download(bundle, args.sums_sha256)
-    return {"commit": args.commit, "source_date_epoch": int(epoch), "submodules": pins,
+    return {"commit": args.commit, "source_date_epoch": int(epoch), field: pins,
             "package_sha256": package_sha, "sha256sums_sha256": args.sums_sha256,
             "installed": actual["files"], "link_inputs": inputs}
 

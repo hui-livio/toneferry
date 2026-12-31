@@ -1,3 +1,6 @@
+module;
+#include <cstdlib>
+
 module ToneFerry.Core.Domain;
 
 import std;
@@ -12,15 +15,46 @@ constexpr Uuid::Bytes kV4Bytes{0, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0
 constexpr Uuid::Bytes kV7Bytes{0, 0, 0, 0, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 2};
 constexpr auto        kV4Text = std::to_array("00000000-0000-4000-8000-000000000001");
 constexpr auto        kV7Text = std::to_array("00000000-0000-7000-8000-000000000002");
+
+unsigned host_failure_call()
+{
+    constexpr auto kVariable = "TONEFERRY_TEST_UUID_FAILURE";
+#ifdef _MSC_VER
+    char        value[16]{};
+    std::size_t length{};
+    if (getenv_s(&length, value, sizeof(value), kVariable) != 0 || length == 0)
+        return 0;
+#else
+    const auto* value = std::getenv(kVariable);
+    if (!value)
+        return 0;
+#endif
+    return static_cast<unsigned>(std::strtoul(value, nullptr, 10));
+}
+
+const unsigned kHostFailureCall{host_failure_call()};
 } /* namespace */
 
-Uuid::Bytes generate_v4() noexcept
+Uuid::Bytes generate_v4()
 {
+    /* en: Fail the operation, session and successor IDs. Allow both retries, then fail restart and logging.
+     * zh_CN: 操作、会话和后继项标识分别失败，允许两次重试，随后模拟重启与日志标识失败。 */
+    static unsigned calls{};
+    ++calls;
+    if (kHostFailureCall ? calls == kHostFailureCall : (calls == 4 || calls == 6 || calls == 9 || calls > 11))
+        throw std::runtime_error{"private seed failure"};
     return kV4Bytes;
 }
 
-Uuid::Bytes generate_v7() noexcept
+Uuid::Bytes generate_v7()
 {
+    /* en: Fail the second generator once to exercise partial initialization and retry.
+     * zh_CN: 让第二种生成器首次失败，验证部分初始化后的重试。 */
+    static bool failed{};
+    if (!kHostFailureCall && !std::exchange(failed, true))
+    {
+        throw std::runtime_error{"test UUID seed unavailable"};
+    }
     return kV7Bytes;
 }
 

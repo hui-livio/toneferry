@@ -254,13 +254,13 @@ app::Status LocalPlaybackSession::Impl::remove_queued(domain::QueueItemId id)
     if (!find_queue_item(id))
         return failure(domain::ErrorCode::InvalidArgument, "queue.itemNotFound");
     const auto target{player_.current_after_remove(id, queue_->current_)};
-    return edit_selection(target, id, [this, id](const data::LocalQueueSnapshot&) {
+    return edit_selection(target, id, [this, id](const data::LocalQueueSnapshot& committed) {
         if (closing_)
             return;
         const bool wasCurrent{player_.snapshot().currentItem_ == id};
         auto       erased{player_.handle(app::RemoveQueueItemCommand{id})};
         if (!erased)
-            queueError_ = std::move(erased.error().error_);
+            recover_selection(committed, std::move(erased.error().error_));
         else if (wasCurrent)
             handoff_queued();
     });
@@ -390,7 +390,7 @@ void LocalPlaybackSession::Impl::play_inserted(const data::LocalQueueSnapshot& c
         return;
     auto loaded{player_.handle(app::LoadCommand{playback_item(*row), allow})};
     if (!loaded)
-        queueError_ = loaded.error().error_;
+        recover_selection(committed, loaded.error().error_);
     else
         handoff_queued(&*row);
 }
@@ -490,7 +490,8 @@ app::Status LocalPlaybackSession::Impl::select_queued(domain::QueueItemId id, bo
         return failure(domain::ErrorCode::InvalidArgument, "queue.itemNotFound");
     const auto generation{player_.snapshot().generation_};
     return edit_selection(
-        id, std::nullopt, [this, id, play, generation, sourceEpoch = sourceEpoch_](const data::LocalQueueSnapshot&) {
+        id, std::nullopt,
+        [this, id, play, generation, sourceEpoch = sourceEpoch_](const data::LocalQueueSnapshot& committed) {
             if (closing_)
                 return;
             const auto now{player_.snapshot()};
@@ -500,7 +501,7 @@ app::Status LocalPlaybackSession::Impl::select_queued(domain::QueueItemId id, bo
                                  !stopError_};
             auto       selected{player_.select_queued_item(id, play && !stopped && allowPlay)};
             if (!selected)
-                queueError_ = std::move(selected.error().error_);
+                recover_selection(committed, std::move(selected.error().error_));
             else
                 handoff_queued();
         });
@@ -514,6 +515,20 @@ app::Status LocalPlaybackSession::Impl::apply_queued_selection(const data::Local
     handoff_queued();
     launch_pending_queued();
     return {};
+}
+
+void LocalPlaybackSession::Impl::recover_selection(const data::LocalQueueSnapshot& committed,
+                                                   domain::ServiceError            error)
+{
+    /* en: The database has already committed. Drop the old attempt and load the committed row stopped,
+     * without generating IDs. The caller installs the full queue after this callback.
+     * zh_CN: 数据库已经提交。取消旧尝试，不生成标识，以停止态载入已提交的选中项。
+     * 调用方在回调结束后安装完整队列。 */
+    const auto row = std::ranges::find(committed.items_, committed.current_, &data::LocalQueueItem::id_);
+    if (row == committed.items_.end() || !player_.handle(app::LoadCommand{playback_item(*row), false}))
+        player_.clear_queue();
+    handoff_queued();
+    queueError_ = std::move(error);
 }
 
 void LocalPlaybackSession::Impl::handoff_queued(const data::LocalQueueItem* committedItem)

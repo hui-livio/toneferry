@@ -11,29 +11,35 @@ using domain::SteadyTimePoint;
 
 int main()
 {
+    if (!tone_ferry::core::domain::Uuid::initialize_generation())
+    {
+        std::cerr << "UUID generator initialization failed\n";
+        return EXIT_FAILURE;
+    }
     using domain::Uuid;
-    const auto roundTrips{[](const Uuid& uuid) { return Uuid::parse(uuid.to_string()) == uuid; }};
-    if (!roundTrips(Uuid::random_v4()) || !roundTrips(Uuid::time_v7()))
-    {
-        std::cerr << "UUID backend failed round-trip validation\n";
-        return EXIT_FAILURE;
-    }
-
-    std::optional<app::PlayerCommandReply> reply{};
-    tone_ferry::tools::SmokeSession        session;
-    auto&                                  root{session.root()};
     using enum app::HostOperation;
-    if (!app::run_logged_host_operation(std::clog, Start, [&] { return root.start(tone_ferry::tools::kProbeFormat); }))
+    std::optional<app::PlayerCommandReply>         reply{};
+    std::optional<tone_ferry::tools::SmokeSession> session;
+    if (!app::run_logged_host_operation(std::clog, Start, [&]() -> app::Status {
+            const auto roundTrips{[](const Uuid& uuid) { return Uuid::parse(uuid.to_string()) == uuid; }};
+            if (!roundTrips(Uuid::random_v4()) || !roundTrips(Uuid::time_v7()))
+            {
+                return std::unexpected(domain::ServiceError{
+                    .code_ = domain::ErrorCode::Internal, .messageKey_ = "host.uuid_round_trip", .safeDetails_ = {}});
+            }
+            return session.emplace().root().start(tone_ferry::tools::kProbeFormat);
+        }))
     {
         return EXIT_FAILURE;
     }
-    const auto                     selection{session.selection()};
-    const domain::OperationContext context{.operationId_  = domain::OperationId{Uuid::random_v4()},
-                                           .deadline_     = SteadyTimePoint::clock::now() + std::chrono::seconds{5},
-                                           .cancellation_ = root.work_cancellation().child(),
-                                           .retryBudget_  = {}};
-    const bool selected{app::run_logged_host_operation(std::clog, Dispatch, context.operationId_, [&] -> app::Status {
-        auto admitted{session.commands().submit(
+    auto&      root = session->root();
+    const bool selected{app::run_logged_host_dispatch(std::clog, [&](domain::OperationId id) -> app::Status {
+        const auto                     selection{session->selection()};
+        const domain::OperationContext context{.operationId_  = id,
+                                               .deadline_     = SteadyTimePoint::clock::now() + std::chrono::seconds{5},
+                                               .cancellation_ = root.work_cancellation().child(),
+                                               .retryBudget_  = {}};
+        auto                           admitted{session->commands().submit(
             selection, context, [&](app::PlayerCommandReply result) noexcept { reply = std::move(result); })};
         if (!admitted)
         {
@@ -59,7 +65,7 @@ int main()
     {
         return EXIT_FAILURE;
     }
-    if (!session.has_saved_selection())
+    if (!session->has_saved_selection())
     {
         std::cerr << "Final selection was not saved\n";
         return EXIT_FAILURE;

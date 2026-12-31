@@ -10,6 +10,28 @@ namespace tone_ferry::core::application
 namespace player_detail
 {
 
+template <typename Id> std::optional<Id> try_player_id() noexcept
+{
+    try
+    {
+        return Id{domain::Uuid::random_v4()};
+    }
+    catch (...)
+    {
+        return std::nullopt;
+    }
+}
+
+PlayerResult id_failure(const PlaybackSnapshot& snapshot)
+{
+    return std::unexpected(PlayerError{
+        .error_    = domain::ServiceError{.code_        = domain::ErrorCode::Internal,
+                                          .messageKey_  = "player.id_unavailable",
+                                          .safeDetails_ = {}},
+        .snapshot_ = snapshot,
+    });
+}
+
 PlayerResult invalid_state(const PlaybackSnapshot& snapshot, const char* messageKey)
 {
     return std::unexpected(PlayerError{

@@ -82,10 +82,16 @@ struct ServiceError
     std::optional<SourceId>    source_    = std::nullopt;
     std::optional<OperationId> operation_ = std::nullopt;
     /**
-     * @brief Carries allowlisted diagnostic details.
-     * zh_CN: 生产方只填允许列表中的字段，不写入原始诊断或凭证。
+     * en: Allowlisted diagnostic details. Insertion may invalidate iterators and references.
+     * zh_CN: 只填允许列表中的字段，不写入原始诊断或凭证。插入可能使迭代器和引用失效。
      */
+#if defined(_MSC_VER)
+    /* en: MSVC map may allocate on move. Completion callbacks require nonthrowing moves.
+     * zh_CN: MSVC 的 map 移动时可能分配内存，完成回调要求移动不抛异常。 */
+    std::flat_map<std::string, std::string> safeDetails_;
+#else
     std::map<std::string, std::string> safeDetails_;
+#endif
 };
 
 /**
