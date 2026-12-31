@@ -23,6 +23,20 @@ cmake-build-win26\toneferry_desktop.exe
 
 [根清单](../vcpkg.json) 统一安装依赖。Windows 使用 x64-windows 的 MSVC ABI，项目由 clang-cl 编译，vcpkg 按端口规则构建第三方包。Qt 从本地查找，Fluent-Qt 是唯一的 Git 子模块，当前锁定上游 1.14.3。升级时在子模块检出目标提交，在主仓库提交新的 gitlink。注册表的 ormpp 0.2.1 和 QuickJS-NG 0.16.2 低于项目契约，[两个自定义端口](../cmake/ports) 分别锁定 0.2.2 和 0.18.0。注册表提供兼容版本并通过回归后可删除对应端口。安装依赖不代表已启用对应业务功能。
 
+### Windows CI
+
+[常规 CI](../.github/workflows/ci.yml) 在非纯文档 PR 上并行验证 Debug 和 Release。一项失败时另一项继续运行。`win26` 本地默认仍为 Release。要在同一工作区复验 Debug，先按上文设置开发环境，再使用独立构建目录。
+
+```bat
+cmake --preset win26 -B cmake-build-win26-debug -DCMAKE_BUILD_TYPE=Debug "-DTONEFERRY_QT_ROOT:PATH=%TONEFERRY_QT_ROOT%"
+cmake --build cmake-build-win26-debug --parallel 4
+ctest --test-dir cmake-build-win26-debug --parallel 2 --no-tests=error --output-on-failure
+```
+
+Windows 依赖任务按 MSVC 工具集、CMake 和 PowerShell 版本、根清单及自定义端口匹配 vcpkg 二进制缓存。清单或端口变化时，先恢复同一工具链的旧缓存，再由 vcpkg 按包的 ABI 补建依赖。`x64-windows` 同时提供两种配置的库。两个构建任务都通过 CMake 重新执行清单安装，缓存未命中时仍能从源码构建。
+
+Qt SDK 按版本、架构、Multimedia 模块和 aqtinstall 提交单独缓存。任务摘要列出缓存命中情况和配置、编译、测试耗时。`tests-win26-Debug` 和 `tests-win26-Release` 分别保留 7 天，包含已生成的阶段计时、CTest JUnit 报告和失败用例清单。
+
 ## Linux 与 macOS
 
 系统包管理器提供 CMake、Ninja、支持 C++23 模块与 import std 的 LLVM 和标准库、pkg-config、Qt、Catch2 v3、libsodium、libzip。Linux 另需 SQLite。按上文准备 Fluent-Qt 源码，导出 VCPKG_ROOT，必要时通过 CMAKE_PREFIX_PATH 指向系统 Qt。使用 `cmake --preset linux`、`cmake --build --preset linux`、`ctest --preset linux`；macOS 先执行 `export LLVM_ROOT="$(brew --prefix llvm)"`（或指定上游 LLVM 18.1.2 及以上的绝对安装路径），再将 linux 换为 macos。预设从同一目录选择 clang++ 和 clang-scan-deps，避免误用 AppleClang。两者均通过 vcpkg 获取 Boost.UUID、Iguana 和 ormpp。旧 Arch 专用预设沿用系统 libuuid、音频和插件库，先在仓库根执行 `vcpkg install --triplet x64-linux`。

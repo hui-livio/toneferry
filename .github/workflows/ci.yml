@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main, master, dev-win]
+    branches: [main, master]
   pull_request:
   schedule:
     - cron: '41 17 * * 0'
@@ -10,6 +10,9 @@ on:
 
 permissions:
   contents: read
+
+env:
+  WINDOWS_CMAKE_VERSION: '4.5.1'
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.run_id }}
@@ -66,37 +69,119 @@ jobs:
           ./scripts/format.sh --check
           python3 tests/architecture/test_format_hook.py
 
-  windows:
-    name: Windows x64 (clang-cl)
+  windows-deps:
+    name: Windows x64 dependencies
     needs: checks
     if: needs.checks.outputs.docs_only != 'true'
     runs-on: windows-2025
+    timeout-minutes: 60
+    outputs:
+      cache_key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &windows-vs
+        name: Locate Visual Studio
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw "Visual Studio x64 tools not found" }
+          "VSROOT=$vs" >> $env:GITHUB_ENV
+      # x64-windows builds both configurations. Reuse the binaries in both matrix jobs.
+      - name: Identify vcpkg inputs
+        id: key
+        shell: pwsh
+        run: |
+          $msvc = (Get-Content "$env:VSROOT\VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt" -Raw).Trim()
+          $prefix = "vcpkg-x64-windows-v1-$msvc-$env:WINDOWS_CMAKE_VERSION-$($PSVersionTable.PSVersion)-"
+          "prefix=$prefix" >> $env:GITHUB_OUTPUT
+          "key=${prefix}${{ hashFiles('vcpkg.json', 'cmake/ports/**') }}" >> $env:GITHUB_OUTPUT
+      - name: Cache vcpkg binary packages
+        id: vcpkg
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &archives ~/AppData/Local/vcpkg/archives
+          key: ${{ steps.key.outputs.key }}
+          restore-keys: ${{ steps.key.outputs.prefix }}
+      - name: Build missing vcpkg packages
+        if: steps.vcpkg.outputs.cache-hit != 'true'
+        shell: cmd
+        run: |
+          python -m pip install cmake==%WINDOWS_CMAKE_VERSION% || exit /b 1
+          call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          set "VCPKG_ROOT=%VCINSTALLDIR%vcpkg"
+          "%VCPKG_ROOT%\vcpkg.exe" install --triplet x64-windows || exit /b 1
+
+  windows:
+    name: Windows x64 (clang-cl, ${{ matrix.config }})
+    needs: windows-deps
+    runs-on: windows-2025
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [Debug, Release]
+    env:
+      QT_VERSION: '6.12.1'
+      # Qt 6.11+ splits Windows repositories by architecture. aqtinstall 3.3.0 predates this layout.
+      AQT_REVISION: 4c759852b1108cc801d8e24979136b895b5155d4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
-      - name: Prepare Qt and CMake
+      - *windows-vs
+      - name: Restore vcpkg binary packages
+        id: vcpkg
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *archives
+          key: ${{ needs.windows-deps.outputs.cache_key }}
+      - name: Cache Qt SDK
+        id: qt
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: C:/Qt/${{ env.QT_VERSION }}/msvc2022_64
+          key: qt-msvc2022-x64-multimedia-${{ env.QT_VERSION }}-${{ env.AQT_REVISION }}
+      - name: Install Qt on cache miss
+        if: steps.qt.outputs.cache-hit != 'true'
         shell: cmd
-        # Qt 6.11+ splits Windows repositories by architecture. aqtinstall 3.3.0 predates this layout.
         run: |
-          python -m pip install cmake==4.5.1 git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4 || exit /b 1
-          python -m aqt install-qt windows desktop 6.12.1 win64_msvc2022_64 -O C:\Qt -m qtmultimedia --timeout 60 || exit /b 1
+          python -m pip install git+https://github.com/miurahr/aqtinstall.git@%AQT_REVISION% || exit /b 1
+          python -m aqt install-qt windows desktop %QT_VERSION% win64_msvc2022_64 -O C:\Qt -m qtmultimedia --timeout 60 || exit /b 1
       - name: Build and test Windows targets
         shell: cmd
+        env:
+          TONEFERRY_TOOLCHAIN_CACHE: ${{ steps.vcpkg.outputs.cache-hit == 'true' && 'hit' || 'miss' }}
         run: |
-          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          echo Qt cache: ${{ steps.qt.outputs.cache-hit == 'true' && 'hit' || 'miss' }}, vcpkg cache: %TONEFERRY_TOOLCHAIN_CACHE% >> "%GITHUB_STEP_SUMMARY%"
+          python -m pip install cmake==%WINDOWS_CMAKE_VERSION% || exit /b 1
           call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
           set "VCPKG_ROOT=%VCINSTALLDIR%vcpkg"
           set "LLVM=%VCINSTALLDIR%Tools\Llvm\x64\bin"
           if not exist "%LLVM%\clang-cl.exe" set "LLVM=%ProgramFiles%\LLVM\bin"
-          set "PATH=%LLVM%;C:\Qt\6.12.1\msvc2022_64\bin;%PATH%"
+          set "PATH=%LLVM%;C:\Qt\%QT_VERSION%\msvc2022_64\bin;%PATH%"
           clang-cl --version || exit /b 1
           clang-scan-deps --version || exit /b 1
-          cmake --preset win26 "-DCMAKE_C_COMPILER=%LLVM%\clang-cl.exe" "-DCMAKE_CXX_COMPILER=%LLVM%\clang-cl.exe" "-DCMAKE_CXX_COMPILER_CLANG_SCAN_DEPS=%LLVM%\clang-scan-deps.exe" || exit /b 1
-          cmake --build --preset win26 --parallel 4 || exit /b 1
-          ctest --preset win26 --no-tests=error --output-on-failure || exit /b 1
+          mkdir cmake-build-win26 || exit /b 1
+          python tools/ci_timing.py cmake-build-win26 configure cmake --preset win26 ^
+            -DCMAKE_BUILD_TYPE=${{ matrix.config }} "-DTONEFERRY_QT_ROOT=C:/Qt/%QT_VERSION%/msvc2022_64" ^
+            "-DCMAKE_C_COMPILER=%LLVM%\clang-cl.exe" "-DCMAKE_CXX_COMPILER=%LLVM%\clang-cl.exe" ^
+            "-DCMAKE_CXX_COMPILER_CLANG_SCAN_DEPS=%LLVM%\clang-scan-deps.exe" || exit /b 1
+          python tools/ci_timing.py cmake-build-win26 build cmake --build --preset win26 --parallel 4 || exit /b 1
+          python tools/ci_timing.py cmake-build-win26 test ctest --preset win26 --parallel 2 --no-tests=error --output-on-failure --output-junit ctest.xml || exit /b 1
+      - name: Preserve Windows test reports
+        if: "!cancelled()"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tests-win26-${{ matrix.config }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            cmake-build-win26/ci-metrics.jsonl
+            cmake-build-win26/ctest.xml
+            cmake-build-win26/Testing/Temporary/LastTestsFailed.log
 
   build-and-test:
     needs: checks
@@ -294,7 +379,7 @@ jobs:
   result:
     name: CI result
     if: always()
-    needs: [checks, windows, build-and-test, consumers]
+    needs: [checks, windows-deps, windows, build-and-test, consumers]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -302,16 +387,18 @@ jobs:
         env:
           CHECKS: ${{ needs.checks.result }}
           DOCS_ONLY: ${{ needs.checks.outputs.docs_only }}
+          WIN_DEPS: ${{ needs.windows-deps.result }}
           WINDOWS: ${{ needs.windows.result }}
           BUILDS: ${{ needs.build-and-test.result }}
           CONSUMERS: ${{ needs.consumers.result }}
         run: |
           set -euo pipefail
-          echo "checks=$CHECKS docs_only=$DOCS_ONLY builds=$BUILDS consumers=$CONSUMERS"
+          echo "checks=$CHECKS docs_only=$DOCS_ONLY win_deps=$WIN_DEPS windows=$WINDOWS builds=$BUILDS consumers=$CONSUMERS"
           [[ "$CHECKS" == success ]]
           case "$DOCS_ONLY" in
             true) expected=skipped ;;
             false) expected=success ;;
             *) exit 1 ;;
           esac
-          [[ "$WINDOWS" == "$expected" && "$BUILDS" == "$expected" && "$CONSUMERS" == "$expected" ]]
+          [[ "$WIN_DEPS" == "$expected" && "$WINDOWS" == "$expected" ]]
+          [[ "$BUILDS" == "$expected" && "$CONSUMERS" == "$expected" ]]
