@@ -1,0 +1,27 @@
+set(dest "${CMAKE_INSTALL_PREFIX}")
+set(qt "@qt_root@")
+file(GLOB crt "@redist@/x64/Microsoft.VC*.CRT/*.dll")
+if(NOT crt)
+    message(FATAL_ERROR "Configure win26 in the VS x64 Native Tools shell with VCToolsRedistDir set")
+endif()
+file(COPY ${crt} DESTINATION "${dest}")
+
+# Qt and vcpkg supply different builds with identical FFmpeg DLL names.
+# Use the Windows media backend and keep only the decoder's vcpkg libraries.
+execute_process(COMMAND "${qt}/bin/windeployqt.exe" --release --no-compiler-runtime
+    --no-ffmpeg --exclude-plugins ffmpegmediaplugin,qpdf --translations en,zh_CN
+    --dir "${dest}" "${dest}/toneferry_desktop.exe" "${dest}/toneferry_sample_preview.exe"
+    COMMAND_ERROR_IS_FATAL ANY)
+foreach(lib IN ITEMS avcodec avformat avutil swresample)
+    file(GLOB dll "@TONEFERRY_VCPKG_PREFIX@/bin/${lib}-*.dll")
+    list(LENGTH dll count)
+    if(NOT count EQUAL 1)
+        message(FATAL_ERROR "Expected one Release DLL for ${lib}, found: ${dll}")
+    endif()
+    get_filename_component(name "${dll}" NAME)
+    file(COPY_FILE "${dll}" "${dest}/${name}" ONLY_IF_DIFFERENT)
+endforeach()
+file(WRITE "${dest}/qt.conf" "[Paths]\nPrefix=.\nPlugins=.\n")
+foreach(module IN ITEMS qtbase qtmultimedia qtsvg qtimageformats)
+    file(COPY "${qt}/sbom/${module}-@Qt6_VERSION@.spdx.json" DESTINATION "${dest}/licenses/Qt")
+endforeach()
