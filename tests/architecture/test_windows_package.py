@@ -20,6 +20,40 @@ class WindowsPackaging(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
 
+    def test_qt_inventory_follows_deployed_plugins(self):
+        crt = self.root / "x64/Microsoft.VC.Test.CRT"
+        crt.mkdir(parents=True)
+        (crt / "runtime.dll").touch()
+        sbom = self.root / "sbom"
+        sbom.mkdir()
+        for module in ("qtbase", "qtsvg"):
+            (sbom / f"{module}-6.12.1.spdx.json").touch()
+        dest = self.root / "payload"
+        plugins = dest / "imageformats"
+        plugins.mkdir(parents=True)
+        (dest / "Qt6Svg.dll").touch()
+        for plugin in ("qgif", "qico", "qjpeg", "qsvg"):
+            (plugins / f"{plugin}.dll").touch()
+
+        # Supply the CI deployment directly instead of running windeployqt on dummy DLLs.
+        script = self.root / "deploy.cmake"
+        template = (WINDOWS / "deploy.cmake.in").read_text(encoding="utf-8")
+        script.write_text("function(execute_process)\nendfunction()\n"
+                          + template.replace("@redist@", ".").replace("@qt_root@", ".")
+                          .replace("@Qt6_VERSION@", "6.12.1"), encoding="utf-8")
+        command = ["cmake", "-DCMAKE_INSTALL_PREFIX=payload", "-P", script]
+        subprocess.run(command, cwd=self.root, check=True)
+        licenses = dest / "licenses/Qt"
+        self.assertEqual(sorted(p.name for p in licenses.iterdir()), sorted(p.name for p in sbom.iterdir()))
+        (plugins / "qwebp.dll").touch()
+        missing = subprocess.run(command, cwd=self.root, capture_output=True)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn(b"qtimageformats", missing.stderr)
+        inventory = sbom / "qtimageformats-6.12.1.spdx.json"
+        inventory.touch()
+        subprocess.run(command, cwd=self.root, check=True)
+        self.assertTrue((licenses / inventory.name).is_file())
+
     def test_only_desktop_executable_is_allowed(self):
         for name in ("toneferry_desktop.exe", "Qt6Core.dll", "Qt6Gui.dll", "Qt6Widgets.dll",
                      "platforms/qwindows.dll", "msvcp140.dll", "vcruntime140.dll", "qt.conf", "LICENSE"):

@@ -11,6 +11,17 @@ execute_process(COMMAND "${qt}/bin/windeployqt.exe" --release --no-compiler-runt
     --dir "${dest}" "${dest}/toneferry_desktop.exe"
     COMMAND_ERROR_IS_FATAL ANY)
 file(WRITE "${dest}/qt.conf" "[Paths]\nPrefix=.\nPlugins=.\n")
-foreach(module IN ITEMS qtbase qtsvg qtimageformats)
+set(modules qtbase)
+if(EXISTS "${dest}/Qt6Svg.dll")
+    list(APPEND modules qtsvg)
+endif()
+# The minimal CI SDK has GIF, ICO and JPEG from qtbase, but no Qt Image Formats add-on.
+foreach(plugin IN ITEMS qicns qtga qtiff qwbmp qwebp)
+    if(EXISTS "${dest}/imageformats/${plugin}.dll")
+        list(APPEND modules qtimageformats)
+        break()
+    endif()
+endforeach()
+foreach(module IN LISTS modules)
     file(COPY "${qt}/sbom/${module}-@Qt6_VERSION@.spdx.json" DESTINATION "${dest}/licenses/Qt")
 endforeach()
