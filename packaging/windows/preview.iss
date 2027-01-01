@@ -46,9 +46,11 @@ Source: "{#Payload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 Source: "{#Inventory}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "preview-0.1.1.sha256"; Flags: dontcopy
 
+[InstallDelete]
+Type: files; Name: "{group}\ToneFerry Sample Preview.lnk"
+
 [Icons]
 Name: "{group}\ToneFerry Preview"; Filename: "{app}\toneferry_desktop.exe"
-Name: "{group}\ToneFerry Sample Preview"; Filename: "{app}\toneferry_sample_preview.exe"
 Name: "{userdesktop}\ToneFerry Preview"; Filename: "{app}\toneferry_desktop.exe"; Tasks: desktopicon
 
 [Run]

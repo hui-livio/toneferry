@@ -34,8 +34,7 @@ class WindowsMsi(unittest.TestCase):
             stage = Path(temp)
             payload = stage / "sample"
             payload.mkdir()
-            for name in ("toneferry_desktop.exe", "toneferry_sample_preview.exe"):
-                (payload / name).write_bytes(b"fixture")
+            (payload / "toneferry_desktop.exe").write_bytes(b"fixture")
             shutil.copy(ROOT / "LICENSE", payload)
             shutil.copy(ROOT / "assets/branding/toneferry.ico", payload)
             out = stage / "out"

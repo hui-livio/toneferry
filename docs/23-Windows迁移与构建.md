@@ -1,6 +1,6 @@
 # Windows 迁移与跨平台构建
 
-[D-038](10-设计决策与缺口清单.md) 确定 Windows x64 为主维护和发布平台。Linux（含 Arch）与 macOS 按精力维护构建兼容，不要求同步发布。当前 Windows 目标包括 Core、测试宿主、Qt 演示窗口、FFmpeg 解码、随包样例预览和 Fluent-Qt 源码库。完整播放会话仍依赖 Linux。
+[D-038](10-设计决策与缺口清单.md) 确定 Windows x64 为主维护和发布平台。Linux（含 Arch）与 macOS 按精力维护构建兼容，不要求同步发布。当前 Windows 目标包括 Core、测试宿主、Qt 演示窗口、FFmpeg 解码、开发用样例预览和 Fluent-Qt 源码库。完整播放会话仍依赖 Linux。
 
 ## Windows
 
@@ -50,7 +50,7 @@ cmake --build cmake-build-win26-package --target toneferry_windows_package
 
 Setup EXE 会拒绝覆盖更高版本。升级时按 `installed-files.sha256` 清理新版已移除且内容未变的文件。若旧文件因占用无法读取或删除，安装器会将原始摘要保留在新清单中，下次升级时重新比对并尝试清理。首批 0.1.1 没有随安装保存清单，使用[原始制品的文件摘要](../packaging/windows/preview-0.1.1.sha256)比对。其他构建产生的不同文件会保留。
 
-预览版未签名。开始菜单中的 ToneFerry Preview 打开内存曲目演示，ToneFerry Sample Preview 播放内嵌样例。可从 Windows 已安装的应用卸载。两个入口共用 Qt、MSVC 运行库和插件目录。Qt Multimedia 使用 Windows 后端，样例解码使用 vcpkg 的 FFmpeg，避免与 Qt 随附的同名 DLL 混用。完整本地音源、干净机器离线验收及正式分发材料仍待完成。
+预览版未签名。开始菜单中的 ToneFerry Preview 打开内存曲目演示，可从 Windows 已安装的应用卸载。MSI、Setup EXE、ZIP 和便携目录只部署一个应用程序 `toneferry_desktop.exe`。打包目标不构建或分发测试宿主、独立样例播放器，也不附带样例专用的 Qt Multimedia 和 FFmpeg 运行库。完整本地音源、干净机器离线验收及正式分发材料仍待完成。
 
 ### Windows CI
 

@@ -117,7 +117,7 @@ if(TARGET toneferry_desktop_local_playback AND TARGET toneferry_desktop AND TARG
         VERBATIM)
 endif()
 include(tone_ferry_cpack)
-if(WIN32 AND PROJECT_IS_TOP_LEVEL AND TARGET toneferry_desktop AND TARGET toneferry_sample_preview)
+if(WIN32 AND PROJECT_IS_TOP_LEVEL AND TARGET toneferry_desktop)
     include(tone_ferry_windows)
 endif()
 

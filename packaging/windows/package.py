@@ -48,18 +48,18 @@ def check_imports(root: Path, readobj: Path) -> None:
 
 def check_payload(root: Path, readobj: Path) -> None:
     required = (
-        "toneferry_desktop.exe", "toneferry_sample_preview.exe",
-        "Qt6Core.dll", "Qt6Gui.dll", "Qt6Widgets.dll", "Qt6Multimedia.dll", "platforms/qwindows.dll",
-        "multimedia/windowsmediaplugin.dll", "msvcp140.dll", "vcruntime140.dll",
-        "qt.conf", "LICENSE", "licenses/ffmpeg/copyright",
+        "toneferry_desktop.exe",
+        "Qt6Core.dll", "Qt6Gui.dll", "Qt6Widgets.dll", "platforms/qwindows.dll",
+        "msvcp140.dll", "vcruntime140.dll",
+        "qt.conf", "LICENSE",
     )
     for name in required:
         if not (root / name).is_file():
             raise RuntimeError(f"Missing Windows runtime file: {name}")
     if (root / "multimedia/ffmpegmediaplugin.dll").exists():
-        raise RuntimeError("Qt FFmpeg plugin conflicts with the application decoder")
-    programs = {path.relative_to(root).as_posix() for path in root.rglob("*.exe")}
-    if programs != {"toneferry_desktop.exe", "toneferry_sample_preview.exe"}:
+        raise RuntimeError("Unexpected Qt FFmpeg plugin in desktop deployment")
+    programs = {path.relative_to(root).as_posix() for path in root.rglob("*") if path.suffix.lower() == ".exe"}
+    if programs != {"toneferry_desktop.exe"}:
         raise RuntimeError(f"Unexpected Windows executables: {sorted(programs)}")
     check_imports(root, readobj)
 

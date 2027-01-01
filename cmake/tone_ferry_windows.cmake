@@ -2,6 +2,9 @@ enable_language(RC)
 set(windows_assets "${PROJECT_SOURCE_DIR}/packaging/windows")
 configure_file("${windows_assets}/app.rc.in" "${PROJECT_BINARY_DIR}/app.rc" @ONLY)
 foreach(app IN ITEMS toneferry_desktop toneferry_sample_preview)
+    if(NOT TARGET ${app})
+        continue()
+    endif()
     set_property(TARGET ${app} PROPERTY WIN32_EXECUTABLE TRUE)
     target_sources(${app} PRIVATE "${PROJECT_BINARY_DIR}/app.rc")
 endforeach()
@@ -10,11 +13,11 @@ if(NOT VCPKG_TARGET_TRIPLET STREQUAL "x64-windows" OR NOT CMAKE_BUILD_TYPE STREQ
     return()
 endif()
 
-install(TARGETS toneferry_desktop toneferry_sample_preview
+install(TARGETS toneferry_desktop
     RUNTIME DESTINATION . COMPONENT ToneFerryDesktop)
 install(FILES LICENSE assets/NOTICE assets/release_assets.json assets/branding/toneferry.ico
     "${windows_assets}/README.txt" DESTINATION . COMPONENT ToneFerryDesktop)
-foreach(port IN ITEMS boost-uuid iguana frozen ormpp ffmpeg)
+foreach(port IN ITEMS boost-uuid iguana frozen ormpp)
     install(FILES "${TONEFERRY_VCPKG_PREFIX}/share/${port}/copyright"
         DESTINATION "licenses/${port}" COMPONENT ToneFerryDesktop)
 endforeach()
@@ -44,5 +47,5 @@ foreach(target IN ITEMS toneferry_portable toneferry_windows_package)
         COMMAND "${Python3_EXECUTABLE}" "${windows_assets}/package.py"
             "${CMAKE_COMMAND}" "${PROJECT_BINARY_DIR}" "${PROJECT_VERSION}" "${TONEFERRY_READOBJ}"
             "${target}" "${TONEFERRY_ISCC}" "${language_helper}"
-        DEPENDS toneferry_desktop toneferry_sample_preview VERBATIM USES_TERMINAL)
+        DEPENDS toneferry_desktop VERBATIM USES_TERMINAL)
 endforeach()

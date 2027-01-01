@@ -20,6 +20,22 @@ class WindowsPackaging(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
 
+    def test_only_desktop_executable_is_allowed(self):
+        for name in ("toneferry_desktop.exe", "Qt6Core.dll", "Qt6Gui.dll", "Qt6Widgets.dll",
+                     "platforms/qwindows.dll", "msvcp140.dll", "vcruntime140.dll", "qt.conf", "LICENSE"):
+            path = self.root / name
+            path.parent.mkdir(exist_ok=True)
+            path.touch()
+        with patch.object(package, "check_imports"):
+            package.check_payload(self.root, Path("llvm-readobj"))
+            for name in ("toneferry_sample_preview.exe", "platforms/test_host.EXE"):
+                with self.subTest(name=name):
+                    extra = self.root / name
+                    extra.touch()
+                    with self.assertRaisesRegex(RuntimeError, "Unexpected Windows executables"):
+                        package.check_payload(self.root, Path("llvm-readobj"))
+                    extra.unlink()
+
     def test_portable_replaces_old_plugins_and_rolls_back_on_failure(self):
         portable = self.root / "portable"
         portable.mkdir()
