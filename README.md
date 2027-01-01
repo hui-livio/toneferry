@@ -8,6 +8,8 @@ ToneFerry 是正在迁移到 Windows x64 桌面的音乐播放器。第一个交
 
 ## Windows 迁移
 
+Windows x64 预览版提供双语 MSI（所有用户）和双语 EXE（当前用户），另有便携 ZIP。在 GitHub Actions 的 `ci` 工作流手动运行时勾选 `windows_package_only` 可单独打包。下载和本地制作方法见[Windows 预览版打包](docs/23-Windows迁移与构建.md#windows-预览版打包)。
+
 从 [Windows 迁移与构建](docs/23-Windows迁移与构建.md) 开始。Windows 是主维护平台，使用 VS 2026、clang-cl、本地 Qt 6.12、Fluent-Qt 1.14.3 子模块和 vcpkg。Linux（含 Arch）与 macOS 按精力维护，使用系统包和 vcpkg。完整播放器仍需移植平台服务。
 
 ## 旧版 Arch 构建与测试（以下仅供回查）

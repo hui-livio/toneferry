@@ -30,6 +30,22 @@ add_test(NAME toneferry.core.host COMMAND toneferry_core_test_host)
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     if(WIN32)
+        if(TARGET toneferry_msi_language)
+            add_test(NAME toneferry.architecture.windows_msi
+                COMMAND "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_windows_msi.py"
+                    "${CMAKE_COMMAND}" "$<TARGET_FILE:toneferry_msi_language>")
+            set_tests_properties(toneferry.architecture.windows_msi PROPERTIES TIMEOUT 420)
+        endif()
+        add_test(NAME toneferry.architecture.windows_package
+            COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_windows_package.py")
+        if(TONEFERRY_ISCC)
+            add_test(NAME toneferry.architecture.windows_upgrade
+                COMMAND "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/architecture/test_windows_upgrade.py" "${TONEFERRY_ISCC}")
+            set_tests_properties(toneferry.architecture.windows_upgrade PROPERTIES TIMEOUT 90)
+        endif()
         add_test(NAME toneferry.architecture.iguana_probe
             COMMAND "${CMAKE_COMMAND}" -E env "TONEFERRY_VCPKG_PREFIX=${TONEFERRY_VCPKG_PREFIX}"
                 "CXX=${CMAKE_CXX_COMPILER}" "${Python3_EXECUTABLE}" -B
